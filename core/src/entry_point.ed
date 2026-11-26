@@ -26,7 +26,16 @@ import std;
 
 std::exit_code main(std::span<std::str> args) {
 
-    // std::log::start()
+    std::thread::set_current_name("main");
+    mut std::log::session log = std::log::start(std::log::options{});
+    _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern{ 
+        .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {target} {thread} {/color}{file_name}:{function_name}:{line}] {color}{message}{/color}"} });
+    // match(std::filesystem::create_file()) {
+
+    // }
+
+    std::log::trace("sdlufhg");
+    std::log::error("sdlufhg");
 
     return std::exit_code::success;
 }
