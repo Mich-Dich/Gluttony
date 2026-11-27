@@ -1,7 +1,7 @@
 {
     "C++ Header Template": {
         "prefix": "template_header_edax",
-        "scope": "edax",
+        "scope": "edax-header",
         "body": [
             "",
             "",

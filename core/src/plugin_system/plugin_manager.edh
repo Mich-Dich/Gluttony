@@ -1,0 +1,39 @@
+
+import std;
+import src::plugin_system::i_plugin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::plugin_manager {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Loads every plugin below `plugin_dir` (subfolders too) and orders them so each comes after
+    // the plugins it depends on. Plugins whose dependencies are missing are unloaded again.
+    void discover_plugins(std::filesystem::absolute_path& plugin_dir);
+
+    // Calls `on_load` of the plugins whose load phase this is, and `on_unload` (in reverse order)
+    // of those whose unload phase it is. `phase::final_cleanup` unloads every plugin.
+    void enter_phase(GLT::plugin_manager::phase new_phase);
+
+    // Calls `on_update` of every loaded plugin, in dependency order.
+    void update_plugins(f32 delta_time);
+
+    // Replaces the plugin for `which` with the build at its file (hot reload).
+    void reload_target(GLT::plugin_manager::target which);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

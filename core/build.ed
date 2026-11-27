@@ -5,7 +5,16 @@ namespace build {
 
     compile_time void build(mut std::build::graph& graph) {
 
-        graph.add_executable(std::build::edax_target{ .name = "engine", .root = "src/entry_point.ed" });
         graph.output_dir("../build/{name}/{mode}");
+        std::build::target engine = graph.add_executable(std::build::edax_target{ .name = "engine", .root = "src/entry_point.ed" });
+
+        // Every plugin goes to `plugin/` next to the engine and is built with it.
+        std::build::target hello = graph.add_plugin(std::build::edax_target{ .name = "hello", .root = "plugins/hello/hello.ed" });
+        graph.output_dir(hello, "../build/engine/{mode}/plugin/hello");
+        graph.depends_on(engine, hello);
+
+        std::build::target needs_hello = graph.add_plugin(std::build::edax_target{ .name = "needs_hello", .root = "plugins/needs_hello/needs_hello.ed" });
+        graph.output_dir(needs_hello, "../build/engine/{mode}/plugin/needs_hello");
+        graph.depends_on(engine, needs_hello);
     }
 }

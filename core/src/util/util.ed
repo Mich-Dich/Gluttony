@@ -1,0 +1,53 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::util {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time private std::log::pattern log_pattern = std::log::pattern{ .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {target} {thread} {/color}{file_name}:{function_name}:{line}] {color}{message}{/color}"};
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir, std::static_str file_name) {
+
+        _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = log_pattern.clone(), .min_level = std::log::level::info });
+        _ = std::filesystem::create_directories(absolute_path_to_log_dir);
+        match (std::file::create(absolute_path_to_log_dir / file_name)) {
+            std::ok(f) => {
+                _ = log.add(std::log::writer_sink::make(move f, std::log::writer_options{}),
+                    std::log::sink_options{ .pattern = log_pattern.clone() });
+            },
+            std::error(e) => std::log::error(f"failed to create log file and install file sink [{e}]"),
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

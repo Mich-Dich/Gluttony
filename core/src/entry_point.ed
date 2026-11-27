@@ -1,5 +1,9 @@
 
 import std;
+import src::util::util;
+import src::plugin_system::i_plugin;
+import src::plugin_system::plugin_manager;
+
 
 
 // FORWARD DECLARATIONS ================================================================================================
@@ -28,14 +32,19 @@ std::exit_code main(std::span<std::str> args) {
 
     std::thread::set_current_name("main");
     mut std::log::session log = std::log::start(std::log::options{});
-    _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern{ 
-        .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {target} {thread} {/color}{file_name}:{function_name}:{line}] {color}{message}{/color}"} });
-    // match(std::filesystem::create_file()) {
+    GLT::util::install_default_sinks(mut log, std::filesystem::executable_dir() / "log", "engine.log");
+    GLT::plugin_manager::discover_plugins(std::filesystem::executable_dir() / "plugin");
+    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::earliest_possible);
 
-    // }
+    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::post_application_init);
+    {
+        // auto app = GLT::application::make();
+        // app.run();
+        for (u32 frame : 0..3) { GLT::plugin_manager::update_plugins(1.0 / 60.0); }
+    }
 
-    std::log::trace("sdlufhg");
-    std::log::error("sdlufhg");
+    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::final_cleanup);
+    log.flush();
 
     return std::exit_code::success;
 }

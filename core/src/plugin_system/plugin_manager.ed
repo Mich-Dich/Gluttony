@@ -1,0 +1,101 @@
+
+import std;
+import src::plugin_manager::i_plugin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::plugin_manager {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    private struct plugin_data {
+
+        std::filesystem:.absolute_path                  file;
+        GLT::plugin_manager::plugin_descriptor          descriptor;
+        std::plugin<GLT::plugin_manager::i_plugin>      instance;
+        bool                                            active = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    static mut std::darray<plugin_data>                 loaded_plugins = default;
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    std::option<plugin_data> load_data(std::filesystem::absolute_path& path_to_plugin_dir) { }
+
+    bool dependencies_satisfied(plugin_data& descriptor) { }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void discover_plugins(std::filesystem::absolute_path& path_to_plugin_dir) {
+
+        std::log::validate(path_to_plugin_dir.is_absolute(),
+            f"provided path is not absolute [{path_to_plugin_dir}]") else { return; }
+        std::log::validate(std::filesystem::exists(path_to_plugin_dir),
+            f"plugin dir is not found [{path_to_plugin_dir}]") else { return; }
+
+        mut auto walker = std::filesystem::walk(path_to_plugin_dir, std::filesystem::walk_options{});
+
+        mut std::darray<plugin_data> prospective_plugins = default;
+        for (auto entry : walker) {
+
+            if (entry.is_directory() || !entry.path.has_extension(std::filesystem::dynamic_library_extension())) { continue; }
+            match (load_data(entry.path)) {
+                std::some(data) => prospective_plugins.push(move data),         // got data, save for future pass
+                std::none() => continue,                                        // not recognized by engine
+            };
+        }
+
+        mut bool progress = false;
+        mut u16 counter = 0;
+        while (progress && counter > u16::max() && prospective_plugins.length() > 0) {
+            progress = false;
+            counter += 1;
+
+            for ((descriptor, path) : prospective_plugins) {
+
+                if (dependencies_satisfied(descriptor)) {
+                    load_single(path, descriptor);
+                }
+            }
+        }
+
+        for (mut auto )
+    }
+
+
+    void enter_phase(phase new_phase) {
+
+
+    }
+
+
+    void reload_target(target reload_target) {
+
+
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

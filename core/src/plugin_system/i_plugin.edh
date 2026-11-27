@@ -1,0 +1,99 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::plugin_manager {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Identifies which engine subsystem a plugin replaces or extends. The plugin manager uses this to enforce that only
+    // one plugin per interface is active (the one selected in the configuration file). Plugins with [custom] are free‑form
+    enum target : u8 {
+
+        none = 0,
+        memory_manager,
+        configuration,
+        input_system,
+        virtual_file_system,
+        renderer,
+        asset_registry,
+        resource_cache,
+        ecs,
+        world,
+        physics,
+        audio,
+        scripting,
+        ui_system,
+        editor_core,
+        networking,
+        online_subsystem,
+        game_loop,
+        custom,
+    }
+
+
+    enum phase : u8 {
+
+        earliest_possible = 0,
+        pre_application_init,
+        post_application_init,
+        pre_application_run,
+        post_application_run,
+        pre_application_shutdown,
+        post_application_shutdown,
+        final_cleanup,
+    }
+
+
+    // What a plugin says about itself: what the manager needs before it calls `on_load`.
+    struct plugin_descriptor {
+
+        // identity
+        std::string                                 name = default;            // unique key (GLT_MODULE_NAME)
+        std::string                                 display_name = default;    // optional; falls back to name
+        std::string                                 description = default;     // one-liner for the editor
+        std::string                                 category = default;        // optional but helps with organization in UI
+        std::string                                 author = default;          // optional
+
+        // versioning
+        std::version                                plugin_version = default;  // this plugin's own semver
+        std::version                                api_version = default;     // engine API it was built against
+
+        // lifecycle
+        GLT::plugin_manager::phase                  load_phase = GLT::plugin_manager::phase::earliest_possible;
+        GLT::plugin_manager::phase                  unload_phase = GLT::plugin_manager::phase::final_cleanup;
+        GLT::plugin_manager::target                 target = GLT::plugin_manager::target::custom;
+
+        // dependencies
+        std::darray<std::string>                    dependency_names = default;
+        std::darray<GLT::plugin_manager::target>    dependency_interfaces = default;
+    }
+
+
+    // What every plugin implements; the class marked `@std::plugin_entry` in the plugin.
+    interface plugin {
+
+        // Called once right after loading, before anything else.
+        GLT::plugin_manager::plugin_descriptor descriptor();
+        bool system_requirements_fulfilled();
+        void on_load() mut;
+        void on_unload() mut;
+        void on_update(f32 delta_time) mut;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}
