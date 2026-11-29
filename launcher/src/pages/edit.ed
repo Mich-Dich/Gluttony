@@ -1,0 +1,237 @@
+import std;
+import src::state;
+import src::data::config;
+import src::data::projects;
+import src::data::engines;
+import src::ui::style;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::pages {
+
+    // CONSTANTS =======================================================================================================
+
+    // The content width from which the settings and the picture with the plugins stand side by side
+    private compile_time f32 side_by_side_width = 900.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Two text fields side by side
+    // The name, and the version as three numbers (major, minor, patch) after it
+    private void name_and_version(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, mut std::string& name, mut std::version& version) {
+
+        f32 width = s.available_width();
+        f32 number_width = 58.0;
+        f32 numbers = 3.0 * number_width + 2.0 * 16.0;
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 14.0 + 8.0 + 34.0 * t.density });
+        f32 left = width - numbers - 14.0;
+        {
+            mut std::ui::immediate::scope a = s.region(std::hash("name"), std::ui::rect{ .x = r.x, .y = r.y, .width = left, .height = r.height }, 0.0);
+            _ = std::ui::styled::text_field(mut a, "name", mut name, "");
+        }
+        mut std::ui::immediate::scope b = s.region(std::hash("version"), std::ui::rect{ .x = r.x + left + 14.0, .y = r.y, .width = numbers, .height = r.height }, 0.0);
+        std::ui::styled::line(mut b, "VERSION", std::ui::styled::caps(t.faint));
+        mut std::ui::immediate::scope row = b.row();
+        _ = row.width(std::ui::px(number_width)).drag("", mut version.major, 0.05);
+        std::ui::styled::text(mut row, ".", std::ui::styled::mono(13.0, t.faint));
+        _ = row.width(std::ui::px(number_width)).drag("", mut version.minor, 0.05);
+        std::ui::styled::text(mut row, ".", std::ui::styled::mono(13.0, t.faint));
+        _ = row.width(std::ui::px(number_width)).drag("", mut version.patch, 0.05);
+    }
+
+
+    private void small_label(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text) {
+
+        std::string caps = std::ui::upper(text);
+        std::ui::styled::line(mut s, caps.as_str(), std::ui::styled::caps(t.faint));
+    }
+
+
+    private void left_column(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::section(mut s, "01", "identity");
+        name_and_version(mut s, t, mut st.draft.name, mut st.draft.version);
+        _ = std::ui::styled::text_field(mut s, "description", mut st.draft.description, "What the project is, in a sentence");
+        small_label(mut s, t, "category");
+        std::array<std::str, 3> categories = ["game", "demo", "tool"];
+        mut usize category = 0;
+        for (usize i : 0..3) {
+            if (st.draft.category.as_str() == categories[i]) { category = i; }
+        }
+        if (std::ui::styled::options(mut s, categories.as_span(), mut category)) { st.draft.category = std::string::from(categories[category]); }
+        _ = std::ui::styled::text_field(mut s, "tags", mut st.draft_tags, "comma separated: vulkan, rendering");
+        std::ui::styled::gap(mut s, 10.0);
+
+        std::ui::styled::section(mut s, "02", "location & runtime");
+        match (st.editing) {
+            std::some(_) => {
+                small_label(mut s, t, "project root");
+                std::ui::styled::line(mut s, st.draft.root.as_str(), std::ui::styled::mono(12.0, t.text));
+            },
+            std::none => {
+                _ = std::ui::styled::text_field(mut s, "location", mut st.new_location, "the folder the project folder goes into");
+                if (!st.no_dialog && std::ui::styled::button(mut s, std::ui::icon::folder, "Browse…", std::ui::variant::ghost, 0.0)) {
+                    GLT::launcher::ask(mut st, GLT::launcher::dialog_use::project_location);
+                }
+                std::string target = std::format(f"> {st.new_location}/{st.draft.name}");
+                std::ui::styled::line(mut s, target.as_str(), std::ui::styled::mono(11.0, t.faint));
+            },
+        }
+        small_label(mut s, t, "engine");
+        if (st.engines.is_empty()) {
+            std::ui::styled::line(mut s, "no engine found: add one on the Engines page", std::ui::styled::mono(12.0, t.warn));
+        } else {
+            mut std::darray<std::str> labels = default;
+            for (GLT::launcher::engine_install& e : st.engines) { labels.push(e.label.as_str()); }
+            mut usize chosen = GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine).value_or(0);
+            if (std::ui::styled::options(mut s, labels.as_span(), mut chosen)) { st.draft.engine = std::some(st.engines[chosen].dir.clone()); }
+        }
+        _ = std::ui::styled::text_field(mut s, "launch arguments", mut st.draft.args, "extra arguments for the engine: --frames 600");
+        std::string where = if (st.draft.root.is_empty()) { std::format(f"> written to {st.new_location}/{st.draft.name}/{GLT::launcher::project_file}") }
+                            else { std::format(f"> written to {st.draft.root}/{GLT::launcher::project_file}") };
+        std::ui::styled::line(mut s, where.as_str(), std::ui::styled::mono(10.5, t.faint));
+    }
+
+
+    private void right_column(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::section(mut s, "03", "thumbnail");
+        std::ui::rect picture = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 150.0 });
+        std::string path = GLT::launcher::thumbnail_file(st.draft);
+        std::ui::texture image = GLT::launcher::image(mut st, path.as_str()).value_or(std::ui::texture{});
+        {
+            mut std::ui::painter p = s.painter();
+            if (image.id != 0) {
+                p.list.image(image, picture, std::ui::rect{ .width = 1.0, .height = 1.0 }, std::ui::color::white(), 0.0);
+            } else {
+                GLT::launcher::style::draw_wireframe(mut p.list, t, picture, GLT::launcher::style::wireframe_for(st.draft.name.as_str()), cast::truncate<u32>(st.draft.name.length() * 7919));
+            }
+            p.list.brackets(picture, 10.0, 1.0, t.text.with_alpha(0.5));
+        }
+        if (st.no_dialog) {
+            _ = std::ui::styled::text_field(mut s, "image in the project folder", mut st.draft.thumbnail, "thumbnail.png (PNG or JPEG)");
+        } else {
+            mut std::ui::immediate::scope buttons = s.row();
+            if (std::ui::styled::button(mut buttons, std::ui::icon::folder, "Choose image…", std::ui::variant::ghost, 0.0)) {
+                GLT::launcher::ask(mut st, GLT::launcher::dialog_use::thumbnail);
+            }
+            if (!st.draft.thumbnail.is_empty() && std::ui::styled::button(mut buttons, std::ui::icon::close, "Clear", std::ui::variant::ghost, 0.0)) {
+                st.draft.thumbnail = default;
+            }
+        }
+        std::ui::styled::gap(mut s, 10.0);
+
+        std::ui::styled::section(mut s, "04", "plugins");
+        match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
+            std::some(e) => {
+                if (st.engines[e].plugins.is_empty()) {
+                    std::ui::styled::line(mut s, "the engine has no plugins", std::ui::styled::mono(12.0, t.faint));
+                }
+                for (usize i : 0..st.engines[e].plugins.length()) {
+                    std::string name = st.engines[e].plugins[i].name.clone();
+                    mut bool on = false;
+                    for (std::string& used : st.draft.plugins) {
+                        if (used == name) { on = true; }
+                    }
+                    mut std::ui::immediate::scope row = s.id(i);
+                    if (std::ui::styled::toggle(mut row, name.as_str(), mut on)) {
+                        if (on) {
+                            st.draft.plugins.push(move name);
+                        } else {
+                            st.draft.plugins.retain([&name](std::string& p) { return p != name; });
+                        }
+                    }
+                }
+            },
+            std::none => std::ui::styled::line(mut s, "no engine", std::ui::styled::mono(12.0, t.faint)),
+        }
+        match (st.editing) {
+            std::some(index) => {
+                std::ui::styled::gap(mut s, 14.0);
+                std::ui::styled::line(mut s, "DANGER ZONE", std::ui::styled::caps(t.danger));
+                std::ui::styled::line(mut s, "Removes the project from the launcher; its files stay", std::ui::styled::body(12.0, t.muted));
+                if (std::ui::styled::button(mut s, std::ui::icon::trash, "Remove from list", std::ui::variant::danger, 0.0)) {
+                    GLT::launcher::forget_project(mut st, index);
+                }
+            },
+            std::none => {},
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void edit(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        bool creating = st.editing.is_none();
+        {
+            mut std::ui::immediate::scope bar = s.row();
+            std::string marker = match (st.editing) {
+                std::some(i) => if (i < 9) { std::format(f"01 · projects / PRJ-0{i + 1}") } else { std::format(f"01 · projects / PRJ-{i + 1}") },
+                std::none => std::string::from("01 · projects / new"),
+            };
+            std::string title = if (creating) { std::string::from("New project") } else { st.draft.name.clone() };
+            std::ui::styled::page_header(mut bar, marker.as_str(), title.as_str(), "");
+            bar.spacer();
+            if (std::ui::styled::button(mut bar, std::ui::icon::none, "Discard", std::ui::variant::ghost, 0.0)) {
+                st.current = GLT::launcher::page::projects;
+            }
+            if (std::ui::styled::button(mut bar, std::ui::icon::save, if (creating) { "Create" } else { "Save" }, std::ui::variant::ghost, 0.0)) {
+                GLT::launcher::finish_edit(mut st);
+            }
+            if (std::ui::styled::button(mut bar, std::ui::icon::play, if (creating) { "Create & launch" } else { "Save & launch" }, std::ui::variant::primary, 0.0)) {
+                GLT::launcher::finish_edit(mut st);
+                match (st.editing) {
+                    std::some(i) => GLT::launcher::launch(mut st, i),
+                    std::none => {},
+                }
+            }
+        }
+        if (st.current != GLT::launcher::page::edit) { return; }
+        std::ui::styled::gap(mut s, 14.0);
+        // side by side when both fit, else the picture and the plugins below the settings
+        if (s.available_width() >= side_by_side_width) {
+            mut std::ui::immediate::scope cols = s.row();
+            {
+                mut std::ui::immediate::scope left = cols.width(std::ui::fill(1.7)).card();
+                left_column(mut left, mut st);
+            }
+            mut std::ui::immediate::scope right = cols.width(std::ui::fill(1.0)).card();
+            right_column(mut right, mut st);
+        } else {
+            {
+                mut std::ui::immediate::scope top = s.card();
+                left_column(mut top, mut st);
+            }
+            mut std::ui::immediate::scope bottom = s.card();
+            right_column(mut bottom, mut st);
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

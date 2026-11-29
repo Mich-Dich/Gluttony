@@ -1,0 +1,347 @@
+import std;
+import src::data::config;
+import src::data::settings;
+import src::data::projects;
+import src::data::engines;
+import src::data::wiki;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The wiki URL: the setting, else the one of the engine repository's origin
+    private std::string wiki_url_for(GLT::launcher::launcher_settings& settings) {
+
+        if (!settings.wiki_url.is_empty()) { return settings.wiki_url.clone(); }
+        std::filesystem::absolute_path repo = match (GLT::launcher::source_repository()) {
+            std::some(r) => move r,
+            std::none => return default,
+        };
+        return match (std::process::command::make("git").arg("-C").arg(repo.as_str()).arg("remote").arg("get-url").arg("origin").run()) {
+            std::ok(out) => if (out.status.success()) { GLT::launcher::wiki_url_of(out.stdout.as_str()) } else { default },
+            std::error(_) => default,
+        };
+    }
+
+
+    private void save_list(mut GLT::launcher::state& st) {
+
+        match (GLT::launcher::save_project_list(st.projects.as_span())) {
+            std::ok(_) => {},
+            std::error(e) => GLT::launcher::notify(mut st, std::format(f"couldn't save the project list: {e}").as_str(), true),
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::launcher::state load_state() {
+
+        GLT::launcher::launcher_settings settings = GLT::launcher::load_settings();
+        std::ui::styled::settings look = GLT::launcher::load_style();
+        std::string url = wiki_url_for(settings);
+        std::log::debug(f"wiki url [{url}]");
+        return GLT::launcher::state{
+            .look = look,
+            .tokens = std::ui::styled::tokens::of(look.theme()),
+            .projects = GLT::launcher::load_projects(),
+            .engines = GLT::launcher::load_engines(),
+            .wiki = GLT::launcher::wiki::open(url.as_str()),
+            .wiki_url = settings.wiki_url.clone(),
+            .settings = move settings,
+            .now = std::time::wall_time::now().seconds,
+        };
+    }
+
+
+    std::option<std::ui::texture> image(mut GLT::launcher::state& st, std::str file) {
+
+        if (file.is_empty()) { return std::none; }
+        std::string key = std::string::from(file);
+        match (st.images.get(key)) {
+            std::some(tex) => return if (tex.id == 0) { std::none } else { std::some(tex) },
+            std::none => {},
+        }
+        std::log::trace(f"picture [{file}] wanted");
+        st.wanted_images.push(move key);
+        return std::none;
+    }
+
+
+    void ask(mut GLT::launcher::state& st, GLT::launcher::dialog_use use) {
+
+        if (st.dialog.is_some()) {
+            GLT::launcher::notify(mut st, "a file dialog is open already", false);
+            return;
+        }
+        std::string start = match (use) {
+            GLT::launcher::dialog_use::project_location => st.new_location.clone(),
+            GLT::launcher::dialog_use::thumbnail => if (st.draft.root.is_empty()) { st.new_location.clone() } else { st.draft.root.clone() },
+            _ => match (std::env::variable("HOME")) {
+                std::some(home) => move home,
+                std::none => default,
+            },
+        };
+        std::windowing::dialog_options options = match (use) {
+            GLT::launcher::dialog_use::add_project => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "Add a project folder", .start = start },
+            GLT::launcher::dialog_use::project_location => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "Where the project folder goes", .start = start },
+            GLT::launcher::dialog_use::thumbnail => std::windowing::dialog_options{ .title = "Thumbnail", .start = start, .filter = "*.png *.jpg *.jpeg *.qoi" },
+            GLT::launcher::dialog_use::add_engine => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "An engine folder (with the engine executable)", .start = start },
+        };
+        std::log::trace(f"file dialog [{std::meta::name_of(use)}] from [{start}]");
+        st.dialog = std::some(std::windowing::file_dialog::show(options));
+        st.dialog_for = use;
+    }
+
+
+    void notify(mut GLT::launcher::state& st, std::str message, bool is_error) {
+
+        if (is_error) { std::log::warn(f"{message}"); } else { std::log::info(f"{message}"); }
+        st.notice = std::string::from(message);
+        st.notice_is_error = is_error;
+        st.notice_until = st.clock + 5.0;
+    }
+
+
+    void launch(mut GLT::launcher::state& st, usize index) {
+
+        if (index >= st.projects.length()) { return; }
+        if (st.projects[index].missing) {
+            GLT::launcher::notify(mut st, std::format(f"[{st.projects[index].root}] has no project file").as_str(), true);
+            return;
+        }
+        usize engine = match (GLT::launcher::engine_for(st.engines.as_span(), st.projects[index].engine, st.settings.default_engine)) {
+            std::some(e) => e,
+            std::none => {
+                GLT::launcher::notify(mut st, "no engine found: add one on the Engines page", true);
+                return;
+            },
+        };
+        std::filesystem::path exe = GLT::launcher::engine_executable(st.engines[engine]);
+        mut std::process::command cmd = std::process::command::make(exe.as_str())
+            .arg(st.projects[index].root.as_str())
+            .arg("--log-level").arg(std::meta::name_of(st.settings.log_level))
+            .working_dir(st.engines[engine].dir.as_str());
+        for (std::str extra : st.projects[index].args.as_str().split(' ')) {
+            if (!extra.trim().is_empty()) { cmd = cmd.arg(extra.trim()); }
+        }
+        std::log::trace(f"launch [{exe.as_str()}] in [{st.engines[engine].dir.as_str()}] for [{st.projects[index].root}]");
+        match (cmd.spawn()) {
+            std::ok(_) => {
+                st.projects[index].last_opened = st.now;
+                std::log::info(f"started [{st.projects[index].name}] with engine [{st.engines[engine].label}]: the launcher closes");
+                save_list(mut st);
+                st.quit = true;
+            },
+            std::error(_) => {
+                GLT::launcher::notify(mut st, std::format(f"the engine [{exe.as_str()}] didn't start").as_str(), true);
+            },
+        }
+    }
+
+
+    void poll(mut GLT::launcher::state& st) {
+
+        std::windowing::dialog_state answer = match (mut st.dialog) {
+            std::some(d) => d.poll(),
+            std::none => std::windowing::dialog_state::open,
+        };
+        match (answer) {
+            std::windowing::dialog_state::open => {},
+            std::windowing::dialog_state::cancelled => {
+                std::log::trace(f"file dialog [{std::meta::name_of(st.dialog_for)}] cancelled");
+                st.dialog = std::none;
+            },
+            std::windowing::dialog_state::unavailable => {
+                st.dialog = std::none;
+                st.no_dialog = true;
+                st.adding = st.dialog_for == GLT::launcher::dialog_use::add_project;
+                GLT::launcher::notify(mut st, "no file dialog on this system (install kdialog or zenity): type the path instead", true);
+            },
+            std::windowing::dialog_state::chosen(path) => {
+                std::log::trace(f"file dialog [{std::meta::name_of(st.dialog_for)}] chose [{path}]");
+                st.dialog = std::none;
+                match (st.dialog_for) {
+                    GLT::launcher::dialog_use::add_project => GLT::launcher::add_existing(mut st, path.as_str()),
+                    GLT::launcher::dialog_use::project_location => { st.new_location = move path; },
+                    GLT::launcher::dialog_use::thumbnail => { st.draft.thumbnail = move path; },
+                    GLT::launcher::dialog_use::add_engine => GLT::launcher::add_engine(mut st, path.as_str()),
+                }
+            },
+        }
+        if (st.wiki.poll() && !st.wiki.problem.is_empty()) {
+            std::string problem = st.wiki.problem.clone();
+            GLT::launcher::notify(mut st, problem.as_str(), true);
+        }
+    }
+
+
+    void begin_edit(mut GLT::launcher::state& st, std::option<usize> index) {
+
+        st.editing = index;
+        st.draft = match (index) {
+            std::some(i) => st.projects[i].clone(),
+            std::none => GLT::launcher::project{
+                .name = std::string::from("new_project"),
+                .category = std::string::from("game"),
+                .engine = st.settings.default_engine.clone(),
+            },
+        };
+        st.draft_tags = GLT::launcher::join_list(st.draft.tags.as_span(), ", ");
+        std::log::trace(f"editing [{st.draft.name}] (new [{index.is_none()}])");
+        if (st.new_location.is_empty()) {
+            st.new_location = match (std::env::variable("HOME")) {
+                std::some(home) => std::format(f"{home}/workspace"),
+                std::none => std::string::from("/tmp"),
+            };
+        }
+        st.current = GLT::launcher::page::edit;
+    }
+
+
+    void finish_edit(mut GLT::launcher::state& st) {
+
+        st.draft.tags = GLT::launcher::split_list(st.draft_tags.as_str(), ',');
+        match (st.editing) {
+            std::some(i) => {
+                match (GLT::launcher::save_project(st.draft)) {
+                    std::ok(_) => {
+                        st.draft.missing = false;
+                        st.projects[i] = st.draft.clone();
+                        GLT::launcher::notify(mut st, std::format(f"saved [{st.draft.name}]").as_str(), false);
+                    },
+                    std::error(e) => {
+                        GLT::launcher::notify(mut st, std::format(f"couldn't write the project file: {e}").as_str(), true);
+                        return;
+                    },
+                }
+            },
+            std::none => {
+                match (GLT::launcher::create_project(st.new_location.as_str(), st.draft.name.as_str(), st.draft.engine)) {
+                    std::ok(made) => {
+                        mut GLT::launcher::project p = st.draft.clone();
+                        p.root = made.root.clone();
+                        _ = GLT::launcher::save_project(p);
+                        st.projects.insert(0, move p);
+                        st.editing = std::some(0);
+                        GLT::launcher::notify(mut st, std::format(f"created [{made.root}]").as_str(), false);
+                    },
+                    std::error(problem) => {
+                        GLT::launcher::notify(mut st, problem.as_str(), true);
+                        return;
+                    },
+                }
+            },
+        }
+        save_list(mut st);
+        st.current = GLT::launcher::page::projects;
+    }
+
+
+    void forget_project(mut GLT::launcher::state& st, usize index) {
+
+        if (index >= st.projects.length()) { return; }
+        GLT::launcher::project gone = st.projects.remove(index);
+        GLT::launcher::notify(mut st, std::format(f"removed [{gone.name}] from the list; its files are still in [{gone.root}]").as_str(), false);
+        save_list(mut st);
+        st.current = GLT::launcher::page::projects;
+    }
+
+
+    void add_existing(mut GLT::launcher::state& st, std::str root) {
+
+        std::str dir = root.trim();
+        mut bool known = false;
+        for (GLT::launcher::project& p : st.projects) {
+            if (p.root.as_str() == dir) { known = true; }
+        }
+        if (known) {
+            GLT::launcher::notify(mut st, "that project is in the list already", true);
+            return;
+        }
+        GLT::launcher::project found = GLT::launcher::read_project(dir, 0);
+        if (found.missing) {
+            GLT::launcher::notify(mut st, std::format(f"[{dir}] has no [{GLT::launcher::project_file}]").as_str(), true);
+            return;
+        }
+        GLT::launcher::notify(mut st, std::format(f"added [{found.name}]").as_str(), false);
+        st.projects.push(move found);
+        save_list(mut st);
+    }
+
+
+    void add_engine(mut GLT::launcher::state& st, std::str dir) {
+
+        std::str text = dir.trim();
+        std::filesystem::absolute_path folder = match (std::filesystem::path::from(text).to_absolute()) {
+            std::some(p) => move p,
+            std::none => {
+                GLT::launcher::notify(mut st, std::format(f"[{text}] is not an absolute path").as_str(), true);
+                return;
+            },
+        };
+        GLT::launcher::engine_install engine = GLT::launcher::read_engine(folder, false, std::none);
+        if (!engine.found) {
+            GLT::launcher::notify(mut st, std::format(f"no [engine] executable in [{folder.as_str()}]").as_str(), true);
+            return;
+        }
+        GLT::launcher::notify(mut st, std::format(f"added engine [{engine.label}]").as_str(), false);
+        st.engines.push(move engine);
+        st.selected_engine = st.engines.length() - 1;
+        match (GLT::launcher::save_engine_list(st.engines.as_span())) {
+            std::ok(_) => {},
+            std::error(e) => GLT::launcher::notify(mut st, std::format(f"couldn't save the engine list: {e}").as_str(), true),
+        }
+    }
+
+
+    void set_look(mut GLT::launcher::state& st, std::ui::styled::settings look) {
+
+        if (look == st.look) { return; }
+        std::log::trace(f"style: accent [{std::ui::styled::hex_text(look.accent)}] brightness [{std::ui::styled::name_of(look.mode)}] corners [{std::ui::styled::name_of(look.corners)}] density [{look.density}] glow [{look.glow}]");
+        st.look = look;
+        st.look_changed = true;
+        match (GLT::launcher::save_style(st.look)) {
+            std::ok(_) => {},
+            std::error(e) => GLT::launcher::notify(mut st, std::format(f"couldn't save the style: {e}").as_str(), true),
+        }
+    }
+
+
+    void save(mut GLT::launcher::state& st) {
+
+        st.settings.wiki_url = st.wiki_url.clone();
+        match (GLT::launcher::save_settings(st.settings)) {
+            std::ok(_) => GLT::launcher::notify(mut st, "settings saved", false),
+            std::error(e) => GLT::launcher::notify(mut st, std::format(f"couldn't save the settings: {e}").as_str(), true),
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

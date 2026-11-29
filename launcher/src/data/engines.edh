@@ -1,0 +1,72 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A plugin library in an engine's `plugin` folder
+    struct plugin_file {
+
+        std::string                                             name = default;
+        std::string                                             path = default;
+        u64                                                     size = 0;
+        i64                                                     modified = 0;       // Unix seconds of the last change
+    }
+
+
+    // An engine the launcher can start projects with: a folder holding the `engine` executable and its `plugin`
+    // folder
+    struct engine_install {
+
+        std::filesystem::absolute_path                          dir;
+        std::string                                             label = default;
+        bool                                                    source_build = false;
+        std::option<std::filesystem::absolute_path>             repository = std::none;
+        bool                                                    found = false;
+        std::darray<GLT::launcher::plugin_file>                 plugins = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The engines: source builds of the repository the launcher was built from, then the folders of `engines.list`
+    // Their plugin folders are read
+    std::darray<GLT::launcher::engine_install> load_engines();
+
+
+    // Writes `engines.list`: the folders of the engines that aren't source builds
+    std::result<void, std::io_error> save_engine_list(std::span<GLT::launcher::engine_install> engines);
+
+
+    // The engine in `dir` with its plugins (`found` false when there is no executable)
+    GLT::launcher::engine_install read_engine(std::filesystem::absolute_path& dir, bool source_build,
+        std::option<std::filesystem::absolute_path> repository);
+
+
+    // The engine's executable
+    std::filesystem::path engine_executable(GLT::launcher::engine_install& engine);
+
+
+    // The engine a project runs with: its own when it names one that exists, else the default, else the first one found. None without engines
+    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& wanted,
+        std::option<std::filesystem::absolute_path>& default_dir);
+
+
+    // The repository the launcher was built from: three folders above the executable (build/launcher/<mode>), if it is a git repository
+    std::option<std::filesystem::absolute_path> source_repository();
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

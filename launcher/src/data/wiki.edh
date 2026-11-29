@@ -1,0 +1,116 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a line of a wiki page is
+    enum block_kind : u8 {
+        heading1,
+        heading2,
+        heading3,
+        paragraph,
+        bullet,
+        task_open,
+        task_done,
+        quote,
+        code,
+        rule,
+        blank,
+        // A picture on a line of its own: `![alt](source)` or `<img src="source">`
+        image,
+    }
+
+    // One line of a wiki page, with its Markdown marks removed
+    struct block {
+        GLT::launcher::block_kind               kind = GLT::launcher::block_kind::paragraph;
+        // The text; for an image its alt text
+        std::string                             text = default;
+        // An image's source as written: a path in the wiki, or an http(s) URL
+        std::string                             source = default;
+        // An image's width in pixels when the page gives one (`<img width="600">`); 0: its own
+        f32                                     width = 0.0;
+    }
+
+    // A picture of a page being downloaded (curl) into the wiki's cache
+    struct download {
+        std::string                             url = default;
+        std::string                             file = default;
+        std::process::child                     child;
+    }
+
+    // A git job the wiki runs (clone or pull)
+    enum wiki_job : u8 {
+        idle,
+        cloning,
+        pulling,
+    }
+
+    // The clone of the engine's GitHub wiki next to the launcher (`<launcher folder>/wiki`): the pages the launcher
+    // shows on its wiki pages, and the git job that keeps it current. Jobs run as child processes; poll() checks
+    // them every frame, so the UI never waits for git
+    struct wiki {
+        std::string                             dir = default;
+        std::string                             url = default;
+        // The folder is a clone
+        bool                                    cloned = false;
+        // The commit checked out, short
+        std::string                             head = default;
+        // Unix seconds of the commit checked out (when the wiki last changed)
+        i64                                     synced_at = 0;
+        // Page names (file names without `.md`), sorted
+        std::darray<std::string>                pages = default;
+        GLT::launcher::wiki_job                 job = GLT::launcher::wiki_job::idle;
+        std::option<std::process::child>        running = std::none;
+        // What the last job said: empty when it worked
+        std::string                             problem = default;
+        // Pictures being downloaded, and URLs that couldn't be (not tried again)
+        std::darray<GLT::launcher::download>    downloads = default;
+        std::darray<std::string>                failed = default;
+
+        // The wiki in `<launcher folder>/wiki` for `url`, read if it is cloned
+        static GLT::launcher::wiki open(std::str url);
+
+        // Starts `git clone` (not cloned yet) or `git pull --ff-only`; false while a job runs or without a URL
+        bool sync() mut;
+
+        // Checks the running job; when it ended, reads the clone again. True in the frame a job ended
+        bool poll() mut;
+
+        // Reads the clone again: whether it is one, its commit and its pages
+        void read() mut;
+
+        bool has_page(std::str name);
+
+        // The page `name` (`Roadmap` reads `Roadmap.md`) as blocks; empty when it isn't there
+        std::darray<GLT::launcher::block> page(std::str name);
+
+        // The file of an image `source`: a file of the clone, or for a URL the downloaded copy in
+        // `<launcher folder>/wiki_cache` (the download starts on the first call; none until it is there)
+        std::option<std::string> image_file(std::str source) mut;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Markdown lines as blocks: headings, bullets, task lists, quotes, fenced code, rules; inline marks (`**`,
+    // backticks, links) are reduced to their text
+    std::darray<GLT::launcher::block> parse_markdown(std::str text);
+
+    // The wiki URL of a repository URL: `git@github.com:me/engine.git` → `git@github.com:me/engine.wiki.git`
+    std::string wiki_url_of(std::str repository_url);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

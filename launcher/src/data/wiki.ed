@@ -1,0 +1,369 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `text` without Markdown's inline marks: `**bold**` and `` `code` `` lose their marks, `[label](url)` keeps the
+    // label
+    private std::string plain(std::str text) {
+
+        mut std::string out = std::string::with_capacity(text.length());
+        mut usize i = 0;
+        while (i < text.length()) {
+            u8 c = text.byte(i);
+            if (c == 42 || c == 96 || c == 95 && (i == 0 || text.byte(i - 1) == 32 || i + 1 == text.length() || text.byte(i + 1) == 32)) {
+                i += 1;                                                 // '*', '`', and '_' at a word's edge
+                continue;
+            }
+            if (c == 93 && i + 1 < text.length() && text.byte(i + 1) == 40) {
+                mut usize j = i + 2;                                    // "](url)": skip to the ')'
+                while (j < text.length() && text.byte(j) != 41) { j += 1; }
+                i = j + 1;
+                continue;
+            }
+            if (c == 91) {                                              // '['
+                i += 1;
+                continue;
+            }
+            (char ch, usize n) = std::ui::char_at(text, i);
+            out.push(ch);
+            i += n;
+        }
+        return out;
+    }
+
+
+    private GLT::launcher::block make_block(GLT::launcher::block_kind kind, std::str text) {
+
+        return GLT::launcher::block{ .kind = kind, .text = plain(text.trim()) };
+    }
+
+
+    // A line that is only a picture: `![alt](source "title")` or `<img src="source" alt="...">`
+    private std::option<GLT::launcher::block> image_of(std::str line) {
+
+        if (line.starts_with("![") && line.ends_with(")")) {
+            usize close = match (line.find("](")) {
+                std::some(i) => i,
+                std::none => return std::none,
+            };
+            std::str inside = line.slice(close + 2, line.length() - 1).trim();
+            std::str source = match (inside.find(" ")) {
+                std::some(i) => inside.slice(0, i),
+                std::none => inside,
+            };
+            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image, .text = std::string::from(line.slice(2, close)),
+                                                   .source = std::string::from(source) });
+        }
+        if (line.starts_with("<img ")) {
+            std::str source = attribute(line, "src");
+            if (source.is_empty()) { return std::none; }
+            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image, .text = std::string::from(attribute(line, "alt")),
+                                                   .source = std::string::from(source), .width = attribute(line, "width").parse<f32>().value_or(0.0) });
+        }
+        return std::none;
+    }
+
+
+    // The value of the HTML attribute `name="..."` in `tag`; empty when it isn't there
+    private std::str attribute(std::str tag, std::static_str name) {
+
+        std::string pattern = std::format(f"{name}=\"");
+        usize start = match (tag.find(pattern.as_str())) {
+            std::some(i) => i + pattern.length(),
+            std::none => return "",
+        };
+        std::str rest = tag.slice(start, tag.length());
+        return match (rest.find("\"")) {
+            std::some(end) => rest.slice(0, end),
+            std::none => "",
+        };
+    }
+
+
+    // A file name for the cached copy of `url`: its hash and its extension
+    private std::string cache_name(std::str url) {
+
+        mut u64 h = 14695981039346656037;
+        for (usize i : 0..url.length()) { h = (h ^ cast<u64>(url.byte(i))) *% 1099511628211; }
+        std::str path = match (url.find("?")) {
+            std::some(i) => url.slice(0, i),
+            std::none => url,
+        };
+        std::str ext = if (path.ends_with(".png")) { "png" } else if (path.ends_with(".jpg") || path.ends_with(".jpeg")) { "jpg" } else { "img" };
+        return std::format(f"{h:x}.{ext}");
+    }
+
+
+    // The last line of `text` that isn't empty
+    private std::string last_line(std::str text) {
+
+        mut std::str found = "";
+        for (std::str line : text.split('\n')) {
+            if (!line.trim().is_empty()) { found = line.trim(); }
+        }
+        return std::string::from(found);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::darray<GLT::launcher::block> parse_markdown(std::str text) {
+
+        mut std::darray<GLT::launcher::block> out = default;
+        mut bool in_code = false;
+        for (std::str raw : text.split('\n')) {
+            std::str line = raw.trim();
+            if (line.starts_with("```")) {
+                in_code = !in_code;
+                continue;
+            }
+            if (in_code) {
+                out.push(GLT::launcher::block{ .kind = GLT::launcher::block_kind::code, .text = std::string::from(raw) });
+                continue;
+            }
+            match (image_of(line)) {
+                std::some(img) => {
+                    out.push(move img);
+                    continue;
+                },
+                std::none => {},
+            }
+            if (line.is_empty()) {
+                out.push(GLT::launcher::block{ .kind = GLT::launcher::block_kind::blank });
+            } else if (line.starts_with("### ")) {
+                out.push(make_block(GLT::launcher::block_kind::heading3, line.slice(4, line.length())));
+            } else if (line.starts_with("## ")) {
+                out.push(make_block(GLT::launcher::block_kind::heading2, line.slice(3, line.length())));
+            } else if (line.starts_with("# ")) {
+                out.push(make_block(GLT::launcher::block_kind::heading1, line.slice(2, line.length())));
+            } else if (line.starts_with("- [x]") || line.starts_with("- [X]")) {
+                out.push(make_block(GLT::launcher::block_kind::task_done, line.slice(5, line.length())));
+            } else if (line.starts_with("- [ ]")) {
+                out.push(make_block(GLT::launcher::block_kind::task_open, line.slice(5, line.length())));
+            } else if (line.starts_with("- ") || line.starts_with("* ")) {
+                out.push(make_block(GLT::launcher::block_kind::bullet, line.slice(2, line.length())));
+            } else if (line.starts_with(">")) {
+                out.push(make_block(GLT::launcher::block_kind::quote, line.slice(1, line.length())));
+            } else if (line == "---" || line == "***") {
+                out.push(GLT::launcher::block{ .kind = GLT::launcher::block_kind::rule });
+            } else {
+                out.push(make_block(GLT::launcher::block_kind::paragraph, line));
+            }
+        }
+        return out;
+    }
+
+
+    std::string wiki_url_of(std::str repository_url) {
+
+        std::str url = repository_url.trim();
+        std::str base = if (url.ends_with(".git")) { url.slice(0, url.length() - 4) } else { url };
+        if (base.is_empty()) { return default; }
+        return std::format(f"{base}.wiki.git");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct wiki {
+
+        static GLT::launcher::wiki open(std::str url) {
+
+            mut GLT::launcher::wiki made = GLT::launcher::wiki{
+                .dir = std::string::from((std::filesystem::executable_dir() / "wiki").as_str()),
+                .url = std::string::from(url),
+            };
+            made.read();
+            std::log::debug(f"wiki [{made.dir}] cloned [{made.cloned}] pages [{made.pages.length()}]");
+            return made;
+        }
+
+
+        bool sync() mut {
+
+            if (job != GLT::launcher::wiki_job::idle) { return false; }
+            std::process::command git = if (cloned) {
+                std::process::command::make("git").arg("-C").arg(dir.as_str()).arg("pull").arg("--ff-only")
+            } else {
+                if (url.is_empty()) {
+                    problem = std::string::from("no wiki URL: set it in Settings");
+                    return false;
+                }
+                std::process::command::make("git").arg("clone").arg(url.as_str()).arg(dir.as_str())
+            };
+            match (git.stdout(std::process::stream::discard).stderr(std::process::stream::discard).spawn()) {
+                std::ok(child) => {
+                    running = std::some(move child);
+                    job = if (cloned) { GLT::launcher::wiki_job::pulling } else { GLT::launcher::wiki_job::cloning };
+                    problem = default;
+                    std::log::info(f"wiki: {if (cloned) { "pull" } else { "clone" }} started");
+                    return true;
+                },
+                std::error(e) => {
+                    problem = std::string::from(match (e) {
+                        std::process::error::not_found => "git isn't installed",
+                        _ => "git didn't start",
+                    });
+                    std::log::warn(f"wiki: {problem}");
+                    return false;
+                },
+            }
+        }
+
+
+        bool poll() mut {
+
+            mut usize i = 0;
+            while (i < downloads.length()) {
+                match (downloads[i].child.try_wait()) {
+                    std::some(status) => {
+                        GLT::launcher::download done = downloads.remove(i);
+                        if (!status.success()) {
+                            std::log::warn(f"wiki: picture [{done.url}] not downloaded (curl code [{status.code}])");
+                            _ = std::filesystem::remove(std::filesystem::path::from(done.file.as_str()));
+                            failed.push(done.url.clone());
+                        } else {
+                            std::log::debug(f"wiki: picture [{done.url}] downloaded");
+                        }
+                    },
+                    std::none => { i += 1; },
+                }
+            }
+            std::option<std::process::exit_status> ended = match (mut running) {
+                std::some(child) => child.try_wait(),
+                std::none => return false,
+            };
+            std::process::exit_status status = match (ended) {
+                std::some(s) => s,
+                std::none => return false,
+            };
+            bool was_clone = job == GLT::launcher::wiki_job::cloning;
+            running = std::none;
+            job = GLT::launcher::wiki_job::idle;
+            if (status.success()) {
+                problem = default;
+                std::log::info(f"wiki: {if (was_clone) { "clone" } else { "pull" }} done");
+            } else {
+                problem = if (was_clone) { std::format(f"git clone failed (code {status.code}): is [{url}] right?") }
+                               else { std::format(f"git pull failed (code {status.code})") };
+                std::log::warn(f"wiki: {problem}");
+            }
+            read();
+            return true;
+        }
+
+
+        std::option<std::string> image_file(std::str source) mut {
+
+            if (!(source.starts_with("http://") || source.starts_with("https://"))) {
+                std::str relative = if (source.starts_with("./")) { source.slice(2, source.length()) } else if (source.starts_with("/")) { source.slice(1, source.length()) } else { source };
+                std::string file = std::format(f"{dir}/{relative}");
+                if (std::filesystem::is_file(std::filesystem::path::from(file.as_str()))) { return std::some(move file); }
+                std::log::trace(f"wiki: picture [{source}] isn't in the clone");
+                return std::none;
+            }
+            std::filesystem::path folder = std::filesystem::executable_dir() / "wiki_cache";
+            std::string file = std::string::from((folder / cache_name(source).as_str()).as_str());
+            for (GLT::launcher::download& d : downloads) {
+                if (d.url.as_str() == source) { return std::none; }
+            }
+            if (std::filesystem::is_file(std::filesystem::path::from(file.as_str()))) { return std::some(move file); }
+            for (std::string& f : failed) {
+                if (f.as_str() == source) { return std::none; }
+            }
+            _ = std::filesystem::create_directories(folder);
+            match (std::process::command::make("curl").arg("-sfL").arg("--max-time").arg("30").arg("-o").arg(file.as_str()).arg(source)
+                       .stdout(std::process::stream::discard).stderr(std::process::stream::discard).spawn()) {
+                std::ok(child) => {
+                    std::log::debug(f"wiki: downloading picture [{source}]");
+                    downloads.push(GLT::launcher::download{ .url = std::string::from(source), .file = move file, .child = move child });
+                },
+                std::error(_) => {
+                    std::log::warn("wiki: pictures from the web need curl");
+                    failed.push(std::string::from(source));
+                },
+            }
+            return std::none;
+        }
+
+
+        bool has_page(std::str name) {
+
+            for (std::string& p : pages) {
+                if (p.as_str() == name) { return true; }
+            }
+            return false;
+        }
+
+
+        std::darray<GLT::launcher::block> page(std::str name) {
+
+            std::filesystem::path file = std::filesystem::path::from(dir.as_str()) / std::format(f"{name}.md").as_str();
+            return match (std::filesystem::read_text(file)) {
+                std::ok(text) => GLT::launcher::parse_markdown(text.as_str()),
+                std::error(_) => default,
+            };
+        }
+
+
+        void read() mut {
+
+            std::filesystem::path folder = std::filesystem::path::from(dir.as_str());
+            cloned = std::filesystem::exists(folder / ".git");
+            pages = default;
+            head = default;
+            if (!cloned) { return; }
+            match (std::filesystem::list(folder)) {
+                std::ok(entries) => {
+                    for (std::filesystem::entry& e : entries) {
+                        std::filesystem::path file = std::filesystem::path::from(e.name.as_str());
+                        if (e.is_file() && file.has_extension("md")) { pages.push(std::string::from(file.stem())); }
+                    }
+                },
+                std::error(_) => {},
+            }
+            pages.sort_by([](std::string& a, std::string& b) { return a < b; });
+            match (std::process::command::make("git").arg("-C").arg(dir.as_str()).arg("log").arg("-1").arg("--format=%h %ct").run()) {
+                std::ok(out) => {
+                    if (out.status.success()) {
+                        std::string line = last_line(out.stdout.as_str());
+                        std::darray<std::str> parts = line.as_str().split(' ');
+                        if (parts.length() == 2) {
+                            head = std::string::from(parts[0]);
+                            synced_at = parts[1].parse<i64>().value_or(0);
+                        }
+                        std::log::trace(f"wiki: [{pages.length()}] pages at [{head}]");
+                    }
+                },
+                std::error(_) => {},
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

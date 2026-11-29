@@ -1,0 +1,59 @@
+
+import std;
+import src::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // How many frames per second the launcher draws (std::time::loop_repeat_limiter holds it, not vsync)
+    compile_time f64 frame_rate = 60.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The command line: one field per argument (std::args reads it, `--help` prints it)
+    @std::args::program{ .name = "launcher", .about = "The Gluttony launcher: projects, engines, plugins and the wiki" }
+    struct options {
+
+        @std::args::option{ .short_name = "l", .value_name = "level", .help = "The lowest level the console shows" }
+        std::log::level                         log_level = std::log::level::info;
+
+        @std::args::option{ .value_name = "file", .help = "Draw a few frames, save the last one as a PNG and quit (docs and tests)" }
+        std::string                             screenshot = default;
+
+        @std::args::option{ .value_name = "page", .help = "The page to start on" }
+        GLT::launcher::page                     page = GLT::launcher::page::projects;
+
+        @std::args::option{ .value_name = "x,y", .help = "With --screenshot: where the cursor is (to show hovering)" }
+        std::string                             cursor = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The launcher while it runs: its window (undecorated, with its own title bar), the UI and the state. main
+    // makes it and runs it
+    class app {
+    public:
+
+        // Reads the command line, starts the log, opens the window and reads the launcher's files. The error is
+        // what main returns
+        static std::result<GLT::launcher::app, std::exit_code> make(std::span<std::str> args);
+
+
+        // The loop: until the window is closed (or the screenshot is taken)
+        void run() mut;
+    }
+
+}

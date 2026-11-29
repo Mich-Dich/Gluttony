@@ -1,8 +1,6 @@
 
 import std;
-import src::util::util;
-import src::plugin_system::i_plugin;
-import src::plugin_system::plugin_manager;
+import src::application;
 
 
 
@@ -30,23 +28,12 @@ import src::plugin_system::plugin_manager;
 
 std::exit_code main(std::span<std::str> args) {
 
-    std::thread::set_current_name("main");
-    mut std::log::session log = std::log::start(std::log::options{});
-    GLT::util::install_default_sinks(mut log, std::filesystem::executable_dir() / "log", "engine.log");
-    GLT::plugin_manager::discover_plugins(std::filesystem::executable_dir() / "plugin");
-    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::earliest_possible);
-
-    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::post_application_init);
-    {
-        // auto app = GLT::application::make();
-        // app.run();
-        for (u32 frame : 0..3) { GLT::plugin_manager::update_plugins(1.0 / 60.0); }
-    }
-
-    GLT::plugin_manager::enter_phase(GLT::plugin_manager::phase::final_cleanup);
-    log.flush();
-
-    return std::exit_code::success;
+    mut GLT::application app = match (GLT::application::make(args)) {
+        std::ok(made) => move made,
+        std::error(code) => return code,
+    };
+    app.run();
+    return std::exit_code::success;   // app is destroyed here: plugins shut down, threads joined, the log flushed last
 }
 
 // CLASS IMPLEMENTATION ================================================================================================

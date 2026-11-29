@@ -1,0 +1,78 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class dedicated_thread {
+    public:
+
+        static GLT::dedicated_thread start(std::static_str name) {
+
+            std::channel<GLT::job> queue = std::channel<GLT::job>::unbounded();
+            std::channel_receiver<GLT::job> input = queue.receiver();
+            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = name }, [move input, name]() {
+                std::log::trace(f"thread [{name}] started");
+                for (GLT::job work : input) { work(); }                 // until the queue is closed and drained
+                std::log::trace(f"thread [{name}] stopped");
+            });
+            return GLT::dedicated_thread{ .label = name, .queue = move queue, .thread = move thread };
+        }
+
+
+        bool post(GLT::job work) {
+
+            std::channel_sender<GLT::job> sender = queue.sender();
+            return sender.send(move work).is_ok();
+        }
+
+
+        std::channel_sender<GLT::job> poster() { return queue.sender(); }
+
+
+        std::static_str name() { return label; }
+
+
+        ~dedicated_thread() {
+
+            queue.close();     // the thread drains the queue; destroying `thread` (declared last, so first) joins it
+        }
+
+    private:
+        std::static_str                     label = "";
+        std::channel<GLT::job>              queue = std::channel<GLT::job>::unbounded();
+        std::thread::handle<void>           thread;                    // joined when destroyed
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

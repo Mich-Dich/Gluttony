@@ -1,0 +1,180 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::filesystem::absolute_path list_file() { return GLT::launcher::config_dir() / "engines.list"; }
+
+
+    private std::darray<GLT::launcher::plugin_file> read_plugins(std::filesystem::path& folder) {
+
+        mut std::darray<GLT::launcher::plugin_file> out = default;
+        std::darray<std::filesystem::entry> entries = match (std::filesystem::list(folder)) {
+            std::ok(list) => move list,
+            std::error(_) => return out,
+        };
+        for (std::filesystem::entry& e : entries) {
+            std::filesystem::path file = folder / e.name.as_str();
+            if (!e.is_file() || !file.has_extension(std::filesystem::dynamic_library_extension())) { continue; }
+            std::filesystem::file_info info = std::filesystem::info(file).value_or(default);
+            out.push(GLT::launcher::plugin_file{
+                .name = std::string::from(file.stem()),
+                .path = std::string::from(file.as_str()),
+                .size = info.size,
+                .modified = info.modified.seconds,
+            });
+        }
+        out.sort_by([](GLT::launcher::plugin_file& a, GLT::launcher::plugin_file& b) { return a.name < b.name; });
+        std::log::trace(f"[{out.length()}] plugins in [{folder.as_str()}]");
+        return out;
+    }
+
+    // The engine in `dir` when there is one with an executable
+    private std::option<usize> found_engine(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& dir) {
+
+        return match (dir) {
+            std::some(d) => {
+                for (usize i : 0..engines.length()) {
+                    if (engines[i].dir.as_str() == d.as_str() && engines[i].found) { return std::some(i); }
+                }
+                std::none
+            },
+            std::none => std::none,
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<std::filesystem::absolute_path> source_repository() {
+
+        std::filesystem::path repo = std::filesystem::executable_dir().parent().parent().parent();
+        if (!std::filesystem::exists(repo / ".git")) {
+            std::log::trace(f"no repository at [{repo.as_str()}]");
+            return std::none;
+        }
+        return repo.to_absolute();
+    }
+
+
+    GLT::launcher::engine_install read_engine(std::filesystem::absolute_path& dir, bool source_build, std::option<std::filesystem::absolute_path> repository) {
+
+        std::filesystem::path folder = std::filesystem::path::from(dir.as_str());
+        std::string label = if (source_build) {
+            std::format(f"main · {folder.file_name()}")
+        } else {
+            std::string::from(folder.file_name())
+        };
+        bool found = std::filesystem::is_file(folder / "engine");
+        std::log::trace(f"engine [{label}] in [{dir.as_str()}]: executable [{found}]");
+        return GLT::launcher::engine_install{
+            .dir = dir.clone(),
+            .label = move label,
+            .source_build = source_build,
+            .repository = move repository,
+            .found = found,
+            .plugins = read_plugins(folder / "plugin"),
+        };
+    }
+
+
+    std::darray<GLT::launcher::engine_install> load_engines() {
+
+        mut std::darray<GLT::launcher::engine_install> out = default;
+        match (GLT::launcher::source_repository()) {
+            std::some(repo) => {
+                std::array<std::str, 2> modes = ["debug", "release"];
+                for (std::str mode : modes) {
+                    std::filesystem::absolute_path dir = repo / "build" / "engine" / mode;
+                    if (std::filesystem::is_file(dir / "engine")) { out.push(GLT::launcher::read_engine(dir, true, std::some(repo.clone()))); }
+                }
+            },
+            std::none => std::log::debug("the launcher doesn't run from an engine repository"),
+        }
+        match (std::filesystem::read_text(list_file())) {
+            std::ok(text) => {
+                for (std::str line : text.as_str().split('\n')) {
+                    std::str dir = line.trim();
+                    if (dir.is_empty()) { continue; }
+                    match (std::filesystem::path::from(dir).to_absolute()) {
+                        std::some(folder) => out.push(GLT::launcher::read_engine(folder, false, std::none)),
+                        std::none => std::log::warn(f"[{list_file().as_str()}]: [{dir}] is not an absolute path"),
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        std::log::debug(f"[{out.length()}] engines");
+        return out;
+    }
+
+
+    std::result<void, std::io_error> save_engine_list(std::span<GLT::launcher::engine_install> engines) {
+
+        mut std::string text = default;
+        for (GLT::launcher::engine_install& e : engines) {
+            if (e.source_build) { continue; }
+            text.push_str(e.dir.as_str());
+            text.push('\n');
+        }
+        match (std::filesystem::create_directories(GLT::launcher::config_dir())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e),
+        }
+        return std::filesystem::write_text(list_file(), text.as_str());
+    }
+
+
+    std::filesystem::path engine_executable(GLT::launcher::engine_install& engine) {
+
+        return std::filesystem::path::from(engine.dir.as_str()) / "engine";
+    }
+
+
+    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& wanted,
+                                  std::option<std::filesystem::absolute_path>& default_dir) {
+
+        match (found_engine(engines, wanted)) {
+            std::some(i) => return std::some(i),
+            std::none => {},
+        }
+        match (found_engine(engines, default_dir)) {
+            std::some(i) => return std::some(i),
+            std::none => {},
+        }
+        for (usize i : 0..engines.length()) {
+            if (engines[i].found) { return std::some(i); }
+        }
+        return std::none;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

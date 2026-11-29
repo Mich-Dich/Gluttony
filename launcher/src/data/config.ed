@@ -1,0 +1,210 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    T read_fields(GLT::launcher::key_values& file) {
+
+        mut T out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            std::string text = file.get(f.name, "");
+            if (text.is_empty()) { continue; }
+            if compile_time (std::is_same<ft, std::string>()) {
+                f.get(mut out) = text.clone();
+            } else if compile_time (std::is_same<ft, std::filesystem::absolute_path>()) {
+                match (std::filesystem::path::from(text.as_str()).to_absolute()) {
+                    std::some(p) => { f.get(mut out) = move p; },
+                    std::none => std::log::warn(f"setting [{f.name}]: [{text}] is not an absolute path"),
+                }
+            } else if compile_time (std::is_same<ft, std::option<std::filesystem::absolute_path>>()) {
+                f.get(mut out) = std::filesystem::path::from(text.as_str()).to_absolute();
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                match (std::meta::from_name<ft>(text.as_str())) {
+                    std::some(v) => { f.get(mut out) = v; },
+                    std::none => std::log::warn(f"setting [{f.name}]: no value [{text}]"),
+                }
+            } else {
+                match (text.as_str().parse<ft>()) {
+                    std::some(v) => { f.get(mut out) = v; },
+                    std::none => std::log::warn(f"setting [{f.name}]: [{text}] doesn't read as a {std::type_name<ft>()}"),
+                }
+            }
+            std::log::trace(f"setting [{f.name}] = [{text}]");
+        }
+        return out;
+    }
+
+
+    template<type T>
+    GLT::launcher::key_values write_fields(T& value) {
+
+        mut GLT::launcher::key_values file = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (std::is_same<ft, std::string>()) {
+                file.set(f.name, f.get(value).as_str());
+            } else if compile_time (std::is_same<ft, std::filesystem::absolute_path>()) {
+                file.set(f.name, f.get(value).as_str());
+            } else if compile_time (std::is_same<ft, std::option<std::filesystem::absolute_path>>()) {
+                match (f.get(value)) {
+                    std::some(p) => file.set(f.name, p.as_str()),
+                    std::none => file.set(f.name, ""),
+                }
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                file.set(f.name, std::meta::name_of(f.get(value)));
+            } else {
+                file.set(f.name, std::format(f"{f.get(value)}").as_str());
+            }
+        }
+        return file;
+    }
+
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::filesystem::absolute_path config_dir() { return std::filesystem::user_config_dir("gluttony"); }
+
+
+    std::darray<std::string> split_list(std::str text, char separator) {
+
+        mut std::darray<std::string> out = default;
+        for (std::str part : text.split(separator)) {
+            std::str trimmed = part.trim();
+            if (!trimmed.is_empty()) { out.push(std::string::from(trimmed)); }
+        }
+        return out;
+    }
+
+
+    std::string join_list(std::span<std::string> parts, std::str separator) {
+
+        mut std::string out = default;
+        for (usize i : 0..parts.length()) {
+            if (i > 0) { out.push_str(separator); }
+            out.push_str(parts[i].as_str());
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct key_values {
+
+        static GLT::launcher::key_values parse(std::str text) {
+
+            mut GLT::launcher::key_values out = default;
+            for (std::str raw : text.split('\n')) {
+                std::str line = raw.trim();
+                if (line.is_empty() || line.starts_with("#")) { continue; }
+                usize at = match (line.find("=")) {
+                    std::some(i) => i,
+                    std::none => continue,
+                };
+                out.set(line.slice(0, at).trim(), line.slice(at + 1, line.length()).trim());
+            }
+            return out;
+        }
+
+
+        static std::option<GLT::launcher::key_values> load(std::filesystem::path& file) {
+
+            return match (std::filesystem::read_text(file)) {
+                std::ok(text) => {
+                    GLT::launcher::key_values kv = GLT::launcher::key_values::parse(text.as_str());
+                    std::log::trace(f"[{file.as_str()}]: [{kv.entries.length()}] settings");
+                    std::some(move kv)
+                },
+                std::error(e) => {
+                    std::log::trace(f"[{file.as_str()}] not read: {e}");
+                    std::none
+                },
+            };
+        }
+
+
+        template<type T>
+        T get_as(std::str key, T fallback) {
+
+            for (GLT::launcher::key_value& e : entries) {
+                if (e.key.as_str() == key) { return e.value.as_str().parse<T>().value_or(fallback); }
+            }
+            return fallback;
+        }
+
+
+        std::string get(std::str key, std::str fallback) {
+
+            for (GLT::launcher::key_value& e : entries) {
+                if (e.key.as_str() == key) { return e.value.clone(); }
+            }
+            return std::string::from(fallback);
+        }
+
+
+        void set(std::str key, std::str value) mut {
+
+            for (mut GLT::launcher::key_value& e : entries) {
+                if (e.key.as_str() == key) {
+                    e.value = std::string::from(value);
+                    return;
+                }
+            }
+            entries.push(GLT::launcher::key_value{ .key = std::string::from(key), .value = std::string::from(value) });
+        }
+
+
+        std::string to_text() {
+
+            mut std::string out = default;
+            for (GLT::launcher::key_value& e : entries) {
+                out.push_str(e.key.as_str());
+                out.push_str(" = ");
+                out.push_str(e.value.as_str());
+                out.push('\n');
+            }
+            return out;
+        }
+
+
+        std::result<void, std::io_error> save(std::filesystem::path& file) {
+
+            match (std::filesystem::create_directories(file.parent())) {
+                std::ok(_) => {},
+                std::error(e) => return std::error(e),
+            }
+            std::string text = to_text();
+            std::log::trace(f"writing [{file.as_str()}]: [{entries.length()}] settings");
+            return std::filesystem::write_text(file, text.as_str());
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,0 +1,48 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The launcher's own settings (`launcher.cfg`)
+    struct launcher_settings {
+
+        std::string                             wiki_url = default;
+        std::option<std::filesystem::absolute_path> default_engine = std::none;
+        std::log::level                         log_level = std::log::level::info;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The style file: `config_dir()/style.cfg`. The launcher and the engine share it, so both look alike
+    std::filesystem::absolute_path style_file();
+
+
+    // The UI style from the style file (std::ui::styled's text); the default style when there is none
+    std::ui::styled::settings load_style();
+
+
+    std::result<void, std::io_error> save_style(std::ui::styled::settings& look);
+
+
+    GLT::launcher::launcher_settings load_settings();
+
+
+    std::result<void, std::io_error> save_settings(GLT::launcher::launcher_settings& settings);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

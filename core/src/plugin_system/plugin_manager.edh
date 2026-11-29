@@ -14,23 +14,63 @@ namespace GLT::plugin_manager {
 
     // TYPES ===========================================================================================================
 
+    // What discovery read from a plugin's `info`, copied out of it: the library is closed again right after, so a plugin
+    // nobody activates holds no memory
+    struct known_plugin {
+
+        std::string                 name = default;
+        std::string                 display_name = default;
+        std::version                version = default;
+        GLT::api::phase             load_phase = GLT::api::phase::on_demand;
+        bool                        ticks = false;
+        std::darray<std::string>    dependencies = default;
+        std::filesystem::path       path = default;
+
+        // how many acquired it (the phase that activated it counts as one)
+        u32                         users = 0;
+        bool                        held_by_phase = false;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Loads every plugin below `plugin_dir` (subfolders too) and orders them so each comes after
-    // the plugins it depends on. Plugins whose dependencies are missing are unloaded again.
-    void discover_plugins(std::filesystem::absolute_path& plugin_dir);
+    // Reads the `info` of every plugin below `plugin_dir` (subfolders too) without making anything, and orders the plugins
+    // so that each comes after its dependencies. Plugins with missing dependencies or in a dependency cycle are left out,
+    // with an error in the log. Returns how many plugins are usable. Calling it again forgets the plugins found before
+    // (none may be active)
+    u32 discover_plugins(std::filesystem::path& plugin_dir);
 
-    // Calls `on_load` of the plugins whose load phase this is, and `on_unload` (in reverse order)
-    // of those whose unload phase it is. `phase::final_cleanup` unloads every plugin.
-    void enter_phase(GLT::plugin_manager::phase new_phase);
 
-    // Calls `on_update` of every loaded plugin, in dependency order.
-    void update_plugins(f32 delta_time);
+    // Activates the plugin `name` and, first, its dependencies; counts one more user if it is active already. False (and
+    // nothing changed) when it or a dependency can't be activated
+    bool acquire(std::str name, mut GLT::api::lifecycle_context& ctx);
 
-    // Replaces the plugin for `which` with the build at its file (hot reload).
-    void reload_target(GLT::plugin_manager::target which);
+
+    // One user less; the last one deactivates the plugin and unloads it (after delivering the events still queued),
+    // then releases its dependencies
+    void release(std::str name, mut GLT::api::lifecycle_context& ctx);
+
+
+    // Activates the plugins whose `load_phase` is `new_phase`, in dependency order `final_cleanup` deactivates every plugin,
+    // dependents first
+    void enter_phase(GLT::api::phase new_phase, mut GLT::api::lifecycle_context& ctx);
+
+
+    // Calls `on_update` of every active plugin that ticks, in dependency order
+    void update_plugins(mut GLT::api::update_context& ctx);
+
+
+    // Replaces the active plugin `name` with the build now at its path (hot reload), keeping its @std::hot_reload_state fields
+    std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx);
+
+
+    // The plugins found, in dependency order. Borrows the manager's list: no function that changes it (acquire, release,
+    // enter_phase, ...) may run while the span is used
+    std::span<GLT::plugin_manager::known_plugin> plugins();
+
+
+    bool is_active(std::str name);
 
     // TEMPLATE DECLARATION ============================================================================================
 

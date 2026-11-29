@@ -1,0 +1,232 @@
+
+import std;
+import src::util::util;
+import src::util::dedicated_thread;
+import src::plugin_system::i_plugin;
+import src::plugin_system::plugin_manager;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // How many dedicated threads make() starts (io); the pool is sized around them
+    private compile_time usize                          dedicated_threads = 1;  // none defined yet
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class application {
+    public:
+
+        static std::result<GLT::application, std::exit_code> make(std::span<std::str> args) {
+
+            std::thread::set_current_name("main");
+            GLT::options opts = match (std::args::parse<GLT::options>(args)) {
+                std::ok(parsed) => move parsed,
+                std::error(e) => return std::error(e.report()),
+            };
+            std::filesystem::absolute_path project = match (opts.project) {
+                std::some(given) => match (given.to_absolute()) {
+                    std::some(absolute) => move absolute,
+                    std::none => {
+                        _ = std::stderr().write(std::format(f"the project folder [{given.as_str()}] must be an absolute path\n").as_str());
+                        return std::error(std::exit_code::failure);
+                    },
+                },
+                std::none => std::filesystem::executable_dir(),
+            };
+
+            mut std::log::session log = match (GLT::util::init_default_logger(project.clone(), std::filesystem::path::relative("log"), opts.log_level)) {
+                std::ok(started) => move started,
+                std::error(code) => return std::error(code),
+            };
+
+            // main and the dedicated threads have a core each; the pool gets the rest (at least one)
+            usize cores = std::thread::available_parallelism();
+            usize taken = 1 + dedicated_threads;
+            usize worker_count = if (cores > taken + 1) { cores - taken } else { 1 };
+            std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = worker_count, .name = "worker" });
+            std::log::debug(f"[{cores}] cores: [{worker_count}] workers, [{dedicated_threads}] dedicated threads and main");
+
+            // the application claims the requests addressed to it; plugins only post them
+            mut std::event::router events = std::event::router::make();
+            std::event::inbox<GLT::api::quit_requested> quits = events.claim<GLT::api::quit_requested>(std::event::inbox_options{})
+                .expect("the application claims quit_requested first");
+                
+            GLT::api::project_info info = GLT::api::project_info{
+                .name = std::string::from(project.file_name()),
+                .root = move project,
+            };
+            mut GLT::application app = GLT::application{
+                .log          = move log,
+                .settings     = move opts,
+                .info         = move info,
+                .router       = move events,
+                .quits        = move quits,
+                .pool         = move pool,
+            };
+
+            _ = GLT::plugin_manager::discover_plugins(std::filesystem::executable_dir() / "plugin");
+            app.enter(GLT::api::phase::earliest_possible);
+            app.enter(GLT::api::phase::pre_application_init);
+            
+            mut u64 active = 0;
+            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                if (plugin.users > 0) { active += 1; }
+            }
+            app.router.post(GLT::api::application_ready{ .plugins = active });     // delivered at the start of the first pass
+            std::log::trace("application made");
+
+            app.enter(GLT::api::phase::post_application_init);
+            return std::ok(move app);
+        }
+
+
+        void run() mut {
+
+            enter(GLT::api::phase::pre_application_run);
+            fps_limiter = std::time::loop_repeat_limiter::every(fps_limiter.interval());     // the first pass starts now, not at make()
+            std::log::trace("loop started");
+
+            while (!quit) {
+
+                _ = router.deliver();                              // everything posted since the last pass
+                handle_requests();
+                pump_main_thread();
+                {
+                    mut GLT::api::update_context ctx = GLT::api::update_context{
+                        .delta_time = get_delta_time(),
+                        .frame      = passes,
+                        .events     = router,
+                        .workers    = pool,
+                    };
+                    GLT::plugin_manager::update_plugins(mut ctx);
+                }
+
+                passes += 1;
+                if (settings.frames != 0 && passes >= settings.frames) { request_quit(); }
+
+                _ = fps_limiter.limit();
+            }
+
+            pump_main_thread();                                    // what was posted during the last pass
+            std::log::trace(f"loop ended after [{passes}] passes, [{fps_limiter.total()}]");
+            enter(GLT::api::phase::post_application_run);
+        }
+
+
+        void request_quit() mut {
+
+            if (!quit) { std::log::debug(f"quit requested in pass [{passes}]"); }
+            quit = true;
+        }
+
+
+        void set_target_fps(f32 fps) mut {
+
+            std::log::validate(fps > 0.0, f"set_target_fps: [{fps}] passes per second is not possible") else { return; }
+            fps_limiter.set_rate(cast<f64>(fps));
+            std::log::trace(f"target: [{fps}] passes per second");
+        }
+
+
+        std::thread_pool& get_workers() { return pool; }
+
+
+        std::channel_sender<GLT::job> get_main_thread() { return inbox.sender(); }
+
+
+        GLT::api::project_info& get_project() { return info; }
+
+
+        mut std::event::router& get_events() mut { return router; }
+
+
+        f32 get_delta_time() { return cast::round<f32>(fps_limiter.delta().as_seconds_f64()); }
+
+
+        f64 get_total_time() { return fps_limiter.total().as_seconds_f64(); }
+
+
+        u64 get_frame() { return passes; }
+
+
+        ~application() {
+
+            std::log::trace("application shutting down");
+            enter(GLT::api::phase::pre_application_shutdown);
+            enter(GLT::api::phase::post_application_shutdown);
+            inbox.close();
+            pump_main_thread();                                         // work posted while the plugins shut down
+            std::log::info("application shut down");
+            enter(GLT::api::phase::final_cleanup);
+        }
+
+    private:
+
+        std::log::session                                   log;                        // declared first: destroyed last
+        GLT::options                                        settings = default;
+        GLT::api::project_info                              info = default;
+        std::event::router                                  router = std::event::router::make();
+        std::event::inbox<GLT::api::quit_requested>         quits;              // claimed in make(): requests are ours
+        std::channel<GLT::job>                              inbox = std::channel<GLT::job>::unbounded();
+        std::thread_pool                                    pool;
+        std::time::loop_repeat_limiter                      fps_limiter = std::time::loop_repeat_limiter::per_second(60.0);
+        u64                                                 passes = 0;
+        bool                                                quit = false;
+
+
+        // Enters a phase of the plugin manager: plugins are activated and deactivated with the project and the router
+        void enter(GLT::api::phase phase) mut {
+
+            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router };
+            GLT::plugin_manager::enter_phase(phase, mut ctx);
+        }
+
+
+        // The requests addressed to the application that the last delivery brought
+        void handle_requests() mut {
+
+            while (quits.next() is std::some(request)) {
+                std::log::info(f"quit requested [{request.reason.as_str()}]");
+                request_quit();
+            }
+        }
+
+
+        // Runs what other threads posted to the main thread, without waiting for more
+        void pump_main_thread() mut {
+
+            std::channel_receiver<GLT::job> input = inbox.receiver();
+            while (input.try_receive() is std::ok(work)) { work(); }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

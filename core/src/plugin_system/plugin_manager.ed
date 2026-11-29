@@ -1,6 +1,6 @@
 
 import std;
-import src::plugin_manager::i_plugin;
+import src::plugin_system::i_plugin;
 
 
 
@@ -14,17 +14,17 @@ namespace GLT::plugin_manager {
 
     // TYPES ===========================================================================================================
 
-    private struct plugin_data {
+    // Everything the manager knows. `objects` runs parallel to `known`: a plugin's object while it is active
+    private struct registry {
 
-        std::filesystem:.absolute_path                  file;
-        GLT::plugin_manager::plugin_descriptor          descriptor;
-        std::plugin<GLT::plugin_manager::i_plugin>      instance;
-        bool                                            active = false;
+        std::darray<GLT::plugin_manager::known_plugin>                  known = default;
+        std::darray<std::option<std::plugin<GLT::api::module>>>         objects = default;
     }
 
     // STATIC VARIABLES ================================================================================================
 
-    static mut std::darray<plugin_data>                 loaded_plugins = default;
+    // The one registry: made before main, destroyed after it (which unloads what is still loaded)
+    private singleton GLT::plugin_manager::registry                     state;
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
 
@@ -34,60 +34,340 @@ namespace GLT::plugin_manager {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    std::option<plugin_data> load_data(std::filesystem::absolute_path& path_to_plugin_dir) { }
+    // Opens the library at `path` and copies out its description, or `none` when it is no plugin of this engine (another
+    // program's library, a build against another engine API). The library is closed again on return: nothing of the plugin is made
+    private std::option<GLT::plugin_manager::known_plugin> read_plugin(std::filesystem::path& path) {
 
-    bool dependencies_satisfied(plugin_data& descriptor) { }
+        mut std::plugin_library library = match (std::plugin_library::open(path)) {
+            std::ok(opened) => move opened,
+            std::error(e) => {
+                std::log::warn(f"[{path.as_str()}] can't be opened as a plugin ({e})");
+                return std::none;
+            },
+        };
+        std::log::validate(library.provides<GLT::api::module>(), 
+            f"[{path.as_str()}] is not a plugin of this engine: its entry class doesn't implement GLT::api::module")
+            else { return std::none; }
+
+        GLT::api::plugin_info info = match (library.value<GLT::api::plugin_info>("info")) {
+            std::ok(found) => found,
+            std::error(e) => {
+                std::log::warn(f"[{path.as_str()}] is not a plugin of this engine: no 'info' it can read [{e}]");
+                return std::none;
+            },
+        };
+
+        mut GLT::plugin_manager::known_plugin plugin = GLT::plugin_manager::known_plugin{
+            .name         = std::string::from(info.name),
+            .display_name = std::string::from(if (info.display_name.is_empty()) { info.name } else { info.display_name }),
+            .version      = info.version,
+            .load_phase   = info.load_phase,
+            .ticks        = info.ticks,
+            .path         = path.clone(),
+        };
+        for (std::str dependency : info.dependencies) { plugin.dependencies.push(std::string::from(dependency)); }
+        std::log::trace(f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] with [{plugin.dependencies.length()}] dependencies");
+        return std::some(move plugin);
+    }
+
+
+    // The index of the plugin called `name` in `plugins`, or usize::max
+    private usize index_of(std::span<GLT::plugin_manager::known_plugin> plugins, std::str name) {
+
+        for (usize i : 0..plugins.length()) {
+            if (plugins[i].name.as_str() == name) { return i; }
+        }
+        return usize::max;
+    }
+
+
+    // Puts the plugins in an order where each comes after its dependencies (Kahn's algorithm), and leaves out, with an error,
+    // those with a missing dependency and those in a dependency cycle
+    private std::darray<GLT::plugin_manager::known_plugin> in_dependency_order(mut std::darray<GLT::plugin_manager::known_plugin>& found) {
+
+        // A plugin whose dependency isn't there can't be activated, and then neither can the
+        // plugins that depend on it: repeat until nothing more is left out
+        mut std::darray<bool> usable = default;
+        usable.resize(found.length(), true);
+        mut bool changed = true;
+        while (changed) {
+            changed = false;
+            for (usize i : 0..found.length()) {
+                if (!usable[i]) { continue; }
+                for (std::string& dependency : found[i].dependencies) {
+                    usize d = index_of(found.as_span(), dependency.as_str());
+                    if (d == usize::max || !usable[d]) {
+                        std::log::error(f"plugin '{found[i].name.as_str()}' needs '{dependency.as_str()}', which is {if (d == usize::max) { "not there" } else { "left out" }}: it is left out");
+                        usable[i] = false;
+                        changed   = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // How many dependencies of each plugin are not placed yet. Ready plugins are placed in the
+        // order they were found, so the order stays the same from run to run
+        mut std::darray<usize> waiting = default;
+        for (usize i : 0..found.length()) { waiting.push(found[i].dependencies.length()); }
+        mut std::darray<bool> placed = default;
+        placed.resize(found.length(), false);
+        mut std::darray<usize> order = default;
+        mut bool progress = true;
+        while (progress) {
+            progress = false;
+            for (usize i : 0..found.length()) {
+                if (!usable[i] || placed[i] || waiting[i] != 0) { continue; }
+                placed[i] = true;
+                order.push(i);
+                std::log::trace(f"plugin [{found[i].name.as_str()}] is number [{order.length()}] in the dependency order");
+                progress = true;
+                for (usize j : 0..found.length()) {   // the plugins that wait for this one
+                    for (std::string& dependency : found[j].dependencies) {
+                        if (dependency.as_str() == found[i].name.as_str()) { waiting[j] -= 1; }
+                    }
+                }
+            }
+        }
+        for (usize i : 0..found.length()) {
+            if (usable[i] && !placed[i]) {
+                std::log::error(f"plugin '{found[i].name.as_str()}' is in a dependency cycle: it is left out");
+            }
+        }
+
+        mut std::darray<GLT::plugin_manager::known_plugin> sorted = default;
+        for (usize i : order) { sorted.push(std::take(mut found[i])); }
+        return sorted;
+    }
+
+
+    // Opens the known plugin `i`, makes its object and calls its `on_activate`
+    private std::result<void, std::plugin_error> activate(usize i, mut GLT::api::lifecycle_context& ctx) {
+
+        std::log::assert(i < state.known.length(), f"activate: no known plugin number [{i}]")
+            else { return std::error(std::plugin_error::not_found); }
+        if (state.objects[i].is_some()) { return std::ok(); }
+
+        std::log::trace(f"opening plugin [{state.known[i].name.as_str()}] from [{state.known[i].path.as_str()}]");
+        std::plugin_library library = std::plugin_library::open(state.known[i].path)?;
+        mut std::plugin<GLT::api::module> made = std::plugin<GLT::api::module>::create(move library)?;
+        std::log::trace(f"calling on_activate of plugin [{state.known[i].name.as_str()}]");
+        made->on_activate(mut ctx);
+        state.objects[i] = std::some(move made);
+        return std::ok();
+    }
+
+
+    // Calls `on_deactivate` of the known plugin `i`, destroys its object and unloads its library. Events still queued
+    // are delivered first: they may have been posted by the plugin's code, which goes away with the library
+    private void deactivate(usize i, mut GLT::api::lifecycle_context& ctx) {
+
+        match (mut state.objects[i]) {
+            std::some(p) => {
+                std::log::trace(f"calling on_deactivate of plugin [{state.known[i].name.as_str()}]");
+                p->on_deactivate(mut ctx);
+            },
+            std::none => { return; },
+        }
+        _ = ctx.events.deliver();
+        state.objects[i] = std::none;   // destroys the object, then unloads the library
+    }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void discover_plugins(std::filesystem::absolute_path& path_to_plugin_dir) {
+    u32 discover_plugins(std::filesystem::path& plugin_dir) {
 
-        std::log::validate(path_to_plugin_dir.is_absolute(),
-            f"provided path is not absolute [{path_to_plugin_dir}]") else { return; }
-        std::log::validate(std::filesystem::exists(path_to_plugin_dir),
-            f"plugin dir is not found [{path_to_plugin_dir}]") else { return; }
+        for (GLT::plugin_manager::known_plugin& plugin : state.known) {
+            std::log::validate(plugin.users == 0, f"discover_plugins: plugin '{plugin.name.as_str()}' is still active") else { return 0; }
+        }
+        std::log::validate(std::filesystem::exists(plugin_dir), f"plugin folder [{plugin_dir.as_str()}] is not there") else { return 0; }
+        std::log::trace(f"discovering plugins in [{plugin_dir.as_str()}]");
 
-        mut auto walker = std::filesystem::walk(path_to_plugin_dir, std::filesystem::walk_options{});
+        mut std::filesystem::walker<std::filesystem::path> walker = match (std::filesystem::walk(plugin_dir, std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(started) => move started,
+            std::error(e) => {
+                std::log::error(f"plugin folder [{plugin_dir.as_str()}] can't be read ({e})");
+                return 0;
+            },
+        };
 
-        mut std::darray<plugin_data> prospective_plugins = default;
-        for (auto entry : walker) {
-
-            if (entry.is_directory() || !entry.path.has_extension(std::filesystem::dynamic_library_extension())) { continue; }
-            match (load_data(entry.path)) {
-                std::some(data) => prospective_plugins.push(move data),         // got data, save for future pass
-                std::none() => continue,                                        // not recognized by engine
+        mut std::darray<GLT::plugin_manager::known_plugin> found = default;
+        mut usize libraries = 0;
+        for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+            if (!entry.path.has_extension(std::filesystem::dynamic_library_extension())) {
+                std::log::trace(f"skipping [{entry.path.as_str()}]: not a dynamic library");
+                continue;
+            }
+            libraries += 1;
+            GLT::plugin_manager::known_plugin plugin = match (read_plugin(entry.path)) {
+                std::some(read) => move read,
+                std::none => continue,
             };
+            if (index_of(found.as_span(), plugin.name.as_str()) != usize::max) {
+                std::log::error(f"two plugins are called '{plugin.name.as_str()}': [{entry.path.as_str()}] is left out");
+                continue;
+            }
+            found.push(move plugin);
         }
 
-        mut bool progress = false;
-        mut u16 counter = 0;
-        while (progress && counter > u16::max() && prospective_plugins.length() > 0) {
-            progress = false;
-            counter += 1;
+        usize readable = found.length();
+        state.known = in_dependency_order(mut found);
+        state.objects = default;
+        std::log::debug(f"[{libraries}] libraries in [{plugin_dir.as_str()}]: [{readable}] plugins, [{state.known.length()}] usable");
+        for (usize i : 0..state.known.length()) {
+            state.objects.push(std::none);
+            GLT::plugin_manager::known_plugin& plugin = state.known[i];
+            std::log::info(f"plugin '{plugin.name.as_str()}' {plugin.version.major}.{plugin.version.minor}.{plugin.version.patch} found");
+        }
+        return cast::truncate<u32>(state.known.length());
+    }
 
-            for ((descriptor, path) : prospective_plugins) {
 
-                if (dependencies_satisfied(descriptor)) {
-                    load_single(path, descriptor);
+    bool acquire(std::str name, mut GLT::api::lifecycle_context& ctx) {
+
+        usize i = index_of(state.known.as_span(), name);
+        if (i == usize::max) {
+            std::log::error(f"plugin '{name}' can't be acquired: there is no such plugin");
+            return false;
+        }
+        if (state.known[i].users > 0) {
+            state.known[i].users += 1;
+            std::log::trace(f"plugin [{name}] acquired again: [{state.known[i].users}] users");
+            return true;
+        }
+
+        // dependencies first; if one fails, give back those acquired so far
+        mut usize acquired = 0;
+        for (usize d : 0..state.known[i].dependencies.length()) {
+            std::string dependency = state.known[i].dependencies[d].clone();   // a copy: acquire changes the list
+            std::log::trace(f"plugin [{name}] needs [{dependency.as_str()}]: acquiring it first");
+            if (!GLT::plugin_manager::acquire(dependency.as_str(), mut ctx)) {
+                for (usize back : 0..acquired) {
+                    std::string done = state.known[i].dependencies[back].clone();
+                    GLT::plugin_manager::release(done.as_str(), mut ctx);
+                }
+                std::log::error(f"plugin '{name}' can't be activated: its dependency '{dependency.as_str()}' can't");
+                return false;
+            }
+            acquired += 1;
+        }
+
+        match (activate(i, mut ctx)) {
+            std::ok(_) => { },
+            std::error(e) => {
+                for (usize back : 0..acquired) {
+                    std::string done = state.known[i].dependencies[back].clone();
+                    GLT::plugin_manager::release(done.as_str(), mut ctx);
+                }
+                std::log::error(f"plugin '{name}' can't be activated ({e})");
+                return false;
+            },
+        }
+        state.known[i].users = 1;
+        std::log::info(f"plugin '{name}' is active");
+        return true;
+    }
+
+
+    void release(std::str name, mut GLT::api::lifecycle_context& ctx) {
+
+        usize i = index_of(state.known.as_span(), name);
+        if (i == usize::max || state.known[i].users == 0) {
+            std::log::warn(f"plugin '{name}' is released but nobody holds it");
+            return;
+        }
+        state.known[i].users -= 1;
+        if (state.known[i].users > 0) {
+            std::log::trace(f"plugin [{name}] released: [{state.known[i].users}] users left");
+            return;
+        }
+
+        deactivate(i, mut ctx);
+        std::log::info(f"plugin '{name}' is deactivated and unloaded");
+        usize count = state.known[i].dependencies.length();
+        for (usize back : 0..count) {   // in reverse: the last one acquired goes first
+            std::string dependency = state.known[i].dependencies[count - 1 - back].clone();
+            GLT::plugin_manager::release(dependency.as_str(), mut ctx);
+        }
+    }
+
+
+    void enter_phase(GLT::api::phase new_phase, mut GLT::api::lifecycle_context& ctx) {
+
+        std::log::trace(f"entering phase [{new_phase}]");
+
+        if (new_phase == GLT::api::phase::final_cleanup) {
+            usize count = state.known.length();
+            for (usize back : 0..count) {   // dependents first: the reverse of the dependency order
+                usize i = count - 1 - back;
+                if (state.known[i].held_by_phase) {
+                    std::log::trace(f"final cleanup releases plugin [{state.known[i].name.as_str()}]");
+                    state.known[i].held_by_phase = false;
+                    std::string name = state.known[i].name.clone();
+                    GLT::plugin_manager::release(name.as_str(), mut ctx);
                 }
             }
+            for (usize back : 0..count) {   // still held by someone who forgot to release it
+                usize i = count - 1 - back;
+                if (state.known[i].users > 0) {
+                    std::log::warn(f"plugin '{state.known[i].name.as_str()}' is still acquired {state.known[i].users} times at final cleanup: deactivated anyway");
+                    state.known[i].users = 0;
+                    deactivate(i, mut ctx);
+                }
+            }
+            return;
         }
-
-        for (mut auto )
+        mut u32 activated = 0;
+        for (usize i : 0..state.known.length()) {
+            if (state.known[i].load_phase != new_phase || state.known[i].held_by_phase) { continue; }
+            std::string name = state.known[i].name.clone();
+            if (GLT::plugin_manager::acquire(name.as_str(), mut ctx)) {
+                state.known[i].held_by_phase = true;
+                activated += 1;
+            }
+        }
+        std::log::debug(f"phase [{new_phase}] activated [{activated}] plugins");
     }
 
 
-    void enter_phase(phase new_phase) {
+    void update_plugins(mut GLT::api::update_context& ctx) {
 
-
+        for (usize i : 0..state.known.length()) {
+            if (state.known[i].users == 0 || !state.known[i].ticks) { continue; }
+            match (mut state.objects[i]) {
+                std::some(p) => { p->on_update(mut ctx); },
+                std::none => { _ = std::log::assert(false, f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
+            }
+        }
     }
 
 
-    void reload_target(target reload_target) {
+    std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx) {
+
+        usize i = index_of(state.known.as_span(), name);
+        std::log::validate(i != usize::max && state.known[i].users > 0, f"plugin [{name}] can't be reloaded: it isn't active")
+            else { return std::error(std::plugin_error::not_found); }
+        std::filesystem::path path = state.known[i].path.clone();
+        std::log::trace(f"reloading plugin [{name}] from [{path.as_str()}]");
+        _ = ctx.events.deliver();       // events the old build posted, while its code is still loaded
+        match (mut state.objects[i]) {
+            std::some(p) => { p.reload(path)?; },
+            std::none => { return std::error(std::plugin_error::not_found); },
+        }
+        std::log::info(f"plugin [{name}] reloaded");
+        return std::ok();
+    }
 
 
+    std::span<GLT::plugin_manager::known_plugin> plugins() { return state.known.as_span(); }
+
+
+    bool is_active(std::str name) {
+
+        usize i = index_of(state.known.as_span(), name);
+        return i != usize::max && state.known[i].users > 0;
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

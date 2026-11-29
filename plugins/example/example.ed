@@ -1,0 +1,68 @@
+
+import std;
+import src::plugin_system::i_plugin;
+
+
+
+// An example plugin: the engine drives it, nothing else calls it. It shows what every plugin has:
+// its description (`info`) and its entry class.
+
+namespace example {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "example",
+        .display_name = "Example plugin",
+        .description  = "logs its lifecycle",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::post_application_init,
+        .ticks        = true,
+        .dependencies = [],
+    };
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class example_plugin : GLT::api::module {
+    public:
+
+        static example_plugin make() { return example_plugin{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            frames = std::darray<f32>::with_capacity(1024);
+            project = ctx.project.name.clone();                   // a copy: the context is only valid now
+            ready = std::some(ctx.events.subscribe<GLT::api::application_ready>(std::event::inbox_options{}));
+            std::println(f"example: activated in project [{project.as_str()}]");
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::println(f"example: deactivated after {frames.length()} frames");
+            frames = std::darray<f32>{};
+            ready = std::none;                                     // unsubscribes
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override {
+
+            frames.push(ctx.delta_time);
+            match (mut ready) {
+                std::some(inbox) => {
+                    for (GLT::api::application_ready r : inbox) { std::println(f"example: the application is ready with [{r.plugins}] plugins"); }
+                },
+                std::none => { },
+            }
+        }
+
+    private:
+        std::darray<f32>                                            frames = default;   // the state: allocated in on_activate, not in make()
+        std::string                                                 project = default;
+        std::option<std::event::inbox<GLT::api::application_ready>> ready = std::none;
+    }
+
+}

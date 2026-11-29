@@ -1,0 +1,424 @@
+
+import std;
+import src::state;
+import src::data::config;
+import src::data::settings;
+import src::data::projects;
+import src::data::engines;
+import src::data::wiki;
+import src::ui::style;
+import src::pages::projects;
+import src::pages::edit;
+import src::pages::engines;
+import src::pages::wiki;
+import src::pages::settings;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time std::log::pattern log_pattern = std::log::pattern{ .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {thread} {/color}{file_name}:{line}] {color}{message}{/color}" };
+    private compile_time f32 title_height = 36.0;
+    private compile_time f32 status_height = 26.0;
+    private compile_time f32 sidebar_width = 216.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The window's own title bar: the logo, the name, and minimize, maximize and close. Dragging it moves the window
+    private void title_bar(mut std::ui::immediate::frame& f, mut GLT::launcher::state& st, mut std::windowing::gl_window& win, std::ui::texture mark, f32 width) {
+
+        std::ui::styled::tokens t = st.tokens;
+        mut std::ui::immediate::scope bar = f.panel(std::hash("title bar"), std::ui::rect{ .width = width, .height = title_height }, 3, 0.0, false);
+        std::ui::rect r = bar.allocate(std::ui::vec2{ .x = width, .y = title_height });
+        std::ui::rect drag = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 132.0, .height = r.height };
+        std::ui::immediate::response grab = bar.interact(std::hash("title drag"), drag);
+        if (grab.state.pressed && bar.ctx.in.mouse_pressed) { win.begin_move(); }
+        {
+            mut std::ui::painter p = bar.painter();
+            p.list.fill(r, t.chrome, 0.0);
+            p.list.fill(std::ui::rect{ .x = r.x, .y = r.bottom() - 1.0, .width = r.width, .height = 1.0 }, t.line, 0.0);
+            p.list.image(mark, std::ui::rect{ .x = 14.0, .y = 9.0, .width = 18.0, .height = 18.0 }, std::ui::rect{ .width = 1.0, .height = 1.0 }, t.accent, 0.0);
+            f32 name = p.text(std::ui::vec2{ .x = 42.0, .y = 9.0 }, "GLUTTONY", std::ui::text_style{ .face = std::ui::font_face::semibold, .size = 14.0, .line_height = 1.3, .color = t.text, .tracking = 0.2 });
+            _ = p.text(std::ui::vec2{ .x = 52.0 + name, .y = 11.0 }, "- LAUNCHER", std::ui::styled::caps(t.faint));
+            std::str build = "BUILD 0.1.0-DEV · EDAX 0.9";
+            std::ui::text_style info = std::ui::styled::caps(t.faint);
+            f32 bw = p.measure(build, info).x;
+            _ = p.text(std::ui::vec2{ .x = r.right() - 144.0 - bw, .y = 11.0 }, build, info);
+        }
+        std::array<std::ui::icon, 3> icons = [std::ui::icon::minus, std::ui::icon::maximize, std::ui::icon::close];
+        for (usize i : 0..3) {
+            std::ui::rect b = std::ui::rect{ .x = r.right() - 132.0 + cast::round<f32>(i) * 44.0, .y = r.y, .width = 44.0, .height = r.height - 1.0 };
+            std::ui::immediate::response resp = bar.interact(std::hash_combine(std::hash("window button"), cast<u64>(i)), b);
+            mut std::ui::painter p = bar.painter();
+            if (resp.state.hover > 0.0) {
+                p.list.fill(b, if (i == 2) { t.danger.with_alpha(0.8 * resp.state.hover) } else { t.text.with_alpha(0.06 * resp.state.hover) }, 0.0);
+            }
+            p.list.draw_icon(icons[i], std::ui::rect{ .x = b.x + 16.0, .y = b.y + 12.0, .width = 12.0, .height = 12.0 }, t.muted.mix(t.text, resp.state.hover));
+            if (resp.clicked) {
+                if (i == 0) { win.minimize(); }
+                else if (i == 1) { if (win.is_maximized()) { win.restore(); } else { win.maximize(); } }
+                else { win.request_close(); }
+            }
+        }
+    }
+
+
+    // One entry of the side bar: an index, a label, and something on the right (a count, a dot)
+    private bool nav_item(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str index, std::str label, std::str right, bool active) {
+
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 34.0 });
+        std::ui::immediate::response resp = s.interact(std::hash_combine(std::hash("nav"), std::hash(label)), r);
+        mut std::ui::painter p = s.painter();
+        f32 lit = if (active) { 1.0 } else { 0.0 };
+        if (active) {
+            p.list.fill_gradient_x(r, t.accent.with_alpha(0.12), t.accent.with_alpha(0.0), 0.0);
+            std::ui::rect edge = std::ui::rect{ .x = r.x, .y = r.y, .width = 2.0, .height = r.height };
+            std::ui::styled::glow(mut p, edge, t.accent, 0.8);
+            p.list.fill(edge, t.accent, 0.0);
+        } else if (resp.state.hover > 0.0) {
+            p.list.fill(r, t.accent.with_alpha(0.04 * resp.state.hover), 0.0);
+        }
+        _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 10.0 }, index, std::ui::styled::mono(10.0, if (active) { t.accent } else { t.line_strong.lighter(0.1) }));
+        std::string caps = std::ui::upper(label);
+        _ = p.text(std::ui::vec2{ .x = r.x + 40.0, .y = r.y + 9.0 }, caps.as_str(),
+                   std::ui::text_style{ .face = std::ui::font_face::mono, .size = 11.5, .line_height = 1.3, .color = t.muted.mix(t.text, lit.max(resp.state.hover)), .tracking = 0.1 });
+        if (!right.is_empty()) {
+            std::ui::text_style small = std::ui::styled::mono(10.0, t.faint);
+            f32 w = p.measure(right, small).x;
+            _ = p.text(std::ui::vec2{ .x = r.right() - 12.0 - w, .y = r.y + 10.0 }, right, small);
+        }
+        return resp.clicked;
+    }
+
+
+    private void group_label(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text) {
+
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 30.0 });
+        mut std::ui::painter p = s.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 14.0 }, text, std::ui::styled::caps(t.faint));
+    }
+
+
+    private void side_bar(mut std::ui::immediate::frame& f, mut GLT::launcher::state& st, f32 height) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect area = std::ui::rect{ .y = title_height, .width = sidebar_width, .height = height };
+        mut std::ui::immediate::scope bar = f.panel(std::hash("side bar"), area, 3, 0.0, false);
+        {
+            mut std::ui::painter p = bar.painter();
+            p.list.fill(area, t.chrome, 0.0);
+            p.list.fill(std::ui::rect{ .x = area.right() - 1.0, .y = area.y, .width = 1.0, .height = area.height }, t.line, 0.0);
+        }
+        std::ui::styled::gap(mut bar, 6.0);
+        group_label(mut bar, t, "WORKSPACE");
+        std::string count = std::format(f"{st.projects.length():>2}");
+        GLT::launcher::page now = st.current;
+        if (nav_item(mut bar, t, "01", "Projects", count.as_str(), now == GLT::launcher::page::projects || now == GLT::launcher::page::edit)) {
+            st.current = GLT::launcher::page::projects;
+        }
+        std::string engines = std::format(f"{st.engines.length():>2}");
+        if (nav_item(mut bar, t, "02", "Engines", engines.as_str(), now == GLT::launcher::page::engines)) { st.current = GLT::launcher::page::engines; }
+        group_label(mut bar, t, "WIKI");
+        if (nav_item(mut bar, t, "03", "Roadmap", "", now == GLT::launcher::page::roadmap)) {
+            st.current = GLT::launcher::page::roadmap;
+            st.wiki_other = default;
+        }
+        if (nav_item(mut bar, t, "04", "Showcase", "", now == GLT::launcher::page::showcase)) {
+            st.current = GLT::launcher::page::showcase;
+            st.wiki_other = default;
+        }
+        if (nav_item(mut bar, t, "05", "Tools", "", now == GLT::launcher::page::tools)) {
+            st.current = GLT::launcher::page::tools;
+            st.wiki_other = default;
+        }
+
+        // Settings and the wiki's state at the bottom
+        f32 sync_height = 92.0;
+        std::ui::styled::gap(mut bar, (bar.available_height() - 34.0 - sync_height - 26.0).max(0.0));
+        if (nav_item(mut bar, t, "06", "Settings", "", now == GLT::launcher::page::settings)) { st.current = GLT::launcher::page::settings; }
+        std::ui::rect box = bar.allocate(std::ui::vec2{ .x = sidebar_width, .y = sync_height });
+        std::ui::rect frame = std::ui::rect{ .x = box.x + 12.0, .y = box.y + 10.0, .width = box.width - 24.0, .height = box.height - 14.0 };
+        std::ui::immediate::response resp = bar.interact(std::hash("wiki sync box"), frame);
+        if (resp.clicked) { _ = st.wiki.sync(); }
+        mut std::ui::painter p = bar.painter();
+        p.list.brackets(frame, 8.0, 1.0, t.line_strong.mix(t.accent, resp.state.hover));
+        bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
+        std::ui::color state_color = if (!st.wiki.problem.is_empty()) { t.danger }
+            else if (st.wiki.cloned) { t.accent }
+            else { t.warn };
+        std::ui::styled::dot(mut p, std::ui::vec2{ .x = frame.x + 15.0, .y = frame.y + 18.0 }, state_color);
+        _ = p.text(std::ui::vec2{ .x = frame.x + 26.0, .y = frame.y + 11.0 }, "WIKI.SYNC", std::ui::styled::mono(11.0, t.text));
+        std::str word = if (busy) { "BUSY" }
+            else if (!st.wiki.problem.is_empty()) { "FAIL" }
+            else if (st.wiki.cloned) { "OK" }
+            else { "NONE" };
+        std::ui::text_style word_style = std::ui::styled::mono(10.0, state_color);
+        _ = p.text(std::ui::vec2{ .x = frame.right() - 12.0 - p.measure(word, word_style).x, .y = frame.y + 12.0 }, word, word_style);
+        u32 lit = if (busy) { cast::truncate<u32>(cast::truncate<u64>(st.clock * 8.0) % 15) }
+            else if (st.wiki.cloned) { 14 }
+            else { 0 };
+        std::ui::styled::segments(mut p, std::ui::vec2{ .x = frame.x + 12.0, .y = frame.y + 34.0 }, 14, lit, 9.0, 3.0);
+        std::string line1 = if (st.wiki.cloned) { std::format(f"main @ {st.wiki.head}") }
+            else { std::string::from("click to clone") };
+        std::string line2 = if (st.wiki.cloned) { std::format(f"{st.wiki.pages.length()} pages · {GLT::launcher::age_text(st.wiki.synced_at, st.now)}") }
+            else { std::string::from("the engine's GitHub wiki") };
+
+        _ = p.text(std::ui::vec2{ .x = frame.x + 12.0, .y = frame.y + 46.0 }, line1.as_str(), std::ui::styled::mono(10.0, t.faint));
+        _ = p.text(std::ui::vec2{ .x = frame.x + 12.0, .y = frame.y + 60.0 }, line2.as_str(), std::ui::styled::mono(10.0, t.faint));
+    }
+
+
+    private void status_bar(mut std::ui::immediate::frame& f, mut GLT::launcher::state& st, std::ui::vec2 size) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect area = std::ui::rect{ .y = size.y - status_height, .width = size.x, .height = status_height };
+        mut std::ui::immediate::scope bar = f.panel(std::hash("status bar"), area, 3, 0.0, false);
+        _ = bar.allocate(std::ui::vec2{ .x = size.x, .y = status_height });
+        mut std::ui::painter p = bar.painter();
+        p.list.fill(area, t.chrome, 0.0);
+        p.list.fill(std::ui::rect{ .x = 0.0, .y = area.y, .width = size.x, .height = 1.0 }, t.line, 0.0);
+        std::ui::text_style dim = std::ui::styled::caps(t.faint);
+        f32 y = area.y + 8.0;
+        mut f32 x = 14.0;
+        if (st.clock < st.notice_until) {
+            std::ui::color c = if (st.notice_is_error) { t.danger } else { t.accent };
+            std::ui::styled::dot(mut p, std::ui::vec2{ .x = x + 3.0, .y = area.y + 13.0 }, c);
+            _ = p.text(std::ui::vec2{ .x = x + 14.0, .y = y - 1.0 }, st.notice.as_str(), std::ui::styled::mono(11.0, c.mix(t.text, 0.3)));
+        } else {
+            std::ui::styled::dot(mut p, std::ui::vec2{ .x = x + 3.0, .y = area.y + 13.0 }, t.accent);
+            x += 14.0 + p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, "READY", dim) + 20.0;
+            mut usize plugins = 0;
+            for (GLT::launcher::engine_install& e : st.engines) { plugins += e.plugins.length(); }
+            std::string plugin_text = std::format(f"PLUGINS {plugins}");
+            _ = p.text(std::ui::vec2{ .x = x, .y = y }, plugin_text.as_str(), dim);
+        }
+        std::string theme = std::format(f"THEME ACCENT {std::ui::styled::hex_text(st.look.accent)} · DENSITY {st.look.density:.1}");
+        f32 w = p.measure(theme.as_str(), dim).x;
+        _ = p.text(std::ui::vec2{ .x = size.x - 14.0 - w, .y = y }, theme.as_str(), dim);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class app {
+    public:
+
+        static std::result<GLT::launcher::app, std::exit_code> make(std::span<std::str> args) {
+
+            std::thread::set_current_name("main");
+            GLT::launcher::options opts = match (std::args::parse<GLT::launcher::options>(args)) {
+                std::ok(parsed) => move parsed,
+                std::error(e) => return std::error(e.report()),
+            };
+            mut std::log::session log = std::log::start(std::log::options{});
+            _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = log_pattern.clone(), .min_level = opts.log_level });
+
+            mut std::windowing::system sys = match (std::windowing::system::start()) {
+                std::ok(s) => move s,
+                std::error(e) => {
+                    std::log::error(f"no window system: {e}");
+                    return std::error(std::exit_code::failure);
+                },
+            };
+            mut std::render::minimal::renderer gfx = match (std::render::minimal::renderer::open(mut sys, std::render::window_options{
+                .title = "Gluttony launcher", .width = 1280, .height = 800, .decorated = false, .vsync = false,
+            })) {
+                std::ok(r) => move r,
+                std::error(e) => {
+                    std::log::error(f"no renderer: {e}");
+                    return std::error(std::exit_code::failure);
+                },
+            };
+            // The logo is white: the title bar tints it with the accent. The texture is made at twice the size it is
+            // drawn at, from the large file
+            std::image::rgba8 logo = std::image::decode_png(std::embed("../asset/logo.png")).expect("the logo");
+            gfx.window().set_icon(std::windowing::image{ .width = logo.width, .height = logo.height, .pixels = logo.pixels.clone() });
+            std::ui::texture mark = gfx.upload(logo.resized(36, 36));
+
+            mut GLT::launcher::state st = GLT::launcher::load_state();
+            st.current = opts.page;
+            if (st.current == GLT::launcher::page::edit) { GLT::launcher::begin_edit(mut st, if (st.projects.is_empty()) { std::none } else { std::some(0) }); }
+            mut std::ui::immediate::context ctx = std::ui::immediate::context::create(st.look.theme());
+            ctx.faces = GLT::launcher::style::make_fonts();
+            std::ui::styled::apply_now(mut ctx, st.look);
+            std::log::info(f"launcher started: [{st.projects.length()}] projects, [{st.engines.length()}] engines, wiki cloned [{st.wiki.cloned}]");
+            return std::ok(GLT::launcher::app{
+                .settings = move opts, .log = move log, .sys = move sys, .gfx = move gfx,
+                .ctx = move ctx, .st = move st, .mark = mark,
+            });
+        }
+
+
+        void run() mut {
+
+            bool scripted = !settings.screenshot.is_empty();
+            std::ui::vec2 cursor = {
+                std::darray<std::str> xy = settings.cursor.as_str().split(',');
+                if (xy.length() == 2) {
+                    std::ui::vec2{ .x = xy[0].trim().parse<f32>().value_or(-1.0), .y = xy[1].trim().parse<f32>().value_or(-1.0) }
+                } else {
+                    std::ui::vec2{ .x = -1.0, .y = -1.0 }
+                }
+            };
+            mut std::darray<std::windowing::event> events = default;
+            mut GLT::launcher::page shown = st.current;
+            mut std::ui::vec2 last_size = default;
+            mut std::time::loop_repeat_limiter limiter = std::time::loop_repeat_limiter::per_second(GLT::launcher::frame_rate);
+            // the style file is applied when it changes (a rebuilt launcher is loaded by std::hot_reload in debug builds)
+            _ = std::filesystem::create_directories(GLT::launcher::config_dir());
+            mut std::option<std::filesystem::watcher> config_watch = match (std::filesystem::watch(GLT::launcher::config_dir())) {
+                std::ok(w) => std::some(move w),
+                std::error(_) => std::none,
+            };
+            while (!gfx.window().should_close()) {
+                f32 dt = cast::round<f32>(limiter.limit().as_seconds_f64());
+                sys.poll();
+                gfx.window().drain_events(mut events);
+                st.clock = limiter.total().as_seconds_f64();
+                st.now = std::time::wall_time::now().seconds;
+                GLT::launcher::poll(mut st);
+                match (mut config_watch) {
+                    std::some(w) => {
+                        mut bool style_changed = false;
+                        for (std::filesystem::path& changed : w.changes()) {
+                            if (changed.file_name() == "style.cfg") { style_changed = true; }
+                        }
+                        if (style_changed) { reload_style(); }
+                    },
+                    std::none => {},
+                }
+                if (st.quit) { gfx.window().request_close(); }
+                load_images();
+                if (st.look_changed) {
+                    st.look_changed = false;
+                    std::ui::styled::apply(mut ctx, st.look);
+                }
+                st.tokens = std::ui::styled::tokens::of(ctx.theme());
+                std::ui::input in = if (scripted) {
+                    std::ui::input{ .cursor = cursor, .dt = dt }
+                } else {
+                    std::ui::input_of(gfx.window().input(), events.as_span(), dt)
+                };
+                std::ui::vec2 size = std::ui::window_size(gfx.window().size());
+                if (size != last_size) {
+                    std::log::trace(f"window [{size.x}]x[{size.y}]");
+                    last_size = size;
+                }
+                if (st.current != shown) {
+                    std::log::trace(f"page [{std::meta::name_of(st.current)}]");
+                    shown = st.current;
+                }
+                draw_ui(move in, size);
+                if (scripted && limiter.passes() == 9) {
+                    std::image::rgba8 shot = gfx.draw_and_capture(ctx.draw_data(), ctx.fonts(), st.tokens.base);
+                    std::darray<u8> png = std::image::encode_png(shot);
+                    match (std::filesystem::write_bytes(std::filesystem::path::from(settings.screenshot.as_str()), png.as_span())) {
+                        std::ok(_) => std::log::info(f"screenshot [{settings.screenshot}]"),
+                        std::error(e) => std::log::error(f"screenshot not written: {e}"),
+                    }
+                    gfx.window().request_close();
+                } else {
+                    gfx.draw(ctx.draw_data(), ctx.fonts(), st.tokens.base);
+                }
+            }
+            std::log::info("launcher closed");
+        }
+
+    private:
+        GLT::launcher::options                  settings;
+        std::log::session                       log;
+        std::windowing::system                  sys;
+        std::render::minimal::renderer          gfx;
+        std::ui::immediate::context             ctx;
+        GLT::launcher::state                    st;
+        std::ui::texture                        mark = default;
+
+
+        // One frame of the UI: the window's bars and the current page
+        void draw_ui(std::ui::input in, std::ui::vec2 size) mut {
+
+            mut std::ui::immediate::frame f = ctx.begin_frame(move in, size);
+            f32 body_height = size.y - title_height - status_height;
+            title_bar(mut f, mut st, mut gfx.window(), mark, size.x);
+            side_bar(mut f, mut st, body_height);
+            status_bar(mut f, mut st, size);
+            {
+                std::ui::rect area = std::ui::rect{ .x = sidebar_width, .y = title_height, .width = size.x - sidebar_width, .height = body_height };
+                mut std::ui::immediate::scope content = f.panel(std::hash("content"), area, 2, 0.0, false);
+                {
+                    mut std::ui::painter p = content.painter();
+                    p.list.fill(area, st.tokens.base, 0.0);
+                    std::ui::styled::backdrop(mut p, area);
+                }
+                mut std::ui::immediate::scope page = content.region(std::hash(cast<u8>(st.current)), area, 26.0);
+                match (st.current) {
+                    GLT::launcher::page::projects => GLT::launcher::pages::projects(mut page, mut st),
+                    GLT::launcher::page::edit => GLT::launcher::pages::edit(mut page, mut st),
+                    GLT::launcher::page::engines => GLT::launcher::pages::engines(mut page, mut st),
+                    GLT::launcher::page::roadmap => GLT::launcher::pages::wiki(mut page, mut st, "03 · wiki", "Roadmap"),
+                    GLT::launcher::page::showcase => GLT::launcher::pages::wiki(mut page, mut st, "04 · wiki", "Showcase"),
+                    GLT::launcher::page::tools => GLT::launcher::pages::wiki(mut page, mut st, "05 · wiki", "Tools"),
+                    GLT::launcher::page::settings => GLT::launcher::pages::settings(mut page, mut st),
+                }
+            }
+            f.finish();
+        }
+
+
+        // Applies style.cfg again (edited by hand, or by the engine)
+        void reload_style() mut {
+
+            std::ui::styled::settings look = GLT::launcher::load_style();
+            if (look == st.look) { return; }
+            st.look = look;
+            st.look_changed = true;
+            GLT::launcher::notify(mut st, "style.cfg changed: applied", false);
+        }
+
+
+        // Uploads the pictures pages asked for (thumbnails, wiki pictures): PNG, JPEG or QOI
+        void load_images() mut {
+
+            std::darray<std::string> wanted = std::take(mut st.wanted_images);
+            for (std::string path : wanted.drain()) {
+                if (st.images.contains(path)) { continue; }
+                std::ui::texture tex = match (std::filesystem::read_bytes(std::filesystem::path::from(path.as_str()))) {
+                    std::ok(bytes) => match (std::image::decode(bytes.as_span())) {
+                        std::ok(picture) => gfx.upload(picture),
+                        std::error(_) => std::ui::texture{},
+                    },
+                    std::error(_) => std::ui::texture{},
+                };
+                if (tex.id == 0) { std::log::warn(f"picture [{path}] couldn't be read"); }
+                else { std::log::debug(f"picture [{path}] texture [{tex.id}]"); }
+                st.images.insert(move path, tex);
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

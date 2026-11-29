@@ -1,0 +1,79 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::filesystem::absolute_path style_file() { return GLT::launcher::config_dir() / "style.cfg"; }
+
+
+    std::ui::styled::settings load_style() {
+
+        return match (std::filesystem::read_text(GLT::launcher::style_file())) {
+            std::ok(text) => std::ui::styled::settings::parse(text.as_str()),
+            std::error(_) => {
+                std::log::debug("no style file yet: the default style");
+                std::ui::styled::settings{}
+            },
+        };
+    }
+
+
+    std::result<void, std::io_error> save_style(std::ui::styled::settings& look) {
+
+        mut std::string text = std::string::from("# The Gluttony UI style, shared by the launcher and the engine\n");
+        text.push_str("# color.*: the colours of the brightness; choosing another brightness in Settings writes its defaults\n");
+        text.push_str(look.to_text().as_str());
+        std::log::debug(f"style saved: accent [{std::ui::styled::hex_text(look.accent)}] corners [{std::ui::styled::name_of(look.corners)}]");
+        match (std::filesystem::create_directories(GLT::launcher::config_dir())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e),
+        }
+        return std::filesystem::write_text(GLT::launcher::style_file(), text.as_str());
+    }
+
+
+    GLT::launcher::launcher_settings load_settings() {
+
+        GLT::launcher::key_values file = GLT::launcher::key_values::load(GLT::launcher::config_dir() / "launcher.cfg").value_or(default);
+        return GLT::launcher::read_fields<GLT::launcher::launcher_settings>(file);
+    }
+
+
+    std::result<void, std::io_error> save_settings(GLT::launcher::launcher_settings& settings) {
+
+        return GLT::launcher::write_fields(settings).save(GLT::launcher::config_dir() / "launcher.cfg");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

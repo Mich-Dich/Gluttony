@@ -1,5 +1,7 @@
 
 import std;
+import src::app;
+
 
 
 // FORWARD DECLARATIONS ================================================================================================
@@ -26,8 +28,11 @@ import std;
 
 std::exit_code main(std::span<std::str> args) {
 
-    // std::log::start()
-
+    mut GLT::launcher::app launcher = match (GLT::launcher::app::make(args)) {
+        std::ok(made) => move made,
+        std::error(code) => return code,
+    };
+    launcher.run();
     return std::exit_code::success;
 }
 

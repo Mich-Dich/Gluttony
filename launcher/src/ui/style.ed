@@ -1,0 +1,183 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::style {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A pseudo-random number in [0, 1) from `state` (advanced)
+    private f32 next_random(mut u32& state) {
+
+        state = state *% 1664525 +% 1013904223;
+        return cast::round<f32>(state >> 8) / 16777216.0;
+    }
+
+
+    private f32 as_f32(u32 v) { return cast::round<f32>(v); }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::ui::fonts make_fonts() {
+
+        std::text::font regular = std::text::font::parse(std::embed("../../asset/font/Inter_400Regular.ttf")).expect("Inter");
+        std::text::font heading = std::text::font::parse(std::embed("../../asset/font/ChakraPetch_600SemiBold.ttf")).expect("Chakra Petch");
+        std::text::font code = std::text::font::parse(std::embed("../../asset/font/JetBrainsMono_500Medium.ttf")).expect("JetBrains Mono");
+        return std::ui::fonts::from_faces(move regular, move heading, move code);
+    }
+
+
+    GLT::launcher::style::wireframe wireframe_for(std::str name) {
+
+        mut u32 h = 2166136261;                                         // FNV-1a: the same picture in every run
+        for (usize i : 0..name.length()) { h = (h ^ cast<u32>(name.byte(i))) *% 16777619; }
+        return match (h % 6) {
+            0 => GLT::launcher::style::wireframe::terrain,
+            1 => GLT::launcher::style::wireframe::sphere,
+            2 => GLT::launcher::style::wireframe::rays,
+            3 => GLT::launcher::style::wireframe::tunnel,
+            4 => GLT::launcher::style::wireframe::graph,
+            _ => GLT::launcher::style::wireframe::grid,
+        };
+    }
+
+
+    void draw_wireframe(mut std::ui::draw_list& list, std::ui::styled::tokens& t, std::ui::rect r, GLT::launcher::style::wireframe kind, u32 seed) {
+
+        list.fill(r, t.sunken, 0.0);
+        list.glow(r.shrunk(r.height * 0.3), 0.0, t.accent.with_alpha(0.06), r.height * 0.4);
+        list.push_clip(r);
+        mut u32 state = seed *% 2654435761 +% 17;
+        std::ui::color c = t.accent;
+        f32 w = r.width;
+        f32 h = r.height;
+        match (kind) {
+            GLT::launcher::style::wireframe::terrain => {
+                u32 rows = 13;
+                u32 cols = 26;
+                f32 phase = next_random(mut state) * 6.0;
+                for (u32 row : 0..rows) {
+                    f32 k = as_f32(row) / as_f32(rows - 1);
+                    f32 y0 = r.y + h * 0.38 + k * k * h * 0.62;
+                    f32 scale = 0.45 + k * 0.75;
+                    f32 amp = 26.0 * scale * (0.5 + (as_f32(row) * 0.7 + phase).sin() * 0.25 + 0.25) * h / 140.0;
+                    mut std::darray<std::ui::vec2> points = default;
+                    for (u32 col : 0..cols + 1) {
+                        f32 xn = as_f32(col) / as_f32(cols);
+                        f32 x = r.x + w * 0.5 + (xn - 0.5) * w * scale * 1.3;
+                        f32 bump = (xn * 6.0 + phase).sin() * 0.5 + 0.5;
+                        f32 lift = amp * (next_random(mut state) * 0.35 + bump * 0.65) * (xn * 3.14159).sin();
+                        points.push(std::ui::vec2{ .x = x, .y = y0 - lift });
+                    }
+                    list.polyline(points.as_span(), 1.0, c.with_alpha(0.18 + k * 0.6));
+                }
+            },
+            GLT::launcher::style::wireframe::sphere => {
+                std::ui::vec2 center = r.center();
+                f32 radius = h * 0.36;
+                for (u32 i : 1..8) {
+                    f32 rx = radius * (as_f32(i) * 3.14159 / 8.0).sin();
+                    mut std::darray<std::ui::vec2> ring = default;
+                    for (u32 s : 0..49) {
+                        f32 a = as_f32(s) / 48.0 * 6.28318;
+                        ring.push(std::ui::vec2{ .x = center.x + rx * a.cos(), .y = center.y + radius * a.sin() });
+                    }
+                    list.polyline(ring.as_span(), 1.0, c.with_alpha(0.45));
+                }
+                for (u32 i : 1..6) {
+                    f32 y = center.y - radius + 2.0 * radius * as_f32(i) / 6.0;
+                    f32 dy = y - center.y;
+                    f32 rx = (radius * radius - dy * dy).max(0.0).sqrt();
+                    mut std::darray<std::ui::vec2> ring = default;
+                    for (u32 s : 0..49) {
+                        f32 a = as_f32(s) / 48.0 * 6.28318;
+                        ring.push(std::ui::vec2{ .x = center.x + rx * a.cos(), .y = y + rx * 0.18 * a.sin() });
+                    }
+                    list.polyline(ring.as_span(), 1.0, c.with_alpha(0.3));
+                }
+                for (u32 i : 0..40) {
+                    std::ui::vec2 p = std::ui::vec2{ .x = r.x + next_random(mut state) * w, .y = r.y + next_random(mut state) * h };
+                    list.circle(p, 0.6 + next_random(mut state), t.text.with_alpha(0.1 + next_random(mut state) * 0.4));
+                }
+            },
+            GLT::launcher::style::wireframe::rays => {
+                std::ui::vec2 origin = std::ui::vec2{ .x = r.x + w * 0.15, .y = r.y + h * 0.2 };
+                for (u32 i : 0..14) {
+                    std::ui::vec2 hit = std::ui::vec2{ .x = r.x + w * (0.35 + next_random(mut state) * 0.6), .y = r.y + h * (0.3 + next_random(mut state) * 0.65) };
+                    list.line(origin, hit, 1.0, c.with_alpha(0.15 + next_random(mut state) * 0.5));
+                    list.circle(hit, 1.8, c);
+                }
+                list.circle_stroke(origin, 5.0, c, 1.0);
+                list.circle_stroke(origin, 11.0, c.with_alpha(0.35), 1.0);
+            },
+            GLT::launcher::style::wireframe::tunnel => {
+                std::ui::vec2 center = r.center();
+                for (u32 i : 1..10) {
+                    f32 k = as_f32(i) / 10.0;
+                    f32 rw = w * 0.48 * k * k;
+                    f32 rh = h * 0.46 * k * k;
+                    list.stroke(std::ui::rect{ .x = center.x - rw, .y = center.y - rh, .width = 2.0 * rw, .height = 2.0 * rh }, c.with_alpha(0.15 + k * 0.5), 0.0, 1.0);
+                }
+                list.line(center, r.origin(), 1.0, c.with_alpha(0.3));
+                list.line(center, std::ui::vec2{ .x = r.right(), .y = r.y }, 1.0, c.with_alpha(0.3));
+                list.line(center, std::ui::vec2{ .x = r.x, .y = r.bottom() }, 1.0, c.with_alpha(0.3));
+                list.line(center, std::ui::vec2{ .x = r.right(), .y = r.bottom() }, 1.0, c.with_alpha(0.3));
+            },
+            GLT::launcher::style::wireframe::graph => {
+                mut std::darray<std::ui::vec2> nodes = default;
+                for (u32 i : 0..16) {
+                    nodes.push(std::ui::vec2{ .x = r.x + w * (0.08 + next_random(mut state) * 0.84), .y = r.y + h * (0.12 + next_random(mut state) * 0.76) });
+                }
+                for (usize i : 0..nodes.length()) {
+                    for (usize j : i + 1..nodes.length()) {
+                        if (std::math::length(nodes[i] - nodes[j]) < h * 0.5) { list.line(nodes[i], nodes[j], 1.0, t.text.with_alpha(0.3)); }
+                    }
+                }
+                for (std::ui::vec2 n : nodes) { list.circle(n, 2.0, c); }
+            },
+            GLT::launcher::style::wireframe::grid => {
+                mut f32 x = r.x;
+                while (x <= r.right()) {
+                    list.fill(std::ui::rect{ .x = x, .y = r.y, .width = 1.0, .height = h }, t.text.with_alpha(0.06), 0.0);
+                    x += 16.0;
+                }
+                mut f32 y = r.y;
+                while (y <= r.bottom()) {
+                    list.fill(std::ui::rect{ .x = r.x, .y = y, .width = w, .height = 1.0 }, t.text.with_alpha(0.06), 0.0);
+                    y += 16.0;
+                }
+                std::ui::vec2 m = r.center();
+                list.line(std::ui::vec2{ .x = m.x - 14.0, .y = m.y }, std::ui::vec2{ .x = m.x + 14.0, .y = m.y }, 1.0, t.faint);
+                list.line(std::ui::vec2{ .x = m.x, .y = m.y - 14.0 }, std::ui::vec2{ .x = m.x, .y = m.y + 14.0 }, 1.0, t.faint);
+            },
+        }
+        list.pop_clip();
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

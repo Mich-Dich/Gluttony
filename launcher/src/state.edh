@@ -1,0 +1,166 @@
+import std;
+import src::data::settings;
+import src::data::projects;
+import src::data::engines;
+import src::data::wiki;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The launcher's pages
+    enum page : u8 {
+
+        projects,
+        edit,
+        engines,
+        roadmap,
+        showcase,
+        tools,
+        settings,
+    }
+
+
+    // What the open file dialog is for
+    enum dialog_use : u8 {
+
+        add_project,
+        project_location,
+        thumbnail,
+        add_engine,
+    }
+
+
+    // Everything the launcher shows and edits. The app owns it; pages read it and change it through the functions
+    // below, so what they do (launching, saving) is in one place
+    struct state {
+
+        GLT::launcher::page                                 current = GLT::launcher::page::projects;
+        GLT::launcher::launcher_settings                    settings = default;
+        // The UI style (style.cfg); `tokens` are the colours of the theme in use, taken every frame, so drawing follows
+        // the theme while it fades to a new style
+        std::ui::styled::settings                           look = default;
+        std::ui::styled::tokens                             tokens = default;
+        // Set when `look` changed: the app applies it before the next frame
+        bool                                                look_changed = false;
+
+        std::darray<GLT::launcher::project>                 projects = default;
+        std::darray<GLT::launcher::engine_install>          engines = default;
+        GLT::launcher::wiki                                 wiki = default;
+
+        // Projects page: the search text and the category filter (0 all, then game, demo, tool)
+        std::string                                         search = default;
+        usize                                               filter = 0;
+
+        // Edit page: the project being edited (none: a new one), its copy being changed, and where a new one goes
+        std::option<usize>                                  editing = std::none;
+        GLT::launcher::project                              draft = default;
+        std::string                                         draft_tags = default;
+        std::string                                         new_location = default;
+
+        // Engines page: the engine shown, and the folder typed into "Add engine"
+        usize                                               selected_engine = 0;
+        std::string                                         engine_path = default;
+
+        // Wiki pages: another page of the wiki opened from the page list (empty: the page's own)
+        std::string                                         wiki_other = default;
+
+        // Projects page: the folder typed into "Add existing" (shown while `adding`)
+        bool                                                adding = false;
+        std::string                                         add_path = default;
+
+        // Settings page: the wiki URL being typed
+        std::string                                         wiki_url = default;
+
+        // A message at the bottom of the window until `notice_until` (seconds of the launcher's clock)
+        std::string                                         notice = default;
+        bool                                                notice_is_error = false;
+        f64                                                 notice_until = 0.0;
+        // Seconds since the launcher started, and unix seconds now (both set every frame)
+        f64                                                 clock = 0.0;
+        i64                                                 now = 0;
+
+        // Pictures the app uploaded (thumbnails, wiki pictures), by file path (a texture with id 0: the file couldn't
+        // be read), and the files pages asked for this frame (the app uploads them before the next one)
+        std::hash_map<std::string, std::ui::texture>        images = default;
+        std::darray<std::string>                            wanted_images = default;
+
+        // The desktop's file dialog while it is open, and what its answer is for. `no_dialog`: the system has none,
+        // so pages show text fields for paths instead
+        std::option<std::windowing::file_dialog>            dialog = std::none;
+        GLT::launcher::dialog_use                           dialog_for = GLT::launcher::dialog_use::add_project;
+        bool                                                no_dialog = false;
+        // Set when a game was started: the launcher's job is done, the app closes it
+        bool                                                quit = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Reads the settings, the style, the project and engine lists and the wiki clone
+    GLT::launcher::state load_state();
+
+
+    // The picture in `file` as a texture, once the app uploaded it; asks the app for it until then
+    std::option<std::ui::texture> image(mut GLT::launcher::state& st, std::str file);
+
+
+    // Opens the desktop's file dialog for `use` (one at a time); its answer arrives in poll()
+    void ask(mut GLT::launcher::state& st, GLT::launcher::dialog_use use);
+
+
+    // Shows `message` at the bottom for a few seconds (and logs it)
+    void notify(mut GLT::launcher::state& st, std::str message, bool is_error);
+
+
+    // Starts the engine with project `index`: `<engine>/engine <root> --log-level <level> <args>`, in the engine's
+    // folder, remembers the launch time in the project list and sets `quit`: the game runs on its own
+    void launch(mut GLT::launcher::state& st, usize index);
+
+
+    // Checks the wiki's git jobs and the file dialog; called every frame
+    void poll(mut GLT::launcher::state& st);
+
+
+    // Opens the edit page for project `index`, or for a new project (none)
+    void begin_edit(mut GLT::launcher::state& st, std::option<usize> index);
+
+
+    // Saves the edit page: writes project.edp (a new project's folder is made first) and the project list
+    void finish_edit(mut GLT::launcher::state& st);
+
+
+    // Removes project `index` from the launcher's list; its files stay
+    void forget_project(mut GLT::launcher::state& st, usize index);
+
+
+    // Adds the project in folder `root` (it must have a project.edp)
+    void add_existing(mut GLT::launcher::state& st, std::str root);
+
+
+    // Adds the engine in folder `dir` to the engine list
+    void add_engine(mut GLT::launcher::state& st, std::str dir);
+
+
+    // Sets the UI style; saves the style file
+    void set_look(mut GLT::launcher::state& st, std::ui::styled::settings look);
+
+
+    // Saves the launcher's settings
+    void save(mut GLT::launcher::state& st);
+
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

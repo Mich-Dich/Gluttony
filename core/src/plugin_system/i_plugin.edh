@@ -3,42 +3,22 @@ import std;
 
 
 
-// FORWARD DECLARATIONS ================================================================================================
+// What the engine and its plugins share. A plugin imports this module, exports its description
+// and has one entry class:
+//
+//     @std::plugin_export
+//     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{ .name = "my_tool", .dependencies = [] };
+//
+//     @std::plugin_entry
+//     class tool : GLT::api::module { ... static tool make() { return tool{}; } }
 
-namespace GLT::plugin_manager {
-
-    // CONSTANTS =======================================================================================================
-
-    // MACROS ==========================================================================================================
+namespace GLT::api {
 
     // TYPES ===========================================================================================================
 
-    // Identifies which engine subsystem a plugin replaces or extends. The plugin manager uses this to enforce that only
-    // one plugin per interface is active (the one selected in the configuration file). Plugins with [custom] are free‑form
-    enum target : u8 {
-
-        none = 0,
-        memory_manager,
-        configuration,
-        input_system,
-        virtual_file_system,
-        renderer,
-        asset_registry,
-        resource_cache,
-        ecs,
-        world,
-        physics,
-        audio,
-        scripting,
-        ui_system,
-        editor_core,
-        networking,
-        online_subsystem,
-        game_loop,
-        custom,
-    }
-
-
+    // When the plugin manager activates a plugin on its own. `on_demand` plugins are activated only
+    // when something acquires them (a level that needs physics, the editor opening a tool), so a
+    // plugin nobody needs never holds memory
     enum phase : u8 {
 
         earliest_possible = 0,
@@ -49,51 +29,99 @@ namespace GLT::plugin_manager {
         pre_application_shutdown,
         post_application_shutdown,
         final_cleanup,
+        on_demand,
     }
 
 
-    // What a plugin says about itself: what the manager needs before it calls `on_load`.
-    struct plugin_descriptor {
+    // What a plugin says about itself, exported as `info` (@std::plugin_export). The manager reads
+    // it without making the plugin's object. A view: its texts and lists are in the plugin, so the
+    // manager copies what it keeps before the library is closed again
+    view struct plugin_info {
 
         // identity
-        std::string                                 name = default;            // unique key (GLT_MODULE_NAME)
-        std::string                                 display_name = default;    // optional; falls back to name
-        std::string                                 description = default;     // one-liner for the editor
-        std::string                                 category = default;        // optional but helps with organization in UI
-        std::string                                 author = default;          // optional
+        std::str                                    name = "";              // unique key
+        std::str                                    display_name = "";      // optional; falls back to name
+        std::str                                    description = "";       // one-liner for the editor
+        std::str                                    category = "";          // optional, for grouping in the UI
+        std::str                                    author = "";            // optional
 
-        // versioning
-        std::version                                plugin_version = default;  // this plugin's own semver
-        std::version                                api_version = default;     // engine API it was built against
+        // versioning: no engine API version, std::plugin checks the interface itself
+        std::version                                version = default;      // this plugin's own version
 
         // lifecycle
-        GLT::plugin_manager::phase                  load_phase = GLT::plugin_manager::phase::earliest_possible;
-        GLT::plugin_manager::phase                  unload_phase = GLT::plugin_manager::phase::final_cleanup;
-        GLT::plugin_manager::target                 target = GLT::plugin_manager::target::custom;
+        GLT::api::phase                             load_phase = GLT::api::phase::on_demand;
+        bool                                        ticks = false;          // whether on_update is called every frame
 
-        // dependencies
-        std::darray<std::string>                    dependency_names = default;
-        std::darray<GLT::plugin_manager::target>    dependency_interfaces = default;
+        // the names of the plugins that must be active before this one
+        std::span<std::str>                         dependencies;
     }
 
 
-    // What every plugin implements; the class marked `@std::plugin_entry` in the plugin.
-    interface plugin {
+    // What a plugin gets to know about the open project. It copies what it keeps: the values never change while the
+    // project is open, and a copy is safe to read from any thread
+    struct project_info {
 
-        // Called once right after loading, before anything else.
-        GLT::plugin_manager::plugin_descriptor descriptor();
-        bool system_requirements_fulfilled();
-        void on_load() mut;
-        void on_unload() mut;
-        void on_update(f32 delta_time) mut;
+        std::string                                 name = default;         // the project folder's name
+        std::filesystem::path                       root = default;         // the project folder
     }
 
-    // STATIC VARIABLES ================================================================================================
+    // EVENTS ==========================================================================================================
 
-    // FUNCTION DECLARATION ============================================================================================
+    // Events go through the application's std::event::router: anyone posts, every subscriber gets its own inbox and
+    // drains it in its own update. A plugin may define event types of its own; other plugins listen to them by
+    // importing the module that declares them
 
-    // TEMPLATE DECLARATION ============================================================================================
+    // The application is made and every plugin of the early phases is active (once, before the loop starts)
+    struct application_ready {
 
-    // CLASS DECLARATION ===============================================================================================
+        u64                                         plugins = 0;            // how many plugins are active
+    }
+
+
+    // Asks the application to end the loop after the current pass. Claimed by the application
+    @std::event::request
+    struct quit_requested {
+
+        std::string                                 reason = default;       // for the log
+    }
+
+    // CONTEXTS ========================================================================================================
+
+    // What the plugin manager hands a plugin when it becomes active or inactive. Valid during the call only: keep
+    // copies (project), posters (`events.poster()`) and inboxes (`events.subscribe<E>(...)`), never the context
+    view struct lifecycle_context {
+
+        GLT::api::project_info&                     project;
+        mut std::event::router&                     events;
+    }
+
+
+    // What a plugin gets once per pass. Valid during the call only. `workers` takes scoped tasks that may borrow
+    // the plugin's own state; they are joined before on_update returns
+    view struct update_context {
+
+        f32                                         delta_time = 0.0;       // seconds the last pass took
+        u64                                         frame = 0;              // passes since the loop started
+        mut std::event::router&                     events;
+        std::thread_pool&                           workers;
+    }
+
+    // INTERFACES ======================================================================================================
+
+    // What every plugin's entry class implements: directly for a plugin the engine only drives (tools, game code),
+    // or through a subsystem interface that extends it (`interface renderer : GLT::api::module { ... }`)
+    interface module {
+
+        // The plugin becomes active: allocate its state here, not in make(); subscribe to the events it needs
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut;
+
+
+        // The plugin is no longer needed: free its state; the library is unloaded next
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut;
+
+
+        // Once per pass, only when the plugin's info says `ticks = true`
+        void on_update(mut GLT::api::update_context& ctx) mut;
+    }
 
 }

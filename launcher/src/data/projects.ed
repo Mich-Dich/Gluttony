@@ -1,0 +1,220 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::filesystem::absolute_path list_file() { return GLT::launcher::config_dir() / "projects.list"; }
+
+
+    // `1.2.3`; a missing or unreadable number is 0
+    private std::version version_of(std::str text) {
+
+        std::darray<std::str> parts = text.trim().split('.');
+        mut std::array<u32, 3> numbers = [0, 0, 0];
+        for (usize i : 0..parts.length().min(3)) { numbers[i] = parts[i].trim().parse<u32>().value_or(0); }
+        return std::version{ .major = numbers[0], .minor = numbers[1], .patch = numbers[2] };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::darray<GLT::launcher::project> load_projects() {
+
+        mut std::darray<GLT::launcher::project> out = default;
+        std::string text = match (std::filesystem::read_text(list_file())) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                std::log::debug("no project list yet");
+                return out;
+            },
+        };
+        for (std::str line : text.as_str().split('\n')) {
+            std::darray<std::str> fields = line.split('\t');
+            if (fields.is_empty() || fields[0].trim().is_empty()) { continue; }
+            i64 last = if (fields.length() > 1) { fields[1].trim().parse<i64>().value_or(0) } else { 0 };
+            out.push(GLT::launcher::read_project(fields[0].trim(), last));
+        }
+        out.sort_by([](GLT::launcher::project& a, GLT::launcher::project& b) { return a.last_opened > b.last_opened; });
+        std::log::debug(f"[{out.length()}] projects in the list");
+        return out;
+    }
+
+
+    std::result<void, std::io_error> save_project_list(std::span<GLT::launcher::project> projects) {
+
+        mut std::string text = default;
+        for (GLT::launcher::project& p : projects) {
+            text.push_str(std::format(f"{p.root}\t{p.last_opened}\n").as_str());
+        }
+        match (std::filesystem::create_directories(GLT::launcher::config_dir())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e),
+        }
+        return std::filesystem::write_text(list_file(), text.as_str());
+    }
+
+
+    GLT::launcher::project read_project(std::str root, i64 last_opened) {
+
+        std::filesystem::path folder = std::filesystem::path::from(root);
+        std::string fallback_name = std::string::from(folder.file_name());
+        GLT::launcher::key_values file = match (GLT::launcher::key_values::load(folder / GLT::launcher::project_file)) {
+            std::some(kv) => move kv,
+            std::none => {
+                std::log::warn(f"project [{root}] has no [{GLT::launcher::project_file}]");
+                return GLT::launcher::project{ .root = std::string::from(root), .name = move fallback_name, .last_opened = last_opened, .missing = true };
+            },
+        };
+        GLT::launcher::project read = GLT::launcher::project{
+            .root = std::string::from(root),
+            .name = file.get("name", fallback_name.as_str()),
+            .description = file.get("description", ""),
+            .version = version_of(file.get("version", "0.1.0").as_str()),
+            .category = file.get("category", "game"),
+            .tags = GLT::launcher::split_list(file.get("tags", "").as_str(), ','),
+            .engine = std::filesystem::path::from(file.get("engine", "").as_str()).to_absolute(),
+            .args = file.get("args", ""),
+            .thumbnail = file.get("thumbnail", ""),
+            .plugins = GLT::launcher::split_list(file.get("plugins", "").as_str(), ','),
+            .last_opened = last_opened,
+        };
+        std::log::trace(f"project [{read.name}] v[{read.version}] in [{root}], [{read.plugins.length()}] plugins");
+        return read;
+    }
+
+
+    std::result<void, std::io_error> save_project(GLT::launcher::project& p) {
+
+        // a picture chosen outside the project is copied in, so the project keeps working when it moves
+        mut std::string thumbnail = p.thumbnail.clone();
+        if (thumbnail.as_str().starts_with("/")) {
+            std::str root = p.root.as_str();
+            if (!root.is_empty() && thumbnail.as_str().starts_with(root) && thumbnail.length() > root.length() + 1) {
+                thumbnail = std::string::from(thumbnail.as_str().slice(root.length() + 1, thumbnail.length()));
+            } else {
+                std::filesystem::path from = std::filesystem::path::from(thumbnail.as_str());
+                std::string name = std::format(f"thumbnail.{from.extension()}");
+                match (std::filesystem::read_bytes(from)) {
+                    std::ok(bytes) => {
+                        match (std::filesystem::write_bytes(std::filesystem::path::from(root) / name.as_str(), bytes.as_span())) {
+                            std::ok(_) => {
+                                std::log::trace(f"thumbnail [{thumbnail}] copied into [{root}] as [{name}]");
+                                thumbnail = move name;
+                            },
+                            std::error(e) => std::log::warn(f"thumbnail not copied into [{root}]: {e}"),
+                        }
+                    },
+                    std::error(e) => std::log::warn(f"thumbnail [{thumbnail}] not read: {e}"),
+                }
+            }
+        }
+        mut GLT::launcher::key_values file = default;
+        file.set("name", p.name.as_str());
+        file.set("description", p.description.as_str());
+        file.set("version", std::format(f"{p.version}").as_str());
+        file.set("category", p.category.as_str());
+        file.set("tags", GLT::launcher::join_list(p.tags.as_span(), ", ").as_str());
+        file.set("engine", match (p.engine) {
+            std::some(dir) => dir.as_str(),
+            std::none => "",
+        });
+        file.set("args", p.args.as_str());
+        file.set("thumbnail", thumbnail.as_str());
+        file.set("plugins", GLT::launcher::join_list(p.plugins.as_span(), ", ").as_str());
+        std::log::debug(f"saving project [{p.name}] to [{p.root}]");
+        return file.save(std::filesystem::path::from(p.root.as_str()) / GLT::launcher::project_file);
+    }
+
+
+    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name, std::option<std::filesystem::absolute_path>& engine) {
+
+        if (name.trim().is_empty()) { return std::error(std::string::from("the project needs a name")); }
+        if (!parent.starts_with("/")) { return std::error(std::string::from("the location must be an absolute path")); }
+        std::filesystem::path root = std::filesystem::path::from(parent) / name.trim();
+        if (std::filesystem::exists(root / GLT::launcher::project_file)) {
+            return std::error(std::format(f"[{root.as_str()}] already is a project"));
+        }
+        match (std::filesystem::create_directories(root)) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(std::format(f"can't make [{root.as_str()}]: {e}")),
+        }
+        GLT::launcher::project made = GLT::launcher::project{
+            .root = std::string::from(root.as_str()),
+            .name = std::string::from(name.trim()),
+            .category = std::string::from("game"),
+            .engine = engine.clone(),
+        };
+        match (GLT::launcher::save_project(made)) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(std::format(f"can't write the project file: {e}")),
+        }
+        std::log::info(f"created project [{made.name}] in [{made.root}]");
+        return std::ok(move made);
+    }
+
+
+    std::string thumbnail_file(GLT::launcher::project& p) {
+
+        if (p.thumbnail.is_empty()) { return default; }
+        if (p.thumbnail.as_str().starts_with("/")) { return p.thumbnail.clone(); }
+        return std::format(f"{p.root}/{p.thumbnail}");
+    }
+
+
+    std::string age_text(i64 then, i64 now) {
+
+        if (then <= 0) { return std::string::from("NEVER"); }
+        i64 seconds = (now - then).max(0);
+        if (seconds < 60) { return std::string::from("JUST NOW"); }
+        if (seconds < 3600) { return std::format(f"{seconds / 60}M AGO"); }
+        if (seconds < 86400) { return std::format(f"{seconds / 3600}H AGO"); }
+        return std::format(f"{seconds / 86400}D AGO");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct project {
+
+        GLT::launcher::project clone() {
+
+            mut std::darray<std::string> tag_copy = default;
+            for (std::string& t : tags) { tag_copy.push(t.clone()); }
+            mut std::darray<std::string> plugin_copy = default;
+            for (std::string& p : plugins) { plugin_copy.push(p.clone()); }
+            return GLT::launcher::project{
+                .root = root.clone(), .name = name.clone(), .description = description.clone(),
+                .version = version, .category = category.clone(), .tags = move tag_copy,
+                .engine = engine.clone(), .args = args.clone(), .thumbnail = thumbnail.clone(),
+                .plugins = move plugin_copy, .last_opened = last_opened, .missing = missing,
+            };
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

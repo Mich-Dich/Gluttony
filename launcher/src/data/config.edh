@@ -1,0 +1,79 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One `key = value` line of a settings file
+    struct key_value {
+
+        std::string                             key = default;
+        std::string                             value = default;
+    }
+
+
+    // A settings file: `key = value` lines, `#` starts a comment line. Keys keep the order they were read or set in,
+    // so a file written back looks like the one read
+    struct key_values {
+
+        std::darray<GLT::launcher::key_value>   entries = default;
+
+        static GLT::launcher::key_values parse(std::str text);
+
+        // None when the file can't be read (a missing file is not an error for settings: callers use defaults)
+        static std::option<GLT::launcher::key_values> load(std::filesystem::path& file);
+
+
+        // The value of `key`, or `fallback` when it isn't there
+        std::string get(std::str key, std::str fallback);
+
+        // The value of `key` as a number or bool, or `fallback` when it isn't there or doesn't parse
+        template<type T>
+        T get_as(std::str key, T fallback);
+
+
+        // Replaces the value of `key`, or adds the key at the end
+        void set(std::str key, std::str value) mut;
+
+        std::string to_text();
+
+        // Writes the file, making its folder first
+        std::result<void, std::io_error> save(std::filesystem::path& file);
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The folder of the launcher's files (settings, the project and engine lists, the shared style):
+    // $XDG_CONFIG_HOME/gluttony, else ~/.config/gluttony
+    std::filesystem::absolute_path config_dir();
+
+    // `text` split at `separator` into trimmed, non-empty parts (`"a, b,,c"` → a, b, c)
+    std::darray<std::string> split_list(std::str text, char separator);
+
+    // The parts joined with `separator` between them
+    std::string join_list(std::span<std::string> parts, std::str separator);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // The fields of `T` read from `file` by their names: text, absolute paths (also optional ones), numbers, bools and
+    // enums (by the alternative's name). A field the file doesn't have, or whose value doesn't fit, keeps its default
+    template<type T>
+    T read_fields(GLT::launcher::key_values& file);
+
+    // Every field of `value` as a `name = text` line, the way read_fields reads them
+    template<type T>
+    GLT::launcher::key_values write_fields(T& value);
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

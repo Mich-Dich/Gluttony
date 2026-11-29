@@ -1,0 +1,239 @@
+import std;
+import src::state;
+import src::data::wiki;
+import src::data::projects;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::pages {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The page's blocks, as wide as `width`
+    private void render(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, std::span<GLT::launcher::block> blocks, f32 width) {
+
+        std::ui::styled::tokens t = st.tokens;
+        for (GLT::launcher::block& b : blocks) {
+            match (b.kind) {
+                GLT::launcher::block_kind::heading1 => {
+                    std::ui::styled::gap(mut s, 4.0);
+                    std::ui::styled::line(mut s, b.text.as_str(), std::ui::styled::display(30.0, t.text));
+                },
+                GLT::launcher::block_kind::heading2 => {
+                    std::ui::styled::gap(mut s, 8.0);
+                    std::string caps = std::ui::upper(b.text.as_str());
+                    std::ui::styled::section(mut s, "##", caps.as_str());
+                },
+                GLT::launcher::block_kind::heading3 => std::ui::styled::line(mut s, b.text.as_str(), std::ui::styled::display(17.0, t.text)),
+                GLT::launcher::block_kind::paragraph => paragraph(mut s, b.text.as_str(), std::ui::styled::body(14.0, t.muted), width, 0.0),
+                GLT::launcher::block_kind::bullet => {
+                    std::ui::rect r = paragraph(mut s, b.text.as_str(), std::ui::styled::body(14.0, t.text.mix(t.muted, 0.3)), width, 18.0);
+                    mut std::ui::painter p = s.painter();
+                    p.list.fill(std::ui::rect{ .x = r.x + 2.0, .y = r.y + 8.0, .width = 5.0, .height = 5.0 }, t.accent, 0.0);
+                },
+                GLT::launcher::block_kind::task_open => task(mut s, t, b.text.as_str(), false, width),
+                GLT::launcher::block_kind::task_done => task(mut s, t, b.text.as_str(), true, width),
+                GLT::launcher::block_kind::quote => {
+                    std::ui::rect r = paragraph(mut s, b.text.as_str(), std::ui::styled::body(13.0, t.text.mix(t.muted, 0.2)), width, 16.0);
+                    mut std::ui::painter p = s.painter();
+                    std::ui::rect band = std::ui::rect{ .x = r.x, .y = r.y - 6.0, .width = width, .height = r.height + 12.0 };
+                    p.list.fill(band, t.warn.with_alpha(0.05), 0.0);
+                    p.list.fill(std::ui::rect{ .x = band.x, .y = band.y, .width = 2.0, .height = band.height }, t.warn, 0.0);
+                },
+                GLT::launcher::block_kind::code => std::ui::styled::line(mut s, b.text.as_str(), std::ui::styled::mono(12.0, t.accent.mix(t.text, 0.5))),
+                GLT::launcher::block_kind::rule => {
+                    std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 9.0 });
+                    mut std::ui::painter p = s.painter();
+                    p.list.dashed_line(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, std::ui::vec2{ .x = r.x + width, .y = r.y + 4.0 }, 1.0, 3.0, 3.0, t.line_strong);
+                },
+                GLT::launcher::block_kind::blank => std::ui::styled::gap(mut s, 2.0),
+                GLT::launcher::block_kind::image => picture(mut s, mut st, b, width),
+            }
+        }
+    }
+
+
+    // A picture of the page, as wide as it is (at most `width`); a framed box with its alt text while it loads
+    private void picture(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, GLT::launcher::block& b, f32 width) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::option<std::string> file = st.wiki.image_file(b.source.as_str());
+        std::option<std::ui::texture> texture = match (file) {
+            std::some(f) => GLT::launcher::image(mut st, f.as_str()),
+            std::none => std::none,
+        };
+        match (texture) {
+            std::some(tex) => {
+                f32 w = (if (b.width > 0.0) { b.width } else { cast::round<f32>(tex.width) }).min(width);
+                f32 h = (w * cast::round<f32>(tex.height) / cast::round<f32>(tex.width.max(1))).round();
+                std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = h + 8.0 });
+                mut std::ui::painter p = s.painter();
+                std::ui::rect at = std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = w, .height = h };
+                p.list.image(tex, at, std::ui::rect{ .width = 1.0, .height = 1.0 }, std::ui::color::white(), 0.0);
+                p.list.stroke(at, t.line, 0.0, 1.0);
+            },
+            std::none => {
+                bool failed = {
+                    mut bool f = false;
+                    for (std::string& u : st.wiki.failed) {
+                        if (u == b.source) { f = true; }
+                    }
+                    f
+                };
+                std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 96.0 });
+                mut std::ui::painter p = s.painter();
+                p.list.fill(r, t.sunken, 0.0);
+                p.list.brackets(r, 10.0, 1.0, t.line_strong);
+                std::str state = if (failed) { "PICTURE NOT AVAILABLE" }
+                    else { "LOADING PICTURE" };
+                _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 30.0 }, state, std::ui::styled::caps(if (failed) { t.danger } else { t.faint }));
+                std::str caption = if (b.text.is_empty()) { b.source.as_str() }
+                    else { b.text.as_str() };
+                p.list.push_clip(r.shrunk(4.0));
+                _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 50.0 }, caption, std::ui::styled::mono(11.0, t.faint));
+                p.list.pop_clip();
+            },
+        }
+    }
+
+
+    // Text wrapped to `width`, starting `indent` pixels in; returns where its first line is
+    private std::ui::rect paragraph(mut std::ui::immediate::scope& s, std::str text, std::ui::text_style style, f32 width, f32 indent) {
+
+        f32 height = {
+            mut std::ui::painter p = s.painter();
+            f32 lines = cast::round<f32>(p.faces.wrap(text, style, width - indent).length().max(1));
+            lines * p.faces.line_height(style)
+        };
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = height });
+        mut std::ui::painter p = s.painter();
+        _ = p.list.paragraph(mut p.faces, std::ui::vec2{ .x = r.x + indent, .y = r.y }, width - indent, text, style);
+        return r;
+    }
+
+
+    private void task(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text, bool done, f32 width) {
+
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 26.0 });
+        mut std::ui::painter p = s.painter();
+        std::ui::rect box = std::ui::rect{ .x = r.x, .y = r.y + 5.0, .width = 14.0, .height = 14.0 };
+        if (done) {
+            std::ui::styled::glow(mut p, box, t.accent, 0.5);
+            p.list.fill(box, t.accent, 0.0);
+            p.list.tick(box.shrunk(3.0), 2.0, t.on_accent);
+        } else {
+            p.list.stroke(box, t.line_strong.lighter(0.08), 0.0, 1.0);
+        }
+        _ = p.text(std::ui::vec2{ .x = r.x + 26.0, .y = r.y + 3.0 }, text, std::ui::styled::body(14.0, if (done) { t.muted } else { t.text }));
+        p.list.dashed_line(std::ui::vec2{ .x = r.x, .y = r.bottom() }, std::ui::vec2{ .x = r.x + width, .y = r.bottom() }, 1.0, 2.0, 3.0, t.line);
+    }
+
+
+    // Shown while the wiki isn't cloned: what it is and the button that clones it
+    private void not_cloned(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        mut std::ui::immediate::scope box = s.card();
+        std::ui::styled::line(mut box, "THE WIKI ISN'T CLONED YET", std::ui::styled::caps(t.warn));
+        std::ui::styled::line(mut box, "The launcher shows the engine's GitHub wiki: the roadmap, the showcase and the tools.", std::ui::styled::body(14.0, t.text));
+        std::string target = std::format(f"> git clone {st.wiki.url} {st.wiki.dir}");
+        std::ui::styled::line(mut box, target.as_str(), std::ui::styled::mono(11.5, t.faint));
+        bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
+        if (std::ui::styled::button(mut box, std::ui::icon::refresh, if (busy) { "Cloning…" } else { "Clone the wiki" }, std::ui::variant::primary, 0.0) && !busy) {
+            _ = st.wiki.sync();
+        }
+        if (!st.wiki.problem.is_empty()) { std::ui::styled::line(mut box, st.wiki.problem.as_str(), std::ui::styled::mono(11.5, t.danger)); }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void wiki(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, std::str marker, std::str name) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::string shown = if (st.wiki_other.is_empty()) { std::string::from(name) }
+            else { st.wiki_other.clone() };
+
+        {
+            mut std::ui::immediate::scope bar = s.row();
+            std::string file = std::format(f"wiki/{shown}.md");
+            std::ui::styled::page_header(mut bar, marker, shown.as_str(), file.as_str());
+            bar.spacer();
+            if (st.wiki.cloned) {
+                std::string head = std::format(f"MAIN @ {std::ui::upper(st.wiki.head.as_str())} · {GLT::launcher::age_text(st.wiki.synced_at, st.now)}");
+                std::ui::styled::text(mut bar, head.as_str(), std::ui::styled::caps(t.faint));
+                bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
+                if (std::ui::styled::button(mut bar, std::ui::icon::refresh, if (busy) { "Pulling…" } else { "Pull" }, std::ui::variant::ghost, 0.0) && !busy) {
+                    _ = st.wiki.sync();
+                }
+            }
+        }
+        std::ui::styled::gap(mut s, 12.0);
+        if (!st.wiki.cloned) {
+            not_cloned(mut s, mut st);
+            return;
+        }
+        std::darray<GLT::launcher::block> blocks = st.wiki.page(shown.as_str());
+        f32 width = s.available_width();
+        f32 side = 200.0;
+        f32 body_width = (width - side - 40.0).min(760.0);
+        std::ui::rect area = s.allocate(std::ui::vec2{ .x = width, .y = 1.0 });
+
+        // the page list on the left, the page on the right
+        {
+            mut std::ui::immediate::scope list = s.region(std::hash("wiki pages"),
+                std::ui::rect{ .x = area.x, .y = area.y, .width = side, .height = s.available_height() + 1.0 }, 0.0);
+            std::ui::styled::line(mut list, "PAGES", std::ui::styled::caps(t.faint));
+            for (usize i : 0..st.wiki.pages.length()) {
+                std::string page = st.wiki.pages[i].clone();
+                std::ui::rect r = list.allocate(std::ui::vec2{ .x = side, .y = 26.0 });
+                std::ui::immediate::response resp = list.interact(std::hash_combine(std::hash("wiki page"), cast<u64>(i)), r);
+                bool on = page == shown;
+                if (resp.clicked) {
+                    st.wiki_other = if (page.as_str() == name) { default }
+                        else { page.clone() };
+                }
+                mut std::ui::painter p = list.painter();
+                p.list.fill(std::ui::rect{ .x = r.x, .y = r.y, .width = 1.0, .height = r.height }, 
+                    if (on) { t.accent } else { t.line_strong }, 0.0);
+                _ = p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 6.0 }, page.as_str(), 
+                    std::ui::styled::mono(11.5, if (on) { t.text } else { t.muted.mix(t.text, resp.state.hover) }));
+            }
+        }
+        mut std::ui::immediate::scope body = s.region(std::hash_combine(std::hash("wiki body"), std::hash(shown.as_str())),
+            std::ui::rect{ .x = area.x + side + 40.0, .y = area.y, .width = body_width, .height = s.available_height() + 1.0 }, 0.0);
+
+        if (blocks.is_empty()) {
+            std::string missing = std::format(f"the wiki has no page [{shown}] yet: add {shown}.md to it");
+            std::ui::styled::line(mut body, missing.as_str(), std::ui::styled::mono(12.0, t.faint));
+            return;
+        }
+        render(mut body, mut st, blocks.as_span(), body_width - 12.0);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

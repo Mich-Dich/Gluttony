@@ -1,0 +1,81 @@
+import std;
+import src::data::config;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher {
+
+    // CONSTANTS =======================================================================================================
+
+    // The file in a project's root that describes it
+    compile_time std::static_str project_file = "project.edp";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A project as the launcher shows it. Everything but `root` and `last_opened` lives in the project's own
+    // `project.edp` (so it moves with the project); the launcher's list only keeps where projects are
+    struct project {
+        // The project folder (absolute)
+        std::string                             root = default;
+        std::string                             name = default;
+        std::string                             description = default;
+        std::version                            version = std::version{ .minor = 1 };
+        // game, demo, tool
+        std::string                             category = default;
+        std::darray<std::string>                tags = default;
+        // The folder of the engine install the project runs with; empty: the default engine
+        std::option<std::filesystem::absolute_path> engine = std::none;
+        // Extra command-line arguments for the engine
+        std::string                             args = default;
+        // A PNG or JPEG in the project folder, relative to `root`; empty: a generated placeholder
+        std::string                             thumbnail = default;
+        // The plugins the project uses, by name
+        std::darray<std::string>                plugins = default;
+        // Unix seconds of the last launch, 0: never
+        i64                                     last_opened = 0;
+        // The folder or its project.edp is gone
+        bool                                    missing = false;
+
+        GLT::launcher::project clone();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The projects of the launcher's list (`projects.list`), each read from its project.edp, most recently opened first
+    std::darray<GLT::launcher::project> load_projects();
+
+
+    // Writes the launcher's list: one `root<TAB>last_opened` line per project
+    std::result<void, std::io_error> save_project_list(std::span<GLT::launcher::project> projects);
+
+
+    // The project in `root`; `missing` when there is no project.edp
+    GLT::launcher::project read_project(std::str root, i64 last_opened);
+
+
+    // Writes the project's project.edp into its root
+    std::result<void, std::io_error> save_project(GLT::launcher::project& p);
+
+
+    // A new project folder `parent/name` with a project.edp. Error: why it couldn't be made
+    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name, std::option<std::filesystem::absolute_path>& engine);
+
+
+    // The thumbnail's file (`thumbnail` is relative to the root, or absolute until the project is saved); empty: none
+    std::string thumbnail_file(GLT::launcher::project& p);
+
+
+    // "2H AGO", "3D AGO", "NEVER" for a unix time, seen from `now`
+    std::string age_text(i64 then, i64 now);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

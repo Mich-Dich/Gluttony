@@ -1,0 +1,45 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::style {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The generated pictures of projects without a thumbnail
+    enum wireframe : u8 {
+
+        terrain = 0,
+        sphere,
+        rays,
+        tunnel,
+        graph,
+        grid,
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Inter (regular), Chakra Petch (headings, as the semi-bold face) and JetBrains Mono: the faces std::ui::styled draws with
+    std::ui::fonts make_fonts();
+
+
+    // A generated picture of `kind` filling `r`: a project without a thumbnail. `seed` varies it
+    void draw_wireframe(mut std::ui::draw_list& list, std::ui::styled::tokens& t, std::ui::rect r, GLT::launcher::style::wireframe kind, u32 seed);
+
+
+    // The picture a project gets from its name
+    GLT::launcher::style::wireframe wireframe_for(std::str name);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,76 @@
+
+import std;
+import src::util::dedicated_thread;
+import src::plugin_system::i_plugin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The command line: one field per argument (std::args reads it, `--help` prints it)
+    @std::args::program{ .name = "engine", .about = "The Gluttony engine" }
+    struct options {
+
+        @std::args::positional{ .required = false, .value_name = "project", .help = "The project folder [default: next to the executable]" }
+        std::option<std::filesystem::path>      project = std::none;
+
+        @std::args::option{ .short_name = "l", .value_name = "level", .help = "The lowest level the console shows (the log file gets everything)" }
+        std::log::level                         log_level = std::log::level::info;
+
+        @std::args::option{ .value_name = "n", .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window" }
+        u64                                     frames = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The engine while it runs: made once by main, which owns it, and destroyed when main returns. It owns the log,
+    // the worker pool and the dedicated threads, and drives the plugin manager's phases. Everything is torn down in
+    // the reverse order it was set up (field order), the log last, so even the shutdown is logged
+    class application {
+    public:
+
+        // Reads the command line, starts the log, the worker pool and the dedicated threads, and finds the plugins.
+        // The error is what main returns: `--help` / `--version` (success), a wrong command line or a project folder
+        // that isn't there (failure)
+        static std::result<GLT::application, std::exit_code> make(std::span<std::str> args);
+
+
+        // The loop: runs until request_quit() (or the `--frames` limit), then the run phases end
+        void run() mut;
+
+
+        // Ends the loop after the current pass. Plugins ask for it with a GLT::api::quit_requested event
+        void request_quit() mut;
+
+
+        // Passes of the loop per second (60 by default), held by a std::time::loop_repeat_limiter
+        void set_target_fps(f32 fps) mut;
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+        
+        std::thread_pool& get_workers();                    // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
+        std::channel_sender<GLT::job> get_main_thread();    // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
+        GLT::api::project_info& get_project();
+        mut std::event::router& get_events() mut;           // Application's event router
+        f32 get_delta_time();                               // seconds the last pass took
+        f64 get_total_time();                               // seconds since run() started
+        u64 get_frame();                                    // passes since run() started
+
+        ~application();
+    }
+
+}

@@ -1,0 +1,241 @@
+import std;
+import src::state;
+import src::data::engines;
+import src::data::projects;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::pages {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time f32 engine_card_height = 124.0;
+    private compile_time f32 engine_card_min_width = 230.0;
+    private compile_time f32 engine_card_gap = 18.0;
+    private compile_time f32 row_height = 44.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // How many projects run with `engine`
+    private usize users_of(GLT::launcher::state& st, usize engine) {
+
+        mut usize n = 0;
+        for (GLT::launcher::project& p : st.projects) {
+            match (GLT::launcher::engine_for(st.engines.as_span(), p.engine, st.settings.default_engine)) {
+                std::some(e) => { if (e == engine) { n += 1; } },
+                std::none => {},
+            }
+        }
+        return n;
+    }
+
+
+    // How many projects use the plugin `name`
+    private usize plugin_users(GLT::launcher::state& st, std::str name) {
+
+        mut usize n = 0;
+        for (GLT::launcher::project& p : st.projects) {
+            for (std::string& used : p.plugins) {
+                if (used.as_str() == name) { n += 1; }
+            }
+        }
+        return n;
+    }
+
+
+    private std::string size_text(u64 bytes) {
+
+        if (bytes >= 1048576) { return std::format(f"{bytes / 1048576}.{(bytes % 1048576) * 10 / 1048576} MB"); }
+        return std::format(f"{(bytes + 1023) / 1024} KB");
+    }
+
+
+    // The end of `text` that fits into `width`, after a `…`: a path's last folders
+    private std::string tail_fitting(mut std::ui::painter& p, std::str text, std::ui::text_style style, f32 width) {
+
+        if (p.measure(text, style).x <= width) { return std::string::from(text); }
+        mut usize start = 0;
+        while (start < text.length()) {
+            start += 1;
+            while (start < text.length() && (text.byte(start) & 0xC0) == 0x80) { start += 1; }
+            std::string shown = std::format(f"…{text.slice(start, text.length())}");
+            if (p.measure(shown.as_str(), style).x <= width) { return shown; }
+        }
+        return std::string::from("…");
+    }
+
+
+    private void engine_card(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, usize index, std::ui::rect r) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::immediate::response resp = s.interact(std::hash_combine(std::hash("engine card"), cast<u64>(index)), r);
+        if (resp.clicked) { st.selected_engine = index; }
+        bool selected = st.selected_engine == index;
+        bool is_default = match (st.settings.default_engine) {
+            std::some(dir) => dir.as_str() == st.engines[index].dir.as_str(),
+            std::none => index == 0,
+        };
+        mut std::ui::painter p = s.painter();
+        GLT::launcher::engine_install& e = st.engines[index];
+        if (selected) {
+            std::ui::styled::glow(mut p, r, t.accent, 0.7);
+            p.list.fill(r, t.panel, 0.0);
+            p.list.fill_gradient(r, t.accent.with_alpha(0.07), t.accent.with_alpha(0.0), 0.0);
+            p.list.stroke(r, t.accent.with_alpha(0.6), 0.0, 1.0);
+            p.list.brackets(r.expanded(5.0), 10.0, 1.0, t.accent);
+        } else {
+            p.list.fill(r, if (e.source_build) { t.panel.lighter(0.005) } else { t.panel }, 0.0);
+            p.list.stroke(r, t.line.mix(t.line_strong, resp.state.hover), 0.0, 1.0);
+        }
+        f32 x = r.x + 16.0;
+        std::string id = if (e.source_build) { std::string::from("ENG-SRC") } else { std::format(f"ENG-0{index + 1}") };
+        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 16.0 }, id.as_str(), std::ui::styled::caps(t.faint));
+        std::str status = if (!e.found) { "missing" } else if (is_default) { "default" } else if (e.source_build) { "source build" } else { "installed" };
+        std::ui::styled::tone tone = if (!e.found) { std::ui::styled::tone::danger } else if (is_default) { std::ui::styled::tone::ok } else { std::ui::styled::tone::neutral };
+        f32 w = std::ui::styled::tag_width(mut p, status);
+        _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = r.right() - 14.0 - w, .y = r.y + 12.0 }, status, tone);
+        p.list.push_clip(r.shrunk(1.0));
+        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 36.0 }, e.label.as_str(), std::ui::styled::display(26.0, if (selected) { t.text } else { t.text.mix(t.muted, 0.2) }));
+        std::string dir = tail_fitting(mut p, e.dir.as_str(), std::ui::styled::mono(10.5, t.faint), r.width - 32.0);
+        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 72.0 }, dir.as_str(), std::ui::styled::mono(10.5, t.faint));
+        std::string data = std::format(f"PLUGINS {e.plugins.length()}   PROJECTS {users_of(st, index)}");
+        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 94.0 }, data.as_str(), std::ui::styled::mono(10.5, t.muted));
+        p.list.pop_clip();
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void engines(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        {
+            mut std::ui::immediate::scope bar = s.row();
+            std::ui::styled::page_header(mut bar, "02 · workspace", "Engines & plugins", "");
+            bar.spacer();
+            if (st.no_dialog) {
+                bar.placeholder("/path/to/an/engine/folder");
+                _ = bar.width(std::ui::px(300.0)).input_text("", mut st.engine_path);
+            }
+            if (std::ui::styled::button(mut bar, std::ui::icon::plus, "Add engine", std::ui::variant::primary, 0.0)) {
+                if (st.no_dialog) {
+                    std::string dir = st.engine_path.clone();
+                    GLT::launcher::add_engine(mut st, dir.as_str());
+                    st.engine_path = default;
+                } else {
+                    GLT::launcher::ask(mut st, GLT::launcher::dialog_use::add_engine);
+                }
+            }
+        }
+        std::ui::styled::gap(mut s, 14.0);
+        if (st.engines.is_empty()) {
+            std::ui::styled::line(mut s, "No engine yet: build the engine repository (it is found by itself), or add an engine folder above",
+                                         std::ui::styled::mono(12.0, t.faint));
+            return;
+        }
+        st.selected_engine = st.selected_engine.min(st.engines.length() - 1);
+
+        // the engines: as many cards per row as fit, the same size as the projects' cards
+        f32 width = s.available_width();
+        f32 gap = engine_card_gap;
+        usize columns = cast::truncate<usize>(((width + gap) / (engine_card_min_width + gap)).max(1.0));
+        f32 cols = cast::round<f32>(columns);
+        f32 card_width = ((width - gap * (cols - 1.0)) / cols).round();
+        usize rows = (st.engines.length() + columns - 1) / columns;
+        std::ui::rect area = s.allocate(std::ui::vec2{ .x = width, .y = cast::round<f32>(rows) * (engine_card_height + gap) - gap });
+        for (usize i : 0..st.engines.length()) {
+            f32 col = cast::round<f32>(i % columns);
+            f32 row = cast::round<f32>(i / columns);
+            engine_card(mut s, mut st, i, std::ui::rect{ .x = area.x + col * (card_width + gap), .y = area.y + row * (engine_card_height + gap), .width = card_width, .height = engine_card_height });
+        }
+        std::ui::styled::gap(mut s, 14.0);
+        {
+            mut std::ui::immediate::scope bar = s.row();
+            usize e = st.selected_engine;
+            std::string heading = std::format(f"PLUGINS · {std::ui::upper(st.engines[e].label.as_str())}");
+            std::ui::styled::text(mut bar, heading.as_str(), std::ui::styled::caps(t.text.mix(t.muted, 0.3)));
+            bar.spacer();
+            bool chosen = match (st.settings.default_engine) {
+                std::some(dir) => dir.as_str() == st.engines[e].dir.as_str(),
+                std::none => false,
+            };
+            if (!chosen) {
+                if (std::ui::styled::button(mut bar, std::ui::icon::checkmark, "Make default", std::ui::variant::ghost, 0.0)) {
+                    st.settings.default_engine = std::some(st.engines[e].dir.clone());
+                    GLT::launcher::save(mut st);
+                }
+            }
+            if (std::ui::styled::button(mut bar, std::ui::icon::refresh, "Rescan", std::ui::variant::ghost, 0.0)) {
+                st.engines = GLT::launcher::load_engines();
+                GLT::launcher::notify(mut st, "engines read again", false);
+            }
+        }
+        std::ui::styled::gap(mut s, 4.0);
+
+        // the plugin table
+        usize e = st.selected_engine;
+        usize count = st.engines[e].plugins.length();
+        std::ui::rect table = s.allocate(std::ui::vec2{ .x = width, .y = 30.0 + row_height * cast::round<f32>(count.max(1)) });
+        {
+        mut std::ui::painter p = s.painter();
+        p.list.fill(table, t.panel, 0.0);
+        p.list.stroke(table, t.line, 0.0, 1.0);
+        std::array<f32, 5> columns_at = [0.0, 0.40, 0.55, 0.72, 0.86];
+        std::array<std::str, 5> titles = ["PLUGIN", "SIZE", "CHANGED", "USED BY", "FILE"];
+        for (usize c : 0..5) {
+            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[c] * (width - 32.0), .y = table.y + 9.0 }, titles[c], std::ui::styled::caps(t.faint));
+        }
+        if (count == 0) {
+            _ = p.text(std::ui::vec2{ .x = table.x + 16.0, .y = table.y + 44.0 }, "no plugins in this engine's plugin folder", std::ui::styled::mono(12.0, t.faint));
+        }
+        for (usize i : 0..count) {
+            GLT::launcher::plugin_file& f = st.engines[e].plugins[i];
+            f32 y = table.y + 30.0 + cast::round<f32>(i) * row_height;
+            p.list.fill(std::ui::rect{ .x = table.x, .y = y, .width = table.width, .height = 1.0 }, t.line, 0.0);
+            std::ui::rect badge = std::ui::rect{ .x = table.x + 16.0, .y = y + 11.0, .width = 22.0, .height = 22.0 };
+            p.list.stroke(badge, t.line_strong, 0.0, 1.0);
+            std::string mono = std::ui::upper(f.name.as_str().slice(0, f.name.length().min(2)));
+            p.centered_text(badge, mono.as_str(), std::ui::styled::mono(9.0, t.muted));
+            f32 cw = width - 32.0;
+            _ = p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(), std::ui::styled::mono(12.5, t.text));
+            std::string size = size_text(f.size);
+            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[1] * cw, .y = y + 14.0 }, size.as_str(), std::ui::styled::mono(11.0, t.muted));
+            std::string changed = GLT::launcher::age_text(f.modified, st.now);
+            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[2] * cw, .y = y + 14.0 }, changed.as_str(), std::ui::styled::mono(11.0, t.muted));
+            usize users = plugin_users(st, f.name.as_str());
+            std::string used = std::format(f"{users} PROJECTS");
+            _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = table.x + 16.0 + columns_at[3] * cw, .y = y + 12.0 }, used.as_str(),
+                                          if (users > 0) { std::ui::styled::tone::ok } else { std::ui::styled::tone::neutral });
+            std::string file = std::format(f"{f.name}.so");
+            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[4] * cw, .y = y + 14.0 }, file.as_str(), std::ui::styled::mono(11.0, t.faint));
+        }
+        }
+        std::ui::styled::gap(mut s, 10.0);
+        std::ui::styled::line(mut s, "> projects choose their plugins on their edit page · a marketplace comes later",
+                                     std::ui::styled::mono(10.5, t.faint));
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

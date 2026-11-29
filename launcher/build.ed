@@ -5,7 +5,8 @@ namespace build {
 
     compile_time void build(mut std::build::graph& graph) {
 
-        graph.add_executable(std::build::edax_target{ .name = "launcher", .root = "src/entry_point.ed" });
+        std::build::target launcher = graph.add_executable(std::build::edax_target{ .name = "launcher", .root = "src/entry_point.ed" });
+        graph.hot_reload(launcher);
         graph.output_dir("../build/{name}/{mode}");
     }
 }
