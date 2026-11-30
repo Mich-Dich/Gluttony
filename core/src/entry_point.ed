@@ -1,6 +1,6 @@
 
 import std;
-import src::application;
+import application;
 
 
 

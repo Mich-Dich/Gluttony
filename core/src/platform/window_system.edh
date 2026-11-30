@@ -1,0 +1,106 @@
+import std;
+import platform::window_types;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::platform {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Every OS window of the engine, on top of std::windowing. Owned by the application; main thread only (like
+    // std::windowing). Callers name windows by GLT::platform::window_handle: methods given a closed window's handle
+    // log a warning and do nothing (queries return defaults), so a stale handle is never a crash
+    //
+    // Once per pass, poll_events() reads the window system, posts each window's events on the router (as
+    // GLT::platform::window_event) and runs the open_window and window_request requests plugins posted
+    class window_system {
+    public:
+
+        // Claims the window requests on `events` and posts the window events there. `connect`: whether to connect to
+        // the window system; without one (a server, tests, no display) everything works, but no window opens
+        static GLT::platform::window_system make(mut std::event::router& events, bool connect);
+
+
+        // Whether there is a window system to make windows in
+        bool connected();
+
+
+        // Makes a window and posts window_opened with `token`
+        std::result<GLT::platform::window_handle, std::windowing::error> open(GLT::platform::window_attributes& wanted, u64 token) mut;
+
+
+        // Closes the window: its handle (and every copy) is invalid from now on. Posts window_closed
+        void close(GLT::platform::window_handle window) mut;
+
+
+        void close_all() mut;
+
+
+        // Reads the window system, posts every window's events and runs the requests that came in. Closes the windows
+        // that were asked to close and have `close_on_request`
+        void poll_events() mut;
+
+        // QUERIES -----------------------------------------------------------------------------------------------------
+
+        bool is_valid(GLT::platform::window_handle window);
+
+        u32 count();                                                            // open windows
+
+        bool should_close(GLT::platform::window_handle window);                 // true for a closed window
+
+        std::windowing::size size(GLT::platform::window_handle window);         // in screen units
+
+        std::windowing::size framebuffer_size(GLT::platform::window_handle window);   // in pixels: what rendering uses
+
+        std::windowing::point position(GLT::platform::window_handle window);
+
+        GLT::platform::window_state state(GLT::platform::window_handle window);
+
+        bool vsync(GLT::platform::window_handle window);
+
+        // The window as it is now (size, place, state, ...), not as it was made: what a project saves
+        GLT::platform::window_attributes attributes(GLT::platform::window_handle window);
+
+        // The window's keyboard and mouse this pass. Panics for a closed window: check is_valid() first
+        std::windowing::input_state& input(GLT::platform::window_handle window);
+
+        // The OpenGL window, for the renderer: none when the window is closed or not made for OpenGL
+        std::option<mut std::windowing::gl_window&> gl_window(GLT::platform::window_handle window) mut;
+
+        // The Vulkan window, for the renderer: none when the window is closed or not made for Vulkan
+        std::option<mut std::windowing::vulkan_window&> vulkan_window(GLT::platform::window_handle window) mut;
+
+        // MODIFIERS ---------------------------------------------------------------------------------------------------
+
+        void show(GLT::platform::window_handle window, bool visible) mut;
+
+        void set_state(GLT::platform::window_handle window, GLT::platform::window_state new_state) mut;
+
+        void set_title(GLT::platform::window_handle window, std::str title) mut;
+
+        void set_size(GLT::platform::window_handle window, std::windowing::size new_size) mut;
+
+        void set_position(GLT::platform::window_handle window, std::windowing::point new_position) mut;
+
+        void set_vsync(GLT::platform::window_handle window, bool enabled) mut;
+
+        void set_cursor(GLT::platform::window_handle window, std::windowing::cursor_mode mode) mut;
+
+        ~window_system();
+    }
+
+}

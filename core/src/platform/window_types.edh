@@ -1,0 +1,130 @@
+
+import std;
+
+
+
+// What the engine and its plugins share about windows: handles, attributes and the window events and requests that go
+// through the application's std::event::router. The windows themselves live on the main thread, in the application's
+// GLT::platform::window_system; plugins see them only through these values
+
+namespace GLT::platform {
+
+    // CONSTANTS =======================================================================================================
+
+    // The graphics APIs the engine makes windows for: the renderer picks one in a window's attributes
+    compile_time std::graphics::api opengl = std::graphics::api{
+        .name = std::graphics::api_name::opengl_core,
+        .version = std::version{ .major = 4, .minor = 5 }
+    };
+
+    compile_time std::graphics::api vulkan = std::graphics::api{
+        .name = std::graphics::api_name::vulkan,
+        .version = std::version{ .major = 1, .minor = 3 }
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How much of the screen a window takes
+    enum window_state : u8 {
+
+        windowed,
+        maximized,
+        minimized,
+        fullscreen,                                                             // on the primary monitor
+    }
+
+
+    // Everything needed to make a window, and a snapshot of one (window_system::attributes)
+    struct window_attributes {
+
+        std::string                                 title = std::string::from("Gluttony");
+        std::windowing::size                        size = std::windowing::size{ .width = 1600, .height = 900 };
+        std::option<std::windowing::point>          position = std::none;   // none: the window manager decides
+        window_state                                state = window_state::windowed;
+        bool                                        resizable = true;
+        bool                                        decorated = true;       // title bar and borders
+        bool                                        visible = true;
+        bool                                        vsync = false;          // OpenGL only: Vulkan sets it on the swapchain
+        std::windowing::cursor_mode                 cursor = std::windowing::cursor_mode::normal;
+        std::windowing::redraw                      redraw = std::windowing::redraw::continuous;
+
+        // none: a window without graphics (input only, software drawing)
+        std::option<std::graphics::api>             graphics = std::some(GLT::platform::opengl);
+
+        // Whether the window closes itself when the user closes it. The main window doesn't: the application ends the loop instead
+        bool                                        close_on_request = true;
+    }
+
+
+    // One window of the window_system: a slot and the generation of the window in it. A handle to a closed window
+    // stays invalid even when its slot is reused. The default handle is invalid
+    @std::derive::formattable
+    struct window_handle {
+
+        u32                                         index = u32::max;
+        u32                                         generation = 0;
+
+        bool operator==(window_handle& other) = default;
+    }
+
+
+    // What a window_request asks for
+    enum window_command : u8 {
+
+        close,
+        set_title(std::string),
+        set_size(std::windowing::size),
+        set_position(std::windowing::point),
+        set_state(GLT::platform::window_state),
+        set_vsync(bool),
+        set_cursor(std::windowing::cursor_mode),
+        show(bool),
+    }
+
+    // EVENTS ==========================================================================================================
+
+    // Something happened to a window: input, a resize, a close request, ... Posted by the window system at the start
+    // of each pass, delivered with the pass's other events
+    struct window_event {
+
+        GLT::platform::window_handle                window = default;
+        std::windowing::event                       event = std::windowing::event::redraw_requested;
+    }
+
+
+    // A window was made; `token` is the one of the open_window request, 0 for windows the engine made itself
+    struct window_opened {
+
+        GLT::platform::window_handle                window = default;
+        u64                                         token = 0;
+    }
+
+
+    // A window was closed: its handle is invalid from now on
+    struct window_closed {
+
+        GLT::platform::window_handle                window = default;
+    }
+
+
+    // Asks the window system for a new window. Claimed by the window system; window_opened answers with `token`
+    @std::event::request
+    struct open_window {
+
+        GLT::platform::window_attributes            attributes = default;
+        u64                                         token = 0;
+    }
+
+
+    // Asks the window system to change a window. Claimed by the window system; requests for closed windows are
+    // logged and dropped
+    @std::event::request
+    struct window_request {
+
+        GLT::platform::window_handle                window = default;
+        GLT::platform::window_command               command = GLT::platform::window_command::close;
+    }
+
+}

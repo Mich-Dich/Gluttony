@@ -1,7 +1,9 @@
 
 import std;
-import src::util::dedicated_thread;
-import src::plugin_system::i_plugin;
+import util::dedicated_thread;
+import plugin_system::i_plugin;
+import platform::window_types;
+import platform::window_system;
 
 
 
@@ -27,6 +29,9 @@ namespace GLT {
 
         @std::args::option{ .value_name = "n", .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window" }
         u64                                     frames = 0;
+
+        @std::args::flag{ .help = "Run without a window (servers, tests)" }
+        bool                                    headless = false;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -69,6 +74,8 @@ namespace GLT {
         f32 get_delta_time();                               // seconds the last pass took
         f64 get_total_time();                               // seconds since run() started
         u64 get_frame();                                    // passes since run() started
+        mut GLT::platform::window_system& get_windows() mut;    // every window of the engine (main thread only)
+        GLT::platform::window_handle get_main_window();     // invalid when headless; closing it ends the loop
 
         ~application();
     }

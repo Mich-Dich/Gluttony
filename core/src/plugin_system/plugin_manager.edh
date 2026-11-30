@@ -1,6 +1,6 @@
 
 import std;
-import src::plugin_system::i_plugin;
+import plugin_system::i_plugin;
 
 
 

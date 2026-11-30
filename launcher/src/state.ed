@@ -1,9 +1,9 @@
 import std;
-import src::data::config;
-import src::data::settings;
-import src::data::projects;
-import src::data::engines;
-import src::data::wiki;
+import data::config;
+import data::settings;
+import data::projects;
+import data::engines;
+import data::wiki;
 
 
 

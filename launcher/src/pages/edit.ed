@@ -1,9 +1,9 @@
 import std;
-import src::state;
-import src::data::config;
-import src::data::projects;
-import src::data::engines;
-import src::ui::style;
+import state;
+import data::config;
+import data::projects;
+import data::engines;
+import ui::style;
 
 
 

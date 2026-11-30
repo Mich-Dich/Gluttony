@@ -1,8 +1,8 @@
 import std;
-import src::state;
-import src::data::settings;
-import src::data::config;
-import src::ui::style;
+import state;
+import data::settings;
+import data::config;
+import ui::style;
 
 
 

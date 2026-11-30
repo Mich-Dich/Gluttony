@@ -1,7 +1,7 @@
 import std;
-import src::state;
-import src::data::wiki;
-import src::data::projects;
+import state;
+import data::wiki;
+import data::projects;
 
 
 

@@ -1,5 +1,5 @@
 import std;
-import src::data::config;
+import data::config;
 
 
 

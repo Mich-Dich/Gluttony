@@ -1,17 +1,17 @@
 
 import std;
-import src::state;
-import src::data::config;
-import src::data::settings;
-import src::data::projects;
-import src::data::engines;
-import src::data::wiki;
-import src::ui::style;
-import src::pages::projects;
-import src::pages::edit;
-import src::pages::engines;
-import src::pages::wiki;
-import src::pages::settings;
+import state;
+import data::config;
+import data::settings;
+import data::projects;
+import data::engines;
+import data::wiki;
+import ui::style;
+import pages::projects;
+import pages::edit;
+import pages::engines;
+import pages::wiki;
+import pages::settings;
 
 
 
