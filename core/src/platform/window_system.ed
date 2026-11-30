@@ -317,10 +317,10 @@ namespace GLT::platform {
 
         std::windowing::input_state& input(GLT::platform::window_handle window) {
 
-            return match (look(window)) {
-                std::some(w) => w.input(),
+            match (look(window)) {
+                std::some(w) => return w.input(),
                 std::none => std::panic(f"input: window [{window}] is not open"),
-            };
+            }
         }
 
 
@@ -414,6 +414,33 @@ namespace GLT::platform {
             match (find(window)) {
                 std::some(w) => w.set_cursor_mode(mode),
                 std::none => std::log::warn(f"set_cursor: window [{window}] is not open"),
+            }
+        }
+
+
+        void set_icon(GLT::platform::window_handle window, std::windowing::image& icon) mut {
+
+            match (find(window)) {
+                std::some(w) => w.set_icon(icon),
+                std::none => std::log::warn(f"set_icon: window [{window}] is not open"),
+            }
+        }
+
+
+        void request_close(GLT::platform::window_handle window) mut {
+
+            match (find(window)) {
+                std::some(w) => w.request_close(),
+                std::none => std::log::warn(f"request_close: window [{window}] is not open"),
+            }
+        }
+
+
+        void begin_move(GLT::platform::window_handle window) mut {
+
+            match (find(window)) {
+                std::some(w) => w.begin_move(),
+                std::none => std::log::warn(f"begin_move: window [{window}] is not open"),
             }
         }
 

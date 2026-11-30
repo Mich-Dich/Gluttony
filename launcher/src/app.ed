@@ -1,6 +1,8 @@
 
 import std;
 import state;
+import engine::platform::window_types;
+import engine::platform::window_system;
 import data::config;
 import data::settings;
 import data::projects;
@@ -41,14 +43,14 @@ namespace GLT::launcher {
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The window's own title bar: the logo, the name, and minimize, maximize and close. Dragging it moves the window
-    private void title_bar(mut std::ui::immediate::frame& f, mut GLT::launcher::state& st, mut std::windowing::gl_window& win, std::ui::texture mark, f32 width) {
+    private void title_bar(mut std::ui::immediate::frame& f, mut GLT::launcher::state& st, mut GLT::platform::window_system& windows, GLT::platform::window_handle win, std::ui::texture mark, f32 width) {
 
         std::ui::styled::tokens t = st.tokens;
         mut std::ui::immediate::scope bar = f.panel(std::hash("title bar"), std::ui::rect{ .width = width, .height = title_height }, 3, 0.0, false);
         std::ui::rect r = bar.allocate(std::ui::vec2{ .x = width, .y = title_height });
         std::ui::rect drag = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 132.0, .height = r.height };
         std::ui::immediate::response grab = bar.interact(std::hash("title drag"), drag);
-        if (grab.state.pressed && bar.ctx.in.mouse_pressed) { win.begin_move(); }
+        if (grab.state.pressed && bar.ctx.in.mouse_pressed) { windows.begin_move(win); }
         {
             mut std::ui::painter p = bar.painter();
             p.list.fill(r, t.chrome, 0.0);
@@ -71,9 +73,12 @@ namespace GLT::launcher {
             }
             p.list.draw_icon(icons[i], std::ui::rect{ .x = b.x + 16.0, .y = b.y + 12.0, .width = 12.0, .height = 12.0 }, t.muted.mix(t.text, resp.state.hover));
             if (resp.clicked) {
-                if (i == 0) { win.minimize(); }
-                else if (i == 1) { if (win.is_maximized()) { win.restore(); } else { win.maximize(); } }
-                else { win.request_close(); }
+                if (i == 0) { windows.set_state(win, GLT::platform::window_state::minimized); }
+                else if (i == 1) {
+                    bool maximized = windows.state(win) == GLT::platform::window_state::maximized;
+                    windows.set_state(win, if (maximized) { GLT::platform::window_state::windowed } else { GLT::platform::window_state::maximized });
+                }
+                else { windows.request_close(win); }
             }
         }
     }
@@ -232,26 +237,37 @@ namespace GLT::launcher {
             mut std::log::session log = std::log::start(std::log::options{});
             _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = log_pattern.clone(), .min_level = opts.log_level });
 
-            mut std::windowing::system sys = match (std::windowing::system::start()) {
-                std::ok(s) => move s,
+            // the engine's window system: the window's events come through the router
+            mut std::event::router router = std::event::router::make();
+            std::event::inbox<GLT::platform::window_event> window_events = router.subscribe<GLT::platform::window_event>(std::event::inbox_options{});
+            mut GLT::platform::window_system windows = GLT::platform::window_system::make(mut router, true);
+            GLT::platform::window_handle main_window = match (windows.open(GLT::platform::window_attributes{
+                .title            = std::string::from("Gluttony launcher"),
+                .size             = std::windowing::size{ .width = 1280, .height = 800 },
+                .decorated        = false,
+                .graphics         = std::some(std::render::minimal::api),
+                .close_on_request = false,
+            }, 0)) {
+                std::ok(handle) => handle,
                 std::error(e) => {
-                    std::log::error(f"no window system: {e}");
+                    std::log::error(f"no window [{e}]");
                     return std::error(std::exit_code::failure);
                 },
             };
-            mut std::render::minimal::renderer gfx = match (std::render::minimal::renderer::open(mut sys, std::render::window_options{
-                .title = "Gluttony launcher", .width = 1280, .height = 800, .decorated = false, .vsync = false,
-            })) {
-                std::ok(r) => move r,
-                std::error(e) => {
-                    std::log::error(f"no renderer: {e}");
-                    return std::error(std::exit_code::failure);
+            mut std::render::minimal::painter gfx = match (windows.gl_window(main_window)) {
+                std::some(win) => match (std::render::minimal::painter::make(mut win)) {
+                    std::ok(p) => move p,
+                    std::error(e) => {
+                        std::log::error(f"no renderer: {e}");
+                        return std::error(std::exit_code::failure);
+                    },
                 },
+                std::none => return std::error(std::exit_code::failure),
             };
             // The logo is white: the title bar tints it with the accent. The texture is made at twice the size it is
             // drawn at, from the large file
             std::image::rgba8 logo = std::image::decode_png(std::embed("../asset/logo.png")).expect("the logo");
-            gfx.window().set_icon(std::windowing::image{ .width = logo.width, .height = logo.height, .pixels = logo.pixels.clone() });
+            windows.set_icon(main_window, std::windowing::image{ .width = logo.width, .height = logo.height, .pixels = logo.pixels.clone() });
             std::ui::texture mark = gfx.upload(logo.resized(36, 36));
 
             mut GLT::launcher::state st = GLT::launcher::load_state();
@@ -262,7 +278,8 @@ namespace GLT::launcher {
             std::ui::styled::apply_now(mut ctx, st.look);
             std::log::info(f"launcher started: [{st.projects.length()}] projects, [{st.engines.length()}] engines, wiki cloned [{st.wiki.cloned}]");
             return std::ok(GLT::launcher::app{
-                .settings = move opts, .log = move log, .sys = move sys, .gfx = move gfx,
+                .settings = move opts, .log = move log, .router = move router, .window_events = move window_events,
+                .windows = move windows, .main_window = main_window, .gfx = move gfx,
                 .ctx = move ctx, .st = move st, .mark = mark,
             });
         }
@@ -289,10 +306,14 @@ namespace GLT::launcher {
                 std::ok(w) => std::some(move w),
                 std::error(_) => std::none,
             };
-            while (!gfx.window().should_close()) {
+            while (!windows.should_close(main_window)) {
                 f32 dt = cast::round<f32>(limiter.limit().as_seconds_f64());
-                sys.poll();
-                gfx.window().drain_events(mut events);
+                windows.poll_events();
+                _ = router.deliver();
+                events.clear();
+                while (window_events.next() is std::some(e)) {
+                    if (e.window == main_window) { events.push(e.event); }
+                }
                 st.clock = limiter.total().as_seconds_f64();
                 st.now = std::time::wall_time::now().seconds;
                 GLT::launcher::poll(mut st);
@@ -306,7 +327,7 @@ namespace GLT::launcher {
                     },
                     std::none => {},
                 }
-                if (st.quit) { gfx.window().request_close(); }
+                if (st.quit) { windows.request_close(main_window); }
                 load_images();
                 if (st.look_changed) {
                     st.look_changed = false;
@@ -316,9 +337,9 @@ namespace GLT::launcher {
                 std::ui::input in = if (scripted) {
                     std::ui::input{ .cursor = cursor, .dt = dt }
                 } else {
-                    std::ui::input_of(gfx.window().input(), events.as_span(), dt)
+                    std::ui::input_of(windows.input(main_window), events.as_span(), dt)
                 };
-                std::ui::vec2 size = std::ui::window_size(gfx.window().size());
+                std::ui::vec2 size = std::ui::window_size(windows.size(main_window));
                 if (size != last_size) {
                     std::log::trace(f"window [{size.x}]x[{size.y}]");
                     last_size = size;
@@ -329,15 +350,21 @@ namespace GLT::launcher {
                 }
                 draw_ui(move in, size);
                 if (scripted && limiter.passes() == 9) {
-                    std::image::rgba8 shot = gfx.draw_and_capture(ctx.draw_data(), ctx.fonts(), st.tokens.base);
+                    std::image::rgba8 shot = match (windows.gl_window(main_window)) {
+                        std::some(win) => gfx.draw_and_capture(mut win, ctx.draw_data(), ctx.fonts(), st.tokens.base),
+                        std::none => std::image::rgba8{},
+                    };
                     std::darray<u8> png = std::image::encode_png(shot);
                     match (std::filesystem::write_bytes(std::filesystem::path::from(settings.screenshot.as_str()), png.as_span())) {
                         std::ok(_) => std::log::info(f"screenshot [{settings.screenshot}]"),
                         std::error(e) => std::log::error(f"screenshot not written: {e}"),
                     }
-                    gfx.window().request_close();
+                    windows.request_close(main_window);
                 } else {
-                    gfx.draw(ctx.draw_data(), ctx.fonts(), st.tokens.base);
+                    match (windows.gl_window(main_window)) {
+                        std::some(win) => gfx.draw(mut win, ctx.draw_data(), ctx.fonts(), st.tokens.base),
+                        std::none => {},
+                    }
                 }
             }
             std::log::info("launcher closed");
@@ -346,8 +373,11 @@ namespace GLT::launcher {
     private:
         GLT::launcher::options                  settings;
         std::log::session                       log;
-        std::windowing::system                  sys;
-        std::render::minimal::renderer          gfx;
+        std::event::router                      router;
+        std::event::inbox<GLT::platform::window_event> window_events;
+        GLT::platform::window_system            windows;
+        GLT::platform::window_handle            main_window = default;
+        std::render::minimal::painter           gfx;                    // draws into the main window
         std::ui::immediate::context             ctx;
         GLT::launcher::state                    st;
         std::ui::texture                        mark = default;
@@ -358,7 +388,7 @@ namespace GLT::launcher {
 
             mut std::ui::immediate::frame f = ctx.begin_frame(move in, size);
             f32 body_height = size.y - title_height - status_height;
-            title_bar(mut f, mut st, mut gfx.window(), mark, size.x);
+            title_bar(mut f, mut st, mut windows, main_window, mark, size.x);
             side_bar(mut f, mut st, body_height);
             status_bar(mut f, mut st, size);
             {

@@ -7,6 +7,11 @@ namespace build {
 
         std::build::target launcher = graph.add_executable(std::build::edax_target{ .name = "launcher", .root = "src/entry_point.ed", .modules = "src" });
         graph.hot_reload(launcher);
+
+        // the engine's modules (its window system) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = "../core" });
+        graph.import_modules(launcher, core, "engine");
+
         graph.output_dir("../build/{name}/{mode}");
     }
 }

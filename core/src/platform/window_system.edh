@@ -100,6 +100,16 @@ namespace GLT::platform {
 
         void set_cursor(GLT::platform::window_handle window, std::windowing::cursor_mode mode) mut;
 
+        void set_icon(GLT::platform::window_handle window, std::windowing::image& icon) mut;
+
+        // Asks the window to close, like its title bar's X: should_close() is true from now on, and a window with
+        // `close_on_request` closes on the next poll_events()
+        void request_close(GLT::platform::window_handle window) mut;
+
+        // Lets the window manager move the window with the mouse, starting now: for a title bar the program draws
+        // itself (undecorated windows), when the left button goes down on it
+        void begin_move(GLT::platform::window_handle window) mut;
+
         ~window_system();
     }
 

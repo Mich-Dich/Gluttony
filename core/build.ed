@@ -8,6 +8,9 @@ namespace build {
         graph.output_dir("../build/{name}/{mode}");
         std::build::target engine = graph.add_executable(std::build::edax_target{ .name = "engine", .root = "src/entry_point.ed", .modules = "src" });
 
+        // what other projects (the launcher) import as `engine::...`
+        graph.export_modules(engine, "engine", "src");
+
         // // plugins go into `plugin` next to the engine, where its plugin manager looks
         // std::build::target example = graph.add_plugin(std::build::edax_target{ .name = "example", .root = "../plugins/example/example.ed" });
         // graph.output_dir(example, "../build/engine/{mode}/plugin");
