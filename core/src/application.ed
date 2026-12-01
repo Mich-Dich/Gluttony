@@ -59,6 +59,9 @@ namespace GLT {
                 std::none => std::filesystem::executable_dir(),
             };
 
+            _ = GLT::plugin_manager::discover_plugins(std::filesystem::executable_dir() / "plugin");
+            app.enter_plugin_phase(GLT::api::phase::earliest_possible);
+            
             mut std::log::session log = match (GLT::util::init_default_logger(project.clone(), std::filesystem::path::relative("log"), opts.log_level)) {
                 std::ok(started) => move started,
                 std::error(code) => return std::error(code),
@@ -71,10 +74,12 @@ namespace GLT {
             std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = worker_count, .name = "worker" });
             std::log::debug(f"[{cores}] cores: [{worker_count}] workers, [{dedicated_threads}] dedicated threads and main");
 
-            // the application claims the requests addressed to it; plugins only post them
+            // the application claims the requests addressed to it; plugins post them
             mut std::event::router events = std::event::router::make();
             std::event::inbox<GLT::api::quit_requested> quits = events.claim<GLT::api::quit_requested>(std::event::inbox_options{})
                 .expect("the application claims quit_requested first");
+
+            app.enter_plugin_phase(GLT::api::phase::pre_application_init);
                 
             // the main window comes before the plugins, so a renderer finds it when it is activated
             mut GLT::platform::window_system windows = GLT::platform::window_system::make(mut events, !opts.headless);
@@ -86,7 +91,7 @@ namespace GLT {
                 }, 0)) {
                     std::ok(handle) => handle,
                     std::error(e) => {
-                        std::log::error(f"the main window couldn't be opened [{e}] (--headless runs without one)");
+                        std::log::error(f"the main window couldn't be opened [{e}]");
                         return std::error(std::exit_code::failure);
                     },
                 };
@@ -107,10 +112,6 @@ namespace GLT {
                 .main_window  = main_window,
             };
 
-            _ = GLT::plugin_manager::discover_plugins(std::filesystem::executable_dir() / "plugin");
-            app.enter(GLT::api::phase::earliest_possible);
-            app.enter(GLT::api::phase::pre_application_init);
-            
             mut u64 active = 0;
             for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
                 if (plugin.users > 0) { active += 1; }
@@ -118,14 +119,14 @@ namespace GLT {
             app.router.post(GLT::api::application_ready{ .plugins = active });     // delivered at the start of the first pass
             std::log::trace("application made");
 
-            app.enter(GLT::api::phase::post_application_init);
+            app.enter_plugin_phase(GLT::api::phase::post_application_init);
             return std::ok(move app);
         }
 
 
         void run() mut {
 
-            enter(GLT::api::phase::pre_application_run);
+            enter_plugin_phase(GLT::api::phase::pre_application_run);
             fps_limiter = std::time::loop_repeat_limiter::every(fps_limiter.interval());     // the first pass starts now, not at make()
             std::log::trace("loop started");
 
@@ -155,7 +156,7 @@ namespace GLT {
 
             pump_main_thread();                                    // what was posted during the last pass
             std::log::trace(f"loop ended after [{passes}] passes, [{fps_limiter.total()}]");
-            enter(GLT::api::phase::post_application_run);
+            enter_plugin_phase(GLT::api::phase::post_application_run);
         }
 
 
@@ -204,12 +205,12 @@ namespace GLT {
         ~application() {
 
             std::log::trace("application shutting down");
-            enter(GLT::api::phase::pre_application_shutdown);
-            enter(GLT::api::phase::post_application_shutdown);
+            enter_plugin_phase(GLT::api::phase::pre_application_shutdown);
+            enter_plugin_phase(GLT::api::phase::post_application_shutdown);
             inbox.close();
             pump_main_thread();                                         // work posted while the plugins shut down
             std::log::info("application shut down");
-            enter(GLT::api::phase::final_cleanup);
+            enter_plugin_phase(GLT::api::phase::final_cleanup);
         }
 
     private:
@@ -229,7 +230,7 @@ namespace GLT {
 
 
         // Enters a phase of the plugin manager: plugins are activated and deactivated with the project and the router
-        void enter(GLT::api::phase phase) mut {
+        void enter_plugin_phase(GLT::api::phase phase) mut {
 
             mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router, .main_window = main_window };
             GLT::plugin_manager::enter_phase(phase, mut ctx);

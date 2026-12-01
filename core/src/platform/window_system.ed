@@ -344,6 +344,15 @@ namespace GLT::platform {
         }
 
 
+        std::option<std::windowing::native_handle> native(GLT::platform::window_handle window) {
+
+            match (look(window)) {
+                std::some(w) => return std::some(w.native()),
+                std::none => return std::none,
+            }
+        }
+
+
         void show(GLT::platform::window_handle window, bool visible) mut {
 
             match (find(window)) {

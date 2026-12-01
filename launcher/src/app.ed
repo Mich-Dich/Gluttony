@@ -1,8 +1,9 @@
 
 import std;
-import state;
 import engine::platform::window_types;
 import engine::platform::window_system;
+
+import state;
 import data::config;
 import data::settings;
 import data::projects;
@@ -235,7 +236,10 @@ namespace GLT::launcher {
                 std::error(e) => return std::error(e.report()),
             };
             mut std::log::session log = std::log::start(std::log::options{});
-            _ = log.add(std::log::console::make(), std::log::sink_options{ .pattern = log_pattern.clone(), .min_level = opts.log_level });
+            _ = log.add(std::log::console::make(), std::log::sink_options{ 
+                .pattern = log_pattern.clone(),
+                .min_level = opts.log_level
+            });
 
             // the engine's window system: the window's events come through the router
             mut std::event::router router = std::event::router::make();
@@ -245,7 +249,7 @@ namespace GLT::launcher {
                 .title            = std::string::from("Gluttony launcher"),
                 .size             = std::windowing::size{ .width = 1280, .height = 800 },
                 .decorated        = false,
-                .graphics         = std::some(std::render::minimal::api),
+                .graphics         = std::some(std::ui::display::api),
                 .close_on_request = false,
             }, 0)) {
                 std::ok(handle) => handle,
@@ -254,8 +258,8 @@ namespace GLT::launcher {
                     return std::error(std::exit_code::failure);
                 },
             };
-            mut std::render::minimal::painter gfx = match (windows.gl_window(main_window)) {
-                std::some(win) => match (std::render::minimal::painter::make(mut win)) {
+            mut std::ui::display::presenter gfx = match (windows.gl_window(main_window)) {
+                std::some(win) => match (std::ui::display::presenter::make(mut win)) {
                     std::ok(p) => move p,
                     std::error(e) => {
                         std::log::error(f"no renderer: {e}");
@@ -377,7 +381,7 @@ namespace GLT::launcher {
         std::event::inbox<GLT::platform::window_event> window_events;
         GLT::platform::window_system            windows;
         GLT::platform::window_handle            main_window = default;
-        std::render::minimal::painter           gfx;                    // draws into the main window
+        std::ui::display::presenter             gfx;                    // draws into the main window
         std::ui::immediate::context             ctx;
         GLT::launcher::state                    st;
         std::ui::texture                        mark = default;
