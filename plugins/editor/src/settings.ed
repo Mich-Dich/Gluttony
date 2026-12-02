@@ -1,0 +1,121 @@
+import std;
+import keymap;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Writes `text` to `name` in the config folder, making the folder first
+    private std::result<void, std::io_error> write_config(std::str name, std::str text) {
+
+        match (std::filesystem::create_directories(GLT::editor::config_dir())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e),
+        }
+        return std::filesystem::write_text(GLT::editor::config_dir() / name, text);
+    }
+
+
+    // The value of `key = value` in editor.cfg, trimmed; empty when the file or the line isn't there
+    private std::string config_value(std::str key) {
+
+        std::string text = std::filesystem::read_text(GLT::editor::config_dir() / "editor.cfg").value_or(std::string{});
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            std::darray<std::str> sides = line.split('=');
+            if (sides.length() == 2 && sides[0].trim() == key) { return std::string::from(sides[1].trim()); }
+        }
+        return std::string{};
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::filesystem::absolute_path config_dir() { return std::filesystem::user_config_dir("gluttony"); }
+
+
+    std::ui::styled::settings load_style() {
+
+        return match (std::filesystem::read_text(GLT::editor::config_dir() / "style.cfg")) {
+            std::ok(text) => std::ui::styled::settings::parse(text.as_str()),
+            std::error(_) => std::ui::styled::settings{},
+        };
+    }
+
+
+    std::result<void, std::io_error> save_style(std::ui::styled::settings& look) {
+
+        return GLT::editor::write_config("style.cfg", look.to_text().as_str());
+    }
+
+
+    GLT::editor::keymap load_keys() {
+
+        return match (std::filesystem::read_text(GLT::editor::config_dir() / "editor.cfg")) {
+            std::ok(text) => GLT::editor::keymap::parse(text.as_str()),
+            std::error(_) => GLT::editor::keymap::defaults(),
+        };
+    }
+
+
+    bool load_open_floating() { return GLT::editor::config_value("windows").as_str() == "floating"; }
+
+
+    bool load_ui_opengl() { return GLT::editor::config_value("ui").as_str() == "opengl"; }
+
+
+    std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating, bool ui_opengl) {
+
+        mut std::string text = std::string::from("# The Gluttony editor's settings, changed by its Settings window\n");
+        text.push_str("# windows = docked | floating: where windows go when they open\n");
+        text.push_str(if (open_floating) { "windows = floating\n" } else { "windows = docked\n" });
+        text.push_str("# ui = vulkan | opengl: what draws the editor (read when it starts; OpenGL is also the fallback when Vulkan can't start)\n");
+        text.push_str(if (ui_opengl) { "ui = opengl\n" } else { "ui = vulkan\n" });
+        text.push_str("# key.<action> = [ctrl+][shift+][alt+][super+]<key>, empty for none; key names are std::windowing::key's (f11, comma, q, page_up, ...)\n");
+        text.push_str(keys.to_text().as_str());
+        return GLT::editor::write_config("editor.cfg", text.as_str());
+    }
+
+
+    std::option<std::ui::dock::workspace> load_layout() {
+
+        return match (std::filesystem::read_text(GLT::editor::config_dir() / "editor.layout")) {
+            std::ok(text) => std::ui::dock::workspace::from_text(text.as_str()),
+            std::error(_) => std::none,
+        };
+    }
+
+
+    std::result<void, std::io_error> save_layout(std::ui::dock::workspace& ws) {
+
+        return GLT::editor::write_config("editor.layout", ws.to_text().as_str());
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

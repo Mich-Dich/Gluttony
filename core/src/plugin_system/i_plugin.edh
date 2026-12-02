@@ -1,6 +1,7 @@
 
 import std;
 import platform::window_types;
+import platform::window_system;
 
 
 
@@ -79,6 +80,19 @@ namespace GLT::api {
     }
 
 
+    // One line of the engine's log: posted for every record the engine logs (from its log thread), delivered with the
+    // pass's other events. What a console, an in-game log or a crash reporter shows
+    struct log_record {
+
+        std::log::level                             level = std::log::level::info;
+        std::string                                 message = default;
+        std::string                                 thread = default;       // the thread's name
+        std::string                                 file = default;         // the source file's name
+        u32                                         line = 0;
+        std::time::wall_time                        time = default;
+    }
+
+
     // Asks the application to end the loop after the current pass. Claimed by the application
     @std::event::request
     struct quit_requested {
@@ -109,6 +123,7 @@ namespace GLT::api {
         mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
         std::thread_pool&                           workers;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
+        mut GLT::platform::window_system&           windows;                // the engine's windows: draw into one, read its input
     }
 
     // INTERFACES ======================================================================================================

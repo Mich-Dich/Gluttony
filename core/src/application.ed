@@ -82,6 +82,7 @@ namespace GLT {
                 std::ok(started) => move started,
                 std::error(code) => return std::error(code),
             };
+            _ = log.add(GLT::util::event_sink::make(events.poster()), std::log::sink_options{});     // the log as events, for consoles
 
             // main and the dedicated threads have a core each; the pool gets the rest (at least one)
             usize cores = std::thread::available_parallelism();
@@ -122,14 +123,27 @@ namespace GLT {
                 .renders      = GLT::render_system::make(),
             };
 
-            // the renderer: the one asked for, else the first renderer plugin found; none without a window
+            // the renderer: one a plugin asked for while the engine started (a tool that draws the window itself), else
+            // the one on the command line, else the renderer plugin with the highest priority; none without a window
+            _ = app.router.deliver();
+            mut std::option<std::string> requested = std::none;
+            while (app.switches.next() is std::some(request)) { requested = std::some(request.name.clone()); }
             if (!app.settings.headless) {
-                std::string wanted = match (app.settings.renderer) {
-                    std::some(name) => if (name.as_str() == "none") { std::string{} } else { name.clone() },
-                    std::none => GLT::application::preferred_renderer(),
+                std::string wanted = match (requested) {
+                    std::some(name) => {
+                        if (name.is_empty()) { std::log::info("no renderer: a plugin asked for none while the engine started"); }
+                        else { std::log::info(f"renderer [{name.as_str()}] asked for by a plugin while the engine started"); }
+                        name.clone()
+                    },
+                    std::none => match (app.settings.renderer) {
+                        std::some(name) => if (name.as_str() == "none") { std::string{} } else { name.clone() },
+                        std::none => GLT::application::preferred_renderer(),
+                    },
                 };
                 if (!wanted.is_empty()) { _ = app.switch_renderer(wanted.as_str()); }
             }
+
+            app.enter_plugin_phase(GLT::api::phase::post_application_init);
 
             mut u64 active = 0;
             for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
@@ -137,8 +151,6 @@ namespace GLT {
             }
             app.router.post(GLT::api::application_ready{ .plugins = active });     // delivered at the start of the first pass
             std::log::trace("application made");
-
-            app.enter_plugin_phase(GLT::api::phase::post_application_init);
             return std::ok(move app);
         }
 
@@ -164,6 +176,7 @@ namespace GLT {
                         .world       = world,
                         .workers     = pool,
                         .main_window = main_window,
+                        .windows     = windows,
                     };
                     GLT::plugin_manager::update_plugins(mut ctx);
                 }

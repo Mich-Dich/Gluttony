@@ -1,5 +1,6 @@
 
 import std;
+import plugin_system::i_plugin;
 
 
 
@@ -58,6 +59,37 @@ namespace GLT::util {
     }
 
     // CLASS IMPLEMENTATION ============================================================================================
+
+    class event_sink {
+    public:
+
+        static std::unique_ptr<GLT::util::event_sink> make(std::event::poster target) {
+
+            return std::unique_ptr<GLT::util::event_sink>::make(GLT::util::event_sink{ .target = move target });
+        }
+
+
+        bool colored() override { return false; }
+
+
+        void write(std::log::record& r, std::str line) mut override {
+
+            _ = target.post(GLT::api::log_record{
+                .level   = r.level,
+                .message = std::string::from(r.message),
+                .thread  = std::string::from(r.thread_name),
+                .file    = std::string::from(r.where.file_name),
+                .line    = r.where.line,
+                .time    = r.time,
+            });                                                     // the router is gone at the very end: nothing to show it then
+        }
+
+
+        void flush() mut override {}
+
+    private:
+        std::event::poster                                  target;
+    }
 
     // CLASS PUBLIC ====================================================================================================
 

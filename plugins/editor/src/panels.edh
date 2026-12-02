@@ -1,0 +1,72 @@
+import std;
+import state;
+import skin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time f32 top_height = 44.0;
+    compile_time f32 status_height = 28.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // DM Sans (regular and semibold, std's own faces) and JetBrains Mono
+    std::ui::fonts make_fonts();
+
+
+    // The bar at the top: the logo, the menus, the tools and the mode. Menus that need the layout (Window) read `ws`
+    void top_bar(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, mut std::ui::dock::workspace& ws, std::ui::texture mark, f32 width);
+
+
+    // The bar at the bottom: a notice or "ready", the frame time, the world's size, the mode and the selection
+    void status_bar(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, std::ui::vec2 size, usize entities);
+
+
+    // The viewport window: the scene's image (for now a black one, `image`) fitted into the panel
+    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, std::ui::texture image);
+
+
+    // The world's entities as a tree (children under their parent); a click selects
+    void world_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world);
+
+
+    // The selected entity and the names of its components
+    void inspector_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world);
+
+
+    // The project folder: a folder tree and the open folder's files as tiles
+    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // The engine's log, newest first (scrolls), filtered by level and text
+    void console_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // The editor's settings as a searchable list: a search field and a chip per section above the sections, each with
+    // its title and explanation on the left and its settings as rows on the right, every row with its controls beside
+    // its title (under it in narrow windows)
+    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // The mesh editor's preview panels: a window with a dockspace of its own whose panels dock only in it
+    void mesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, std::ui::texture image);
+
+
+    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

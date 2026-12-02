@@ -1,5 +1,6 @@
 
 import std;
+import plugin_system::i_plugin;
 
 
 
@@ -25,5 +26,19 @@ namespace GLT::util {
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================
+
+    // A log sink that posts every record as a GLT::api::log_record on a router: the engine's log as events, for
+    // anyone who wants to show it
+    class event_sink : std::log::sink {
+    public:
+
+        static std::unique_ptr<GLT::util::event_sink> make(std::event::poster target);
+
+        bool colored() override;
+
+        void write(std::log::record& r, std::str line) mut override;
+
+        void flush() mut override;
+    }
 
 }
