@@ -1,0 +1,140 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // The bytes of `elements`, as they are in memory
+    private template<type T>
+    std::darray<u8> bytes_of(std::span<T> elements) {
+
+        usize size = elements.length() * std::size_of<T>();
+        if (size == 0) { return std::darray<u8>{}; }
+        std::span<u8> raw = unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&elements[0]), size) };
+        return std::darray<u8>::from(raw);
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::render::geometry>();
+        world.register_component<GLT::render::transform>();
+        world.register_component<GLT::render::camera>();
+    }
+
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class geometry_data {
+    public:
+
+        template<type T>
+        static std::shared_ptr<GLT::render::geometry_data> make(GLT::render::topology topology, std::span<T> elements) {
+
+            mut GLT::render::geometry_data built = GLT::render::geometry_data::build(topology);
+            built.add_stream<T>("elements", elements);
+            return built.share();
+        }
+
+
+        template<type T>
+        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology, std::span<T> elements, std::span<u32> indices) {
+
+            mut GLT::render::geometry_data built = GLT::render::geometry_data::build(topology);
+            built.add_stream<T>("elements", elements);
+            built.set_indices(indices);
+            return built.share();
+        }
+
+
+        static GLT::render::geometry_data build(GLT::render::topology topology) {
+
+            return GLT::render::geometry_data{ .primitives = topology };
+        }
+
+
+        template<type T>
+        void add_stream(std::str name, std::span<T> elements) mut {
+
+            std::log::validate(streams.is_empty() || streams[0].count == elements.length(),
+                f"geometry_data.add_stream: [{name}] has [{elements.length()}] elements, the geometry [{streams[0].count}]") else { return; }
+            streams.push(GLT::render::stream{
+                .name   = std::string::from(name),
+                .layout = std::graphics::layout::of<T>(),
+                .bytes  = GLT::render::bytes_of<T>(elements),
+                .count  = elements.length(),
+            });
+        }
+
+
+        void set_indices(std::span<u32> new_indices) mut { indices = std::darray<u32>::from(new_indices); }
+
+
+        void set_patch_size(u32 size) mut { patch_size = size; }
+
+
+        std::shared_ptr<GLT::render::geometry_data> share() move { return std::shared_ptr<GLT::render::geometry_data>::make(this); }
+
+
+        GLT::render::topology get_topology() { return primitives; }
+
+
+        u32 get_patch_size() { return patch_size; }
+
+
+        usize get_element_count() { return if (streams.is_empty()) { 0 } else { streams[0].count }; }
+
+
+        std::span<GLT::render::stream> get_streams() { return streams.as_span(); }
+
+
+        std::span<u32> get_indices() { return indices.as_span(); }
+
+
+        std::option<GLT::render::found_field> find_field(std::str name) {
+
+            for (usize s : 0..streams.length()) {
+                std::graphics::layout::description& d = streams[s].layout;
+                for (usize i : 0..d.count) {
+                    if (d.fields[i].name == name) { return std::some(GLT::render::found_field{ .stream = s, .field = d.fields[i] }); }
+                }
+            }
+            return std::none;
+        }
+
+    private:
+
+        GLT::render::topology                       primitives = GLT::render::topology::triangles;     // how the elements make primitives
+        u32                                         patch_size = 3;
+        std::darray<GLT::render::stream>            streams = default;
+        std::darray<u32>                            indices = default;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

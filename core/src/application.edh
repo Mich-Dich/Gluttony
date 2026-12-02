@@ -4,6 +4,7 @@ import util::dedicated_thread;
 import plugin_system::i_plugin;
 import platform::window_types;
 import platform::window_system;
+import render::render_system;
 
 
 
@@ -32,6 +33,9 @@ namespace GLT {
 
         @std::args::flag{ .help = "Run without a window (servers, tests)" }
         bool                                    headless = false;
+
+        @std::args::option{ .value_name = "name", .help = "The renderer plugin [default: the one with the highest priority]; 'none' for none" }
+        std::option<std::string>                renderer = std::none;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -65,12 +69,19 @@ namespace GLT {
         // Passes of the loop per second (60 by default), held by a std::time::loop_repeat_limiter
         void set_target_fps(f32 fps) mut;
 
+
+        // Makes the renderer plugin `name` the active one ("" for none). Plugins ask for it with a
+        // GLT::api::renderer_switch_requested event. False when it can't be loaded or attached (then none is active)
+        bool switch_renderer(std::str name) mut;
+
         // GETTERS -----------------------------------------------------------------------------------------------------
         
         std::thread_pool& get_workers();                    // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
         std::channel_sender<GLT::job> get_main_thread();    // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
         GLT::api::project_info& get_project();
         mut std::event::router& get_events() mut;           // Application's event router
+        mut std::ecs::world& get_world() mut;               // the scene: what plugins add and renderers draw (render::scene)
+        std::str get_renderer();                            // the active renderer plugin, "" for none
         f32 get_delta_time();                               // seconds the last pass took
         f64 get_total_time();                               // seconds since run() started
         u64 get_frame();                                    // passes since run() started

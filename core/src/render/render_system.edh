@@ -1,0 +1,59 @@
+import std;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The active renderer plugin and the render thread. Owned by the application; main thread only.
+    //
+    // Each pass, `frame` waits until the render thread is done with the last frame, lets the renderer extract the next
+    // one from the world on the main thread, and hands the renderer to the render thread, which renders while the main
+    // thread runs the next pass. The renderer object moves to the render thread and back, so only one thread has it
+    class render_system {
+    public:
+
+        // Starts the render thread; no renderer yet
+        static GLT::render_system make();
+
+
+        // Makes the renderer plugin `name` (a plugin discovery found whose entry class is a GLT::api::renderer) the
+        // active one and attaches it to `window`; "" leaves the engine without a renderer. The one active before is
+        // detached and unloaded first. False when the new one can't be loaded or attached (then none is active)
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer) mut;
+
+
+        // One pass: waits for the last frame, extracts the next and starts rendering it. Nothing without a renderer
+        void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut;
+
+
+        // Waits for the last frame, then detaches and unloads the renderer. The application calls it before the world
+        // and the windows go
+        void shutdown(mut GLT::api::lifecycle_context& ctx) mut;
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        std::str get_active();                                      // the active renderer's name, "" for none
+        u64 get_frames();                                           // frames rendered since the renderer was attached
+
+        ~render_system();
+    }
+
+}

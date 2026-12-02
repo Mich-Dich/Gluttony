@@ -1,6 +1,7 @@
 
 import std;
 import plugin_system::i_plugin;
+import plugin_system::i_renderer;
 
 
 
@@ -64,7 +65,14 @@ namespace GLT::plugin_manager {
             .load_phase   = info.load_phase,
             .ticks        = info.ticks,
             .path         = path.clone(),
+            .renderer     = library.provides<GLT::api::renderer>(),
         };
+        if (plugin.renderer) {
+            match (library.value<GLT::api::renderer_info>("renderer")) {
+                std::ok(about) => { plugin.renderer_priority = about.priority; },
+                std::error(e) => { std::log::warn(f"renderer [{plugin.name.as_str()}] exports no 'renderer' it can read [{e}]: priority 0"); },
+            }
+        }
         for (std::str dependency : info.dependencies) { plugin.dependencies.push(std::string::from(dependency)); }
         std::log::trace(f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] with [{plugin.dependencies.length()}] dependencies");
         return std::some(move plugin);
@@ -166,6 +174,12 @@ namespace GLT::plugin_manager {
             std::some(p) => {
                 std::log::trace(f"calling on_deactivate of plugin [{state.known[i].name.as_str()}]");
                 p->on_deactivate(mut ctx);
+                // what the world holds of the plugin's code goes while that code is still loaded: values of its
+                // component types become stored data (back when it is loaded again), its resources and systems go
+                std::ecs::forget_report forgotten = ctx.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                if (forgotten.types + forgotten.resources + forgotten.systems > 0) {
+                    std::log::debug(f"plugin [{state.known[i].name.as_str()}] leaves the world: [{forgotten.types}] component types ([{forgotten.stored}] values stored, [{forgotten.dropped}] dropped), [{forgotten.resources}] resources, [{forgotten.systems}] systems");
+                }
             },
             std::none => { return; },
         }
@@ -230,6 +244,10 @@ namespace GLT::plugin_manager {
         usize i = index_of(state.known.as_span(), name);
         if (i == usize::max) {
             std::log::error(f"plugin '{name}' can't be acquired: there is no such plugin");
+            return false;
+        }
+        if (state.known[i].renderer) {
+            std::log::error(f"plugin '{name}' is a renderer: the render system makes it the active one (renderer_switch_requested)");
             return false;
         }
         if (state.known[i].users > 0) {
@@ -321,7 +339,7 @@ namespace GLT::plugin_manager {
         }
         mut u32 activated = 0;
         for (usize i : 0..state.known.length()) {
-            if (state.known[i].load_phase != new_phase || state.known[i].held_by_phase) { continue; }
+            if (state.known[i].load_phase != new_phase || state.known[i].held_by_phase || state.known[i].renderer) { continue; }
             std::string name = state.known[i].name.clone();
             if (GLT::plugin_manager::acquire(name.as_str(), mut ctx)) {
                 state.known[i].held_by_phase = true;

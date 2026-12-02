@@ -25,6 +25,8 @@ namespace GLT::plugin_manager {
         bool                        ticks = false;
         std::darray<std::string>    dependencies = default;
         std::filesystem::path       path = default;
+        bool                        renderer = false;           // its entry class is a GLT::api::renderer: the render system loads it, not the phases
+        i32                         renderer_priority = 0;      // its GLT::api::renderer_info's
 
         // how many acquired it (the phase that activated it counts as one)
         u32                         users = 0;

@@ -1,0 +1,144 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the engine's world holds for renderers: components of the std::ecs world, read by whichever renderer plugin is
+// active (GLT::api::renderer::extract). Core keeps the truth on the CPU; a renderer keeps GPU copies of what it draws,
+// so a new renderer uploads everything again from here.
+//
+// The components are open: a geometry is any set of streams described by std::graphics::layout, with any topology
+// (points, lines, triangles, patches), and a plugin may add component types of its own (splats, volumes, SDF shapes)
+// for renderers that understand them. A renderer draws what it knows and leaves the rest
+//
+//     std::shared_ptr<GLT::render::geometry_data> cloud = GLT::render::geometry_data::make(GLT::render::topology::points, points.as_span());
+//     ctx.world.spawn(GLT::render::geometry{ .data = cloud }, GLT::render::transform{});
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How a geometry's elements make primitives
+    enum topology : u8 {
+
+        points,
+        lines,
+        line_strip,
+        triangles,
+        triangle_strip,
+        patches,                                                    // for tessellation; `patch_size` elements each
+    }
+
+
+    // One stream of a geometry: elements of one struct type as bytes, with the struct's GPU description. A renderer
+    // reads the fields it knows by name ("position", "normal", "color", "uv", ...) and leaves the others
+    struct stream {
+
+        std::string                                 name = default;
+        std::graphics::layout::description          layout = default;
+        std::darray<u8>                             bytes = default;
+        usize                                       count = 0;          // elements
+    }
+
+
+    // A field of a geometry found by name: which stream, and the field there
+    struct found_field {
+
+        usize                                       stream = 0;
+        std::graphics::layout::field                field = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code. The application does it before any
+    // plugin runs: a type registered by a plugin's code would have to be forgotten when that plugin is unloaded
+    void register_components(mut std::ecs::world& world);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The CPU data of a geometry: streams of elements, optional indices, a topology. Shared by every entity that shows
+    // it (GLT::render::geometry holds a std::shared_ptr) and never changed once shared: a changed geometry is a new
+    // geometry_data, so a renderer can keep the old one on its thread until it has uploaded the new one
+    class geometry_data : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        // A geometry with one stream ("elements") of `T`s (a struct std::graphics::layout can describe)
+        template<type T>
+        static std::shared_ptr<GLT::render::geometry_data> make(GLT::render::topology topology, std::span<T> elements);
+
+        // The same, with indices into the elements (u32)
+        template<type T>
+        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology, std::span<T> elements, std::span<u32> indices);
+
+        // A geometry being built: add streams, then share it with `share()`
+        static GLT::render::geometry_data build(GLT::render::topology topology);
+
+        // Adds a stream of `T`s; every stream of a geometry has as many elements as the first
+        template<type T>
+        void add_stream(std::str name, std::span<T> elements) mut;
+
+        void set_indices(std::span<u32> indices) mut;
+
+        // Elements per patch for `topology::patches`
+        void set_patch_size(u32 size) mut;
+
+        // The finished geometry, ready for a component
+        std::shared_ptr<GLT::render::geometry_data> share() move;
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        GLT::render::topology get_topology();
+        u32 get_patch_size();
+        usize get_element_count();                                  // of every stream
+        std::span<GLT::render::stream> get_streams();
+        std::span<u32> get_indices();                               // empty: draw the elements in order
+
+        // The field `name` ("position") in any stream, the first one found
+        std::option<GLT::render::found_field> find_field(std::str name);
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // What an entity shows: shared CPU data. Replacing `data` changes the geometry
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.geometry" }
+    struct geometry {
+
+        std::shared_ptr<GLT::render::geometry_data> data;
+    }
+
+
+    // Where an entity is in the world: its model matrix (rotation, scale, translation)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.transform" }
+    struct transform {
+
+        std::math::mat4x3                           world = default;
+    }
+
+
+    // A point of view: the entity's transform places it (looking along -z, y up), this projects. The active camera
+    // with the lowest `order` draws into the main window
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.camera" }
+    struct camera {
+
+        std::math::radians                          vertical_fov = std::math::deg(60.0);
+        f32                                         near = 0.1;
+        f32                                         far = 1000.0;
+        std::math::vec4                             clear_color = std::math::vec4::make(0.05, 0.05, 0.08, 1.0);
+        i32                                         order = 0;
+        bool                                        active = true;
+    }
+
+}

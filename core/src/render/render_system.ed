@@ -1,0 +1,218 @@
+import std;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+import plugin_system::plugin_manager;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A frame handed to the render thread: the renderer itself and the frame's number
+    private struct render_job {
+
+        std::option<std::plugin<GLT::api::renderer>> renderer = std::none;   // an option so the render thread can take it out
+        u64                                         frame = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The render thread: renders each job it gets and sends the renderer back, until the job channel closes
+    private void render_loop(std::channel_receiver<GLT::render_job>& jobs, std::channel_sender<std::plugin<GLT::api::renderer>>& done) {
+
+        while (jobs.receive() is std::some(job)) {
+            mut GLT::render_job current = move job;
+            mut std::plugin<GLT::api::renderer> renderer = match (std::take(mut current.renderer)) {
+                std::some(r) => move r,
+                std::none => continue,
+            };
+            mut GLT::api::render_context ctx = GLT::api::render_context{ .frame = current.frame };
+            renderer->render(mut ctx);
+            if (done.send(move renderer).is_error()) { return; }
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class render_system {
+    public:
+
+        static GLT::render_system make() {
+
+            std::channel<GLT::render_job> jobs = std::channel<GLT::render_job>::unbounded();
+            std::channel<std::plugin<GLT::api::renderer>> done = std::channel<std::plugin<GLT::api::renderer>>::unbounded();
+            std::channel_receiver<GLT::render_job> job_input = jobs.receiver();
+            std::channel_sender<std::plugin<GLT::api::renderer>> done_output = done.sender();
+            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "render" }, [move job_input, move done_output]() {
+                GLT::render_loop(job_input, done_output);   // borrowed: the lambda owns both ends
+            });
+            return GLT::render_system{ .jobs = move jobs, .done = move done, .thread = std::some(move thread) };
+        }
+
+
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer) mut {
+
+            if (current.is_some() && current_name.as_str() == name) { return true; }      // already the one
+            release(mut ctx);
+            if (name.is_empty()) { return true; }
+
+            mut std::option<std::filesystem::path> path = std::none;
+            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                if (plugin.name.as_str() == name && plugin.renderer) { path = std::some(plugin.path.clone()); }
+            }
+            std::filesystem::path found = match (move path) {
+                std::some(p) => move p,
+                std::none => {
+                    std::log::error(f"there is no renderer plugin [{name}]");
+                    return false;
+                },
+            };
+            mut std::plugin<GLT::api::renderer> loaded = match (std::plugin<GLT::api::renderer>::load(found)) {
+                std::ok(made) => move made,
+                std::error(e) => {
+                    std::log::error(f"the renderer [{name}] can't be loaded [{e}]");
+                    return false;
+                },
+            };
+            loaded->on_activate(mut ctx);
+            GLT::api::attach_context attach = GLT::api::attach_context{ .window = window, .framebuffer = framebuffer };
+            match (loaded->attach(attach)) {
+                std::ok(_) => {},
+                std::error(e) => {
+                    std::log::error(f"the renderer [{name}] can't attach to the window [{e.as_str()}]");
+                    loaded->on_deactivate(mut ctx);
+                    return false;
+                },
+            }
+            std::log::info(f"renderer [{name}] attached");
+            current = std::some(move loaded);
+            current_name = std::string::from(name);
+            first = true;
+            frames = 0;
+            return true;
+        }
+
+
+        void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
+
+            wait();
+            mut std::plugin<GLT::api::renderer> renderer = match (std::take(mut current)) {
+                std::some(r) => move r,
+                std::none => return,
+            };
+            mut GLT::api::extract_context ctx = GLT::api::extract_context{
+                .world       = world,
+                .frame       = pass,
+                .delta_time  = delta_time,
+                .framebuffer = framebuffer,
+                .first       = first,
+            };
+            renderer->extract(mut ctx);
+            first = false;
+            match (jobs.sender().send(GLT::render_job{ .renderer = std::some(move renderer), .frame = pass })) {
+                std::ok(_) => { in_flight = true; },
+                std::error(job) => {
+                    mut GLT::render_job lost = move job;
+                    current = std::take(mut lost.renderer);
+                },       // the render thread is gone: keep it here
+            }
+        }
+
+
+        void shutdown(mut GLT::api::lifecycle_context& ctx) mut {
+
+            release(mut ctx);
+            jobs.close();
+            match (std::take(mut thread)) {
+                std::some(t) => t.join(),
+                std::none => {},
+            }
+        }
+
+
+        std::str get_active() { return current_name.as_str(); }
+
+
+        u64 get_frames() { return frames; }
+
+
+        ~render_system() {
+
+            jobs.close();
+            match (std::take(mut thread)) {
+                std::some(t) => t.join(),
+                std::none => {},
+            }
+        }
+
+    private:
+
+        std::channel<GLT::render_job>                       jobs;               // to the render thread
+        std::channel<std::plugin<GLT::api::renderer>>       done;               // the renderer coming back
+        std::option<std::thread::handle<void>>              thread = std::none;
+        std::option<std::plugin<GLT::api::renderer>>        current = std::none;    // here while the render thread doesn't have it
+        std::string                                         current_name = default;
+        bool                                                in_flight = false;  // the render thread has the renderer
+        bool                                                first = false;
+        u64                                                 frames = 0;
+
+
+        // Waits until the render thread has sent the renderer back
+        void wait() mut {
+
+            if (!in_flight) { return; }
+            match (done.receiver().receive()) {
+                std::some(back) => {
+                    current = std::some(move back);
+                    frames += 1;
+                },
+                std::none => {},
+            }
+            in_flight = false;
+        }
+
+
+        // Detaches and unloads the active renderer
+        void release(mut GLT::api::lifecycle_context& ctx) mut {
+
+            wait();
+            match (std::take(mut current)) {
+                std::some(r) => {
+                    mut std::plugin<GLT::api::renderer> old = move r;
+                    old->detach();
+                    old->on_deactivate(mut ctx);
+                    _ = ctx.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });   // its own component types
+                    std::log::info(f"renderer [{current_name.as_str()}] detached after [{frames}] frames");
+                },
+                std::none => {},
+            }
+            current_name = std::string{};
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

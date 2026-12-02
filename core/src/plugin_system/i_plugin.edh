@@ -94,6 +94,7 @@ namespace GLT::api {
 
         GLT::api::project_info&                     project;
         mut std::event::router&                     events;
+        mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
         GLT::platform::window_handle                main_window = default;  // invalid when headless
     }
 
@@ -105,6 +106,7 @@ namespace GLT::api {
         f32                                         delta_time = 0.0;       // seconds the last pass took
         u64                                         frame = 0;              // passes since the loop started
         mut std::event::router&                     events;
+        mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
         std::thread_pool&                           workers;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
     }

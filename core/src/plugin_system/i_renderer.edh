@@ -1,0 +1,95 @@
+import std;
+import plugin_system::i_plugin;
+import render::scene;
+
+
+
+// What the engine asks of a renderer plugin. A renderer is a plugin like any other (it implements GLT::api::module
+// through GLT::api::renderer) and exports, beside `info`, what it is:
+//
+//     @std::plugin_export
+//     compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{ .graphics = std::graphics::api_name::vulkan, .technique = "raster" };
+//
+//     @std::plugin_entry
+//     class my_renderer : GLT::api::renderer { ... }
+//
+// One renderer is active at a time; the engine loads it itself (not through the plugin phases). Every pass:
+//   1. main thread, after the plugins' updates, while the render thread is idle: `extract` reads what the next frame
+//      draws out of the world (the renderer's own copies: matrices, which geometries changed, ...);
+//   2. render thread: `render` draws it and presents, while the main thread goes on with the next pass.
+// The renderer object moves between the two threads, so it is never used by both at once. Switching renderers
+// (GLT::api::renderer_switch_requested) detaches and unloads the old one and attaches the new one, whose first
+// extract sees every entity again: core keeps the truth, a renderer only GPU copies
+
+namespace GLT::api {
+
+    // TYPES ===========================================================================================================
+
+    // What a renderer plugin is, exported as `renderer` (@std::plugin_export); read without making the renderer
+    view struct renderer_info {
+
+        std::graphics::api_name                     graphics = std::graphics::api_name::vulkan;    // the API it renders with
+        std::str                                    technique = "";         // "raster", "path tracing", "points", ... for the editor
+        std::str                                    description = "";
+        i32                                         priority = 0;           // without --renderer the engine takes the highest
+    }
+
+
+    // Switches to the renderer plugin `name` (an empty name: no renderer). Claimed by the application
+    @std::event::request
+    struct renderer_switch_requested {
+
+        std::string                                 name = default;
+    }
+
+    // CONTEXTS ========================================================================================================
+
+    // What a renderer gets once, on the main thread, after on_activate: the window to draw into
+    view struct attach_context {
+
+        std::windowing::native_handle               window;                 // the main window, for the renderer's own surface
+        std::windowing::size                        framebuffer = default;  // in pixels
+    }
+
+
+    // What extract gets, on the main thread while the render thread is idle. `world` is only read: queries with `T&`
+    // parameters and filters. `first` is true for the first extract after attach: everything is new to this renderer,
+    // not only what the world marks as added or changed this pass
+    view struct extract_context {
+
+        mut std::ecs::world&                        world;
+        u64                                         frame = 0;
+        f32                                         delta_time = 0.0;
+        std::windowing::size                        framebuffer = default;  // the main window's, in pixels
+        bool                                        first = false;
+    }
+
+
+    // What render gets, on the render thread
+    view struct render_context {
+
+        u64                                         frame = 0;
+    }
+
+    // INTERFACES ======================================================================================================
+
+    interface renderer : GLT::api::module {
+
+        // Main thread, after on_activate: makes what drawing into `ctx.window` needs (device, swapchain). An error leaves
+        // the engine without a renderer
+        std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut;
+
+
+        // Main thread, render thread idle: copies what the next frame needs out of the world
+        void extract(mut GLT::api::extract_context& ctx) mut;
+
+
+        // Render thread: draws what the last extract took and presents it
+        void render(mut GLT::api::render_context& ctx) mut;
+
+
+        // Main thread, before on_deactivate: waits for the GPU and frees what attach made
+        void detach() mut;
+    }
+
+}

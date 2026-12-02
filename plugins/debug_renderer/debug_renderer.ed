@@ -1,0 +1,479 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_renderer;
+import engine::render::scene;
+
+
+
+// The debug renderer: draws every GLT::render::geometry of the world with a flat colour or its "color" field, as the
+// geometry's topology says (points, lines, triangles), from the active camera. Vulkan 1.3, its own device and
+// swapchain on the window the engine hands it, the frame laid out by std::graphics::graph and the shaders compiled
+// from GLSL when it attaches (std::graphics::shaders). Geometries it can't draw (patches, no "position") are skipped
+// with one warning each.
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+namespace layout = std::graphics::layout;
+
+namespace debug_renderer {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time std::graphics::api vk_13 = std::graphics::api{
+        .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "debug_renderer",
+        .display_name = "Debug renderer",
+        .description  = "points, lines and triangles: a position and an optional colour",
+        .category     = "renderer",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::on_demand,
+        .dependencies = [],
+    };
+
+    @std::plugin_export
+    compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{
+        .graphics    = std::graphics::api_name::vulkan,
+        .technique   = "raster",
+        .description = "every geometry with its topology, flat or vertex coloured",
+        .priority    = 10,
+    };
+
+    // TYPES ===========================================================================================================
+
+    // The push constants of both shaders (shaders/debug.vert): 96 bytes, as std430 lays them out
+    private struct constants {
+        std::math::mat4                             mvp = default;
+        std::math::vec4                             tint = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+        f32                                         point_size = 3.0;
+        f32                                         pad0 = 0.0;
+        f32                                         pad1 = 0.0;
+        f32                                         pad2 = 0.0;
+    }
+
+    // What makes two geometries need different pipelines: the topology and where their position and colour are
+    private struct pipeline_key {
+        i32                                         topology = 0;
+        i32                                         position_format = 0;
+        u32                                         position_offset = 0;
+        u32                                         position_stride = 0;
+        bool                                        has_color = false;
+        i32                                         color_format = 0;
+        u32                                         color_offset = 0;
+        u32                                         color_stride = 0;
+        bool operator==(debug_renderer::pipeline_key& other) = default;
+    }
+
+    // A geometry on the GPU: one vertex buffer per stream, its indices, and where the frame draws it
+    private struct gpu_mesh {
+        std::darray<vk::buffer<debug_renderer::vk_13>>  streams = default;
+        std::option<vk::buffer<debug_renderer::vk_13>>  indices = std::none;
+        u32                                         count = 0;          // indices, or elements without them
+        usize                                       pipeline = 0;
+        usize                                       position_stream = 0;
+        usize                                       color_stream = 0;
+        bool                                        has_color = false;
+        std::math::mat4x3                           model = default;
+        u64                                         placed = 0;         // the draw_state pass that placed it: drawn in that one
+    }
+
+    // A geometry extract found new or changed, uploaded by the next render
+    private struct upload {
+        std::ecs::entity                            entity = default;
+        std::shared_ptr<GLT::render::geometry_data> data;
+    }
+
+    // Where an entity is this frame
+    private struct placement {
+        std::ecs::entity                            entity = default;
+        std::math::mat4x3                           model = default;
+    }
+
+    // What the frame's passes use (the render graph's context): pipelines, meshes and the camera
+    private class draw_state {
+    public:
+        vk::pipeline_layout<debug_renderer::vk_13>  layout;
+        std::darray<debug_renderer::pipeline_key>   keys = default;
+        std::darray<vk::pipeline<debug_renderer::vk_13>> pipelines = default;
+        std::hash_map<std::ecs::entity, debug_renderer::gpu_mesh> meshes = std::hash_map<std::ecs::entity, debug_renderer::gpu_mesh>::with_capacity(64);
+        std::math::mat4                             view_projection = std::math::mat4::identity();
+        u64                                         pass = 0;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class debug_renderer_plugin : GLT::api::renderer {
+    public:
+
+        static debug_renderer_plugin make() { return debug_renderer_plugin{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::log::info(f"debug renderer: activated in project [{ctx.project.name.as_str()}]");
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::log::info(f"debug renderer: deactivated after {frames_drawn} frames");
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut override {
+
+            bool validation = std::env::variable("GLT_VALIDATION").is_some();
+            vk::device<debug_renderer::vk_13> made = unsafe {
+                vk::device<debug_renderer::vk_13>::make_for_surface(vk::device_options{ .application = "gluttony debug renderer", .validation = validation }, ctx.window)
+            }?;
+            vk::swapchain<debug_renderer::vk_13> chain = vk::swapchain<debug_renderer::vk_13>::make(made, vk::swapchain_options{ .vsync = true })?;
+            target_format = if (chain.format() != 0) { chain.format() } else { vk::VK_FORMAT_B8G8R8A8_UNORM };   // made at the first frame
+
+            // the shaders: GLSL embedded in the plugin, compiled for this driver now
+            mut std::graphics::shaders::compiler compiler = std::graphics::shaders::compiler::make()?;
+            std::graphics::spirv::module plain = compiler.compile(std::embed_text("shaders/debug.vert"), "debug.vert",
+                                                                  std::graphics::shaders::options{ .stage = std::graphics::shaders::stage::vertex })?;
+            std::graphics::spirv::module fragment = compiler.compile(std::embed_text("shaders/debug.frag"), "debug.frag",
+                                                                     std::graphics::shaders::options{ .stage = std::graphics::shaders::stage::fragment })?;
+            compiler.define("HAS_COLOR", "1");
+            std::graphics::spirv::module colored = compiler.compile(std::embed_text("shaders/debug.vert"), "debug.vert",
+                                                                    std::graphics::shaders::options{ .stage = std::graphics::shaders::stage::vertex })?;
+            vertex_plain = std::some(vk::shader<debug_renderer::vk_13>::make(made, plain.bytes())?);
+            vertex_colored = std::some(vk::shader<debug_renderer::vk_13>::make(made, colored.bytes())?);
+            fragment_shader = std::some(vk::shader<debug_renderer::vk_13>::make(made, fragment.bytes())?);
+
+            std::array<u64, 0> no_sets = [];
+            vk::pipeline_layout<debug_renderer::vk_13> pipeline_layout = vk::pipeline_layout<debug_renderer::vk_13>::make(made, no_sets.as_span(), 96)?;
+            graph = std::some(rg::vulkan_graph<debug_renderer::vk_13, debug_renderer::draw_state>::make(made, rg::vulkan_graph_options{})?);
+            state = std::some(debug_renderer::draw_state{ .layout = move pipeline_layout });
+            framebuffer = ctx.framebuffer;
+            std::log::info(f"debug renderer: {made.info().name.as_str()}, validation {made.info().validation}");
+            gpu = std::some(move made);
+            swapchain = std::some(move chain);
+            return std::ok();
+        }
+
+
+        void extract(mut GLT::api::extract_context& ctx) mut override {
+
+            framebuffer = ctx.framebuffer;
+            mut std::darray<debug_renderer::upload> found = default;
+            if (ctx.first) {
+                reset = true;
+                ctx.world.each([mut &found](std::ecs::entity e, GLT::render::geometry& g) {
+                    found.push(debug_renderer::upload{ .entity = e, .data = g.data.clone() });
+                });
+            } else {
+                std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::geometry>();
+                ctx.world.each(changed, [mut &found](std::ecs::entity e, GLT::render::geometry& g) {
+                    found.push(debug_renderer::upload{ .entity = e, .data = g.data.clone() });
+                });
+                for (std::ecs::entity e : ctx.world.removed<GLT::render::geometry>()) { removals.push(e); }
+            }
+            uploads = move found;
+
+            // where everything is: a geometry without a transform is at the origin
+            mut std::darray<debug_renderer::placement> where = default;
+            ctx.world.each([mut &where](std::ecs::entity e, GLT::render::geometry& g, GLT::render::transform& t) {
+                where.push(debug_renderer::placement{ .entity = e, .model = t.world });
+            });
+            std::ecs::filter unplaced = std::ecs::filter::make().without<GLT::render::transform>();
+            ctx.world.each(unplaced, [mut &where](std::ecs::entity e, GLT::render::geometry& g) {
+                where.push(debug_renderer::placement{ .entity = e, .model = std::math::mat4x3::identity() });
+            });
+            placements = move where;
+
+            // the active camera with the lowest order; none: looking down -z from (0, 0, 5)
+            mut std::option<GLT::render::camera> best = std::none;
+            mut std::math::mat4x3 eye = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 5.0));
+            ctx.world.each([mut &best, mut &eye](GLT::render::camera& c, GLT::render::transform& t) {
+                if (!c.active) { return; }
+                bool better = match (best) {
+                    std::some(b) => c.order < b.order,
+                    std::none => true,
+                };
+                if (better) {
+                    best = std::some(c);
+                    eye = t.world;
+                }
+            });
+            view_camera = best.value_or(GLT::render::camera{});
+            camera_world = eye;
+        }
+
+
+        void render(mut GLT::api::render_context& ctx) mut override {
+
+            match (gpu) {
+                std::some(g) => {
+                    match (mut state) {
+                        std::some(s) => {
+                            sync_meshes(g, mut s);
+                            match (mut swapchain) {
+                                std::some(chain) => {
+                                    match (mut graph) {
+                                        std::some(frame_graph) => {
+                                            match (draw_frame(mut chain, mut frame_graph, mut s)) {
+                                                std::ok(drawn) => { if (drawn) { frames_drawn += 1; } },
+                                                std::error(e) => { std::log::error(f"debug renderer: {e.as_str()}"); },
+                                            }
+                                        },
+                                        std::none => { },
+                                    }
+                                },
+                                std::none => { },
+                            }
+                        },
+                        std::none => { },
+                    }
+                },
+                std::none => { },
+            }
+        }
+
+
+        void detach() mut override {
+
+            if (gpu is std::some(g)) {
+                g.wait_idle();
+                if (g.validation_messages() > 0) { std::log::warn(f"debug renderer: {g.validation_messages()} validation messages"); }
+            }
+            // what was made from the device goes before it
+            graph = std::none;
+            state = std::none;
+            vertex_plain = std::none;
+            vertex_colored = std::none;
+            fragment_shader = std::none;
+            swapchain = std::none;
+            gpu = std::none;
+        }
+
+
+        ~debug_renderer_plugin() { detach(); }
+
+    private:
+        // Field order: what is made from the device is destroyed before it
+        std::option<vk::device<debug_renderer::vk_13>>          gpu = std::none;
+        std::option<vk::swapchain<debug_renderer::vk_13>>       swapchain = std::none;
+        std::option<vk::shader<debug_renderer::vk_13>>          vertex_plain = std::none;
+        std::option<vk::shader<debug_renderer::vk_13>>          vertex_colored = std::none;
+        std::option<vk::shader<debug_renderer::vk_13>>          fragment_shader = std::none;
+        std::option<rg::vulkan_graph<debug_renderer::vk_13, debug_renderer::draw_state>> graph = std::none;
+        std::option<debug_renderer::draw_state>                 state = std::none;
+        i32                                                     target_format = 0;
+
+        // extract → render (the renderer is on one thread at a time)
+        std::windowing::size                                    framebuffer = default;
+        bool                                                    reset = false;      // drop every mesh first
+        std::darray<debug_renderer::upload>                     uploads = default;
+        std::darray<std::ecs::entity>                           removals = default;
+        std::darray<debug_renderer::placement>                  placements = default;
+        GLT::render::camera                                     view_camera = default;
+        std::math::mat4x3                                       camera_world = default;
+
+        u64                                                     frames_drawn = 0;
+        std::darray<std::ecs::entity>                           warned = default;   // geometries it can't draw, told once
+
+
+        // Brings the GPU copies up to date with what extract found: drops, uploads, placements, the camera
+        void sync_meshes(vk::device<debug_renderer::vk_13>& g, mut debug_renderer::draw_state& s) mut {
+
+            if (reset) {
+                s.meshes = std::hash_map<std::ecs::entity, debug_renderer::gpu_mesh>::with_capacity(64);
+                reset = false;
+            }
+            for (std::ecs::entity e : removals) { _ = s.meshes.remove(e); }
+            removals = std::darray<std::ecs::entity>{};
+            for (debug_renderer::upload& u : uploads) {
+                _ = s.meshes.remove(u.entity);
+                match (make_mesh(g, mut s, u)) {
+                    std::ok(mesh) => { _ = s.meshes.insert(u.entity, move mesh); },
+                    std::error(why) => {
+                        if (!warned.contains(u.entity)) {
+                            std::log::warn(f"debug renderer: entity {u.entity} isn't drawn: {why.as_str()}");
+                            warned.push(u.entity);
+                        }
+                    },
+                }
+            }
+            uploads = std::darray<debug_renderer::upload>{};
+
+            s.pass += 1;
+            for (debug_renderer::placement& p : placements) {
+                match (s.meshes.get_mut(p.entity)) {
+                    std::some(mesh) => {
+                        mesh.model = p.model;
+                        mesh.placed = s.pass;
+                    },
+                    std::none => { },
+                }
+            }
+
+            f32 width = cast::round<f32>(framebuffer.width.max(1));
+            f32 height = cast::round<f32>(framebuffer.height.max(1));
+            mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov, width / height, view_camera.near, view_camera.far);
+            projection.c1.y = -projection.c1.y;                         // Vulkan's clip space has y down
+            s.view_projection = projection * std::math::inverse(camera_world);
+        }
+
+
+        // The GPU copy of one geometry: its streams as vertex buffers, its indices, its pipeline
+        std::result<debug_renderer::gpu_mesh, std::string> make_mesh(vk::device<debug_renderer::vk_13>& g, mut debug_renderer::draw_state& s,
+                                                                     debug_renderer::upload& u) mut {
+
+            GLT::render::geometry_data& data = *u.data;
+            i32 topology = match (data.get_topology()) {
+                GLT::render::topology::points => vk::VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+                GLT::render::topology::lines => vk::VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+                GLT::render::topology::line_strip => vk::VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+                GLT::render::topology::triangles => vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                GLT::render::topology::triangle_strip => vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                GLT::render::topology::patches => { return std::error(std::string::from("patches need a tessellation renderer")); },
+            };
+            GLT::render::found_field position = match (data.find_field("position")) {
+                std::some(f) => f,
+                std::none => { return std::error(std::string::from("it has no \"position\" field")); },
+            };
+            i32 position_format = layout::vulkan_format(position.field.format);
+            if (position_format == 0 || position.field.format.is_integer() || position.field.format.count > 3) {
+                return std::error(std::string::from("its \"position\" isn't 1 to 3 float components"));
+            }
+            std::span<GLT::render::stream> streams = data.get_streams();
+            mut debug_renderer::pipeline_key key = debug_renderer::pipeline_key{
+                .topology = topology,
+                .position_format = position_format,
+                .position_offset = cast::truncate<u32>(position.field.offset),
+                .position_stride = cast::truncate<u32>(streams[position.stream].layout.size),
+            };
+            mut usize color_stream = 0;
+            if (data.find_field("color") is std::some(color)) {
+                i32 color_format = layout::vulkan_format(color.field.format);
+                if (color_format != 0 && !color.field.format.is_integer()) {
+                    key.has_color = true;
+                    key.color_format = color_format;
+                    key.color_offset = cast::truncate<u32>(color.field.offset);
+                    key.color_stride = cast::truncate<u32>(streams[color.stream].layout.size);
+                    color_stream = color.stream;
+                }
+            }
+
+            mut std::darray<vk::buffer<debug_renderer::vk_13>> buffers = default;
+            for (GLT::render::stream& st : streams) {
+                u64 size = cast<u64>(st.bytes.length().max(4));
+                mut vk::buffer<debug_renderer::vk_13> b = vk::buffer<debug_renderer::vk_13>::make(g, vk::buffer_desc{
+                    .size = size, .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload, .name = "debug renderer stream" })?;
+                b.write(0, st.bytes.as_span());
+                buffers.push(move b);
+            }
+            mut std::option<vk::buffer<debug_renderer::vk_13>> index_buffer = std::none;
+            std::span<u32> indices = data.get_indices();
+            mut u32 count = cast::truncate<u32>(data.get_element_count());
+            if (!indices.is_empty()) {
+                mut vk::buffer<debug_renderer::vk_13> b = vk::buffer<debug_renderer::vk_13>::make(g, vk::buffer_desc{
+                    .size = cast<u64>(indices.length() * 4), .usage = vk::VK_BUFFER_USAGE_INDEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload, .name = "debug renderer indices" })?;
+                b.write(0, indices);
+                index_buffer = std::some(move b);
+                count = cast::truncate<u32>(indices.length());
+            }
+            usize pipeline = pipeline_for(g, mut s, key)?;
+            return std::ok(debug_renderer::gpu_mesh{
+                .streams = move buffers,
+                .indices = move index_buffer,
+                .count = count,
+                .pipeline = pipeline,
+                .position_stream = position.stream,
+                .color_stream = color_stream,
+                .has_color = key.has_color,
+            });
+        }
+
+
+        // The pipeline for `key`, made the first time a geometry needs it
+        std::result<usize, std::string> pipeline_for(vk::device<debug_renderer::vk_13>& g, mut debug_renderer::draw_state& s, debug_renderer::pipeline_key key) {
+
+            for (usize i : 0..s.keys.length()) {
+                if (s.keys[i] == key) { return std::ok(i); }
+            }
+            mut u64 vertex = 0;
+            if (key.has_color) {
+                if (vertex_colored is std::some(shader)) { vertex = shader.handle(); }
+            } else {
+                if (vertex_plain is std::some(shader)) { vertex = shader.handle(); }
+            }
+            if (vertex == 0) { return std::error(std::string::from("not attached")); }
+            u64 fragment = match (fragment_shader) {
+                std::some(shader) => shader.handle(),
+                std::none => { return std::error(std::string::from("not attached")); },
+            };
+            mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{
+                .layout = s.layout.handle(), .vertex = vertex, .fragment = fragment, .topology = key.topology,
+                .depth_test = true, .depth_write = true, .depth_format = vk::VK_FORMAT_D32_SFLOAT };
+            d.add_color(target_format);
+            d.add_binding(vk::vertex_binding{ .binding = 0, .stride = key.position_stride });
+            d.add_attribute(vk::vertex_attribute{ .location = 0, .format = key.position_format, .offset = key.position_offset, .binding = 0 });
+            if (key.has_color) {
+                d.add_binding(vk::vertex_binding{ .binding = 1, .stride = key.color_stride });
+                d.add_attribute(vk::vertex_attribute{ .location = 1, .format = key.color_format, .offset = key.color_offset, .binding = 1 });
+            }
+            vk::pipeline<debug_renderer::vk_13> made = vk::pipeline<debug_renderer::vk_13>::make_graphics(g, d, 0)?;
+            s.keys.push(key);
+            s.pipelines.push(move made);
+            return std::ok(s.keys.length() - 1);
+        }
+
+
+        // One frame: clear to the camera's colour, draw every visible mesh, present. False while minimized
+        std::result<bool, std::string> draw_frame(mut vk::swapchain<debug_renderer::vk_13>& chain,
+                                                  mut rg::vulkan_graph<debug_renderer::vk_13, debug_renderer::draw_state>& frame_graph,
+                                                  mut debug_renderer::draw_state& s) {
+
+            vk::frame f = match (chain.begin_frame(framebuffer.width, framebuffer.height)) {
+                std::some(next) => next,
+                std::none => { return std::ok(false); },
+            };
+            std::math::vec4 clear = view_camera.clear_color;
+            frame_graph.begin_frame();
+            rg::texture back = frame_graph.import_frame(f);
+            rg::texture depth = frame_graph.create_texture(rg::texture_desc{ .name = "depth", .format = rg::pixel_format::d32_float, .width = f.width, .height = f.height });
+            {
+                mut auto pass = frame_graph.pass("scene");
+                pass.color(back, rg::load_op::clear, rg::clear_value::rgba(clear.x, clear.y, clear.z, clear.w));
+                pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+                pass.run([](mut debug_renderer::draw_state& st, mut rg::vulkan_pass<debug_renderer::vk_13>& ctx) {
+                    ctx.begin_rendering();
+                    for (std::map_entry<std::ecs::entity, debug_renderer::gpu_mesh> entry : st.meshes.entries()) {
+                        debug_renderer::gpu_mesh& mesh = entry.value;
+                        if (mesh.placed != st.pass || mesh.count == 0) { continue; }
+                        st.pipelines[mesh.pipeline].bind(ctx.commands());
+                        debug_renderer::constants c = debug_renderer::constants{ .mvp = st.view_projection * mesh.model };
+                        st.layout.push(ctx.commands(), c);
+                        std::array<u64, 2> buffers = [mesh.streams[mesh.position_stream].handle(), mesh.streams[mesh.color_stream].handle()];
+                        std::array<u64, 2> offsets = [0, 0];
+                        u32 bound = if (mesh.has_color) { 2 } else { 1 };
+                        unsafe {
+                            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, bound, &buffers[0], &offsets[0]);
+                            match (mesh.indices) {
+                                std::some(ib) => {
+                                    ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), ib.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
+                                    ctx.vk().vkCmdDrawIndexed(ctx.commands(), mesh.count, 1, 0, 0, 0);
+                                },
+                                std::none => { ctx.vk().vkCmdDraw(ctx.commands(), mesh.count, 1, 0, 0); },
+                            }
+                        }
+                    }
+                    ctx.end_rendering();
+                });
+            }
+            frame_graph.execute(f.commands, mut s)?;
+            chain.end_frame(f)?;
+            return std::ok(true);
+        }
+    }
+
+}

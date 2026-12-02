@@ -1,0 +1,164 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_renderer;
+import engine::render::scene;
+
+
+
+// A demo scene: what a game plugin adds to the world for whichever renderer is active. A point cloud (positions and
+// packed colours), an indexed cube (triangles), a ground grid (lines, no colour) and a camera; the cloud and the cube
+// turn. With GLT_DEMO_SWITCH=<seconds> it asks for another renderer that often (debug_renderer ↔ clear_renderer), to
+// show that the scene stays while renderers come and go.
+
+namespace layout = std::graphics::layout;
+namespace pack = std::math::pack;
+
+namespace demo_scene {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "demo_scene",
+        .display_name = "Demo scene",
+        .description  = "a point cloud, a cube, a grid and a camera",
+        .category     = "demo",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::post_application_init,
+        .ticks        = true,
+        .dependencies = [],
+    };
+
+    // TYPES ===========================================================================================================
+
+    // A vertex with a colour: "position" and "color" are the names renderers look for
+    private struct colored_vertex {
+        std::math::vec3                             position = default;
+        @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+        u32                                         color = 0;
+    }
+
+    // A vertex with only a position
+    private struct plain_vertex {
+        std::math::vec3                             position = default;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class demo_scene_plugin : GLT::api::module {
+    public:
+
+        static demo_scene_plugin make() { return demo_scene_plugin{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            cloud = ctx.world.spawn(GLT::render::geometry{ .data = demo_scene_plugin::make_cloud(20000) }, GLT::render::transform{});
+            cube = ctx.world.spawn(GLT::render::geometry{ .data = demo_scene_plugin::make_cube() }, GLT::render::transform{});
+            grid = ctx.world.spawn(GLT::render::geometry{ .data = demo_scene_plugin::make_grid(10) }, GLT::render::transform{
+                .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, -1.5, 0.0)) });
+            std::math::mat4 eye = std::math::look_at(std::math::vec3::make(0.0, 1.5, 6.0), std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 1.0, 0.0));
+            camera = ctx.world.spawn(GLT::render::camera{}, GLT::render::transform{ .world = std::math::mat4x3::from_mat4(std::math::affine_inverse(eye)) });
+
+            switch_every = std::env::variable("GLT_DEMO_SWITCH").value_or(std::string::from("0")).as_str().parse<f32>().value_or(0.0);
+            std::log::info(f"demo scene: {ctx.world.count()} entities");
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::array<std::ecs::entity, 4> spawned = [cloud, cube, grid, camera];
+            for (std::ecs::entity e : spawned) {
+                if (ctx.world.alive(e)) { ctx.world.destroy(e); }
+            }
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override {
+
+            time += ctx.delta_time;
+            ctx.world.get_mut<GLT::render::transform>(cloud).world = std::math::mat4x3::from_mat4(
+                std::math::mat4::translation(std::math::vec3::make(-1.6, 0.0, 0.0)) * std::math::mat4::rotation_y(std::math::rad(time * 0.5)));
+            ctx.world.get_mut<GLT::render::transform>(cube).world = std::math::mat4x3::from_mat4(
+                std::math::mat4::translation(std::math::vec3::make(1.6, 0.0, 0.0)) * std::math::mat4::rotation(std::math::rad(time), std::math::normalize(std::math::vec3::make(1.0, 1.0, 0.0))));
+
+            if (switch_every > 0.0 && time >= next_switch + switch_every) {
+                next_switch = time;
+                showing_debug = !showing_debug;
+                std::str name = if (showing_debug) { "debug_renderer" } else { "clear_renderer" };
+                ctx.events.post(GLT::api::renderer_switch_requested{ .name = std::string::from(name) });
+            }
+        }
+
+    private:
+        std::ecs::entity                            cloud = default;
+        std::ecs::entity                            cube = default;
+        std::ecs::entity                            grid = default;
+        std::ecs::entity                            camera = default;
+        f32                                         time = 0.0;
+        f32                                         switch_every = 0.0;     // seconds; 0: never
+        f32                                         next_switch = 0.0;
+        bool                                        showing_debug = true;
+
+
+        // `count` points on a sphere (a Fibonacci spiral), coloured by where they are
+        static std::shared_ptr<GLT::render::geometry_data> make_cloud(usize count) {
+
+            mut std::darray<demo_scene::colored_vertex> points = std::darray<demo_scene::colored_vertex>::with_capacity(count);
+            f32 golden = 2.39996323;
+            f32 n = cast::round<f32>(count);
+            for (usize i : 0..count) {
+                f32 k = cast::round<f32>(i) + 0.5;
+                f32 y = 1.0 - 2.0 * k / n;
+                f32 r = std::math::sqrt(1.0 - y * y);
+                f32 a = golden * k;
+                std::math::vec3 p = std::math::vec3::make(r * std::math::cos(std::math::rad(a)), y, r * std::math::sin(std::math::rad(a)));
+                std::math::vec4 c = std::math::vec4::make(0.5 + 0.5 * p.x, 0.5 + 0.5 * p.y, 0.5 + 0.5 * p.z, 1.0);
+                points.push(demo_scene::colored_vertex{ .position = p, .color = pack::unorm8(c) });
+            }
+            return GLT::render::geometry_data::make(GLT::render::topology::points, points.as_span());
+        }
+
+
+        // A cube of side 1.4 with a colour per corner, 12 indexed triangles
+        static std::shared_ptr<GLT::render::geometry_data> make_cube() {
+
+            mut std::darray<demo_scene::colored_vertex> corners = std::darray<demo_scene::colored_vertex>::with_capacity(8);
+            for (u32 i : 0..8) {
+                f32 x = if ((i & 1) != 0) { 0.7 } else { -0.7 };
+                f32 y = if ((i & 2) != 0) { 0.7 } else { -0.7 };
+                f32 z = if ((i & 4) != 0) { 0.7 } else { -0.7 };
+                std::math::vec4 c = std::math::vec4::make(if ((i & 1) != 0) { 1.0 } else { 0.2 }, if ((i & 2) != 0) { 1.0 } else { 0.2 }, if ((i & 4) != 0) { 1.0 } else { 0.2 }, 1.0);
+                corners.push(demo_scene::colored_vertex{ .position = std::math::vec3::make(x, y, z), .color = pack::unorm8(c) });
+            }
+            std::array<u32, 36> faces = [
+                0, 2, 1,  1, 2, 3,      // -z
+                4, 5, 6,  5, 7, 6,      // +z
+                0, 1, 4,  1, 5, 4,      // -y
+                2, 6, 3,  3, 6, 7,      // +y
+                0, 4, 2,  2, 4, 6,      // -x
+                1, 3, 5,  3, 7, 5,      // +x
+            ];
+            return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(), faces.as_span());
+        }
+
+
+        // A square grid of lines, `cells` per side, on the xz plane
+        static std::shared_ptr<GLT::render::geometry_data> make_grid(u32 cells) {
+
+            mut std::darray<demo_scene::plain_vertex> lines = default;
+            f32 half = 4.0;
+            f32 step = 2.0 * half / cast::round<f32>(cells);
+            for (u32 i : 0..cells + 1) {
+                f32 at = -half + step * cast::round<f32>(i);
+                lines.push(demo_scene::plain_vertex{ .position = std::math::vec3::make(at, 0.0, -half) });
+                lines.push(demo_scene::plain_vertex{ .position = std::math::vec3::make(at, 0.0, half) });
+                lines.push(demo_scene::plain_vertex{ .position = std::math::vec3::make(-half, 0.0, at) });
+                lines.push(demo_scene::plain_vertex{ .position = std::math::vec3::make(half, 0.0, at) });
+            }
+            return GLT::render::geometry_data::make(GLT::render::topology::lines, lines.as_span());
+        }
+    }
+
+}
