@@ -446,12 +446,10 @@ namespace GLT::editor {
     }
 
 
-    void material_requests(mut GLT::editor::state& st, mut std::ecs::world& world) {
+    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library) {
 
-        if (!world.has_resource<GLT::render::material_library>()) { return; }
         match (std::take(mut st.material.create)) {
             std::some(c) => {
-                mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
                 if (c.instance) {
                     std::str stem = GLT::editor::stem_of(GLT::editor::file_part(c.parent.as_str()));
                     std::string name = GLT::editor::free_name(st, c.folder.as_str(),
@@ -586,22 +584,18 @@ namespace GLT::editor {
     }
 
 
-    void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world) {
+    void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        mut GLT::render::material_library& library) {
 
         std::ui::styled::tokens t = st.tokens;
         st.material.shown = true;
-        if (!world.has_resource<GLT::render::material_library>()) {
-            w.muted(f"The engine has no material library.");
-            return;
-        }
         if (st.material.name.is_empty()) {
-            GLT::editor::material_list(mut w, mut st, mut world.resource_mut<GLT::render::material_library>());
+            GLT::editor::material_list(mut w, mut st, mut library);
             return;
         }
         std::string name = st.material.name.clone();
         mut GLT::editor::header_action action = GLT::editor::header_action::nothing;
         {
-            mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
             mut std::option<GLT::render::material_source> as_material = library.material_source_of(name.as_str());
             mut std::option<GLT::render::instance_source> as_instance = library.instance_source_of(name.as_str());
             std::shared_ptr<GLT::render::material_instance> resolved = library.find(name.as_str());
@@ -891,9 +885,9 @@ namespace GLT::editor {
 
 
     void material_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        std::ecs::entity e) {
+        mut GLT::render::material_library& library, std::ecs::entity e) {
 
-        if (!world.has<GLT::render::geometry>(e) || !world.has_resource<GLT::render::material_library>()) { return; }
+        if (!world.has<GLT::render::geometry>(e)) { return; }
         std::ui::styled::tokens t = st.tokens;
         GLT::render::material current = match (world.find<GLT::render::material>(e)) {
             std::some(m) => m.clone(),
@@ -909,7 +903,6 @@ namespace GLT::editor {
         mut std::darray<std::string> textures = default;
         mut bool broken = false;
         {
-            mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
             for (GLT::render::material_entry& entry : library.entries()) { names.push(entry.name.clone()); }
             std::shared_ptr<GLT::render::material_instance> resolved = library.find(shown_name);
             declared = std::darray<GLT::render::parameter>::from((*resolved).base().parameters());

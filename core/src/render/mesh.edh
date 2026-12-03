@@ -7,8 +7,8 @@ import render::scene;
 
 // Meshes by name: what entities saved in files show. A `mesh` component names a mesh ("engine:cube", or one code
 // added: "dungeon:arch"), and the engine gives the entity the matching `geometry` every pass the name changes, so a
-// region or a scene file stores the name, not the vertices. The world's GLT::render::mesh_library (a resource, made by
-// the application) knows the engine's shapes and what code adds
+// region or a scene file stores the name, not the vertices. The GLT::render::mesh_library every session shares
+// (GLT::game::services: `ctx.services.meshes`) knows the engine's shapes and what code adds
 //
 //     ctx.world.spawn(GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) }, GLT::render::transform{});
 //
@@ -32,10 +32,11 @@ namespace GLT::render {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Gives every entity whose mesh was added or changed since the last call its geometry (an unknown name: none, told
-    // once), and takes it away from those that lost their mesh. The application calls it once per pass, after the
-    // plugins' updates
-    void sync_meshes(mut std::ecs::world& world);
+    // Gives every entity of `world` whose mesh was added or changed since the last call its geometry from `library` (an
+    // unknown name: none, told once), and takes it away from those that lost their mesh. The application calls it once
+    // per pass for every session, after the plugins' updates; `everything` the first time (a session's entities made
+    // before, a copy's)
+    void sync_meshes(mut std::ecs::world& world, GLT::render::mesh_library& library, bool everything);
 
     // TEMPLATE DECLARATION ============================================================================================
 
@@ -52,7 +53,6 @@ namespace GLT::render {
     // CLASS DECLARATION ===============================================================================================
 
     // The meshes the world knows by name: the engine's shapes, and what code adds. Main thread only, like the world
-    @std::ecs::resource
     class mesh_library {
     public:
 

@@ -5,6 +5,7 @@ import panel::entity_info;
 import panel::material_editor;
 import ui::icons;
 import engine::inspect::registry;
+import engine::game::services;
 import engine::world::naming;
 import engine::render::scene;
 import engine::render::material;
@@ -102,14 +103,13 @@ namespace GLT::editor {
 
     // The gear's popup: every component tools can show, ticked when its section starts open
     private void inspector_settings(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
-        std::ecs::world& world, std::ui::rect gear, bool clicked) {
+        GLT::game::services& services, std::ui::rect gear, bool clicked) {
 
         f32 k = st.tokens.density;
         mut std::ui::immediate::scope menu = w.popup_at("inspector settings", gear, (280.0 * k).round(), clicked);
         menu.heading("Open at first");
         menu.muted(f"Component sections that are open when an entity is selected");
-        if (!world.has_resource<GLT::inspect::registry>()) { return; }
-        for (GLT::inspect::component_entry& entry : world.resource<GLT::inspect::registry>().entries()) {
+        for (GLT::inspect::component_entry& entry : services.inspectors.entries()) {
             std::str name = entry.type_name;
             mut bool open = true;
             for (std::string& c : st.inspector.collapsed) { if (c.as_str() == name) { open = false; } }
@@ -123,7 +123,7 @@ namespace GLT::editor {
         }
         // the material section is the editor's own (not registered)
         std::str material = std::type_name<GLT::render::material>();
-        if (world.resource<GLT::inspect::registry>().find(material).is_none()) {
+        if (services.inspectors.find(material).is_none()) {
             mut bool open = true;
             for (std::string& c : st.inspector.collapsed) { if (c.as_str() == material) { open = false; } }
             if (menu.checkbox("Material", mut open)) {
@@ -148,7 +148,7 @@ namespace GLT::editor {
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     void inspector_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        GLT::editor::icon_set& icons) {
+        mut GLT::game::services& services, GLT::editor::icon_set& icons) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
@@ -178,13 +178,11 @@ namespace GLT::editor {
         std::str material_type = std::type_name<GLT::render::material>();
         std::str mesh_type = std::type_name<GLT::render::mesh>();
         bool has_material = GLT::editor::listed(names.as_span(), material_type);
-        if (world.has_resource<GLT::inspect::registry>()) {
-            for (GLT::inspect::component_entry& entry : world.resource<GLT::inspect::registry>().entries()) {
-                for (std::string& n : names) {
-                    if (n.as_str() != entry.type_name) { continue; }
-                    order.push(n.clone());
-                    if (n.as_str() == mesh_type && has_material) { order.push(std::string::from(material_type)); }
-                }
+        for (GLT::inspect::component_entry& entry : services.inspectors.entries()) {
+            for (std::string& n : names) {
+                if (n.as_str() != entry.type_name) { continue; }
+                order.push(n.clone());
+                if (n.as_str() == mesh_type && has_material) { order.push(std::string::from(material_type)); }
             }
         }
         for (std::string& n : names) {
@@ -237,7 +235,7 @@ namespace GLT::editor {
                     t.accent.with_alpha(0.12));
             }
         }
-        GLT::editor::inspector_settings(mut w, mut st, world, gear, gear_clicked);
+        GLT::editor::inspector_settings(mut w, mut st, services, gear, gear_clicked);
         std::ui::styled::gap(mut w, 8.0);
         GLT::editor::panel_heading(mut w, st, "components", std::format(f"{names.length()}").as_str());
 
@@ -246,14 +244,10 @@ namespace GLT::editor {
         for (usize i : 0..names.length()) {
             std::str type_name = names[i].as_str();
             bool open = GLT::editor::section_open(st, type_name);
-            std::option<GLT::inspect::component_entry> entry =
-                if (!world.has_resource<GLT::inspect::registry>()) { std::none }
-                else {
-                    match (world.resource<GLT::inspect::registry>().find(type_name)) {
-                        std::some(found) => std::some(found.clone()),
-                        std::none => std::none,
-                    }
-                };
+            std::option<GLT::inspect::component_entry> entry = match (services.inspectors.find(type_name)) {
+                std::some(found) => std::some(found.clone()),
+                std::none => std::none,
+            };
             bool is_material = type_name == std::type_name<GLT::render::material>();
             std::string label = match (entry) {
                 std::some(en) => en.label.clone(),
@@ -289,7 +283,7 @@ namespace GLT::editor {
             if (open) {
                 std::ui::styled::gap(mut section, (4.0 * k).round());
                 if (is_material) {
-                    GLT::editor::material_section(mut section, mut st, mut world, e);
+                    GLT::editor::material_section(mut section, mut st, mut world, mut services.materials, e);
                 } else {
                     match (entry) {
                         std::some(en) => {

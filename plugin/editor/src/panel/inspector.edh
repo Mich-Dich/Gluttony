@@ -1,6 +1,7 @@
 import std;
 import app::state;
 import ui::icons;
+import engine::game::services;
 
 
 
@@ -20,10 +21,10 @@ namespace GLT::editor {
 
     // The selected entity: its name, its place, and a section per component, open unless Settings › (the gear at the
     // top right) says the component starts closed. A component is shown by the code that registered it with
-    // GLT::inspect (engine/inspect/registry.edh: its fields by reflection, or its own drawing); the material by the
-    // material section
+    // GLT::inspect (services.inspectors, engine/inspect/registry.edh: its fields by reflection, or its own drawing);
+    // the material by the material section
     void inspector_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        GLT::editor::icon_set& icons);
+        mut GLT::game::services& services, GLT::editor::icon_set& icons);
 
     // TEMPLATE DECLARATION ============================================================================================
 

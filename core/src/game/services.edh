@@ -1,0 +1,44 @@
+import std;
+import render::material;
+import render::mesh;
+import inspect::registry;
+import input::action;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What every session shares, owned by the application and handed to plugins and renderers through their contexts
+    // (main thread): loaded once, whatever number of sessions use it
+    struct services {
+
+        // the project's materials, instances and textures (renderers resolve entities' materials here)
+        GLT::render::material_library               materials;
+        // meshes by name: the engine's shapes and what code adds
+        GLT::render::mesh_library                   meshes;
+        // how tools show components (the editor's Inspector)
+        GLT::inspect::registry                      inspectors;
+        // the action structs sessions fill from their players' input
+        GLT::input::action_registry                 actions;
+
+        // The services of the project at `project`, with the engine's own action structs registered
+        static GLT::game::services make(std::filesystem::path project);
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,115 @@
+import std;
+import input::action;
+import render::scene;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far up or down a spectator may look (radians short of straight up)
+    private compile_time f32 pitch_limit = 1.5;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void move_spectators(mut std::ecs::world& world, f32 seconds) {
+
+        mut std::darray<std::ecs::entity> flying = default;
+        world.each([mut &flying](std::ecs::entity e, GLT::game::spectator& s, GLT::game::spectator_actions& a,
+            GLT::render::transform& t) { flying.push(e); });
+        for (std::ecs::entity e : flying) {
+            GLT::game::spectator_actions a = world.get<GLT::game::spectator_actions>(e);
+            mut GLT::game::spectator s = world.get<GLT::game::spectator>(e);
+            if (a.speed_steps != 0.0) {
+                f32 factor = if (a.speed_steps > 0.0) { 1.25 } else { 0.8 };
+                s.speed = (s.speed * factor).max(0.25).min(500.0);
+                world.get_mut<GLT::game::spectator>(e).speed = s.speed;
+            }
+            if (a.look.x == 0.0 && a.look.y == 0.0 && std::math::length(a.move) == 0.0) { continue; }
+            std::math::mat4x3 now = world.get<GLT::render::transform>(e).world;
+            GLT::world::frame frame = GLT::world::frame_of(world, e);
+
+            // where it looks: yaw and pitch from its forward (-z), turned by the mouse
+            std::math::vec3 forward = std::math::normalize(frame.direction_to_world(-now.c2).to<f32>());
+            mut f32 yaw = cast<f32>(std::math::atan2(-forward.x, -forward.z));
+            mut f32 pitch = cast<f32>(std::math::asin(forward.y.max(-1.0).min(1.0)));
+            yaw -= a.look.x * s.look_speed;
+            pitch = (pitch - a.look.y * s.look_speed).max(-GLT::game::pitch_limit).min(GLT::game::pitch_limit);
+            std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw),
+                std::math::rad(0.0));
+
+            // moving: forward and right along the view, up along the world's up
+            mut std::math::vec3 step = turn.right() * a.move.x + turn.forward() * a.move.z
+                + std::math::vec3::unit_y() * a.move.y;
+            f32 speed = if (a.fast) { s.speed * 3.0 } else { s.speed };
+            std::math::vec3 moved = if (std::math::length(step) > 0.0) { std::math::normalize(step) * speed * seconds }
+                else { std::math::vec3::zero() };
+            std::math::vec3 local_step = frame.direction_to_local(moved.to<f64>());
+            std::math::quat local_turn = (std::math::conjugate(frame.rotation) * turn.to<f64>()).to<f32>();
+            world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::trs(now.c3 + local_step,
+                std::math::normalize(local_turn), std::math::vec3::one());
+        }
+    }
+
+
+    std::option<std::ecs::entity> active_camera(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> best = std::none;
+        mut i32 order = 0;
+        world.each([mut &best, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+            if (c.active && (best.is_none() || c.order < order)) {
+                best = std::some(e);
+                order = c.order;
+            }
+        });
+        return best;
+    }
+
+
+    std::option<std::ecs::entity> possess_default(mut std::ecs::world& world, u32 player) {
+
+        mut std::option<std::ecs::entity> controlled = std::none;
+        world.each([mut &controlled, player](std::ecs::entity e, GLT::input::possessed& p) {
+            if (p.player == player) { controlled = std::some(e); }
+        });
+        if (controlled.is_some()) { return controlled; }
+        match (GLT::game::active_camera(mut world)) {
+            std::some(camera) => {
+                world.add(camera, GLT::input::possessed{ .player = player });
+                if (!world.has<GLT::game::spectator>(camera)) { world.add(camera, GLT::game::spectator{}); }
+                world.add(camera, GLT::game::spectator_actions{});
+                return std::some(camera);
+            },
+            std::none => return std::none,
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

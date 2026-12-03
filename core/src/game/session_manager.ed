@@ -1,0 +1,260 @@
+import std;
+import game::session;
+import game::spectator;
+import input::action;
+import render::scene;
+import render::mesh;
+import world::space;
+import world::naming;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void prepare_world(mut std::ecs::world& world, GLT::game::session_role role) {
+
+        // core's component types with core's code, before any plugin
+        GLT::render::register_components(mut world);
+        GLT::world::register_components(mut world);
+        GLT::world::register_naming(mut world);
+        world.register_component<GLT::render::mesh>();
+        world.register_component<GLT::input::possessed>();
+        world.register_component<GLT::game::spectator>();
+        world.register_component<GLT::game::spectator_actions>();
+        world.set_resource(GLT::world::world_map::make());             // empty until the world plugin opens a world
+        world.set_resource(GLT::game::session_clock{ .simulating = role != GLT::game::session_role::editor });
+        mut GLT::input::players players = GLT::input::players::make();
+        _ = players.ensure(0);
+        world.set_resource(move players);
+    }
+
+
+    usize copy_entities(mut std::ecs::world& from, mut std::ecs::world& to) {
+
+        mut std::darray<std::ecs::entity> all = default;
+        from.each([mut &all](std::ecs::entity e) { all.push(e); });
+        if (all.is_empty()) { return 0; }
+        mut std::archive::writer writer = std::archive::writer::make();
+        _ = from.save_entities(all.as_span(), mut writer);
+        std::darray<u8> bytes = writer.finish();
+        mut std::archive::reader reader = std::archive::reader::of(bytes.as_span());
+        match (to.load_entities(mut reader)) {
+            std::ok(report) => return report.entities.length(),
+            std::error(e) => {
+                std::log::error(f"the session's entities couldn't be copied [{e}]");
+                return 0;
+            },
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class session_manager {
+    public:
+
+        static GLT::game::session_manager make() {
+
+            mut GLT::game::session_manager out = GLT::game::session_manager{};
+            GLT::game::session_id id = GLT::game::session_id{ .index = 0, .generation = 1 };
+            mut GLT::game::session first = GLT::game::session{ .id = id, .name = std::string::from("Game"),
+                .started = true };
+            GLT::game::prepare_world(mut first.world, first.role);
+            out.slots.push(std::some(std::unique_ptr<GLT::game::session>::make(move first)));
+            out.generations.push(1);
+            out.order.push(id);
+            out.first = id;
+            out.drawn = id;
+            out.input_to = std::some(id);
+            return out;
+        }
+
+
+        GLT::game::session_id primary() { return first; }
+
+
+        GLT::game::session_id create(std::str name, GLT::game::session_role role,
+            std::option<GLT::game::session_id> copy_of) mut {
+
+            // a free slot (its next generation), else a new one
+            mut usize slot = slots.length();
+            for (usize i : 0..slots.length()) {
+                if (slots[i].is_none() && !is_listed(i)) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot == slots.length()) {
+                slots.push(std::none);
+                generations.push(0);
+            }
+            generations[slot] += 1;
+            GLT::game::session_id id = GLT::game::session_id{ .index = cast::truncate<u32>(slot),
+                .generation = generations[slot] };
+            mut GLT::game::session made = GLT::game::session{ .id = id, .name = std::string::from(name), .role = role,
+                .copy_of = copy_of };
+            GLT::game::prepare_world(mut made.world, role);
+            match (copy_of) {
+                std::some(source) => match (find_mut(source)) {
+                    std::some(from) => {
+                        usize copied = GLT::game::copy_entities(mut from.world, mut made.world);
+                        std::log::info(
+                            f"session [{name}] made as a copy of [{from.name.as_str()}]: [{copied}] entities");
+                    },
+                    std::none => std::log::warn(f"session [{name}]: the session to copy is gone; it starts empty"),
+                },
+                std::none => std::log::info(f"session [{name}] made ({GLT::game::role_name(role)})"),
+            }
+            slots[slot] = std::some(std::unique_ptr<GLT::game::session>::make(move made));
+            order.push(id);
+            return id;
+        }
+
+
+        void end(GLT::game::session_id id) mut {
+
+            std::log::validate(!(id == first), "the primary session can't be ended") else { return; }
+            match (find_mut(id)) {
+                std::some(s) => { s.ending = true; },
+                std::none => {},
+            }
+        }
+
+
+        std::option<GLT::game::session&> find(GLT::game::session_id id) {
+
+            usize i = cast<usize>(id.index);
+            if (i >= slots.length() || generations[i] != id.generation) { return std::none; }
+            match (slots[i]) {
+                std::some(s) => return std::some(*s),
+                std::none => return std::none,
+            }
+        }
+
+
+        std::option<mut GLT::game::session&> find_mut(GLT::game::session_id id) mut {
+
+            usize i = cast<usize>(id.index);
+            if (i >= slots.length() || generations[i] != id.generation) { return std::none; }
+            match (mut slots[i]) {
+                std::some(s) => return std::some(*s),
+                std::none => return std::none,
+            }
+        }
+
+
+        std::darray<GLT::game::session_id> ids() { return order.clone(); }
+
+
+        GLT::game::session_id shown() { return drawn; }
+
+
+        void show(GLT::game::session_id id) mut {
+
+            if (find(id).is_some()) { drawn = id; }
+        }
+
+
+        std::option<GLT::game::session_id> focused() { return input_to; }
+
+
+        void focus(std::option<GLT::game::session_id> id) mut { input_to = id; }
+
+
+        std::darray<GLT::game::session_id> waiting_to_start() {
+
+            mut std::darray<GLT::game::session_id> out = default;
+            for (GLT::game::session_id id : order) {
+                match (find(id)) {
+                    std::some(s) => { if (!s.started) { out.push(id); } },
+                    std::none => {},
+                }
+            }
+            return out;
+        }
+
+
+        std::darray<GLT::game::session_id> waiting_to_end() {
+
+            mut std::darray<GLT::game::session_id> out = default;
+            for (GLT::game::session_id id : order) {
+                match (find(id)) {
+                    std::some(s) => { if (s.ending) { out.push(id); } },
+                    std::none => {},
+                }
+            }
+            return out;
+        }
+
+
+        std::option<std::unique_ptr<GLT::game::session>> take(GLT::game::session_id id) mut {
+
+            if (find(id).is_none()) { return std::none; }
+            return std::take(mut slots[cast<usize>(id.index)]);
+        }
+
+
+        void put_back(std::unique_ptr<GLT::game::session> s) mut {
+
+            usize i = cast<usize>((*s).id.index);
+            slots[i] = std::some(move s);
+        }
+
+
+        void remove(GLT::game::session_id id) mut {
+
+            if (id == first || find(id).is_none()) { return; }
+            slots[cast<usize>(id.index)] = std::none;
+            order.retain([id](GLT::game::session_id o) { return !(o == id); });
+            if (drawn == id) { drawn = first; }
+            match (input_to) {
+                std::some(f) => { if (f == id) { input_to = std::none; } },
+                std::none => {},
+            }
+        }
+
+    private:
+        std::darray<std::option<std::unique_ptr<GLT::game::session>>> slots = default;
+        std::darray<u32>                            generations = default;  // per slot: the generation in it or last
+        std::darray<GLT::game::session_id>          order = default;        // live sessions, oldest first
+        GLT::game::session_id                       first = default;
+        GLT::game::session_id                       drawn = default;
+        std::option<GLT::game::session_id>          input_to = std::none;
+
+
+        // Whether slot `i` holds a live session (taken out for its hooks)
+        bool is_listed(usize i) {
+
+            for (GLT::game::session_id o : order) { if (cast<usize>(o.index) == i) { return true; } }
+            return false;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

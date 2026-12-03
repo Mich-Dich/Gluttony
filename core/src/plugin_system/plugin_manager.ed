@@ -3,6 +3,9 @@ import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
 import inspect::registry;
+import game::session;
+import game::session_manager;
+import game::services;
 
 
 
@@ -162,6 +165,54 @@ namespace GLT::plugin_manager {
     }
 
 
+    // Session `s`'s clock as it is now
+    private GLT::game::session_clock clock_of(GLT::game::session& s) {
+
+        if (s.world.has_resource<GLT::game::session_clock>()) { return s.world.resource<GLT::game::session_clock>(); }
+        return GLT::game::session_clock{};
+    }
+
+
+    // Calls on_session_start (`start`) or on_session_end of plugin `i` for every started session, delivering what its
+    // code posted in the session's router after an end (the code may go next)
+    private void run_session_hooks(usize i, bool start, mut GLT::api::lifecycle_context& ctx) {
+
+        for (GLT::game::session_id id : ctx.sessions.ids()) {
+            mut std::unique_ptr<GLT::game::session> s = match (ctx.sessions.take(id)) {
+                std::some(taken) => move taken,
+                std::none => continue,
+            };
+            if ((*s).started && !(*s).ending) {
+                GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*s);
+                mut GLT::api::session_context sc = GLT::api::session_context{
+                    .session       = (*s).id,
+                    .role          = (*s).role,
+                    .running       = clock.running(),
+                    .delta_time    = clock.delta,
+                    .pass_time     = clock.real_delta,
+                    .frame         = 0,
+                    .world         = (*s).world,
+                    .events        = (*s).events,
+                    .engine_events = ctx.events,
+                    .services      = ctx.services,
+                    .project       = ctx.project,
+                };
+                match (mut state.objects[i]) {
+                    std::some(p) => {
+                        if (start) { p->on_session_start(mut sc); }
+                        else {
+                            p->on_session_end(mut sc);
+                            _ = (*s).events.deliver();
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+            ctx.sessions.put_back(move s);
+        }
+    }
+
+
     // Opens the known plugin `i`, makes its object and calls its `on_activate`
     private std::result<void, std::plugin_error> activate(usize i, mut GLT::api::lifecycle_context& ctx) {
 
@@ -176,6 +227,7 @@ namespace GLT::plugin_manager {
         ctx.plugin_folder = state.known[i].path.parent();
         made->on_activate(mut ctx);
         state.objects[i] = std::some(move made);
+        GLT::plugin_manager::run_session_hooks(i, true, mut ctx);     // the sessions that run already
         return std::ok();
     }
 
@@ -185,25 +237,35 @@ namespace GLT::plugin_manager {
     private void deactivate(usize i, mut GLT::api::lifecycle_context& ctx) {
 
         match (mut state.objects[i]) {
+            std::some(p) => {},
+            std::none => { return; },
+        }
+        GLT::plugin_manager::run_session_hooks(i, false, mut ctx);
+        match (mut state.objects[i]) {
             std::some(p) => {
                 std::log::trace(f"calling on_deactivate of plugin [{state.known[i].name.as_str()}]");
                 ctx.plugin_folder = state.known[i].path.parent();
                 p->on_deactivate(mut ctx);
-                // what the world holds of the plugin's code goes while that code is still loaded: values of its
-                // component types become stored data (back when it is loaded again), its resources and systems go
-                std::ecs::forget_report forgotten =
-                    ctx.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                // and how tools showed its components (the Inspector draws them with the plugin's code)
-                if (ctx.world.has_resource<GLT::inspect::registry>()) {
-                    _ = ctx.world.resource_mut<GLT::inspect::registry>()
-                        .forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                // what the sessions' worlds hold of the plugin's code goes while that code is still loaded: values of
+                // its component types become stored data (back when it is loaded again), its resources and systems go
+                for (GLT::game::session_id id : ctx.sessions.ids()) {
+                    match (ctx.sessions.find_mut(id)) {
+                        std::some(s) => {
+                            std::ecs::forget_report forgotten =
+                                s.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                            if (forgotten.types + forgotten.resources + forgotten.systems > 0) {
+                                std::log::debug(
+                                    f"plugin [{state.known[i].name.as_str()}] leaves session [{s.name.as_str()}]: [{forgotten.types}] component types ([{forgotten.stored}] values stored, [{forgotten.dropped}] dropped), [{forgotten.resources}] resources, [{forgotten.systems}] systems");
+                            }
+                        },
+                        std::none => {},
+                    }
                 }
-                if (forgotten.types + forgotten.resources + forgotten.systems > 0) {
-                    std::log::debug(
-                        f"plugin [{state.known[i].name.as_str()}] leaves the world: [{forgotten.types}] component types ([{forgotten.stored}] values stored, [{forgotten.dropped}] dropped), [{forgotten.resources}] resources, [{forgotten.systems}] systems");
-                }
+                // and what every session shares that runs its code: how tools showed its components, its action structs
+                _ = ctx.services.inspectors.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                _ = ctx.services.actions.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
             },
-            std::none => { return; },
+            std::none => {},
         }
         _ = ctx.events.deliver();
         state.objects[i] = std::none;   // destroys the object, then unloads the library
@@ -393,6 +455,121 @@ namespace GLT::plugin_manager {
                     f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
             }
         }
+    }
+
+
+    void start_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx) {
+
+        mut std::unique_ptr<GLT::game::session> s = match (ctx.sessions.take(id)) {
+            std::some(taken) => move taken,
+            std::none => return,
+        };
+        std::option<GLT::game::session_id> source = (*s).copy_of;
+        {
+            GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*s);
+            mut GLT::api::session_context sc = GLT::api::session_context{
+                .session       = (*s).id,
+                .role          = (*s).role,
+                .running       = clock.running(),
+                .delta_time    = clock.delta,
+                .pass_time     = clock.real_delta,
+                .frame         = 0,
+                .world         = (*s).world,
+                .events        = (*s).events,
+                .engine_events = ctx.events,
+                .services      = ctx.services,
+                .project       = ctx.project,
+            };
+            match (source) {
+                std::some(from) => match (ctx.sessions.find(from)) {
+                    std::some(original) => { sc.copy_of = std::some(original.world); },
+                    std::none => {},
+                },
+                std::none => {},
+            }
+            for (usize i : 0..state.known.length()) {
+                if (state.known[i].users == 0) { continue; }
+                match (mut state.objects[i]) {
+                    std::some(p) => { p->on_session_start(mut sc); },
+                    std::none => {},
+                }
+            }
+        }
+        (*s).started = true;
+        ctx.events.post(GLT::game::session_started{ .id = id, .name = (*s).name.clone(), .role = (*s).role });
+        ctx.sessions.put_back(move s);
+    }
+
+
+    void update_session(GLT::game::session_id id, mut GLT::api::update_context& ctx) {
+
+        mut std::unique_ptr<GLT::game::session> s = match (ctx.sessions.take(id)) {
+            std::some(taken) => move taken,
+            std::none => return,
+        };
+        {
+            GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*s);
+            mut GLT::api::session_context sc = GLT::api::session_context{
+                .session       = (*s).id,
+                .role          = (*s).role,
+                .running       = clock.running(),
+                .delta_time    = clock.delta,
+                .pass_time     = clock.real_delta,
+                .frame         = ctx.frame,
+                .world         = (*s).world,
+                .events        = (*s).events,
+                .engine_events = ctx.events,
+                .services      = ctx.services,
+                .project       = ctx.project,
+            };
+            for (usize i : 0..state.known.length()) {
+                if (state.known[i].users == 0 || !state.known[i].ticks) { continue; }
+                std::trace::zone traced = std::trace::begin_named(state.known[i].traced);
+                match (mut state.objects[i]) {
+                    std::some(p) => { p->on_session_update(mut sc); },
+                    std::none => {},
+                }
+            }
+        }
+        ctx.sessions.put_back(move s);
+    }
+
+
+    void end_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx) {
+
+        mut std::unique_ptr<GLT::game::session> s = match (ctx.sessions.take(id)) {
+            std::some(taken) => move taken,
+            std::none => return,
+        };
+        if ((*s).started) {
+            GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*s);
+            mut GLT::api::session_context sc = GLT::api::session_context{
+                .session       = (*s).id,
+                .role          = (*s).role,
+                .running       = clock.running(),
+                .delta_time    = clock.delta,
+                .pass_time     = clock.real_delta,
+                .frame         = 0,
+                .world         = (*s).world,
+                .events        = (*s).events,
+                .engine_events = ctx.events,
+                .services      = ctx.services,
+                .project       = ctx.project,
+            };
+            usize count = state.known.length();
+            for (usize back : 0..count) {           // dependents first
+                usize i = count - 1 - back;
+                if (state.known[i].users == 0) { continue; }
+                match (mut state.objects[i]) {
+                    std::some(p) => { p->on_session_end(mut sc); },
+                    std::none => {},
+                }
+            }
+        }
+        _ = (*s).events.deliver();
+        ctx.events.post(GLT::game::session_ended{ .id = id, .name = (*s).name.clone() });
+        ctx.sessions.put_back(move s);
+        ctx.sessions.remove(id);
     }
 
 

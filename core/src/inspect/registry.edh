@@ -6,8 +6,9 @@ import world::space;
 // FORWARD DECLARATIONS ================================================================================================
 
 // How tools show components: the editor's Inspector lists an entity's components and draws each through this
-// registry. A component type is shown once something registers it: the engine's own when it starts, a plugin's when the
-// plugin is activated (`GLT::inspect::register_component<my_component>(mut ctx.world)`). By default its fields are
+// registry (one for every session: GLT::game::services.inspectors). A component type is shown once something registers
+// it: the engine's own when it starts, a plugin's when the plugin is activated
+// (`GLT::inspect::register_component<my_component>(mut ctx.services.inspectors)`). By default its fields are
 // shown and edited by reflection (std::ui's inspect_fields, with std::ui's field annotations: @std::ui::range,
 // @std::ui::unit, @std::ui::hidden, @std::ui::read_only, ...); a plugin may give a drawing function of its own instead.
 // The functions live in the code of whoever registered them: when a plugin is unloaded, its entries go with it
@@ -64,17 +65,16 @@ namespace GLT::inspect {
     // Makes C shown in the Inspector, its fields edited by reflection. Call it with the code that owns C (a plugin in
     // on_activate): the drawing code is made there
     template<type C>
-    void register_component(mut std::ecs::world& world);
+    void register_component(mut GLT::inspect::registry& registry);
 
     // Makes C shown in the Inspector, drawn by `draw`
     template<type C>
-    void register_component_with(mut std::ecs::world& world,
+    void register_component_with(mut GLT::inspect::registry& registry,
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
 
     // CLASS DECLARATION ===============================================================================================
 
     // The component types tools can show, in the order they were registered
-    @std::ecs::resource
     class registry {
     public:
 

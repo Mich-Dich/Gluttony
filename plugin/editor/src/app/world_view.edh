@@ -1,5 +1,8 @@
 import std;
 import app::state;
+import engine::game::session_manager;
+import engine::platform::window_system;
+import engine::platform::window_types;
 
 
 
@@ -24,10 +27,13 @@ namespace GLT::editor {
     // The active camera with the lowest order, the one the Scene shows
     std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world);
 
-    // While the right button is held over the Scene: the mouse turns the scene's camera, W A S D move it, Space up and
-    // Tab down, Shift faster, the wheel changes the speed. `typing`: a text field has the keyboard (no moving)
-    void fly_camera(mut GLT::editor::state& st, mut std::ecs::world& world, std::windowing::input_state& input,
-        f32 seconds, bool typing);
+    // Where the main window's keyboard and mouse go this pass (GLT::game::session_manager::focus, player 0 of that
+    // session). Editing: the edited session while the right button is held over the Scene, so its camera flies (a
+    // GLT::game::spectator: the mouse turns it, W A S D move it, Space up and Tab down, Shift faster, the wheel changes
+    // the speed). Playing: the played session once the Scene is clicked, with the cursor captured; Escape gives them
+    // back. `typing`: a text field has the keyboard (nobody gets it)
+    void route_input(mut GLT::editor::state& st, mut GLT::game::session_manager& sessions,
+        mut GLT::platform::window_system& windows, GLT::platform::window_handle main, bool typing);
 
     // The Scene's overlay for this pass: every region's bounds and every link, seen from the scene's camera
     void update_overlay(mut GLT::editor::state& st, mut std::ecs::world& world);

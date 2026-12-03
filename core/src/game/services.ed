@@ -1,0 +1,81 @@
+import std;
+import render::scene;
+import render::material;
+import render::mesh;
+import world::space;
+import world::naming;
+import inspect::registry;
+import input::action;
+import game::spectator;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct services {
+
+        static GLT::game::services make(std::filesystem::path project) {
+
+            mut GLT::game::services out = GLT::game::services{
+                .materials  = GLT::render::material_library::make(move project),
+                .meshes     = GLT::render::mesh_library::make(),
+                .inspectors = GLT::inspect::registry::make(),
+                .actions    = GLT::input::action_registry::make(),
+            };
+            // how tools (the editor's Inspector) show the engine's components: their fields, by reflection
+            GLT::inspect::register_component<GLT::world::name>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::world::folder>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::transform>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::mesh>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::light>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::camera>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::world::member>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::world::observer>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::hidden>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::input::possessed>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::game::spectator>(mut out.inspectors);
+            GLT::inspect::register_component_with<GLT::render::geometry>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s =
+                    unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                s.muted(f"Made by the engine from the mesh (not saved)");
+                return std::ui::edit{};
+            });
+            // the engine's action structs
+            GLT::input::register_actions<GLT::game::spectator_actions>(mut out.actions);
+            return out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

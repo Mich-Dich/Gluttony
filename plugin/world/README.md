@@ -73,7 +73,11 @@ Entities are named and sorted into folders by two components of the engine (`cor
 
 Meshes are saved by name (`GLT::render::mesh`: `engine:cube`, `engine:sphere`, `engine:plane`, or one code added to `GLT::render::mesh_library`); the engine gives each entity the matching `geometry`, which isn't saved.
 
-## Each pass
+## Sessions
+
+The plugin keeps what it holds per session in that session's world (`world_plugin::session_world`, a resource made in `on_session_start`): every session reads the world file into its own `world_map`, streams around its own observers with a reading thread of its own, and listens for `save_requested` in its own router. A session made as a copy of another (the editor's Play) takes the regions' states from the original's map, whose loaded regions' entities were copied; the others are read from their files when wanted, so changes the original keeps in memory for unloaded regions aren't in the copy. A copy never saves: only the session the world was opened in writes the files. `region_loaded` / `region_unloaded` go to the session's router, `world_saved` to the engine's.
+
+## Each pass (of each session)
 
 1. **Saving**, when a `save_requested` came: the world file (its `start` becomes the observers' region, so the world opens where it was left) and every region that differs from its file: loaded ones that changed, and unloaded ones that keep changes in memory. Then `world_saved`.
 2. **Loading** the regions whose files were read (a thread of its own reads them): their entities go into the world in one step (`load_entities`) and become members of the region. `region_loaded`.
@@ -94,7 +98,7 @@ Hysteresis everywhere something could flicker: a loaded region stays one link fu
 
 ## In the editor
 
-The World panel lists the regions as a tree with their state and members, and in each its folders and entities (renamed or moved ones mark the region changed); the Scene draws their bounds and links; the Inspector says which region an entity is in; the right mouse button flies the camera through the world; Ctrl+S saves (`plugin/editor/README.md`).
+The World panel lists the regions as a tree with their state and members, and in each its folders and entities (renamed or moved ones mark the region changed); the Scene draws their bounds and links; the Inspector says which region an entity is in; the right mouse button flies the camera through the world; Ctrl+S saves; Play runs a copy (`plugin/editor/README.md`).
 
 ## Source layout
 

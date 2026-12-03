@@ -171,8 +171,7 @@ namespace GLT::editor {
 
 
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,
-        std::ui::texture image, GLT::editor::icon_set& icons,
-        bool main) {
+        mut GLT::game::services& services, std::ui::texture image, GLT::editor::icon_set& icons, bool main) {
 
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::viewport_name);
@@ -200,7 +199,7 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window("Inspector");
-            if (w.open()) { GLT::editor::inspector_panel(mut w, mut st, mut world, icons); }
+            if (w.open()) { GLT::editor::inspector_panel(mut w, mut st, mut world, mut services, icons); }
         }
         {
             mut std::ui::immediate::scope w = space.window("Content");
@@ -216,7 +215,7 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::material_window_name);
-            if (w.open()) { GLT::editor::material_panel(mut w, mut st, mut world); }
+            if (w.open()) { GLT::editor::material_panel(mut w, mut st, mut world, mut services.materials); }
         }
         {
             mut std::ui::immediate::scope w = space.window("Settings");

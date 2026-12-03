@@ -2,6 +2,9 @@ import std;
 import engine::render::scene;
 import engine::world::space;
 import app::state;
+import engine::game::session_manager;
+import engine::platform::window_system;
+import engine::platform::window_types;
 
 
 
@@ -10,12 +13,6 @@ import app::state;
 namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
-
-    // Radians the camera turns per pixel the mouse moves
-    private compile_time f32 look_speed = 0.0035;
-
-    // How far up or down the camera may look (radians short of straight up)
-    private compile_time f32 pitch_limit = 1.5;
 
     // The line segments a sphere's circles are drawn with
     private compile_time u32 circle_segments = 32;
@@ -157,66 +154,37 @@ namespace GLT::editor {
     }
 
 
-    void fly_camera(mut GLT::editor::state& st, mut std::ecs::world& world, std::windowing::input_state& input,
-        f32 seconds, bool typing) {
+    void route_input(mut GLT::editor::state& st, mut GLT::game::session_manager& sessions,
+        mut GLT::platform::window_system& windows, GLT::platform::window_handle main, bool typing) {
 
-        bool held = input.mouse_down(std::windowing::mouse_button::right);
-        if (!held) {
-            st.world.flying = false;
-            return;
+        bool right_down = windows.input(main).mouse_down(std::windowing::mouse_button::right);
+        bool right_pressed = windows.input(main).mouse_pressed(std::windowing::mouse_button::right);
+        bool left_pressed = windows.input(main).mouse_pressed(std::windowing::mouse_button::left);
+        bool escape = windows.input(main).key_pressed(std::windowing::key::escape);
+        bool was_held = st.world.flying || st.play.captured;
+        match (st.play.session) {
+            std::some(play) => {
+                st.world.flying = false;
+                if (st.play.captured && (escape || typing)) { st.play.captured = false; }
+                else if (!st.play.captured && left_pressed && st.world.scene_hovered && !typing) {
+                    st.play.captured = true;
+                }
+                sessions.focus(if (st.play.captured) { std::some(play) } else { std::none });
+            },
+            std::none => {
+                st.play.captured = false;
+                if (!right_down) { st.world.flying = false; }
+                else if (!st.world.flying && right_pressed && st.world.scene_hovered) { st.world.flying = true; }
+                bool flies = st.world.flying && !typing;
+                sessions.focus(if (flies) { std::some(sessions.primary()) } else { std::none });
+            },
         }
-        if (!st.world.flying) {
-            // starts only when the button goes down over the Scene
-            if (!(input.mouse_pressed(std::windowing::mouse_button::right) && st.world.scene_hovered)) { return; }
-            st.world.flying = true;
+        // the cursor is held in the window while the mouse turns a camera
+        bool held = st.world.flying || st.play.captured;
+        if (held != was_held) {
+            windows.set_cursor(main,
+                if (held) { std::windowing::cursor_mode::captured } else { std::windowing::cursor_mode::normal });
         }
-        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
-            std::some(e) => e,
-            std::none => return,
-        };
-        std::math::mat4x3 now = world.get<GLT::render::transform>(camera).world;
-        // the camera's frame may be turned (a region's): looking and moving are in the world's axes, through the frame
-        GLT::world::frame frame = GLT::world::frame_of(world, camera);
-
-        // where it looks: yaw and pitch from its forward (-z), turned by the mouse
-        std::math::vec3 forward = std::math::normalize(frame.direction_to_world(-now.c2).to<f32>());
-        mut f32 yaw = cast<f32>(std::math::atan2(-forward.x, -forward.z));
-        mut f32 pitch = cast<f32>(std::math::asin(forward.y.max(-1.0).min(1.0)));
-        std::windowing::position delta = input.cursor_delta();
-        yaw -= cast::round<f32>(delta.x) * GLT::editor::look_speed;
-        pitch =
-            (pitch - cast::round<f32>(delta.y) * GLT::editor::look_speed).max(-GLT::editor::pitch_limit)
-            .min(GLT::editor::pitch_limit);
-        std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw),
-            std::math::rad(0.0));
-
-        // the wheel sets the speed while flying
-        f64 wheel = input.scroll().y;
-        if (wheel != 0.0) {
-            f32 factor = if (wheel > 0.0) { 1.25 } else { 0.8 };
-            st.world.fly_speed = (st.world.fly_speed * factor).max(0.25).min(500.0);
-        }
-        mut std::math::vec3 step = std::math::vec3::zero();
-        if (!typing) {
-            if (input.key_down(std::windowing::key::w)) { step = step + turn.forward(); }
-            if (input.key_down(std::windowing::key::s)) { step = step - turn.forward(); }
-            if (input.key_down(std::windowing::key::d)) { step = step + turn.right(); }
-            if (input.key_down(std::windowing::key::a)) { step = step - turn.right(); }
-            if (input.key_down(std::windowing::key::space)) { step = step + std::math::vec3::unit_y(); }
-            if (input.key_down(std::windowing::key::tab)) { step = step - std::math::vec3::unit_y(); }
-        }
-        mut f32 speed = st.world.fly_speed;
-        if (input.key_down(std::windowing::key::left_shift) || input.key_down(std::windowing::key::right_shift)) {
-            speed *= 3.0;
-        }
-        std::math::vec3 moved =
-            if (std::math::length(step) > 0.0) { std::math::normalize(step) * speed * seconds }
-            else { std::math::vec3::zero() };
-        std::math::vec3 local_step = frame.direction_to_local(moved.to<f64>());
-        std::math::quat local_turn = (std::math::conjugate(frame.rotation) * turn.to<f64>()).to<f32>();
-        if (delta.x == 0.0 && delta.y == 0.0 && std::math::length(moved) == 0.0) { return; }
-        world.get_mut<GLT::render::transform>(camera).world = std::math::mat4x3::trs(now.c3 + local_step,
-            std::math::normalize(local_turn), std::math::vec3::one());
     }
 
 

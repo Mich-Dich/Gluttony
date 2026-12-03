@@ -62,6 +62,8 @@ namespace GLT::editor {
         list.push(GLT::editor::action::open_material_editor);
         list.push(GLT::editor::action::toggle_recording);
         list.push(GLT::editor::action::save_world);
+        list.push(GLT::editor::action::play);
+        list.push(GLT::editor::action::pause);
         list.push(GLT::editor::action::quit);
         return list;
     }
@@ -80,6 +82,8 @@ namespace GLT::editor {
             GLT::editor::action::open_material_editor => "Open material editor",
             GLT::editor::action::toggle_recording => "Record trace",
             GLT::editor::action::save_world => "Save world",
+            GLT::editor::action::play => "Play / Stop",
+            GLT::editor::action::pause => "Pause",
             GLT::editor::action::quit => "Quit",
         };
     }
@@ -98,6 +102,8 @@ namespace GLT::editor {
             GLT::editor::action::open_material_editor => "Shows the Material window: the material or instance open, its preview, settings and parameters",
             GLT::editor::action::toggle_recording => "Starts or stops recording what the engine does (the Profiler window shows it)",
             GLT::editor::action::save_world => "Writes the world file and every region whose entities changed (the world plugin saves)",
+            GLT::editor::action::play => "Plays a copy of the edited world in the Scene, or stops it (the edited world stays as it was)",
+            GLT::editor::action::pause => "Pauses the played world or lets it go on",
             GLT::editor::action::quit => "Closes the editor and the engine",
         };
     }
@@ -188,6 +194,8 @@ namespace GLT::editor {
                     .control = true, .shift = true },
                     GLT::editor::action::toggle_recording => GLT::editor::key_chord(std::windowing::key::f9, false),
                     GLT::editor::action::save_world => GLT::editor::key_chord(std::windowing::key::s, true),
+                    GLT::editor::action::play => GLT::editor::key_chord(std::windowing::key::f5, false),
+                    GLT::editor::action::pause => GLT::editor::key_chord(std::windowing::key::f6, false),
                     GLT::editor::action::quit => GLT::editor::key_chord(std::windowing::key::q, true),
                 });
             }

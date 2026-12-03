@@ -6,6 +6,8 @@ import plugin_system::i_renderer;
 import platform::window_types;
 import platform::window_system;
 import render::render_system;
+import game::session_manager;
+import game::services;
 
 
 
@@ -95,8 +97,9 @@ namespace GLT {
         std::channel_sender<GLT::job> get_main_thread();
         GLT::api::project_info& get_project();
         mut std::event::router& get_events() mut;           // Application's event router
-        // the scene: what plugins add and renderers draw (render::scene)
-        mut std::ecs::world& get_world() mut;
+        // every session (each with its world: what plugins add and the renderer draws), and what they share
+        mut GLT::game::session_manager& get_sessions() mut;
+        mut GLT::game::services& get_services() mut;
         std::str get_renderer();                            // the active renderer plugin, "" for none
         f32 get_delta_time();                               // seconds the last pass took
         f64 get_total_time();                               // seconds since run() started

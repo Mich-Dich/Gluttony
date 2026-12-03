@@ -3,6 +3,7 @@ import plugin_system::i_plugin;
 import platform::window_types;
 import render::scene;
 import render::material;
+import game::services;
 
 
 
@@ -17,7 +18,7 @@ import render::material;
 //
 // One renderer is active at a time; the engine loads it itself (not through the plugin phases). Every pass:
 //   1. main thread, after the plugins' updates, while the render thread is idle: `extract` reads what the next frame
-//      draws out of the world (the renderer's own copies: matrices, which geometries changed, ...);
+//      draws out of the shown session's world (the renderer's own copies: matrices, which geometries changed, ...);
 //   2. render thread: `render` draws it and presents, while the main thread goes on with the next pass.
 // The renderer object moves between the two threads, so it is never used by both at once. Switching renderers
 // (GLT::api::renderer_switch_requested) detaches and unloads the old one and attaches the new one, whose first
@@ -107,11 +108,14 @@ namespace GLT::api {
 
 
     // What extract gets, on the main thread while the render thread is idle. `world` is only read: queries with `T&`
-    // parameters and filters. `first` is true for the first extract after attach: everything is new to this renderer,
-    // not only what the world marks as added or changed this pass
+    // parameters and filters. `first` is true for the first extract after attach or after another session is shown:
+    // everything is new to this renderer, not only what the world marks as added or changed this pass
     view struct extract_context {
 
+        // the world of the session shown (GLT::game::session_manager::shown)
         mut std::ecs::world&                        world;
+        // what every session shares: the material and mesh libraries
+        mut GLT::game::services&                    services;
         u64                                         frame = 0;
         f32                                         delta_time = 0.0;
         // the main window's (offscreen: the size the host asks for), in pixels

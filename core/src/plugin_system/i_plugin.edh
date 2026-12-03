@@ -2,6 +2,9 @@
 import std;
 import platform::window_types;
 import platform::window_system;
+import game::session;
+import game::session_manager;
+import game::services;
 
 
 
@@ -112,9 +115,12 @@ namespace GLT::api {
     view struct lifecycle_context {
 
         GLT::api::project_info&                     project;
+        // the engine's router (engine-wide events; each session has its own for gameplay)
         mut std::event::router&                     events;
-        // the scene: entities with components (render::scene)
-        mut std::ecs::world&                        world;
+        // every session (each with its world); a plugin's per-session state is made in on_session_start
+        mut GLT::game::session_manager&             sessions;
+        // what every session shares: asset libraries, how tools show components, the action structs
+        mut GLT::game::services&                    services;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
         // where the plugin's library is: its run-time files are next to it
         std::filesystem::path                       plugin_folder = default;
@@ -127,13 +133,42 @@ namespace GLT::api {
 
         f32                                         delta_time = 0.0;       // seconds the last pass took
         u64                                         frame = 0;              // passes since the loop started
+        GLT::api::project_info&                     project;
+        // the engine's router
         mut std::event::router&                     events;
-        // the scene: entities with components (render::scene)
-        mut std::ecs::world&                        world;
+        // every session: the editor picks the one it shows and the one the keyboard and mouse go to
+        mut GLT::game::session_manager&             sessions;
+        mut GLT::game::services&                    services;
         std::thread_pool&                           workers;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
         // the engine's windows: draw into one, read its input
         mut GLT::platform::window_system&           windows;
+    }
+
+    // What a plugin gets for one session: when it starts (or when the plugin becomes active while it runs), every pass
+    // (plugins that tick) and when it ends. Valid during the call only
+    view struct session_context {
+
+        GLT::game::session_id                       session = default;
+        GLT::game::session_role                     role = GLT::game::session_role::standalone;
+        // the session's clock (also its world's GLT::game::session_clock): `running` says whether game code runs this
+        // pass (simulating, not paused); `delta_time` is the simulated seconds (0 when not running)
+        bool                                        running = false;
+        f32                                         delta_time = 0.0;
+        // the seconds the pass took, also when the session doesn't run (streaming, an editor's camera)
+        f32                                         pass_time = 0.0;
+        // the engine's passes since the loop started
+        u64                                         frame = 0;
+        // the session's world and its router (gameplay events stay in the session)
+        mut std::ecs::world&                        world;
+        mut std::event::router&                     events;
+        // the engine's router (engine-wide events: a tool listening to every session)
+        mut std::event::router&                     engine_events;
+        mut GLT::game::services&                    services;
+        GLT::api::project_info&                     project;
+        // on_session_start of a session made as a copy: the world it was copied from (its entities are copied
+        // already; a plugin copies its own resources)
+        std::option<std::ecs::world&>               copy_of = std::none;
     }
 
     // INTERFACES ======================================================================================================
@@ -152,6 +187,15 @@ namespace GLT::api {
 
         // Once per pass, only when the plugin's info says `ticks = true`
         void on_update(mut GLT::api::update_context& ctx) mut;
+
+        // A session starts (or runs already when the plugin becomes active): make what the plugin keeps for it, as
+        // resources and components of `ctx.world`
+        void on_session_start(mut GLT::api::session_context& ctx) mut { }
+        // Once per pass for every started session, after the plugins' on_update, only when the plugin ticks
+        void on_session_update(mut GLT::api::session_context& ctx) mut { }
+        // A session ends (or the plugin becomes inactive): its world goes with the session, so only what lives
+        // outside it needs undoing
+        void on_session_end(mut GLT::api::session_context& ctx) mut { }
     }
 
 }

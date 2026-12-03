@@ -58,9 +58,9 @@ namespace GLT::inspect {
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     template<type C>
-    void register_component(mut std::ecs::world& world) {
+    void register_component(mut GLT::inspect::registry& registry) {
 
-        GLT::inspect::register_component_with<C>(mut world, [](std::raw_ptr<mut u8> scope_at,
+        GLT::inspect::register_component_with<C>(mut registry, [](std::raw_ptr<mut u8> scope_at,
             std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 
             unsafe {
@@ -79,17 +79,15 @@ namespace GLT::inspect {
 
 
     template<type C>
-    void register_component_with(mut std::ecs::world& world,
+    void register_component_with(mut GLT::inspect::registry& registry,
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
 
-        world.register_component<C>();
-        if (!world.has_resource<GLT::inspect::registry>()) { world.set_resource(GLT::inspect::registry::make()); }
         std::string label = if compile_time (std::meta::has_annotation<GLT::inspect::label, C>()) {
             std::string::from(std::meta::annotation<GLT::inspect::label, C>().expect("checked").text)
         } else {
             GLT::inspect::label_of(std::type_name<C>())
         };
-        world.resource_mut<GLT::inspect::registry>().add(GLT::inspect::component_entry{
+        registry.add(GLT::inspect::component_entry{
             .id = std::meta::type_id<C>(),
             .type_name = std::type_name<C>(),
             .label = move label,

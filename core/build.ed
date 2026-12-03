@@ -29,5 +29,8 @@ namespace build {
         // `edaxc test`: the material system without a GPU
         _ = graph.add_test(std::build::edax_target{ .name = "materials_test", .root = "test/materials_test.ed",
             .modules = "src" });
+        // `edaxc test`: sessions and input without a window
+        _ = graph.add_test(std::build::edax_target{ .name = "session_test", .root = "test/session_test.ed",
+            .modules = "src" });
     }
 }

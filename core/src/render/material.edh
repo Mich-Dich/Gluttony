@@ -16,7 +16,8 @@ import std;
 //
 // An entity names its material in GLT::render::material and may override parameters of its own on top (a dynamic
 // instance: `GLT::render::set_parameter(world, e, "emissive_intensity", GLT::render::parameter_value::number(4.0))`).
-// The world's GLT::render::material_library (a resource, made by the application) loads the files of the project,
+// The GLT::render::material_library every session shares (GLT::game::services: `ctx.services.materials`, made by the
+// application) loads the files of the project,
 // reloads them when they change, keeps what code adds ("demo:gold") and the engine's own ("engine:standard"), and
 // gives renderers resolved instances: every parameter decided, packed into the bytes their shaders read.
 //
@@ -443,11 +444,10 @@ namespace GLT::render {
     }
 
 
-    // The materials, instances and textures of the open project (a resource of the world, set by the application):
+    // The materials, instances and textures of the open project (shared by every session, made by the application):
     // loaded on first use, reloaded when their files change (update), kept by name. Names are paths relative to the
     // project folder ("asset/material/stone.material"); names with a ':' come from the engine ("engine:...") or from
     // code (add_material, add_instance, add_texture). Main thread only, like the world
-    @std::ecs::resource
     class material_library {
     public:
 

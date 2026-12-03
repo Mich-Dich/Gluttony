@@ -22,6 +22,8 @@ import app::world_view;
 import app::outline_edit;
 import engine::world::space;
 import engine::inspect::registry;
+import engine::game::session_manager;
+import engine::game::session;
 
 
 
@@ -127,9 +129,21 @@ namespace GLT::editor {
             world_saves = std::some(ctx.events.subscribe<GLT::world::world_saved>(std::event::inbox_options{}));
             // the Inspector shows the hierarchy's components too (std's: nothing else registers them); with the
             // editor's code, so they go when the editor is unloaded
-            GLT::inspect::register_component<std::ecs::parent>(mut ctx.world);
-            GLT::inspect::register_component<std::ecs::children>(mut ctx.world);
+            GLT::inspect::register_component<std::ecs::parent>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<std::ecs::children>(mut ctx.services.inspectors);
             poster = std::some(ctx.events.poster());
+            // the primary session is the world the editor edits: nothing simulates in it, and the keyboard and mouse
+            // reach it only while its camera flies
+            match (ctx.sessions.find_mut(ctx.sessions.primary())) {
+                std::some(edited) => {
+                    edited.role = GLT::game::session_role::editor;
+                    edited.name = std::string::from("Edited world");
+                    edited.world.resource_mut<GLT::game::session_clock>().simulating = false;
+                    edit_poster = std::some(edited.events.poster());
+                },
+                std::none => {},
+            }
+            ctx.sessions.focus(std::none);
 
             // the editor draws the main window itself: no renderer presents into it (asked while the engine starts, so
             // none is attached at all)
@@ -196,6 +210,21 @@ namespace GLT::editor {
             ready = std::none;
             world_saves = std::none;
             poster = std::none;
+            edit_poster = std::none;
+            // without the editor the engine runs its world as the game again
+            match (st.play.session) {
+                std::some(play) => ctx.sessions.end(play),
+                std::none => {},
+            }
+            ctx.sessions.show(ctx.sessions.primary());
+            ctx.sessions.focus(std::some(ctx.sessions.primary()));
+            match (ctx.sessions.find_mut(ctx.sessions.primary())) {
+                std::some(edited) => {
+                    edited.role = GLT::game::session_role::standalone;
+                    edited.world.resource_mut<GLT::game::session_clock>().simulating = true;
+                },
+                std::none => {},
+            }
         }
 
 
@@ -218,11 +247,20 @@ namespace GLT::editor {
                     std::none => {},
                 }
             }
-            handle_keys(typing || st.world.flying);            // W, E, Q, ... fly the camera, they don't pick tools
+            // W, E, Q, ... fly the camera or play, they don't pick tools
+            bool keys_taken = st.world.flying || st.play.captured;
+            handle_keys(typing || keys_taken);
             GLT::editor::read_input(mut st, ctx.windows.input(ctx.main_window), typing, ctx.delta_time);
-            GLT::editor::fly_camera(mut st, mut ctx.world, ctx.windows.input(ctx.main_window), ctx.delta_time, typing);
-            GLT::editor::update_overlay(mut st, mut ctx.world);
-            GLT::editor::update_world_status(mut st, ctx.world);
+            apply_play(mut ctx);
+            GLT::editor::route_input(mut st, mut ctx.sessions, mut ctx.windows, ctx.main_window, typing);
+            // the panels show the session the Scene shows: the edited world, or the played copy
+            GLT::game::session_id viewed = ctx.sessions.shown();
+            mut std::ecs::world& world = match (ctx.sessions.find_mut(viewed)) {
+                std::some(s) => s.world,
+                std::none => return,
+            };
+            GLT::editor::update_overlay(mut st, mut world);
+            GLT::editor::update_world_status(mut st, world);
             ws.set_open_floating(st.open_floating);
             frames += 1;
             bool capture = !hooks.screenshot.is_empty() && frames == hooks.shot_frame;
@@ -254,15 +292,15 @@ namespace GLT::editor {
                         .y = cast::round<f32>(origin.y) });
                     mut std::ui::input in = std::ui::input_of(ctx.windows.input(ctx.main_window), events.as_span(),
                         ctx.delta_time);
-                    if (st.world.flying) {
-                        // the keys fly the camera: Space and Tab would press and move the focus too
+                    if (st.world.flying || st.play.captured) {
+                        // the keys fly the camera or play: Space and Tab would press and move the focus too
                         in.keys.clear();
                         in.typed = std::string{};
                     }
                     std::ui::vec2 size = std::ui::window_size(ctx.windows.size(ctx.main_window));
                     std::windowing::size pixels = ctx.windows.framebuffer_size(ctx.main_window);
                     st.scene.pixel_scale = if (size.x > 0.0) { cast::round<f32>(pixels.width) / size.x } else { 1.0 };
-                    GLT::editor::material_requests(mut st, mut ctx.world);
+                    GLT::editor::material_requests(mut st, mut ctx.services.materials);
                     GLT::editor::sync_scene(mut scene, mut g, mut st);
                     std::ui::theme theme = g.ui.theme();
                     f32 tab_row = (theme.controls.window.tab_height * theme.density).round();
@@ -278,10 +316,11 @@ namespace GLT::editor {
                         mut std::ui::immediate::frame f = g.ui.begin_frame(move in, size);
                         GLT::editor::top_bar(mut f, mut st, mut ws, mark, size.x, tab_row, mut ctx.windows,
                             ctx.main_window);
-                        GLT::editor::status_bar(mut f, mut st, size, ctx.world.count());
+                        GLT::editor::status_bar(mut f, mut st, size, world.count());
                         {
                             mut std::ui::dock::space space = f.dockspace_in(GLT::editor::main_space, mut ws, dock_area);
-                            GLT::editor::draw_windows(mut space, mut st, mut ctx.world, image, icons, true);
+                            GLT::editor::draw_windows(mut space, mut st, mut world, mut ctx.services, image, icons,
+                                true);
                         }
                         window_edges(mut f, mut ctx.windows, ctx.main_window, size);
                         f.finish();
@@ -295,7 +334,7 @@ namespace GLT::editor {
                 },
                 std::none => {},
             }
-            if (gpu.is_some()) { update_outsides(mut ctx); }
+            if (gpu.is_some()) { update_outsides(mut ctx, mut world); }
             if (captured) {
                 match (mut poster) {
                     std::some(
@@ -307,7 +346,7 @@ namespace GLT::editor {
             run_requests();
             if (!started && hooks.stress > 0) {
                 std::time::instant begun = std::time::instant::now();
-                GLT::editor::stress_world(mut ctx.world, hooks.stress);
+                GLT::editor::stress_world(mut world, hooks.stress);
                 std::println(f"editor: {hooks.stress} stress entities in {begun.elapsed()}");
             }
             if (!started) { first_frame(); }                    // after a frame: the dockspaces' places are known
@@ -335,6 +374,8 @@ namespace GLT::editor {
         std::option<std::event::inbox<GLT::api::application_ready>>     ready = std::none;
         std::option<std::event::inbox<GLT::world::world_saved>>         world_saves = std::none;
         std::option<std::event::poster>                                 poster = std::none;
+        // the edited world's session's router (save_requested)
+        std::option<std::event::poster>                                 edit_poster = std::none;
         // the main window's, this pass
         std::darray<std::windowing::event>                              events = default;
         // keys that went down this pass
@@ -416,7 +457,7 @@ namespace GLT::editor {
 
         // The windows of the stacks outside the main window: opened for new ones, closed for those docked back or
         // closed, kept where the user moves them, drawn. A window closed by the user closes its panels
-        void update_outsides(mut GLT::api::update_context& ctx) mut {
+        void update_outsides(mut GLT::api::update_context& ctx, mut std::ecs::world& world) mut {
 
             std::darray<std::ui::dock::outside_stack> wanted = ws.outside();
             bool vulkan = st.ui_graphics.as_str() == "VULKAN";
@@ -546,7 +587,8 @@ namespace GLT::editor {
                                     }
                                 };
                                 mut std::ui::dock::space space = f.outside_dockspace(mut ws, key, window_at);
-                                GLT::editor::draw_windows(mut space, mut st, mut ctx.world, image, icons, false);
+                                GLT::editor::draw_windows(mut space, mut st, mut world, mut ctx.services, image,
+                                    icons, false);
                             }
                             f.finish();
                         }
@@ -724,6 +766,62 @@ namespace GLT::editor {
         }
 
 
+        // Play and Stop, Pause and Go on, as asked last frame. Play makes a session copying the edited world's entities
+        // (it starts at the next pass), shows it in the Scene and gives it the keyboard and mouse; Stop ends it and
+        // shows the edited world again. Entities differ between the two worlds: the selection goes
+        void apply_play(mut GLT::api::update_context& ctx) mut {
+
+            if (std::take(mut st.play.toggle)) {
+                match (st.play.session) {
+                    std::some(play) => {
+                        ctx.sessions.end(play);
+                        ctx.sessions.show(ctx.sessions.primary());
+                        st.play = GLT::editor::play_view{};
+                        GLT::editor::notify(mut st, "Stopped playing: the edited world is shown again", false);
+                    },
+                    std::none => {
+                        GLT::game::session_id play = ctx.sessions.create("Play", GLT::game::session_role::standalone,
+                            std::some(ctx.sessions.primary()));
+                        ctx.sessions.show(play);
+                        st.play = GLT::editor::play_view{ .session = std::some(play), .captured = true };
+                        std::string keys = GLT::editor::shortcut_of(st, GLT::editor::action::play);
+                        std::string text = std::format(
+                            f"Playing a copy of the world: Escape frees the mouse, {keys.as_str()} stops");
+                        GLT::editor::notify(mut st, text.as_str(), false);
+                    },
+                }
+                st.selected = std::ecs::entity::null();
+                st.outline.selection = std::darray<std::ecs::entity>{};
+                st.outline.model.invalidate();
+            }
+            if (std::take(mut st.play.toggle_pause)) {
+                match (st.play.session) {
+                    std::some(play) => match (ctx.sessions.find_mut(play)) {
+                        std::some(s) => {
+                            st.play.paused = !st.play.paused;
+                            s.world.resource_mut<GLT::game::session_clock>().paused = st.play.paused;
+                        },
+                        std::none => {},
+                    },
+                    std::none => GLT::editor::notify(mut st, "Nothing plays: Play first", false),
+                }
+            }
+            // the played session ended without the editor (a plugin, the engine)
+            match (st.play.session) {
+                std::some(play) => {
+                    if (ctx.sessions.find(play).is_none()) {
+                        ctx.sessions.show(ctx.sessions.primary());
+                        st.play = GLT::editor::play_view{};
+                        st.selected = std::ecs::entity::null();
+                        st.outline.selection = std::darray<std::ecs::entity>{};
+                        st.outline.model.invalidate();
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
         // Does what the panels and the keys asked for this frame
         void run_requests() mut {
 
@@ -756,18 +854,20 @@ namespace GLT::editor {
                             GLT::editor::notify(mut st,
                                 "No world is open: the world plugin opens <project>/world/main.world", true);
                         } else {
-                            match (mut poster) {
-                                std::some(
-                                    p) => { _ =
-                                    p.post(
-                                    GLT::world::save_requested{ .reason = std::string::from(
-                                    "the editor's Save world") }); },
+                            // to the edited world's session (a played copy never saves)
+                            match (mut edit_poster) {
+                                std::some(p) => {
+                                    _ = p.post(GLT::world::save_requested{
+                                        .reason = std::string::from("the editor's Save world") });
+                                },
                                 std::none => {},
                             }
                             st.world.saving = true;
                             GLT::editor::notify(mut st, "Saving the world…", false);
                         }
                     },
+                    GLT::editor::action::play => { st.play.toggle = true; },
+                    GLT::editor::action::pause => { st.play.toggle_pause = true; },
                     GLT::editor::action::quit => match (mut poster) {
                         std::some(
                             p) => { _ =

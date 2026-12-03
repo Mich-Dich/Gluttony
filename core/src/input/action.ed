@@ -1,0 +1,464 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private bool has_bit(std::array<u64, 2>& bits, u8 index) {
+
+        return (bits[cast<usize>(index) / 64] & (1u64 << cast<u64>(index % 64))) != 0;
+    }
+
+
+    private void set_bit(mut std::array<u64, 2>& bits, u8 index) {
+
+        bits[cast<usize>(index) / 64] = bits[cast<usize>(index) / 64] | (1u64 << cast<u64>(index % 64));
+    }
+
+
+    // Whether source `s` (a key or a button) counts for player `p` this pass: `when` says how
+    private bool active(GLT::input::player& p, GLT::input::source& s) {
+
+        if (s.kind == GLT::input::source_kind::key) {
+            if (GLT::input::has_bit(p.consumed_keys, s.code)) { return false; }
+            return match (s.when) {
+                GLT::input::trigger::down => GLT::input::has_bit(p.input.down, s.code),
+                GLT::input::trigger::pressed => GLT::input::has_bit(p.input.pressed, s.code),
+                GLT::input::trigger::released => GLT::input::has_bit(p.input.released, s.code),
+            };
+        }
+        if (s.kind == GLT::input::source_kind::button) {
+            u8 mask = cast::truncate<u8>(1u32 << cast<u32>(s.code));
+            if ((p.consumed_buttons & mask) != 0) { return false; }
+            u8 state = match (s.when) {
+                GLT::input::trigger::down => p.input.buttons_down,
+                GLT::input::trigger::pressed => p.input.buttons_pressed,
+                GLT::input::trigger::released => p.input.buttons_released,
+            };
+            return (state & mask) != 0;
+        }
+        return false;
+    }
+
+
+    // What source `s` gives player `p` this pass as a number (a key or button: 1 while it counts)
+    private f32 amount(GLT::input::player& p, GLT::input::source& s) {
+
+        return match (s.kind) {
+            GLT::input::source_kind::key => if (GLT::input::active(p, s)) { 1.0 } else { 0.0 },
+            GLT::input::source_kind::button => if (GLT::input::active(p, s)) { 1.0 } else { 0.0 },
+            GLT::input::source_kind::mouse_x => if (p.consumed_mouse) { 0.0 } else { p.input.mouse_delta.x },
+            GLT::input::source_kind::mouse_y => if (p.consumed_mouse) { 0.0 } else { p.input.mouse_delta.y },
+            GLT::input::source_kind::mouse_delta => if (p.consumed_mouse) { 0.0 } else { p.input.mouse_delta.x },
+            GLT::input::source_kind::wheel => if (p.consumed_wheel) { 0.0 } else { p.input.wheel },
+        };
+    }
+
+
+    // Marks what `sources` read as taken for the action types below
+    private void consume(mut GLT::input::player& p, std::span<GLT::input::source> sources) {
+
+        for (GLT::input::source& s : sources) {
+            match (s.kind) {
+                GLT::input::source_kind::key => GLT::input::set_bit(mut p.consumed_keys, s.code),
+                GLT::input::source_kind::button => {
+                    p.consumed_buttons = p.consumed_buttons | cast::truncate<u8>(1u32 << cast<u32>(s.code));
+                },
+                GLT::input::source_kind::wheel => { p.consumed_wheel = true; },
+                _ => { p.consumed_mouse = true; },
+            }
+        }
+    }
+
+
+    // The source a word of a binding names (without its `=what`)
+    private std::result<GLT::input::source, std::string> source_of(std::str name) {
+
+        if (name == "mouse_x") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_x }); }
+        if (name == "mouse_y") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_y }); }
+        if (name == "mouse_delta") {
+            return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_delta });
+        }
+        if (name == "wheel") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::wheel }); }
+        if (name.starts_with("mouse_")) {
+            match (std::meta::from_name<std::windowing::mouse_button>(name.slice(6, name.length()))) {
+                std::some(b) => {
+                    return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::button,
+                        .code = cast<u8>(b) });
+                },
+                std::none => return std::error(std::format(f"'{name}' is no mouse button")),
+            }
+        }
+        match (std::meta::from_name<std::windowing::key>(name)) {
+            std::some(k) => return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::key,
+                .code = cast<u8>(k) }),
+            std::none => return std::error(
+                std::format(f"'{name}' is no key (std::windowing::key's names: w, space, ...)")),
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    void register_actions(mut GLT::input::action_registry& registry) {
+
+        mut GLT::input::action_type entry = GLT::input::action_type{
+            .id = std::meta::type_id<T>(),
+            .type_name = std::type_name<T>(),
+            .evaluate = [](std::raw_ptr<mut u8> world_at, std::raw_ptr<u8> entry_at) -> void {
+
+                mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
+                GLT::input::action_type& me =
+                    unsafe { *cast::reinterpret<std::raw_ptr<GLT::input::action_type>>(entry_at) };
+                if (!world.has_resource<GLT::input::players>()) { return; }
+                // the players' state, copied: the query below changes the world
+                mut std::darray<GLT::input::player> players = default;
+                for (GLT::input::player& p : world.resource<GLT::input::players>().all()) { players.push(p.clone()); }
+                // the possessed entities first (a query over T can't be written in a template: the generic check)
+                mut std::darray<std::ecs::entity> controlled = default;
+                mut std::darray<u32> by = default;
+                world.each([mut &controlled, mut &by](std::ecs::entity e, GLT::input::possessed& who) {
+                    controlled.push(e);
+                    by.push(who.player);
+                });
+                for (usize k : 0..controlled.length()) {
+                    if (!world.has<T>(controlled[k])) { continue; }
+                    for (GLT::input::player& p : players) {
+                        if (p.index != by[k]) { continue; }
+                        if (!me.context.is_empty() && !GLT::input::listed(p.contexts.as_span(), me.context)) { break; }
+                        mut T& value = world.get_mut<T>(controlled[k]);
+                        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                            compile_time type ft = f.type;
+                            std::span<GLT::input::source> sources = me.fields[f.index].sources.as_span();
+                            f32 scale = me.fields[f.index].scale;
+                            if (!sources.is_empty()) {
+                                if compile_time (std::is_same<ft, bool>()) {
+                                    f.get(mut value) = GLT::input::read_bool(p, sources);
+                                } else if compile_time (std::is_same<ft, f32>()) {
+                                    f.get(mut value) = GLT::input::read_number(p, sources) * scale;
+                                } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                                    std::math::vec3 v = GLT::input::read_vector(p, sources);
+                                    f.get(mut value) = std::math::vec2::make(v.x * scale, v.y * scale);
+                                } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                                    f.get(mut value) = GLT::input::read_vector(p, sources) * scale;
+                                } else {
+                                    std::compile_error(
+                                        f"@GLT::input::bind works on bool, f32, vec2 and vec3 fields; '{f.name}' of '{std::type_name<T>()}' is a {std::type_name<ft>()}");
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            },
+        };
+        if compile_time (std::meta::has_annotation<GLT::input::actions, T>()) {
+            GLT::input::actions about = std::meta::annotation<GLT::input::actions, T>().expect("checked");
+            entry.context = about.context;
+            entry.priority = about.priority;
+        }
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            mut GLT::input::field_binding binding = GLT::input::field_binding{ .field = f.name };
+            if compile_time (f.has<GLT::input::bind>()) {
+                GLT::input::bind given = f.annotation<GLT::input::bind>().expect("checked");
+                binding.text = std::string::from(given.to);
+                binding.scale = given.scale;
+                match (GLT::input::parse_binding(given.to)) {
+                    std::ok(parsed) => { binding.sources = move parsed; },
+                    std::error(problem) => std::log::error(
+                        f"input: the binding of {std::type_name<T>()}.{f.name} is wrong: {problem.as_str()}"),
+                }
+            }
+            entry.fields.push(move binding);
+        }
+        registry.add(move entry);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<std::darray<GLT::input::source>, std::string> parse_binding(std::str text) {
+
+        mut std::darray<GLT::input::source> out = default;
+        for (std::str word : text.split(' ')) {
+            std::str w = word.trim();
+            if (w.is_empty()) { continue; }
+            mut std::str name = w;
+            mut std::str what = "";
+            match (w.find("=")) {
+                std::some(at) => {
+                    name = w.slice(0, at);
+                    what = w.slice(at + 1, w.length());
+                },
+                std::none => {},
+            }
+            mut GLT::input::source s = GLT::input::source_of(name)?;
+            if (what == "pressed") { s.when = GLT::input::trigger::pressed; }
+            else if (what == "released") { s.when = GLT::input::trigger::released; }
+            else if (what == "down" || what.is_empty()) { }
+            else {
+                mut std::str axis = what;
+                if (what.starts_with("-")) {
+                    s.sign = -1.0;
+                    axis = what.slice(1, what.length());
+                } else if (what.starts_with("+")) {
+                    axis = what.slice(1, what.length());
+                }
+                if (axis == "x") { s.axis = 0; }
+                else if (axis == "y") { s.axis = 1; }
+                else if (axis == "z") { s.axis = 2; }
+                else if (!axis.is_empty()) {
+                    return std::error(
+                        std::format(f"'{w}': after '=' comes +, -, an axis (+x, -z), down, pressed or released"));
+                }
+            }
+            out.push(s);
+        }
+        return std::ok(move out);
+    }
+
+
+    bool listed(std::span<std::string> contexts, std::str context) {
+
+        for (std::string& c : contexts) { if (c.as_str() == context) { return true; } }
+        return false;
+    }
+
+
+    bool read_bool(GLT::input::player& p, std::span<GLT::input::source> sources) {
+
+        for (GLT::input::source& s : sources) {
+            if (s.kind == GLT::input::source_kind::key || s.kind == GLT::input::source_kind::button) {
+                if (GLT::input::active(p, s)) { return true; }
+            } else if (GLT::input::amount(p, s) != 0.0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+
+    f32 read_number(GLT::input::player& p, std::span<GLT::input::source> sources) {
+
+        mut f32 sum = 0.0;
+        for (GLT::input::source& s : sources) { sum += GLT::input::amount(p, s) * s.sign; }
+        return sum;
+    }
+
+
+    std::math::vec3 read_vector(GLT::input::player& p, std::span<GLT::input::source> sources) {
+
+        mut std::math::vec3 sum = std::math::vec3::zero();
+        for (GLT::input::source& s : sources) {
+            if (s.kind == GLT::input::source_kind::mouse_delta && s.axis < 0) {
+                if (!p.consumed_mouse) {
+                    sum = sum + std::math::vec3::make(p.input.mouse_delta.x, p.input.mouse_delta.y, 0.0) * s.sign;
+                }
+                continue;
+            }
+            f32 v = GLT::input::amount(p, s) * s.sign;
+            i8 axis = if (s.axis >= 0) { s.axis }
+                else if (s.kind == GLT::input::source_kind::mouse_y) { 1 }
+                else { 0 };
+            if (axis == 0) { sum.x += v; }
+            else if (axis == 1) { sum.y += v; }
+            else { sum.z += v; }
+        }
+        return sum;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct frame_input {
+
+        static GLT::input::frame_input of(std::windowing::input_state& state) {
+
+            mut GLT::input::frame_input out = default;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+                std::windowing::key k = a.make();
+                u8 i = cast<u8>(k);
+                if (state.key_down(k)) { GLT::input::set_bit(mut out.down, i); }
+                if (state.key_pressed(k)) { GLT::input::set_bit(mut out.pressed, i); }
+                if (state.key_released(k)) { GLT::input::set_bit(mut out.released, i); }
+            }
+            for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+                std::windowing::mouse_button b = a.make();
+                u8 mask = cast::truncate<u8>(1u32 << cast<u32>(cast<u8>(b)));
+                if (state.mouse_down(b)) { out.buttons_down = out.buttons_down | mask; }
+                if (state.mouse_pressed(b)) { out.buttons_pressed = out.buttons_pressed | mask; }
+                if (state.mouse_released(b)) { out.buttons_released = out.buttons_released | mask; }
+            }
+            std::windowing::position moved = state.cursor_delta();
+            out.mouse_delta = std::math::vec2::make(cast::round<f32>(moved.x), cast::round<f32>(moved.y));
+            out.wheel = cast::round<f32>(state.scroll().y);
+            return out;
+        }
+    }
+
+
+    class players {
+    public:
+
+        static GLT::input::players make() { return GLT::input::players{}; }
+
+
+        mut GLT::input::player& ensure(u32 index) mut {
+
+            for (usize i : 0..list.length()) { if (list[i].index == index) { return list[i]; } }
+            list.push(GLT::input::player{ .index = index });
+            return list[list.length() - 1];
+        }
+
+
+        std::option<GLT::input::player&> find(u32 index) {
+
+            for (GLT::input::player& p : list) { if (p.index == index) { return std::some(p); } }
+            return std::none;
+        }
+
+
+        std::span<GLT::input::player> all() { return list.as_span(); }
+
+
+        void feed(u32 index, GLT::input::frame_input input) mut { ensure(index).input = input; }
+
+
+        void enable_context(u32 index, std::str context, bool on) mut {
+
+            mut GLT::input::player& p = ensure(index);
+            p.contexts.retain([context](std::string& c) { return c.as_str() != context; });
+            if (on) { p.contexts.push(std::string::from(context)); }
+        }
+
+
+        bool has_context(u32 index, std::str context) {
+
+            match (find(index)) {
+                std::some(p) => {
+                    for (std::string& c : p.contexts) { if (c.as_str() == context) { return true; } }
+                    return false;
+                },
+                std::none => return false,
+            }
+        }
+
+
+        void clear_input() mut {
+
+            for (mut GLT::input::player& p : list) {
+                p.input = GLT::input::frame_input{};
+                p.consumed_keys = default;
+                p.consumed_buttons = 0;
+                p.consumed_mouse = false;
+                p.consumed_wheel = false;
+            }
+        }
+
+    private:
+        std::darray<GLT::input::player>             list = default;
+    }
+
+
+    class action_registry {
+    public:
+
+        static GLT::input::action_registry make() { return GLT::input::action_registry{}; }
+
+
+        void add(GLT::input::action_type entry) mut {
+
+            for (mut GLT::input::action_type& e : list) {
+                if (e.id == entry.id) {
+                    e = move entry;
+                    return;
+                }
+            }
+            // highest priority first; equals in the order they came
+            mut usize at = list.length();
+            for (usize i : 0..list.length()) {
+                if (list[i].priority < entry.priority) {
+                    at = i;
+                    break;
+                }
+            }
+            list.insert(at, move entry);
+        }
+
+
+        std::span<GLT::input::action_type> entries() { return list.as_span(); }
+
+
+        std::result<void, std::string> rebind(std::str type_name, std::str field, std::str text) mut {
+
+            for (mut GLT::input::action_type& e : list) {
+                if (e.type_name != type_name) { continue; }
+                for (mut GLT::input::field_binding& f : e.fields) {
+                    if (f.field != field) { continue; }
+                    f.sources = GLT::input::parse_binding(text)?;
+                    f.text = std::string::from(text);
+                    return std::ok();
+                }
+                return std::error(std::format(f"{type_name} has no field '{field}'"));
+            }
+            return std::error(std::format(f"no action struct '{type_name}' is registered"));
+        }
+
+
+        void evaluate(mut std::ecs::world& world) {
+
+            for (GLT::input::action_type& e : list) {
+                unsafe {
+                    (e.evaluate)(cast::reinterpret<std::raw_ptr<mut u8>>(&world),
+                        cast::reinterpret<std::raw_ptr<u8>>(&e));
+                }
+                // what it read is taken from the action types below, for the players that have its context on
+                if (e.context.is_empty() || !world.has_resource<GLT::input::players>()) { continue; }
+                mut GLT::input::players& players = world.resource_mut<GLT::input::players>();
+                for (usize i : 0..players.all().length()) {
+                    u32 index = players.all()[i].index;
+                    if (!players.has_context(index, e.context)) { continue; }
+                    mut GLT::input::player& p = players.ensure(index);
+                    for (GLT::input::field_binding& f : e.fields) { GLT::input::consume(mut p, f.sources.as_span()); }
+                }
+            }
+        }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            usize before = list.length();
+            list.retain([&owns](GLT::input::action_type& e) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(e.evaluate) });
+            });
+            return before - list.length();
+        }
+
+    private:
+        std::darray<GLT::input::action_type>        list = default;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

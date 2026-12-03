@@ -102,55 +102,124 @@ namespace world_plugin {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
-    @std::plugin_entry
-    class world_plugin_entry : GLT::api::module {
+    // What the plugin keeps for one session: a resource of the session's world, made in on_session_start. It reads the
+    // world into the session's GLT::world::world_map and streams it
+    @std::ecs::resource
+    class session_world {
     public:
 
-        static world_plugin_entry make() { return world_plugin_entry{}; }
+        static world_plugin::session_world make(std::filesystem::path project, bool verbose, bool touring) {
 
-
-        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
-
-            poster = std::some(ctx.events.poster());
-            match (ctx.events.claim<GLT::world::save_requested>(std::event::inbox_options{})) {
-                std::ok(inbox) => { saves = std::some(move inbox); },
-                std::error(_) => std::println("world: another plugin claims save_requested; this one can't save"),
-            }
-            project = ctx.project.root.clone();
-            verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {
-                std::some(v) => v.as_str() == "1",
-                std::none => false,
+            return world_plugin::session_world{
+                .store   = std::some(world_plugin::region_store::make()),
+                .project = project.clone(),
+                .folder  = project / "world",
+                .verbose = verbose,
+                .touring = touring,
             };
-            touring = match (std::env::variable("GLT_WORLD_TOUR")) {
-                std::some(v) => v.as_str() == "1",
-                std::none => false,
-            };
-            folder = project / "world";
-            store = std::some(world_plugin::region_store::make());
-            if (!ctx.world.has_resource<GLT::world::world_map>()) {
-                ctx.world.set_resource(GLT::world::world_map::make());
-            }
-            open(mut ctx.world);
         }
 
 
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+        // Listens for save_requested in the session's router and posts there and to the engine's router
+        void connect(mut std::event::router& session, mut std::event::router& engine) mut {
+
+            match (session.claim<GLT::world::save_requested>(std::event::inbox_options{})) {
+                std::ok(inbox) => { saves = std::some(move inbox); },
+                std::error(_) => std::println("world: another plugin claims save_requested; this session can't save"),
+            }
+            poster = std::some(session.poster());
+            engine_poster = std::some(engine.poster());
+        }
+
+
+        // One pass: saving (when asked), the regions read, the tour, migrations, changes and streaming. `seconds`: the
+        // pass's (also while the session doesn't simulate: an editor's world streams too)
+        void update(mut std::ecs::world& world, f32 seconds) mut {
+
+            if (!opened) { return; }
+            std::trace::zone traced = std::trace::begin("world");
+            // the map is taken out of its resource for the pass (the world changes while it is read) and put back at
+            // the end
+            if (!world.has_resource<GLT::world::world_map>()) { return; }
+            mut GLT::world::world_map map = std::take(mut world.resource_mut<GLT::world::world_map>());
+
+            // saving first: what the user saw when asking
+            mut bool save = false;
+            match (mut saves) {
+                std::some(inbox) => { while (inbox.next() is std::some(request)) { save = true; } },
+                std::none => {},
+            }
+            if (save && !can_save) {
+                std::println(
+                    "world: only the session the world was opened in saves it (a copy, such as Play, doesn't)");
+            } else if (save) {
+                save_world(mut world, mut map);
+                if (touring && tour_end == 1) {
+                    tour_end = 2;
+                    if (engine_poster is std::some(p)) {
+                        _ = p.post(GLT::api::quit_requested{ .reason = std::string::from("the world tour is over") });
+                    }
+                }
+            }
+
+            // regions whose files were read
+            receive_regions(mut world, mut map);
+
+            if (touring) { tour(mut world, map, seconds); }
+
+            // roaming entities that moved into another region
+            u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
+            usize moved = world_plugin::migrate_moved(mut world, map, document.settings.margin, since);
+            if (verbose && moved > 0) { std::println(f"world: {moved} entities changed region"); }
+            track_changes(mut world, mut map, since);
+            seen_tick = world.tick();
+
+            // what the observers want
+            std::darray<GLT::world::observer_view> observers = observers_of(mut world, map);
+            match (mut layout) {
+                std::some(l) => {
+                    world_plugin::stream_plan plan = streams.plan(mut map, mut *l, observers.as_span(),
+                        document.settings, seconds);
+                    for (GLT::world::region_id id : plan.loads) {
+                        if (map.find(id) is std::some(r)) { request_region(r); }
+                    }
+                    for (GLT::world::region_id id : plan.unloads) { unload_region(mut world, mut map, id); }
+                },
+                std::none => {},
+            }
+            world_plugin::count_members(mut world, mut map);
+            for (usize i : 0..map.regions.length().min(known_counts.length())) {
+                // members came or went (destroyed, created, moved to another region): the region differs from its file
+                mut GLT::world::region_info& r = map.regions[i];
+                bool settled = r.state == GLT::world::region_state::loaded && world.tick() > loaded_at[i] + 1;
+                if (settled && r.entities != known_counts[i]) { r.changed = true; }
+                known_counts[i] = r.entities;
+            }
+            world.resource_mut<GLT::world::world_map>() = move map;
+        }
+
+        // Stops reading region files; what unloaded regions kept unsaved is lost (told)
+        void stop(mut std::ecs::world& world) mut {
 
             mut usize lost = 0;
             match (mut store) {
                 std::some(s) => {
-                    for (GLT::world::region_info& r : ctx.world.resource<GLT::world::world_map>().regions) {
-                        if (r.state == GLT::world::region_state::unloaded && s.kept(r.id).is_some()) { lost += 1; }
+                    if (world.has_resource<GLT::world::world_map>()) {
+                        for (GLT::world::region_info& r : world.resource<GLT::world::world_map>().regions) {
+                            if (r.state == GLT::world::region_state::unloaded && s.kept(r.id).is_some()) { lost += 1; }
+                        }
                     }
                     s.stop();
                 },
                 std::none => {},
             }
-            if (lost > 0) { std::println(f"world: the unsaved changes of {lost} unloaded regions are lost"); }
+            if (lost > 0 && can_save) {
+                std::println(f"world: the unsaved changes of {lost} unloaded regions are lost");
+            }
             // loaded regions stay in the world and are taken up again by the next activation; regions being read are
             // not
-            if (ctx.world.has_resource<GLT::world::world_map>()) {
-                mut GLT::world::world_map& map = ctx.world.resource_mut<GLT::world::world_map>();
+            if (world.has_resource<GLT::world::world_map>()) {
+                mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
                 for (mut GLT::world::region_info& r : map.regions) {
                     if (r.state == GLT::world::region_state::loading) { r.state = GLT::world::region_state::unloaded; }
                 }
@@ -159,75 +228,18 @@ namespace world_plugin {
             layout = std::none;
             saves = std::none;
             poster = std::none;
-        }
-
-
-        void on_update(mut GLT::api::update_context& ctx) mut override {
-
-            if (!opened) { return; }
-            std::trace::zone traced = std::trace::begin("world");
-            // the map is taken out of its resource for the pass (the world changes while it is read) and put back at
-            // the end; the resource itself stays the application's
-            if (!ctx.world.has_resource<GLT::world::world_map>()) { return; }
-            mut GLT::world::world_map map = std::take(mut ctx.world.resource_mut<GLT::world::world_map>());
-
-            // saving first: what the user saw when asking
-            mut bool save = false;
-            match (mut saves) {
-                std::some(inbox) => { while (inbox.next() is std::some(request)) { save = true; } },
-                std::none => {},
-            }
-            if (save) {
-                save_world(mut ctx.world, mut map);
-                if (touring && tour_end == 1) {
-                    tour_end = 2;
-                    if (poster is std::some(p)) {
-                        _ = p.post(GLT::api::quit_requested{ .reason = std::string::from("the world tour is over") });
-                    }
-                }
-            }
-
-            // regions whose files were read
-            receive_regions(mut ctx.world, mut map);
-
-            if (touring) { tour(mut ctx.world, map, ctx.delta_time); }
-
-            // roaming entities that moved into another region
-            u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
-            usize moved = world_plugin::migrate_moved(mut ctx.world, map, document.settings.margin, since);
-            if (verbose && moved > 0) { std::println(f"world: {moved} entities changed region"); }
-            track_changes(mut ctx.world, mut map, since);
-            seen_tick = ctx.world.tick();
-
-            // what the observers want
-            std::darray<GLT::world::observer_view> observers = observers_of(mut ctx.world, map);
-            match (mut layout) {
-                std::some(l) => {
-                    world_plugin::stream_plan plan = streams.plan(mut map, mut *l, observers.as_span(),
-                        document.settings, ctx.delta_time);
-                    for (GLT::world::region_id id : plan.loads) {
-                        if (map.find(id) is std::some(r)) { request_region(r); }
-                    }
-                    for (GLT::world::region_id id : plan.unloads) { unload_region(mut ctx.world, mut map, id); }
-                },
-                std::none => {},
-            }
-            world_plugin::count_members(mut ctx.world, mut map);
-            for (usize i : 0..map.regions.length().min(known_counts.length())) {
-                // members came or went (destroyed, created, moved to another region): the region differs from its file
-                mut GLT::world::region_info& r = map.regions[i];
-                bool settled = r.state == GLT::world::region_state::loaded && ctx.world.tick() > loaded_at[i] + 1;
-                if (settled && r.entities != known_counts[i]) { r.changed = true; }
-                known_counts[i] = r.entities;
-            }
-            ctx.world.resource_mut<GLT::world::world_map>() = move map;
+            engine_poster = std::none;
         }
 
     private:
         std::option<world_plugin::region_store>                         store = std::none;
         std::option<std::unique_ptr<GLT::world::layout>>                layout = std::none;
         std::option<std::event::inbox<GLT::world::save_requested>>      saves = std::none;
+        // the session's router (region_loaded, region_unloaded) and the engine's (world_saved, quit_requested)
         std::option<std::event::poster>                                 poster = std::none;
+        std::option<std::event::poster>                                 engine_poster = std::none;
+        // false in a copy of another session's world (Play): it never writes the files
+        bool                                                            can_save = true;
         world_plugin::streamer                                          streams = world_plugin::streamer::make();
         world_plugin::world_document                                    document = default;
         std::filesystem::path                                           project = default;
@@ -250,8 +262,9 @@ namespace world_plugin {
 
 
         // Reads the world file into the map (writing the sample first when the project has none). A map that already
-        // holds this world (the plugin was reloaded) keeps its regions and their states
-        void open(mut std::ecs::world& world) mut {
+        // holds this world (the plugin was reloaded) keeps its regions and their states; a copy of another session
+        // (`copy_of`) takes their states from that session's map (the copied entities are those of its loaded regions)
+        void open(mut std::ecs::world& world, std::option<std::ecs::world&> copy_of) mut {
 
             std::filesystem::path main = folder / "main.world";
             if (world_plugin::is_blank_file(main)) {
@@ -277,8 +290,27 @@ namespace world_plugin {
                 },
             };
             fresh.file = main.clone();
+            match (copy_of) {
+                std::some(original) => {
+                    if (original.has_resource<GLT::world::world_map>()) {
+                        GLT::world::world_map& from = original.resource<GLT::world::world_map>();
+                        for (usize i : 0..fresh.regions.length().min(from.regions.length())) {
+                            bool there = from.regions[i].state == GLT::world::region_state::loaded
+                                || from.regions[i].state == GLT::world::region_state::unloading;
+                            fresh.regions[i].state =
+                                if (there) { GLT::world::region_state::loaded }
+                                    else { GLT::world::region_state::unloaded };
+                            fresh.regions[i].lod = from.regions[i].lod;
+                            fresh.regions[i].entities = from.regions[i].entities;
+                        }
+                        fresh.folders = from.folders.clone();
+                    }
+                    can_save = false;
+                },
+                std::none => {},
+            }
             mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
-            bool same = map.file == main && map.regions.length() == fresh.regions.length();
+            bool same = copy_of.is_none() && map.file == main && map.regions.length() == fresh.regions.length();
             if (same) {
                 // taken up again: the loaded regions' entities are still in the world
                 for (usize i : 0..fresh.regions.length()) {
@@ -601,11 +633,87 @@ namespace world_plugin {
             std::string message = if (ok) { std::format(f"Saved {map.name.as_str()}: {written} region files written") }
                 else { std::format(f"Saving {map.name.as_str()} failed: {failed[0].as_str()} can't be written") };
             std::println(f"world: {message.as_str()}");
-            if (poster is std::some(p)) {
+            if (engine_poster is std::some(p)) {
                 _ = p.post(GLT::world::world_saved{ .ok = ok, .message = move message, .regions = written });
             }
             store = std::some(move s);
         }
+    }
+
+
+
+    @std::plugin_entry
+    class world_plugin_entry : GLT::api::module {
+    public:
+
+        static world_plugin_entry make() { return world_plugin_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            project = ctx.project.root.clone();
+            verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            touring = match (std::env::variable("GLT_WORLD_TOUR")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            // the tour walks the session the engine starts with, not copies of it
+            mut world_plugin::session_world streaming =
+                world_plugin::session_world::make(project.clone(), verbose, touring && ctx.copy_of.is_none());
+            streaming.connect(mut ctx.events, mut ctx.engine_events);
+            if (!ctx.world.has_resource<GLT::world::world_map>()) {
+                ctx.world.set_resource(GLT::world::world_map::make());
+            }
+            streaming.open(mut ctx.world, ctx.copy_of);
+            ctx.world.set_resource(move streaming);
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            // taken out for the pass: it changes the world while it runs
+            match (ctx.world.take_resource<world_plugin::session_world>()) {
+                std::some(found) => {
+                    mut world_plugin::session_world streaming = move found;
+                    streaming.update(mut ctx.world, ctx.pass_time);
+                    ctx.world.set_resource(move streaming);
+                },
+                std::none => {},
+            }
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override {
+
+            match (ctx.world.take_resource<world_plugin::session_world>()) {
+                std::some(found) => {
+                    mut world_plugin::session_world streaming = move found;
+                    streaming.stop(mut ctx.world);
+                },
+                std::none => {},
+            }
+        }
+
+    private:
+        std::filesystem::path                                           project = default;
+        // GLT_WORLD_VERBOSE=1: prints what it loads and unloads
+        bool                                                            verbose = false;
+        // GLT_WORLD_TOUR=1 (see above)
+        bool                                                            touring = false;
     }
 
     // CLASS PUBLIC ====================================================================================================

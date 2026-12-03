@@ -364,7 +364,8 @@ namespace forward_plus {
             // (entities hidden in the editor are left out)
             mut std::darray<forward_plus::located> where = default;
             std::ecs::filter shown = std::ecs::filter::make().without<GLT::render::hidden>();
-            ctx.world.each(shown, [mut &where](std::ecs::entity e, GLT::render::geometry& g, GLT::render::transform& t) {
+            ctx.world.each(shown,
+                [mut &where](std::ecs::entity e, GLT::render::geometry& g, GLT::render::transform& t) {
                 where.push(forward_plus::located{ .entity = e, .model = t.world.to_mat4() });
             });
             std::ecs::filter unplaced = std::ecs::filter::make().without<GLT::render::transform>()
@@ -889,10 +890,7 @@ namespace forward_plus {
         // changes), the error material, the reports, and the preview the host asks for
         void resolve_materials(mut GLT::api::extract_context& ctx, std::span<forward_plus::located> where) mut {
 
-            if (!ctx.world.has_resource<GLT::render::material_library>()) {
-                ctx.world.set_resource(GLT::render::material_library::make(std::filesystem::path::from(".")));
-            }
-            u64 library_generation = ctx.world.resource<GLT::render::material_library>().generation();
+            u64 library_generation = ctx.services.materials.generation();
             if (ctx.first || library_generation != cache_generation) {
                 material_cache =
                     std::hash_map<std::ecs::entity, std::shared_ptr<GLT::render::material_instance>>::with_capacity(64);
@@ -920,7 +918,7 @@ namespace forward_plus {
                 std::some(t) => (*t).take_preview(),
                 std::none => std::none,
             };
-            mut GLT::render::material_library& library = ctx.world.resource_mut<GLT::render::material_library>();
+            mut GLT::render::material_library& library = ctx.services.materials;
             for (usize i : 0..wanting.length()) {
                 std::shared_ptr<GLT::render::material_instance> found = library.find_with(wanted[i].asset.as_str(),
                     wanted[i].overrides.as_span());

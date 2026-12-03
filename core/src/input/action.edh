@@ -1,0 +1,227 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Input as actions. A game (or the editor) says what a player can do with a struct of fields, each bound to keys, mouse
+// buttons, the mouse's movement or the wheel:
+//
+//     @GLT::input::actions{ .context = "walking" }
+//     @std::ecs::transient
+//     struct walk_actions {
+//         @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x" }
+//         std::math::vec3                             move = default;
+//         @GLT::input::bind{ .to = "mouse_delta", .scale = 0.003 }
+//         std::math::vec2                             look = default;
+//         @GLT::input::bind{ .to = "space=pressed" }
+//         bool                                        jump = false;
+//     }
+//
+// registers it once (`GLT::input::register_actions<walk_actions>(mut services.actions)`) and gives it to the entity a
+// player controls, with GLT::input::possessed{ .player = 0 }. Every pass, before the plugins' session updates, the
+// session writes each possessed entity's action components from its player's input: game code reads them in plain
+// queries (`world.each([](mut transform& t, walk_actions& a) { ... })`).
+//
+// A binding is a list of sources separated by spaces, each `source` or `source=what`:
+//   - sources: a std::windowing::key by name (`w`, `space`, `left_shift`, `f1`, ...), `mouse_left`, `mouse_right`,
+//     `mouse_middle`, `mouse_back`, `mouse_forward`, `mouse_x`, `mouse_y`, `mouse_delta` (both axes) and `wheel`;
+//   - `what` for a number: `+` or `-`; for a vector: the axis and its sign (`+x`, `-z`); for a bool: `down` (held, the
+//     default), `pressed` or `released` (this pass).
+// Numbers and vectors add up what their sources give (a key gives 1 while held) times the field's `scale`. Fields
+// without @bind are left alone.
+//
+// Players have contexts: an action type with a context is filled only for players that have it enabled (one without
+// is always filled), and action types with a higher `priority` go first and take (consume) the keys and buttons they
+// read from those below them: a menu's actions over the walking ones
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // On a struct of actions: its context ("": always on) and priority (higher goes first and consumes what it reads)
+    annotation(std::meta::target::type)
+    struct actions {
+
+        std::static_str                             context = "";
+        i32                                         priority = 0;
+    }
+
+
+    // On a field of an action struct: what fills it (see the top of this file), and a factor for numbers and vectors
+    annotation(std::meta::target::field)
+    struct bind {
+
+        std::static_str                             to = "";
+        f32                                         scale = 1.0;
+    }
+
+
+    // One pass of a keyboard and mouse: what a player's device did. Keys by std::windowing::key's index
+    struct frame_input {
+
+        std::array<u64, 2>                          down = default;
+        std::array<u64, 2>                          pressed = default;
+        std::array<u64, 2>                          released = default;
+        // mouse buttons by std::windowing::mouse_button's index
+        u8                                          buttons_down = 0;
+        u8                                          buttons_pressed = 0;
+        u8                                          buttons_released = 0;
+        std::math::vec2                             mouse_delta = default;  // screen units this pass
+        f32                                         wheel = 0.0;            // steps this pass, positive away
+
+        // What a window's input says this pass
+        static GLT::input::frame_input of(std::windowing::input_state& state);
+    }
+
+
+    // A local player of a session: its device's input this pass and the contexts it has on
+    struct player {
+
+        u32                                         index = 0;
+        std::darray<std::string>                    contexts = default;
+        GLT::input::frame_input                     input = default;
+        // what action types with a higher priority took this pass (keys and buttons as in frame_input)
+        std::array<u64, 2>                          consumed_keys = default;
+        u8                                          consumed_buttons = 0;
+        bool                                        consumed_mouse = false;
+        bool                                        consumed_wheel = false;
+    }
+
+
+    // On an entity a local player controls: its action components are written from that player's input. Not saved: who
+    // controls what is decided when a session starts
+    @std::ecs::transient
+    struct possessed {
+
+        u32                                         player = 0;
+    }
+
+
+    // What a source of a binding is
+    enum source_kind : u8 {
+        key,
+        button,
+        mouse_x,
+        mouse_y,
+        mouse_delta,
+        wheel,
+    }
+
+
+    // When a source counts for a bool
+    enum trigger : u8 {
+        down,
+        pressed,
+        released,
+    }
+
+
+    // One source of a binding, parsed
+    struct source {
+
+        GLT::input::source_kind                     kind = GLT::input::source_kind::key;
+        u8                                          code = 0;               // the key's or button's index
+        i8                                          axis = -1;              // 0, 1, 2: x, y, z; -1: none given
+        f32                                         sign = 1.0;
+        GLT::input::trigger                         when = GLT::input::trigger::down;
+    }
+
+
+    // The binding of one field of an action struct
+    struct field_binding {
+
+        std::static_str                             field = "";
+        std::string                                 text = default;         // as written (or rebound)
+        std::darray<GLT::input::source>            sources = default;
+        f32                                         scale = 1.0;
+    }
+
+
+    // An action struct the sessions fill
+    struct action_type {
+
+        u64                                         id = 0;                 // std::meta::type_id
+        std::static_str                             type_name = "";
+        std::static_str                             context = "";
+        i32                                         priority = 0;
+        std::darray<GLT::input::field_binding>      fields = default;       // one per field, in order
+        // writes the action components of the possessed entities of the world at the first address (the entry at the
+        // second): code of whoever registered the type
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>)> evaluate;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The sources of a binding's text, or what is wrong with it
+    std::result<std::darray<GLT::input::source>, std::string> parse_binding(std::str text);
+
+    // Whether `context` is among `contexts`
+    bool listed(std::span<std::string> contexts, std::str context);
+
+    // What `sources` give player `p` this pass: a bool, a number, and a vector (axes without one given go to `axis`)
+    bool read_bool(GLT::input::player& p, std::span<GLT::input::source> sources);
+    f32 read_number(GLT::input::player& p, std::span<GLT::input::source> sources);
+    std::math::vec3 read_vector(GLT::input::player& p, std::span<GLT::input::source> sources);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Makes the action struct T filled for possessed entities in every session. Call it with the code that owns T (a
+    // plugin in on_activate); the bindings come from T's @bind annotations
+    template<type T>
+    void register_actions(mut GLT::input::action_registry& registry);
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The local players of a session (a resource of its world): made as they are asked for, player 0 first
+    @std::ecs::resource
+    class players {
+    public:
+
+        static GLT::input::players make();
+
+        // Player `index`, made when it isn't there yet
+        mut GLT::input::player& ensure(u32 index) mut;
+        std::option<GLT::input::player&> find(u32 index);
+        std::span<GLT::input::player> all();
+
+        // Player `index`'s input this pass (none given: nothing pressed, no movement)
+        void feed(u32 index, GLT::input::frame_input input) mut;
+        void enable_context(u32 index, std::str context, bool on) mut;
+        bool has_context(u32 index, std::str context);
+
+        // Forgets every player's input and what was consumed: the session's last step of a pass
+        void clear_input() mut;
+    }
+
+
+    // The action structs sessions fill, highest priority first (shared by every session: services.actions)
+    class action_registry {
+    public:
+
+        static GLT::input::action_registry make();
+
+        // Adds `entry`, or replaces the entry of the same type (a plugin loaded again)
+        void add(GLT::input::action_type entry) mut;
+
+        std::span<GLT::input::action_type> entries();
+
+        // Binds field `field` of the action struct `type_name` to `text` (rebinding); what is wrong with it otherwise
+        std::result<void, std::string> rebind(std::str type_name, std::str field, std::str text) mut;
+
+        // Writes every possessed entity's action components in `world` from its player's input, highest priority
+        // first, each taking what it read from the players that have its context on
+        void evaluate(mut std::ecs::world& world);
+
+        // Drops the entries whose code `owns` (`bool(std::raw_ptr<u8>)`, like std::ecs::world::forget_code); how many
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+}

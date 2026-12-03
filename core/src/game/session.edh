@@ -1,0 +1,108 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A session is one playable instance of the game: its own ECS world (entities, and resources such as the world map,
+// the clock and the local players), its own event router (gameplay events never reach another session) and its own
+// time. The engine runs one at start (the primary session: the game, or the world an editor edits); an editor makes
+// more to play in (a copy of the edited world), and later several at once to test multiplayer: a server and clients
+// that only talk through their transport, as they would over a network.
+//
+// What every session shares (asset libraries, how tools show components, the action structs) is in GLT::game::services.
+// Plugins keep what they hold per session in that session's world (resources and components) and get on_session_start,
+// on_session_update and on_session_end for each
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A session's handle: a stale one (its session ended, the slot was used again) is told apart by the generation
+    struct session_id {
+
+        u32                                         index = 0;
+        u32                                         generation = 0;         // 0: no session
+
+        bool is_valid();
+        bool operator==(GLT::game::session_id& other) = default;
+    }
+
+
+    // What a session is for
+    enum session_role : u8 {
+        editor,                         // the world an editor edits: nothing simulates in it
+        standalone,                     // a game on its own (the engine without an editor, or Play in the editor)
+        server,                         // the authority of a networked game (later)
+        client,                         // a player of a networked game (later)
+    }
+
+
+    // A session's time (a resource of its world). `delta` is what simulation uses: the pass's seconds times `scale`, 0
+    // while paused (but for a single step) or not simulating
+    @std::ecs::resource
+    struct session_clock {
+
+        f32                                         delta = 0.0;
+        f32                                         real_delta = 0.0;       // the pass's seconds, unscaled
+        f64                                         elapsed = 0.0;          // simulated seconds since the start
+        f32                                         scale = 1.0;
+        bool                                        simulating = true;      // false: an editor's world
+        bool                                        paused = false;
+        bool                                        step = false;           // paused: the next pass runs anyway
+        u64                                         passes = 0;             // simulated passes
+
+        // Whether game code runs this pass: simulating, and not paused (or stepping)
+        bool running();
+    }
+
+
+    // One session
+    struct session {
+
+        GLT::game::session_id                       id = default;
+        std::string                                 name = default;
+        GLT::game::session_role                     role = GLT::game::session_role::standalone;
+        std::ecs::world                             world = std::ecs::world::make();
+        std::event::router                          events = std::event::router::make();
+        // the session it was made as a copy of (its world's entities were copied when it was made)
+        std::option<GLT::game::session_id>          copy_of = std::none;
+        // player 0 controls the active camera as a spectator while it controls nothing else (GLT::game::spectator)
+        bool                                        spectate_by_default = true;
+        bool                                        started = false;        // the plugins' on_session_start ran
+        bool                                        ending = false;         // ended at the start of the next pass
+        u64                                         passes = 0;             // passes since it started
+    }
+
+    // EVENTS ==========================================================================================================
+
+    // On the engine's router: a session started (every active plugin's on_session_start ran) and one ended
+    struct session_started {
+
+        GLT::game::session_id                       id = default;
+        std::string                                 name = default;
+        GLT::game::session_role                     role = GLT::game::session_role::standalone;
+    }
+
+    struct session_ended {
+
+        GLT::game::session_id                       id = default;
+        std::string                                 name = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // What a role is called ("editor", "standalone", ...)
+    std::static_str role_name(GLT::game::session_role role);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

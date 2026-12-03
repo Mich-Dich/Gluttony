@@ -2,6 +2,7 @@ import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import app::keymap;
+import engine::game::session;
 import asset::content;
 import app::outline;
 
@@ -145,10 +146,8 @@ namespace GLT::editor {
         std::darray<u32>                            open_regions = default;
         // "Sample dungeon · 4/6 regions" ("" without a world)
         std::string                                 status = default;
-        // the right button went down over the Scene and is held
+        // the right button went down over the Scene and is held: the edited world's camera flies (a spectator)
         bool                                        flying = false;
-        // meters per second; the wheel changes it while flying
-        f32                                         fly_speed = 6.0;
         // the cursor was over the Scene's image last frame
         bool                                        scene_hovered = false;
         // a save was asked for and its answer hasn't come
@@ -236,6 +235,19 @@ namespace GLT::editor {
     }
 
 
+    // Play: a copy of the edited world, a session of its own, shown in the Scene while it runs
+    struct play_view {
+
+        std::option<GLT::game::session_id>          session = std::none;
+        // the keyboard and mouse go to it (the Scene was clicked; Escape gives them back)
+        bool                                        captured = false;
+        bool                                        paused = false;
+        // asked by a key or a button: started or stopped after the frame
+        bool                                        toggle = false;
+        bool                                        toggle_pause = false;
+    }
+
+
     struct state {
 
         std::ui::styled::settings                   look = default;
@@ -293,6 +305,7 @@ namespace GLT::editor {
         GLT::editor::world_view                     world = default;
         GLT::editor::outline_view                   outline = default;
         GLT::editor::inspector_view                 inspector = default;
+        GLT::editor::play_view                      play = default;
         GLT::editor::editor_input                   input = default;
     }
 

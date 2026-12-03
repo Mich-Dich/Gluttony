@@ -1,6 +1,7 @@
 import std;
 import ui::icons;
 import app::state;
+import engine::game::services;
 
 
 
@@ -46,8 +47,7 @@ namespace GLT::editor {
     // Every editor window of a dockspace (the main one, or an outside stack's): each draws where the workspace puts it.
     // `main`: the main window's frame, whose presenter shows the renderer's image (st.scene.texture)
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,
-        std::ui::texture image, GLT::editor::icon_set& icons,
-        bool main);
+        mut GLT::game::services& services, std::ui::texture image, GLT::editor::icon_set& icons, bool main);
 
     // TEMPLATE DECLARATION ============================================================================================
 

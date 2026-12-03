@@ -1,0 +1,64 @@
+import std;
+import input::action;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A spectator: a free flying camera a player controls (what Unreal calls the default pawn). A session whose player 0
+// controls nothing when it starts possesses its active camera as one, so every session can be looked around in before
+// any game code exists; the editor flies its camera the same way
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a spectator's player does: move (x right, y up, z forward), turn (the mouse), change the speed (the wheel)
+    // and go faster while Shift is held
+    @GLT::input::actions{ .context = "" }
+    @std::ecs::transient
+    struct spectator_actions {
+
+        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x space=+y tab=-y" }
+        std::math::vec3                             move = default;
+        @GLT::input::bind{ .to = "mouse_delta" }
+        std::math::vec2                             look = default;
+        @GLT::input::bind{ .to = "wheel" }
+        f32                                         speed_steps = 0.0;
+        @GLT::input::bind{ .to = "left_shift right_shift" }
+        bool                                        fast = false;
+    }
+
+
+    // A free flying camera: meters per second (the wheel changes it) and radians it turns per screen unit
+    @std::ecs::transient
+    struct spectator {
+
+        f32                                         speed = 5.0;
+        f32                                         look_speed = 0.0035;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Moves and turns every spectator by its actions, `seconds` after the last pass. The camera's frame may be turned
+    // (a region's): looking and moving are in the world's axes, through the frame
+    void move_spectators(mut std::ecs::world& world, f32 seconds);
+
+    // The active camera with the lowest order, none without one
+    std::option<std::ecs::entity> active_camera(mut std::ecs::world& world);
+
+    // When player `player` controls nothing in `world`, it possesses the active camera as a spectator; the entity it
+    // controls now (none without a camera)
+    std::option<std::ecs::entity> possess_default(mut std::ecs::world& world, u32 player);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

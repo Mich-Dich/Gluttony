@@ -1,6 +1,8 @@
 import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
+import game::session;
+import game::services;
 
 
 
@@ -43,9 +45,11 @@ namespace GLT {
             std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
 
 
-        // One pass: waits for the last frame, extracts the next and starts rendering it. Nothing without a renderer.
-        // `framebuffer` is the main window's; an offscreen renderer gets the size its host asks for instead
-        void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut;
+        // One pass: waits for the last frame, extracts the next from `world` (session `session`'s; another session than
+        // last time is extracted as new) and starts rendering it. Nothing without a renderer. `framebuffer` is the main
+        // window's; an offscreen renderer gets the size its host asks for instead
+        void frame(mut std::ecs::world& world, GLT::game::session_id session, mut GLT::game::services& services,
+            u64 pass, f32 delta_time, std::windowing::size framebuffer) mut;
 
 
         // Waits for the last frame, then detaches and unloads the renderer. The application calls it before the world

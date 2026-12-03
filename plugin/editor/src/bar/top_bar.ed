@@ -211,13 +211,48 @@ namespace GLT::editor {
             }
         }
 
+        // Play (or Stop) and Pause in the middle of the bar; the bar's line turns the accent while a copy plays
+        f32 play_w = 2.0 * (34.0 * k).round() + (6.0 * k).round();
+        f32 play_x = ((column + width) * 0.5 - play_w * 0.5).round().max(menus_x + menus_w + 8.0);
+        {
+            bool playing = st.play.session.is_some();
+            if (playing) {
+                mut std::ui::painter p = bar.painter();
+                p.list.fill(std::ui::rect{ .x = column, .y = h - 2.0, .width = width - column, .height = 2.0 },
+                    t.accent,
+                    0.0);
+            }
+            f32 pad = ((h - menu_h) * 0.5).floor();
+            mut std::ui::immediate::scope controls = bar.region(std::hash("editor play controls"),
+                std::ui::rect{ .x = play_x, .y = 0.0, .width = play_w + 2.0 * pad, .height = h }, pad);
+            mut std::ui::immediate::scope row = controls.row();
+            std::string play_keys = GLT::editor::shortcut_of(st, GLT::editor::action::play);
+            std::string play_hint = if (playing) { std::format(f"Stop ({play_keys.as_str()})") }
+                else { std::format(f"Play a copy of the world ({play_keys.as_str()})") };
+            if (row.icon_button(if (playing) { std::ui::icon::stop } else { std::ui::icon::play },
+                play_hint.as_str())) {
+                GLT::editor::request(mut st, GLT::editor::action::play);
+            }
+            std::string pause_keys = GLT::editor::shortcut_of(st, GLT::editor::action::pause);
+            std::string pause_hint = if (st.play.paused) { std::format(f"Go on ({pause_keys.as_str()})") }
+                else { std::format(f"Pause ({pause_keys.as_str()})") };
+            if (playing && row.icon_button(if (st.play.paused) { std::ui::icon::play } else { std::ui::icon::pause },
+                pause_hint.as_str())) {
+                GLT::editor::request(mut st, GLT::editor::action::pause);
+            }
+        }
+
         // the empty parts of the bar move the window
         GLT::editor::drag_area(mut bar, mut st, std::ui::rect{ .x = column, .width = menus_x - column, .height = h },
             std::hash("editor drag name"), mut windows, window);
         f32 free_x = menus_x + menus_w;
         GLT::editor::drag_area(mut bar, mut st,
-            std::ui::rect{ .x = free_x, .width = (pill_x - 8.0 - free_x).max(0.0), .height = h },
+            std::ui::rect{ .x = free_x, .width = (play_x - 8.0 - free_x).max(0.0), .height = h },
             std::hash("editor drag middle"), mut windows, window);
+        f32 after_play = play_x + play_w + 24.0 * k;
+        GLT::editor::drag_area(mut bar, mut st,
+            std::ui::rect{ .x = after_play, .width = (pill_x - 8.0 - after_play).max(0.0), .height = h },
+            std::hash("editor drag right"), mut windows, window);
 
         // minimize, maximize (or restore) and close
         bool maximized = windows.state(window) == GLT::platform::window_state::maximized;

@@ -35,15 +35,22 @@ namespace GLT::render {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void sync_meshes(mut std::ecs::world& world) {
+    void sync_meshes(mut std::ecs::world& world, GLT::render::mesh_library& library, bool everything) {
 
-        if (!world.has_resource<GLT::render::mesh_library>()) { world.set_resource(GLT::render::mesh_library::make()); }
         mut std::darray<std::ecs::entity> wanting = default;
         mut std::darray<std::string> names = default;
+        if (everything) {
+            world.each([mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
+                wanting.push(e);
+                names.push(m.asset.clone());
+            });
+        }
         std::ecs::filter added = std::ecs::filter::make().added<GLT::render::mesh>();
         world.each(added, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
-            wanting.push(e);
-            names.push(m.asset.clone());
+            if (!wanting.contains(e)) {
+                wanting.push(e);
+                names.push(m.asset.clone());
+            }
         });
         std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::mesh>();
         world.each(changed, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
@@ -57,10 +64,7 @@ namespace GLT::render {
         if (wanting.is_empty() && lost.is_empty()) { return; }
 
         mut std::darray<std::option<std::shared_ptr<GLT::render::geometry_data>>> found = default;
-        {
-            GLT::render::mesh_library& library = world.resource<GLT::render::mesh_library>();
-            for (std::string& n : names) { found.push(library.find(n.as_str())); }
-        }
+        for (std::string& n : names) { found.push(library.find(n.as_str())); }
         for (usize i : 0..wanting.length()) {
             std::ecs::entity e = wanting[i];
             if (!world.alive(e)) { continue; }

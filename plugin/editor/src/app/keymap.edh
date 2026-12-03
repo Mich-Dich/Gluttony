@@ -25,6 +25,8 @@ namespace GLT::editor {
         open_material_editor,               // shows the Material window
         toggle_recording,                   // std::trace starts or stops recording (the Profiler window shows it)
         save_world,                         // the world plugin writes the world file and the regions that changed
+        play,                               // plays a copy of the edited world in the Scene, or stops playing
+        pause,                              // pauses the played world, or lets it go on
         quit,
     }
 

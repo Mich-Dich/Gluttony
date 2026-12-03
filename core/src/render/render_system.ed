@@ -130,7 +130,8 @@ namespace GLT {
         }
 
 
-        void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
+        void frame(mut std::ecs::world& world, GLT::game::session_id session, mut GLT::game::services& services,
+            u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
 
             {
                 std::trace::zone waiting = std::trace::begin("wait for render thread");
@@ -144,8 +145,13 @@ namespace GLT {
                 std::some(t) => (*t).requested(),
                 std::none => framebuffer,
             };
+            if (!(session == drawn)) {
+                first = true;                               // another session: its entities are new to the renderer
+                drawn = session;
+            }
             mut GLT::api::extract_context ctx = GLT::api::extract_context{
                 .world       = world,
+                .services    = services,
                 .frame       = pass,
                 .delta_time  = delta_time,
                 .framebuffer = size,
@@ -204,6 +210,7 @@ namespace GLT {
         std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
         bool                                                in_flight = false;  // the render thread has the renderer
         bool                                                first = false;
+        GLT::game::session_id                               drawn = default;    // the session extracted last
         u64                                                 frames = 0;
 
 
@@ -231,8 +238,15 @@ namespace GLT {
                     mut std::plugin<GLT::api::renderer> old = move r;
                     old->detach();
                     old->on_deactivate(mut ctx);
-                    // its own component types
-                    _ = ctx.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
+                    // its own component types, in every session
+                    for (GLT::game::session_id id : ctx.sessions.ids()) {
+                        match (ctx.sessions.find_mut(id)) {
+                            std::some(s) => {
+                                _ = s.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
+                            },
+                            std::none => {},
+                        }
+                    }
                     std::log::info(f"renderer [{current_name.as_str()}] detached after [{frames}] frames");
                 },
                 std::none => {},

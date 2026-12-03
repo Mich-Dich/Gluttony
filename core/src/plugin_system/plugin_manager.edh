@@ -1,6 +1,7 @@
 
 import std;
 import plugin_system::i_plugin;
+import game::session;
 
 
 
@@ -65,6 +66,17 @@ namespace GLT::plugin_manager {
 
     // Calls `on_update` of every active plugin that ticks, in dependency order
     void update_plugins(mut GLT::api::update_context& ctx);
+
+    // Starts session `id` (made by the session manager, not started): every active plugin's on_session_start, in
+    // dependency order, then GLT::game::session_started on the engine's router
+    void start_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx);
+
+    // Calls `on_session_update` of every active plugin that ticks for session `id`, in dependency order
+    void update_session(GLT::game::session_id id, mut GLT::api::update_context& ctx);
+
+    // Ends session `id`: every active plugin's on_session_end, dependents first, then GLT::game::session_ended on the
+    // engine's router, and the session goes
+    void end_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx);
 
 
     // Replaces the active plugin `name` with the build now at its path (hot reload), keeping its @std::hot_reload_state
