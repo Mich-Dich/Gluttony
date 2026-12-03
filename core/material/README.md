@@ -1,0 +1,133 @@
+# Materials
+
+What surfaces are made of, for every renderer. Core defines the files, the GLSL contract and the library
+(`src/render/material.edh`); a renderer compiles materials into its own passes (Forward+ does); the editor edits them
+(the Material window, the Inspector, Content).
+
+The model is Unreal's, kept small:
+
+| Unreal | Here |
+| --- | --- |
+| Material (graph → HLSL, blend mode, shading model, two-sided, usage) | **Material**: a `.material` file with settings, parameters and GLSL code |
+| Material instance constant (parent, parameter and base-property overrides, static switches) | **Instance**: a `.minst` file naming a parent (a material or another instance) |
+| Material instance dynamic (made at run time) | An entity's **own values**: `GLT::render::material.overrides`, `set_parameter` |
+| Material attributes (base colour, metallic, roughness, normal, ...) | `surface_output`, written by `surface()` |
+| World position offset | `vertex()` changing `vertex_data` |
+| Shader permutations per static switch / base-property override | Shader variants per `shader_key()`, compiled on first use |
+| Default material while compiling / on errors | `engine:error`, a magenta checkerboard |
+
+## A material
+
+```glsl
+// leaves.material: the comments before the first block stay with the file
+material {
+    blend = masked;               // opaque | masked | translucent | additive
+    shading = lit;                // lit | unlit
+    two_sided = true;
+    alpha_cutoff = 0.5;           // masked: the least opacity drawn
+}
+
+parameters {
+    color   tint = (1, 1, 1, 1)               { group = "Look"; description = "Multiplies the texture"; }
+    float   sway = 0.2                        { min = 0; max = 1; }
+    texture leaves = "asset/leaves.png"       { usage = color; wrap = repeat; filter = linear; }
+    switch  use_wind = true;
+}
+
+void vertex(inout vertex_data v) {                          // optional
+    if (use_wind) { v.world_position.x += sin(v.time + v.world_position.y) * params.sway; }
+}
+
+void surface(surface_input i, inout surface_output o) {    // required
+    vec4 c = sample_texture(params.leaves, i.uv) * params.tint;
+    o.base_color = c.rgb;
+    o.opacity = c.a;
+}
+```
+
+- **Kinds:** `float`, `int`, `bool`, `vec2`, `vec3`, `vec4`, `color` (linear RGBA; three numbers get an alpha of 1),
+  `texture` (a name), `switch` (a `const bool` of the shader: each combination is a variant of its own).
+- **Attributes:** `group` and `description` (the editor), `min`/`max` (a slider when min < max), and for textures
+  `usage` (`color`: stored in sRGB, read as linear; `linear`: data such as roughness; `normal`), `wrap` (`repeat`,
+  `clamp`, `mirror`) and `filter` (`linear`, `nearest`). A texture named `*normal_map` is a normal map unless it says
+  otherwise.
+- **Code:** everything after the blocks is GLSL. `params.<name>` reads a parameter; switches are constants
+  (`if (use_wind)` is folded away). Errors name the file and its line.
+
+## An instance
+
+```glsl
+// red_leaves.minst
+instance {
+    parent = "asset/material/leaves.material";   // a material or another instance
+    two_sided = false;                            // settings it changes (the others come from the parent)
+}
+
+parameters {
+    tint = (0.8, 0.3, 0.1, 1);
+    use_wind = false;
+}
+```
+
+An instance has no code. Values, switches and settings come from the nearest parent that sets them. A value that
+isn't a parameter of the material, or of the wrong kind, is reported and ignored; a missing parent (or a loop) makes
+the instance broken.
+
+## Names
+
+- Project files: paths relative to the project folder, `asset/material/stone.material`.
+- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:error`; textures
+  `engine:white`, `engine:black`, `engine:grey`, `engine:flat_normal`, `engine:checker`.
+- From code: any name with a `:` (`demo:gold`), added with `add_material`, `add_instance`, `add_texture`.
+
+## The contract (contract.glsl)
+
+What a material's code can use, the same in every renderer:
+
+- `surface_input`: world position, normal (facing the viewer on a two-sided back face), tangent (w the bitangent's
+  sign), uv, vertex colour, view direction, screen uv, time, front_facing.
+- `surface_output` with the defaults the renderer fills in: base colour (white), metallic (0), roughness (0.5),
+  specular (0.5 = 4 %), emissive (black), opacity (1), normal (tangent space, (0, 0, 1)), occlusion (1).
+- `vertex_data`: world position, normal, tangent, uv, colour, time.
+- `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
+
+Unlit surfaces show base colour plus emissive. Translucent ones blend by opacity (drawn after the opaque ones, back to
+front), additive ones add their light times opacity, masked ones leave holes where opacity is under the cutoff.
+
+## In code
+
+```edax
+import engine::render::material;
+
+// an entity drawn with a material, and a value of its own (a dynamic instance)
+ctx.world.spawn(GLT::render::geometry{ .data = mesh }, GLT::render::transform{},
+                GLT::render::material{ .asset = std::string::from("asset/material/stone.minst") });
+GLT::render::set_parameter(mut ctx.world, e, "emissive_intensity", GLT::render::parameter_value::number(4.0));
+
+// materials, instances and textures made by code
+mut GLT::render::material_library& library = ctx.world.resource_mut<GLT::render::material_library>();
+library.add_texture("demo:tiles", image);
+library.add_instance("demo:ground", GLT::render::instance_source{ .parent = std::string::from(GLT::render::standard_material), ... });
+library.add_material("demo:hologram", GLT::render::parse_material(std::embed_text("hologram.material")).expect("it reads"));
+```
+
+The library is a resource of the world, made by the application with the project folder. It loads files on first
+use, reloads them when they change (`update()`, once per pass), checks a material's code with libshaderc when it is
+loaded, and resolves names into `material_instance`s: the material, every value and setting decided, the textures
+read (with all their mips), and the parameter block packed (std430, declaration order, switches take no room;
+a texture is two u32, the renderer's table indices). `shader_key()` tells variants apart: the material's code and
+parameter layout (its serial), the switches, blend, shading and two-sided. New defaults and values never compile
+anything.
+
+## What a renderer does
+
+1. In `extract`: `library.find_with(component.asset, component.overrides)` for each drawn entity (cache it until the
+   component or `library.generation()` changes), and `library.find(GLT::render::error_material)` for failures.
+2. Per variant (`shader_key()` and the mesh's attributes): put the contract, its texture functions, the instance's
+   `defines()` and `glsl()` before its own pass code, and compile. A failure goes to `library.reports()`
+   (`report(material, serial, renderer, message)`), from any thread, and the draw falls back to the error material.
+3. Per draw: the instance's `packed()` bytes with the texture slots filled in, wherever its shaders read them from.
+4. Offscreen hosts may ask for previews (`offscreen_target.request_preview`): draw the material on a sphere, a cube or
+   a plane into an image of its own and `publish_preview` it.
+
+`test/materials_test.ed` checks all of it without a GPU (`edaxc test` in core).

@@ -1,0 +1,41 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Entities moving between regions. A roaming entity whose transform changed is located again; when it is more than the
+// world's margin outside its region and inside another loaded one, it moves there: its transform is re-expressed in the
+// new region's frame (so it doesn't jump) and its member says the new region. An entity whose member names no region is
+// placed in the region its transform is in (read in the world's frame). Owned entities never move
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Moves the roaming entities whose transform changed after world tick `since`, and places those without a region;
+    // how many moved
+    usize migrate_moved(mut std::ecs::world& world, GLT::world::world_map& map, f32 margin, u32 since);
+
+    // Moves the roaming members of `region` that are outside it into the loaded region they are in, before `region`
+    // unloads; how many moved
+    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region,
+        f32 margin);
+
+    // Counts each region's members into the map (region_info.entities)
+    void count_members(mut std::ecs::world& world, mut GLT::world::world_map& map);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

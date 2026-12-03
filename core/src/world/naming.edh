@@ -1,0 +1,61 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What people call entities and where they file them: a name, and a folder path (`Lights/Torches`) that sorts them in
+// the editor's World panel. Both are saved with the entity (regions too) and mean nothing at run time: a game may ask
+// for an entity by name, but nothing else reads them
+
+namespace GLT::world {
+
+    // CONSTANTS =======================================================================================================
+
+    // The separator between a folder path's parts
+    compile_time u8 folder_separator = 47;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code (see render::register_components)
+    void register_naming(mut std::ecs::world& world);
+
+    // `path` cleaned up: no empty parts, no spaces around the parts ("/a// b /" is "a/b")
+    std::string clean_folder(std::str path);
+
+    // The last part of a folder path ("Lights/Torches" is "Torches"), and the path without it ("Lights"; "" at the top)
+    std::str folder_leaf(std::str path);
+    std::str folder_parent(std::str path);
+
+    // Whether `path` is `folder` or inside it
+    bool folder_within(std::str path, std::str folder);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // An entity's name
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.name" }
+    struct name {
+
+        std::string                                 text = default;
+    }
+
+    // The folder an entity is filed in: parts separated by '/' ("Lights/Torches"); empty is the top
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.folder" }
+    struct folder {
+
+        std::string                                 path = default;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

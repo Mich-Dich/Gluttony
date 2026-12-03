@@ -50,7 +50,8 @@ namespace GLT::launcher {
     }
 
     // The engine in `dir` when there is one with an executable
-    private std::option<usize> found_engine(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& dir) {
+    private std::option<usize> found_engine(std::span<GLT::launcher::engine_install> engines,
+        std::option<std::filesystem::absolute_path>& dir) {
 
         return match (dir) {
             std::some(d) => {
@@ -78,7 +79,8 @@ namespace GLT::launcher {
     }
 
 
-    GLT::launcher::engine_install read_engine(std::filesystem::absolute_path& dir, bool source_build, std::option<std::filesystem::absolute_path> repository) {
+    GLT::launcher::engine_install read_engine(std::filesystem::absolute_path& dir, bool source_build,
+        std::option<std::filesystem::absolute_path> repository) {
 
         std::filesystem::path folder = std::filesystem::path::from(dir.as_str());
         std::string label = if (source_build) {
@@ -107,7 +109,9 @@ namespace GLT::launcher {
                 std::array<std::str, 2> modes = ["debug", "release"];
                 for (std::str mode : modes) {
                     std::filesystem::absolute_path dir = repo / "build" / "engine" / mode;
-                    if (std::filesystem::is_file(dir / "engine")) { out.push(GLT::launcher::read_engine(dir, true, std::some(repo.clone()))); }
+                    if (std::filesystem::is_file(dir / "engine")) {
+                        out.push(GLT::launcher::read_engine(dir, true, std::some(repo.clone())));
+                    }
                 }
             },
             std::none => std::log::debug("the launcher doesn't run from an engine repository"),
@@ -152,8 +156,9 @@ namespace GLT::launcher {
     }
 
 
-    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& wanted,
-                                  std::option<std::filesystem::absolute_path>& default_dir) {
+    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines,
+        std::option<std::filesystem::absolute_path>& wanted,
+        std::option<std::filesystem::absolute_path>& default_dir) {
 
         match (found_engine(engines, wanted)) {
             std::some(i) => return std::some(i),

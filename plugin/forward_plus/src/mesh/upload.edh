@@ -1,0 +1,49 @@
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A geometry on the GPU: its streams as vertex buffers, its indices, and which attributes it has ("position",
+    // and "normal", "color", "uv", "tangent" when they are there). Triangles are lit; points and lines aren't. The
+    // error says why it can't be drawn (patches, no "position")
+    std::result<forward_plus::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        GLT::render::geometry_data& data);
+
+
+    // The pipelines of a mesh key (render_state.keys) with a compiled material variant (render_state.variants) and the
+    // material's settings, made the first time a draw needs them: an index into render_state.pipelines
+    std::result<usize, std::string> pipelines_for(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s, usize key,
+        usize variant,
+        GLT::render::material_settings settings);
+
+
+    // The tonemapping's pipeline for targets of `format` (VkFormat), made the first time it is needed
+    std::result<usize, std::string> tonemap_for(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        i32 format);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

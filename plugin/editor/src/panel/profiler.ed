@@ -1,0 +1,178 @@
+import std;
+import app::keymap;
+import app::state;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The statistics take this share of the panel's height below the timeline
+    private compile_time f32 statistics_share = 0.38;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The capture the profiler shows
+    private mut std::trace::capture& capture_of(mut GLT::editor::state& st) { return st.trace; }
+
+
+    // "20261203-094512": a file name part from the wall clock (UTC)
+    private std::string stamp_now() {
+
+        std::time::civil_time c = std::time::wall_time::now().utc();
+        std::array<u32, 5> parts = [cast<u32>(c.month), cast<u32>(c.day), cast<u32>(c.hour), cast<u32>(c.minute),
+            cast<u32>(c.second)];
+        mut std::string out = std::format(f"{c.year}");
+        for (usize i : 0..5) {
+            if (i == 2) { out.push('-'); }
+            if (parts[i] < 10) { out.push('0'); }
+            out.push_str(std::format(f"{parts[i]}").as_str());
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void toggle_recording(mut GLT::editor::state& st) {
+
+        if (std::trace::enabled()) {
+            std::trace::disable();
+            st.trace_tail = true;
+            GLT::editor::notify(mut st, "recording stopped", false);
+            return;
+        }
+        if (!st.trace_compiled) {
+            GLT::editor::notify(mut st, "tracing is compiled out of this build (-Dtracing=off or a release build)", true);
+            return;
+        }
+        capture_of(mut st).clear();
+        st.trace_view = std::ui::profiler::view_state{};
+        std::trace::enable();
+        GLT::editor::notify(mut st, "recording", false);
+    }
+
+
+    void collect_trace(mut GLT::editor::state& st) {
+
+        if (!std::trace::enabled() && !st.trace_tail) { return; }
+        capture_of(mut st).collect();
+        if (!std::trace::enabled()) { st.trace_tail = false; }
+    }
+
+
+    std::result<std::string, std::string> export_trace(mut GLT::editor::state& st) {
+
+        if (capture_of(mut st).zone_count() == 0) {
+            return std::error(std::string::from("nothing recorded to export"));
+        }
+        std::filesystem::path folder = st.project_root / "traces";
+        match (std::filesystem::create_directories(folder)) {
+            std::ok(_) => {},
+            std::error(e) => { return std::error(std::format(f"can't make {folder.as_str()}: {e}")); },
+        }
+        std::filesystem::path file = folder / std::format(f"trace-{stamp_now()}.json").as_str();
+        std::string json = capture_of(mut st).to_chrome_json();
+        return match (std::filesystem::write_text(file, json.as_str())) {
+            std::ok(_) => std::ok(std::string::from(file.as_str())),
+            std::error(e) => std::error(std::format(f"{file.as_str()} not written: {e}")),
+        };
+    }
+
+
+    void profiler_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        bool recording = std::trace::enabled();
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::ui::icon record_icon = if (recording) { std::ui::icon::stop } else { std::ui::icon::play };
+            std::str record_label = if (recording) { "Stop" } else { "Record" };
+            if (GLT::editor::button(mut bar, t, record_icon, record_label, !recording, std::hash("profiler record"))) {
+                GLT::editor::request(mut st, GLT::editor::action::toggle_recording);
+            }
+            _ = bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+            std::ui::rect chip_at = bar.allocate(std::ui::vec2{ .x = 74.0, .y = 30.0 });
+            if (GLT::editor::chip(mut bar, t,
+                std::ui::rect{ .x = chip_at.x, .y = chip_at.y + 2.0, .width = chip_at.width, .height = 26.0 }, "Follow",
+                st.trace_view.follow, std::hash("profiler follow"))) {
+                st.trace_view.follow = !st.trace_view.follow;
+            }
+            _ = bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+            if (GLT::editor::button(mut bar, t, std::ui::icon::trash, "Clear", false, std::hash("profiler clear"))) {
+                capture_of(mut st).clear();
+                st.trace_view = std::ui::profiler::view_state{};
+            }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Export", false, std::hash("profiler export"))) {
+                match (GLT::editor::export_trace(mut st)) {
+                    std::ok(path) => GLT::editor::notify(mut st,
+                        std::format(f"trace written: {path} (open it in ui.perfetto.dev)").as_str(), false),
+                    std::error(why) => GLT::editor::notify(mut st, why.as_str(), true),
+                }
+            }
+            bar.spacer();
+            mut std::trace::capture& c = capture_of(mut st);
+            std::darray<f64> last = c.frame_milliseconds(1);
+            mut usize threads = 0;
+            for (std::trace::lane& l : c.lanes()) {
+                if (!l.gpu) { threads += 1; }
+            }
+            std::string frame =
+                if (last.is_empty()) { std::string::from("") } else { std::format(f"  ·  frame {last[0]:.2} ms") };
+            std::string lost =
+                if (c.dropped() == 0) { std::string::from("") } else { std::format(f"  ·  {c.dropped()} lost") };
+            std::string summary = if (!st.trace_compiled) { std::string::from("compiled out of this build") }
+                else { std::format(f"{c.zone_count()} zones  ·  {threads} threads{frame}{lost}") };
+            f32 width = {
+                mut std::ui::painter p = bar.painter();
+                p.measure(summary.as_str(), GLT::editor::ui_text(12.0, t.muted)).x + 12.0
+            };
+            std::ui::rect at = bar.allocate(std::ui::vec2{ .x = width, .y = 30.0 });
+            mut std::ui::painter p = bar.painter();
+            if (recording) {
+                p.list.circle(std::ui::vec2{ .x = at.x - 8.0, .y = at.y + 15.0 }, 4.0, t.danger);
+            }
+            _ = p.text(std::ui::vec2{ .x = at.x, .y = at.y + 8.0 }, summary.as_str(),
+                GLT::editor::ui_text(12.0, t.muted));
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        f32 room = w.available_height().max(260.0);
+        f32 lower = (room * GLT::editor::statistics_share).max(120.0);
+        f32 upper = (room - lower - 8.0).max(140.0);
+        mut std::ui::profiler::view_state view = std::take(mut st.trace_view);
+        {
+            std::trace::capture& shown = capture_of(mut st);
+            std::ui::profiler::timeline(mut w, shown, mut view, upper);
+            std::ui::styled::gap(mut w, 8.0);
+            std::ui::profiler::statistics(mut w, shown, mut view, lower);
+        }
+        st.trace_view = view;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

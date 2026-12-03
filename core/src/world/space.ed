@@ -1,0 +1,403 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::world {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A rotation and a move (f64) applied to `local`, made f32 at the end
+    private std::math::mat4x3 placed(std::math::quat<f64> rotation, std::math::vec3<f64> offset,
+        std::math::mat4x3 local) {
+
+        mut std::math::mat4x3<f64> outer = std::math::mat4x3<f64>::from_quat(rotation);
+        outer.c3 = offset;
+        return (outer * local.to<f64>()).to<f32>();
+    }
+
+
+    // The rotation of degrees pitch, yaw, roll
+    private std::math::quat<f64> turned(std::math::vec3 degrees) {
+
+        return std::math::quat<f64>::from_euler(std::math::deg_f64(cast<f64>(degrees.x)),
+            std::math::deg_f64(cast<f64>(degrees.y)),
+            std::math::deg_f64(cast<f64>(degrees.z)));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::world::member>();
+        world.register_component<GLT::world::observer>();
+    }
+
+
+    f32 outside_by(GLT::world::region_shape& shape, std::math::vec3 local) {
+
+        match (shape) {
+            GLT::world::region_shape::box(half) => {
+                std::math::vec3 d = std::math::abs(local) - half;
+                std::math::vec3 out = std::math::vec3::make(d.x.max(0.0), d.y.max(0.0), d.z.max(0.0));
+                return std::math::length(out);
+            },
+            GLT::world::region_shape::sphere(radius) => return (std::math::length(local) - radius).max(0.0),
+        }
+    }
+
+
+    std::array<std::math::vec3, 8> corners_of(GLT::world::region_shape& shape) {
+
+        std::math::vec3 h = match (shape) {
+            GLT::world::region_shape::box(half) => half,
+            GLT::world::region_shape::sphere(radius) => std::math::vec3::splat(radius),
+        };
+        return [
+            std::math::vec3::make(-h.x, -h.y, -h.z), std::math::vec3::make(h.x, -h.y, -h.z),
+            std::math::vec3::make(h.x, -h.y, h.z), std::math::vec3::make(-h.x, -h.y, h.z),
+            std::math::vec3::make(-h.x, h.y, -h.z), std::math::vec3::make(h.x, h.y, -h.z),
+            std::math::vec3::make(h.x, h.y, h.z), std::math::vec3::make(-h.x, h.y, h.z),
+        ];
+    }
+
+
+    GLT::world::region_id region_of(std::ecs::world& world, std::ecs::entity e) {
+
+        match (world.find<GLT::world::member>(e)) {
+            std::some(m) => return m.region,
+            std::none => return GLT::world::region_id::none(),
+        }
+    }
+
+
+    GLT::world::frame frame_of(std::ecs::world& world, std::ecs::entity e) {
+
+        GLT::world::region_id region = GLT::world::region_of(world, e);
+        if (region.is_none() || !world.has_resource<GLT::world::world_map>()) { return GLT::world::frame::identity(); }
+        return world.resource<GLT::world::world_map>().frame_of(region);
+    }
+
+
+    GLT::world::world_point point_of(std::ecs::world& world, std::ecs::entity e) {
+
+        std::math::vec3 local = match (world.find<GLT::render::transform>(e)) {
+            std::some(t) => t.world.c3,
+            std::none => std::math::vec3::zero(),
+        };
+        return GLT::world::frame_of(world, e).to_world(local);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct region_id {
+
+        static GLT::world::region_id none() { return GLT::world::region_id{}; }
+
+        bool is_none() { return value == 0; }
+    }
+
+
+    struct world_point {
+
+        static GLT::world::world_point make(f64 x, f64 y, f64 z) {
+
+            return GLT::world::world_point{ .at = std::math::vec3<f64>::make(x, y, z) };
+        }
+
+
+        GLT::world::world_point operator+(std::math::vec3<f64> offset) {
+            return GLT::world::world_point{ .at = at + offset };
+        }
+
+        std::math::vec3<f64> operator-(GLT::world::world_point other) { return at - other.at; }
+
+        f64 distance(GLT::world::world_point other) { return std::math::length(at - other.at); }
+
+        void format(mut std::formatter& out) { out.write(std::format(f"({at.x}, {at.y}, {at.z})").as_str()); }
+    }
+
+
+    struct frame {
+
+        static GLT::world::frame identity() { return GLT::world::frame{}; }
+
+
+        static GLT::world::frame make(GLT::world::world_point origin, std::math::quat<f64> rotation) {
+
+            return GLT::world::frame{ .origin = origin, .rotation = rotation };
+        }
+
+
+        GLT::world::frame child(std::math::vec3<f64> offset, std::math::quat<f64> turn) {
+
+            return GLT::world::frame{ .origin = origin + rotation * offset,
+                .rotation = std::math::normalize(rotation * turn) };
+        }
+
+
+        GLT::world::world_point to_world(std::math::vec3 local) { return origin + rotation * local.to<f64>(); }
+
+
+        std::math::vec3 to_local(GLT::world::world_point point) {
+
+            return (std::math::conjugate(rotation) * (point - origin)).to<f32>();
+        }
+
+
+        std::math::vec3<f64> direction_to_world(std::math::vec3 local) { return rotation * local.to<f64>(); }
+
+
+        std::math::vec3 direction_to_local(std::math::vec3<f64> direction) {
+
+            return (std::math::conjugate(rotation) * direction).to<f32>();
+        }
+
+
+        std::math::mat4x3 relative_to(GLT::world::world_point eye, std::math::mat4x3 local) {
+
+            return GLT::world::placed(rotation, origin - eye, local);
+        }
+
+
+        std::math::mat4x3 into(GLT::world::frame& other, std::math::mat4x3 local) {
+
+            std::math::quat<f64> back = std::math::conjugate(other.rotation);
+            return GLT::world::placed(back * rotation, back * (origin - other.origin), local);
+        }
+    }
+
+
+    class world_map {
+    public:
+
+        static GLT::world::world_map make() { return GLT::world::world_map{}; }
+
+
+        std::option<GLT::world::region_info&> find(GLT::world::region_id id) {
+
+            if (id.is_none() || cast<usize>(id.value) > regions.length()) { return std::none; }
+            return std::some(regions[cast<usize>(id.value) - 1]);
+        }
+
+
+        std::option<mut GLT::world::region_info&> find_mut(GLT::world::region_id id) mut {
+
+            if (id.is_none() || cast<usize>(id.value) > regions.length()) { return std::none; }
+            return std::some(mut regions[cast<usize>(id.value) - 1]);
+        }
+
+
+        std::option<GLT::world::region_id> named(std::str wanted) {
+
+            for (GLT::world::region_info& r : regions) {
+                if (r.name.as_str() == wanted) { return std::some(r.id); }
+            }
+            return std::none;
+        }
+
+
+        GLT::world::frame frame_of(GLT::world::region_id id) {
+
+            match (find(id)) {
+                std::some(r) => return r.place,
+                std::none => return GLT::world::frame::identity(),
+            }
+        }
+
+
+        std::darray<GLT::world::region_id> children_of(GLT::world::region_id id) {
+
+            mut std::darray<GLT::world::region_id> out = default;
+            for (GLT::world::region_info& r : regions) {
+                if (r.parent == id) { out.push(r.id); }
+            }
+            return out;
+        }
+
+
+        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep,
+            f32 margin) {
+
+            if (find(keep) is std::some(kept)) {
+                if (GLT::world::outside_by(kept.shape, kept.place.to_local(point)) <= margin) {
+                    // a child of the kept region it is inside of still wins: it refines the region
+                    mut std::option<GLT::world::region_id> deeper = std::none;
+                    for (GLT::world::region_info& r : regions) {
+                        if (r.parent == keep && GLT::world::outside_by(r.shape, r.place.to_local(point)) <= 0.0) {
+                            deeper = std::some(r.id);
+                        }
+                    }
+                    return std::some(deeper.value_or(keep));
+                }
+            }
+            mut std::option<GLT::world::region_id> best = std::none;
+            mut usize best_depth = 0;
+            for (GLT::world::region_info& r : regions) {
+                if (GLT::world::outside_by(r.shape, r.place.to_local(point)) > 0.0) { continue; }
+                mut usize depth = 1;
+                mut GLT::world::region_id up = r.parent;
+                while (find(up) is std::some(p)) {
+                    depth += 1;
+                    up = p.parent;
+                    if (depth > regions.length()) { break; }       // a cycle the file shouldn't have
+                }
+                if (depth > best_depth) {
+                    best = std::some(r.id);
+                    best_depth = depth;
+                }
+            }
+            return best;
+        }
+
+
+        void place_regions() mut {
+
+            mut std::darray<bool> placed = default;
+            placed.resize(regions.length(), false);
+            mut usize left = regions.length();
+            while (left > 0) {
+                mut usize progress = 0;
+                for (usize i : 0..regions.length()) {
+                    if (placed[i]) { continue; }
+                    GLT::world::region_id parent = regions[i].parent;
+                    mut std::option<GLT::world::frame> base = std::none;
+                    if (parent.is_none() || cast<usize>(parent.value) > regions.length()) {
+                        base = std::some(GLT::world::frame::identity());
+                    }
+                    else if (placed[cast<usize>(parent.value) - 1]) {
+                        base = std::some(regions[cast<usize>(parent.value) - 1].place);
+                    }
+                    if (base is std::some(b)) {
+                        regions[i].place = b.child(regions[i].offset, GLT::world::turned(regions[i].turn));
+                        placed[i] = true;
+                        progress += 1;
+                    }
+                }
+                if (progress == 0) {
+                    // parents in a circle: placed in the world's frame
+                    for (usize i : 0..regions.length()) {
+                        if (!placed[i]) {
+                            regions[i].place = GLT::world::frame::identity().child(regions[i].offset,
+                                GLT::world::turned(regions[i].turn));
+                            placed[i] = true;
+                        }
+                    }
+                    break;
+                }
+                left -= progress;
+            }
+        }
+
+
+        GLT::world::region_id add_region(GLT::world::region_info region) mut {
+
+            GLT::world::region_id id = GLT::world::region_id{ .value = cast::truncate<u32>(regions.length() + 1) };
+            mut GLT::world::region_info added = move region;
+            added.id = id;
+            regions.push(move added);
+            generation += 1;
+            return id;
+        }
+
+
+        void clear() mut {
+
+            regions = std::darray<GLT::world::region_info>{};
+            links = std::darray<GLT::world::link>{};
+            folders = std::darray<GLT::world::folder_entry>{};
+            generation += 1;
+        }
+    }
+
+
+    class view_space {
+    public:
+
+        static GLT::world::view_space of_camera(mut std::ecs::world& world) {
+
+            mut std::option<i32> best = std::none;
+            mut std::ecs::entity chosen = default;
+            mut std::math::vec3 position = std::math::vec3::zero();
+            world.each([mut &best, mut &chosen, mut &position](std::ecs::entity e, GLT::render::camera& c,
+                GLT::render::transform& t) {
+                if (!c.active) { return; }
+                bool better = match (best) {
+                    std::some(b) => c.order < b,
+                    std::none => true,
+                };
+                if (better) {
+                    best = std::some(c.order);
+                    chosen = e;
+                    position = t.world.c3;
+                }
+            });
+            if (best.is_none()) { return GLT::world::view_space::at(world, GLT::world::world_point{}); }
+            return GLT::world::view_space::at(world, GLT::world::frame_of(world, chosen).to_world(position));
+        }
+
+
+        static GLT::world::view_space at(std::ecs::world& world, GLT::world::world_point eye) {
+
+            mut GLT::world::view_space space = GLT::world::view_space{ .from = eye };
+            if (world.has_resource<GLT::world::world_map>()) {
+                for (GLT::world::region_info& r : world.resource<GLT::world::world_map>().regions) {
+                    mut std::math::mat4x3<f64> m = std::math::mat4x3<f64>::from_quat(r.place.rotation);
+                    m.c3 = r.place.origin - eye;
+                    space.regions.push(m);
+                }
+            }
+            return space;
+        }
+
+
+        GLT::world::world_point eye() { return from; }
+
+
+        std::math::mat4x3 relative(GLT::world::region_id region, std::math::mat4x3 local) {
+
+            if (region.is_none() || cast<usize>(region.value) > regions.length()) {
+                return GLT::world::placed(std::math::quat<f64>::identity(), GLT::world::world_point{} - from, local);
+            }
+            return (regions[cast<usize>(region.value) - 1] * local.to<f64>()).to<f32>();
+        }
+
+
+        std::math::mat4x3 relative_of(std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local) {
+
+            return relative(GLT::world::region_of(world, e), local);
+        }
+
+
+        std::math::vec3 relative_point(GLT::world::world_point point) { return (point - from).to<f32>(); }
+
+    private:
+        GLT::world::world_point                     from = default;
+        std::darray<std::math::mat4x3<f64>>         regions = default;  // per region: its frame relative to the eye
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

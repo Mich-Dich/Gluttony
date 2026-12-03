@@ -2,6 +2,7 @@ import std;
 import plugin_system::i_plugin;
 import platform::window_types;
 import render::scene;
+import render::material;
 
 
 
@@ -23,6 +24,9 @@ namespace GLT::api {
         usize                                       chosen = 0;
         std::option<GLT::api::offscreen_image>      latest = std::none;
         u64                                         seen = 0;
+        std::option<GLT::api::preview_request>      preview = std::none;    // asked for since the renderer last looked
+        std::option<GLT::api::offscreen_image>      latest_preview = std::none;
+        u64                                         preview_seen = 0;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -44,7 +48,8 @@ namespace GLT::api {
     class offscreen_target {
     public:
 
-        static std::shared_ptr<GLT::api::offscreen_target> make(std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size) {
+        static std::shared_ptr<GLT::api::offscreen_target> make(
+            std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size) {
 
             return std::shared_ptr<GLT::api::offscreen_target>::make(GLT::api::offscreen_target{
                 .gpu    = move gpu,
@@ -126,6 +131,48 @@ namespace GLT::api {
 
             std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
             return (*s).seen;
+        }
+
+
+        void request_preview(GLT::api::preview_request wanted) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            (*s).preview = std::some(move wanted);
+        }
+
+
+        std::option<GLT::api::preview_request> take_preview() {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return std::take(mut (*s).preview);
+        }
+
+
+        void publish_preview(GLT::api::offscreen_image image) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            (*s).latest_preview = std::some(image);
+        }
+
+
+        std::option<GLT::api::offscreen_image> latest_preview() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return (*s).latest_preview;
+        }
+
+
+        void preview_shown(u64 generation) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            if (generation > (*s).preview_seen) { (*s).preview_seen = generation; }
+        }
+
+
+        u64 preview_seen() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return (*s).preview_seen;
         }
 
     private:

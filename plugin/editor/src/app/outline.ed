@@ -1,0 +1,769 @@
+import std;
+import engine::render::scene;
+import engine::render::mesh;
+import engine::render::material;
+import engine::world::space;
+import engine::world::naming;
+import ui::search;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // At most this many changed entities are updated in place; more rebuild the index
+    private compile_time usize patch_limit = 4096;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private u8 fold(u8 b) {
+
+        if (b >= 65 && b <= 90) { return b + 32; }
+        return b;
+    }
+
+
+    // The bits a `has:` word stands for, 0 when it names another component type
+    private u16 mask_of(std::str word) {
+
+        if (word == "light" || word == "lights") {
+            return GLT::editor::has_point_light | GLT::editor::has_spot_light | GLT::editor::has_sun;
+        }
+        if (word == "point") { return GLT::editor::has_point_light; }
+        if (word == "spot") { return GLT::editor::has_spot_light; }
+        if (word == "sun" || word == "directional") { return GLT::editor::has_sun; }
+        if (word == "camera") { return GLT::editor::has_camera; }
+        if (word == "mesh" || word == "geometry") { return GLT::editor::has_geometry; }
+        if (word == "material") { return GLT::editor::has_material; }
+        if (word == "observer") { return GLT::editor::has_observer; }
+        if (word == "hidden") { return GLT::editor::is_hidden; }
+        if (word == "roaming") { return GLT::editor::is_roaming; }
+        if (word == "children" || word == "parent") { return GLT::editor::has_children; }
+        return 0;
+    }
+
+
+    // A term from one word of the query (without its `-`)
+    private GLT::editor::search_term term_of(std::str word, bool negate) {
+
+        mut GLT::editor::search_term t = GLT::editor::search_term{ .negate = negate };
+        mut std::str rest = word;
+        if (word.starts_with(">")) {
+            t.kind = GLT::editor::term_kind::has;
+            rest = word.slice(1, word.length());
+        } else {
+            mut usize colon = word.length();
+            for (usize i : 0..word.length()) {
+                if (word.byte(i) == 58 && colon == word.length()) { colon = i; }
+            }
+            if (colon < word.length()) {
+                std::str key = word.slice(0, colon);
+                std::str value = word.slice(colon + 1, word.length());
+                mut bool known = true;
+                if (key == "has" || key == "type") { t.kind = GLT::editor::term_kind::has; }
+                else if (key == "region") { t.kind = GLT::editor::term_kind::region; }
+                else if (key == "folder") { t.kind = GLT::editor::term_kind::folder; }
+                else if (key == "id") { t.kind = GLT::editor::term_kind::id; }
+                else if (key == "name") { t.kind = GLT::editor::term_kind::word; }
+                else { known = false; }
+                if (known) { rest = value; }
+            }
+        }
+        t.text = GLT::editor::lower(rest);
+        if (t.kind == GLT::editor::term_kind::has) { t.mask = GLT::editor::mask_of(t.text.as_str()); }
+        return t;
+    }
+
+
+    // The words of a query: spaces split them, "quotes" keep phrases, `|` stands alone
+    private std::darray<std::string> words_of(std::str text) {
+
+        mut std::darray<std::string> out = default;
+        mut std::string current = default;
+        mut bool quoted = false;
+        for (usize i : 0..text.length()) {
+            u8 b = text.byte(i);
+            if (b == 34) {
+                quoted = !quoted;
+                continue;
+            }
+            if (!quoted && (b == 32 || b == 9)) {
+                if (!current.is_empty()) { out.push(std::take(mut current)); }
+                continue;
+            }
+            if (!quoted && b == 124) {
+                if (!current.is_empty()) { out.push(std::take(mut current)); }
+                out.push(std::string::from("|"));
+                continue;
+            }
+            current.push_str(text.slice(i, i + 1));
+        }
+        if (!current.is_empty()) { out.push(move current); }
+        return out;
+    }
+
+
+    // Whether entity `x` matches every term of `terms`
+    private bool matches_all(mut std::ecs::world& world, GLT::editor::outline_entity& x,
+        std::span<GLT::editor::search_term> terms,
+        std::span<std::string> region_names, std::span<GLT::editor::outline_folder> folders) {
+
+        for (GLT::editor::search_term& t : terms) {
+            bool hit = match (t.kind) {
+                GLT::editor::term_kind::word => if (x.name.is_empty()) {
+                    GLT::editor::contains_folded(std::format(f"entity {x.entity.index}").as_str(), t.text.as_str())
+                } else { GLT::editor::contains_folded(x.name.as_str(), t.text.as_str()) },
+                GLT::editor::term_kind::has => if (t.mask != 0) { (x.mask & t.mask) != 0 } else {
+                    GLT::editor::has_component_named(mut world, x.entity, t.text.as_str())
+                },
+                GLT::editor::term_kind::region => if (x.region == 0) {
+                    GLT::editor::contains_folded("global", t.text.as_str())
+                } else if (cast<usize>(x.region) <= region_names.length()) {
+                    GLT::editor::contains_folded(region_names[cast<usize>(x.region) - 1].as_str(), t.text.as_str())
+                } else { false },
+                GLT::editor::term_kind::folder => GLT::editor::contains_folded(x.path.as_str(), t.text.as_str()),
+                GLT::editor::term_kind::id => std::format(f"{x.entity.index}") == t.text,
+            };
+            if (hit == t.negate) { return false; }
+        }
+        return true;
+    }
+
+
+    // Whether `e` has a component whose type name contains `lower` (the slow way: by the world's names)
+    private bool has_component_named(mut std::ecs::world& world, std::ecs::entity e, std::str lower) {
+
+        for (std::string& n : world.component_names(e)) {
+            if (GLT::editor::contains_folded(n.as_str(), lower)) { return true; }
+        }
+        return false;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::editor::search_query parse_query(std::str text) {
+
+        mut GLT::editor::search_query q = GLT::editor::search_query{};
+        mut std::darray<GLT::editor::search_term> current = default;
+        for (std::string& w : GLT::editor::words_of(text)) {
+            if (w.as_str() == "|") {
+                if (!current.is_empty()) { q.alternatives.push(std::take(mut current)); }
+                continue;
+            }
+            std::str word = w.as_str();
+            bool negate = (word.starts_with("-") || word.starts_with("!")) && word.length() > 1;
+            std::str rest = if (negate) { word.slice(1, word.length()) } else { word };
+            if (rest.is_empty()) { continue; }
+            current.push(GLT::editor::term_of(rest, negate));
+        }
+        if (!current.is_empty()) { q.alternatives.push(move current); }
+        return q;
+    }
+
+
+    bool contains_folded(std::str text, std::str lower) {
+
+        usize n = lower.length();
+        if (n == 0) { return true; }
+        if (n > text.length()) { return false; }
+        for (usize start : 0..text.length() - n + 1) {
+            mut bool same = true;
+            for (usize k : 0..n) {
+                if (GLT::editor::fold(text.byte(start + k)) != lower.byte(k)) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) { return true; }
+        }
+        return false;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct search_query {
+
+        bool is_empty() { return alternatives.is_empty(); }
+    }
+
+
+    class outline_model {
+    public:
+
+        static GLT::editor::outline_model make() { return GLT::editor::outline_model{}; }
+
+
+        void refresh(mut std::ecs::world& world, std::str query, std::span<u32> open_groups,
+            std::span<std::string> open_folders, std::span<u64> open_entities) mut {
+
+            // what the map says: its regions (a new index), its kept folders (new links)
+            mut u64 map_sign = 0;
+            mut u64 folders_sign = 0;
+            if (world.has_resource<GLT::world::world_map>()) {
+                GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+                map_sign = map.generation *% 1000003 +% cast<u64>(map.regions.length());
+                folders_sign = cast<u64>(map.folders.length());
+                for (GLT::world::folder_entry& f : map.folders) {
+                    folders_sign = folders_sign *% 131 +% std::hash(f.path.as_str()) +% cast<u64>(f.region.value);
+                }
+            }
+            u32 now = world.tick();
+            u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
+            mut bool relinked = false;
+            if (stale || map_sign != seen_map) {
+                rebuild(mut world);
+                relinked = true;
+            } else {
+                bool members = world.count() != entries.length() && sync_members(mut world, since);
+                bool patched = patch(mut world, since);
+                if (stale) {
+                    rebuild(mut world);                     // too much changed to follow
+                } else if (members || patched || folders_sign != seen_folders || relink_asked) {
+                    relink(mut world);
+                }
+                relinked = members || patched || folders_sign != seen_folders || relink_asked || stale;
+            }
+            seen_tick = now;
+            seen_map = map_sign;
+            seen_folders = folders_sign;
+            stale = false;
+            relink_asked = false;
+
+            // the rows: when the index, the query or what is open changed
+            mut u64 open_sign = cast<u64>(open_groups.length()) *% 7 +% cast<u64>(open_folders.length()) *% 13
+                +% cast<u64>(open_entities.length()) *% 17;
+            for (u32 g : open_groups) { open_sign = open_sign *% 31 +% cast<u64>(g); }
+            for (std::string& f : open_folders) { open_sign = open_sign *% 31 +% std::hash(f.as_str()); }
+            for (u64 e : open_entities) { open_sign = open_sign *% 31 +% e; }
+            bool query_changed = query != last_query.as_str();
+            if (!relinked && !query_changed && open_sign == seen_open) { return; }
+            seen_open = open_sign;
+            last_query = std::string::from(query);
+            searching = GLT::editor::parse_query(query);
+            flatten(mut world, open_groups, open_folders, open_entities);
+        }
+
+
+        std::span<GLT::editor::outline_row> rows() { return shown.as_span(); }
+
+
+        bool filtering() { return !searching.is_empty(); }
+
+
+        std::span<GLT::editor::outline_entity> entities() { return entries.as_span(); }
+
+
+        std::span<GLT::editor::outline_folder> folders() { return folder_list.as_span(); }
+
+
+        std::span<GLT::editor::outline_group> groups() { return group_list.as_span(); }
+
+
+        std::option<u32> index_of(std::ecs::entity e) {
+
+            if (cast<usize>(e.index) >= slots.length()) { return std::none; }
+            u32 at = slots[cast<usize>(e.index)];
+            if (at == 0 || !(entries[cast<usize>(at) - 1].entity == e)) { return std::none; }
+            return std::some(at - 1);
+        }
+
+
+        usize total() { return entries.length(); }
+
+
+        usize matches() { return match_count; }
+
+
+        void invalidate() mut { stale = true; }
+
+
+        void relink_next() mut { relink_asked = true; }
+
+
+        std::string folder_key(u32 folder) {
+
+            GLT::editor::outline_folder& f = folder_list[cast<usize>(folder)];
+            return std::format(f"{f.region}/{f.path.as_str()}");
+        }
+
+    private:
+        std::darray<GLT::editor::outline_entity>    entries = default;
+        std::darray<u32>                            slots = default;        // per entity index: its entry + 1
+        std::darray<GLT::editor::outline_folder>    folder_list = default;
+        std::darray<GLT::editor::outline_group>     group_list = default;   // 0: global; region r at r
+        std::darray<std::string>                    region_names = default;
+        std::darray<GLT::editor::outline_row>       shown = default;
+        GLT::editor::search_query                   searching = default;
+        std::string                                 last_query = default;
+        usize                                       match_count = 0;
+        u32                                         seen_tick = 0;
+        u64                                         seen_map = 0;
+        u64                                         seen_folders = 0;
+        bool                                        relink_asked = false;
+        bool                                        global_shown = false;   // the global group has a row
+        // "<region>/<path>" -> folder + 1: kept between relinks, so entities keep their folder without a lookup
+        std::hash_map<std::string, u32>             folder_ids = default;
+        u64                                         seen_open = 0xffffffffffffffff;
+        bool                                        stale = true;
+
+
+        // Reads every entity again
+        void rebuild(mut std::ecs::world& world) mut {
+
+            mut std::darray<GLT::editor::outline_entity> list =
+                std::darray<GLT::editor::outline_entity>::with_capacity(world.count());
+            mut u32 top = 0;
+            world.each([mut &list, mut &top](std::ecs::entity e) {
+                list.push(GLT::editor::outline_entity{ .entity = e });
+                top = top.max(e.index + 1);
+            });
+            mut std::darray<u32> at = default;
+            at.resize(cast<usize>(top), 0);
+            for (usize i : 0..list.length()) { at[cast<usize>(list[i].entity.index)] = cast::truncate<u32>(i + 1); }
+            entries = move list;
+            slots = move at;
+            folder_list = std::darray<GLT::editor::outline_folder>{};
+            folder_ids = std::hash_map<std::string, u32>{};
+            for (usize i : 0..entries.length()) { read_entity(mut world, i); }
+            relink(mut world);
+        }
+
+
+        // Follows entities made and destroyed after `since` (those with a name, folder, region or transform); false
+        // when nothing changed. When the count still differs (others came or went), marks the index stale
+        bool sync_members(mut std::ecs::world& world, u32 since) mut {
+
+            // the destroyed (listed as removed this frame, else found by looking at all): dropped, the others keep
+            // their order
+            mut usize gone = 0;
+            mut std::darray<std::ecs::entity> removed = default;
+            for (std::ecs::entity e : world.removed<GLT::world::name>()) { removed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::world::folder>()) { removed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::world::member>()) { removed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::render::transform>()) { removed.push(e); }
+            for (std::ecs::entity e : removed) {
+                if (world.alive(e) || index_of(e).is_none()) { continue; }
+                gone += 1;
+                slots[cast<usize>(e.index)] = 0;            // counted once
+            }
+            if (entries.length() > world.count() + gone) {
+                // more went than were listed: every entry is looked at
+                gone = 0;
+                for (GLT::editor::outline_entity& x : entries) { if (!world.alive(x.entity)) { gone += 1; } }
+            }
+            if (gone > 0) {
+                entries.retain([&world](GLT::editor::outline_entity& x) { return world.alive(x.entity); });
+                for (mut u32& s : slots) { s = 0; }
+                for (usize i : 0..entries.length()) {
+                    slots[cast<usize>(entries[i].entity.index)] = cast::truncate<u32>(i + 1);
+                }
+            }
+
+            // the new: at the end
+            mut std::darray<std::ecs::entity> made = default;
+            std::ecs::filter named = std::ecs::filter::make().added<GLT::world::name>().since(since);
+            world.each(named, [mut &made](std::ecs::entity e, GLT::world::name& n) { made.push(e); });
+            std::ecs::filter filed = std::ecs::filter::make().added<GLT::world::folder>().since(since);
+            world.each(filed, [mut &made](std::ecs::entity e, GLT::world::folder& f) { made.push(e); });
+            std::ecs::filter joined = std::ecs::filter::make().added<GLT::world::member>().since(since);
+            world.each(joined, [mut &made](std::ecs::entity e, GLT::world::member& m) { made.push(e); });
+            std::ecs::filter placed = std::ecs::filter::make().added<GLT::render::transform>().since(since);
+            world.each(placed, [mut &made](std::ecs::entity e, GLT::render::transform& t) { made.push(e); });
+            usize first = entries.length();
+            for (std::ecs::entity e : made) {
+                if (index_of(e).is_some()) { continue; }
+                if (cast<usize>(e.index) >= slots.length()) { slots.resize(cast<usize>(e.index) + 1, 0); }
+                entries.push(GLT::editor::outline_entity{ .entity = e });
+                slots[cast<usize>(e.index)] = cast::truncate<u32>(entries.length());
+            }
+            for (usize i : first..entries.length()) { read_entity(mut world, i); }
+            if (entries.length() != world.count()) { stale = true; }
+            return gone > 0 || entries.length() > first;
+        }
+
+
+        // The fields of entry `i` from its components
+        void read_entity(mut std::ecs::world& world, usize i) mut {
+
+            std::ecs::entity e = entries[i].entity;
+            mut GLT::editor::outline_entity& x = entries[i];
+            u32 was_region = x.region;
+            std::string was_path = std::take(mut x.path);
+            x.region = 0;
+            x.mask = 0;
+            x.parent_entity = std::ecs::entity::null();
+            x.name = std::string{};
+            match (world.find<GLT::world::member>(e)) {
+                std::some(m) => {
+                    x.region = m.region.value;
+                    if (m.kind == GLT::world::membership::roaming) { x.mask = x.mask | GLT::editor::is_roaming; }
+                },
+                std::none => {},
+            }
+            match (world.find<GLT::world::name>(e)) {
+                std::some(n) => { x.name = n.text.clone(); },
+                std::none => {},
+            }
+            match (world.find<GLT::world::folder>(e)) {
+                std::some(f) => { x.path = f.path.clone(); },
+                std::none => {},
+            }
+            match (world.find<std::ecs::parent>(e)) {
+                std::some(p) => { x.parent_entity = p.value; },
+                std::none => {},
+            }
+            if (x.region != was_region || x.path != was_path) { x.folder = 0; }     // looked up again
+            if (world.has<GLT::render::geometry>(e) || world.has<GLT::render::mesh>(e)) {
+                x.mask = x.mask | GLT::editor::has_geometry;
+            }
+            match (world.find<GLT::render::light>(e)) {
+                std::some(l) => {
+                    x.mask = x.mask | match (l.kind) {
+                        GLT::render::light_kind::point => GLT::editor::has_point_light,
+                        GLT::render::light_kind::spot => GLT::editor::has_spot_light,
+                        GLT::render::light_kind::directional => GLT::editor::has_sun,
+                    };
+                },
+                std::none => {},
+            }
+            if (world.has<GLT::render::camera>(e)) { x.mask = x.mask | GLT::editor::has_camera; }
+            if (world.has<GLT::render::material>(e)) { x.mask = x.mask | GLT::editor::has_material; }
+            if (world.has<GLT::world::observer>(e)) { x.mask = x.mask | GLT::editor::has_observer; }
+            if (world.has<GLT::render::hidden>(e)) { x.mask = x.mask | GLT::editor::is_hidden; }
+        }
+
+
+        // Updates the entities whose name, folder, region, look or hiding changed after `since`; true when any did.
+        // Too many: the next refresh rebuilds
+        bool patch(mut std::ecs::world& world, u32 since) mut {
+
+            mut std::darray<std::ecs::entity> changed = default;
+            std::ecs::filter named = std::ecs::filter::make().changed<GLT::world::name>().since(since);
+            world.each(named, [mut &changed](std::ecs::entity e, GLT::world::name& n) { changed.push(e); });
+            std::ecs::filter filed = std::ecs::filter::make().changed<GLT::world::folder>().since(since);
+            world.each(filed, [mut &changed](std::ecs::entity e, GLT::world::folder& f) { changed.push(e); });
+            std::ecs::filter moved = std::ecs::filter::make().changed<GLT::world::member>().since(since);
+            world.each(moved, [mut &changed](std::ecs::entity e, GLT::world::member& m) { changed.push(e); });
+            std::ecs::filter lit = std::ecs::filter::make().changed<GLT::render::light>().since(since);
+            world.each(lit, [mut &changed](std::ecs::entity e, GLT::render::light& l) { changed.push(e); });
+            std::ecs::filter hid = std::ecs::filter::make().changed<GLT::render::hidden>().since(since);
+            world.each(hid, [mut &changed](std::ecs::entity e, GLT::render::hidden& h) { changed.push(e); });
+            for (std::ecs::entity e : world.removed<GLT::world::name>()) { changed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::world::folder>()) { changed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::world::member>()) { changed.push(e); }
+            for (std::ecs::entity e : world.removed<GLT::render::hidden>()) { changed.push(e); }
+            if (changed.is_empty()) { return false; }
+            if (changed.length() > GLT::editor::patch_limit) {
+                stale = true;
+                return false;
+            }
+            for (std::ecs::entity e : changed) {
+                match (index_of(e)) {
+                    std::some(i) => read_entity(mut world, cast<usize>(i)),
+                    std::none => {},
+                }
+            }
+            return true;
+        }
+
+
+        // The folder of `path` in `region`, made (with its parents) when it is new
+        u32 folder_at(u32 region, std::str path, bool kept) mut {
+
+            std::string key = std::format(f"{region}/{path}");
+            match (folder_ids.get(key)) {
+                std::some(found) => {
+                    if (kept) { folder_list[cast<usize>(found) - 1].empty_kept = true; }
+                    return found;
+                },
+                std::none => {},
+            }
+            std::str up = GLT::world::folder_parent(path);
+            u32 parent = if (up.is_empty()) { 0 } else { folder_at(region, up, false) };
+            u32 depth = if (parent == 0) { 0 } else { folder_list[cast<usize>(parent) - 1].depth + 1 };
+            folder_list.push(GLT::editor::outline_folder{
+                .region = region,
+                .path = std::string::from(path),
+                .parent = parent,
+                .depth = depth,
+                .empty_kept = kept,
+            });
+            u32 id = cast::truncate<u32>(folder_list.length());
+            folder_ids.insert(move key, id);
+            return id;
+        }
+
+
+        // The groups, folders and the links between everything, from the entries' fields
+        void relink(mut std::ecs::world& world) mut {
+
+            // groups: the global entities, and a group per region
+            mut usize regions = 0;
+            region_names = std::darray<std::string>{};
+            group_list = std::darray<GLT::editor::outline_group>{};
+            group_list.push(GLT::editor::outline_group{});
+            mut std::darray<GLT::world::folder_entry> kept = default;
+            if (world.has_resource<GLT::world::world_map>()) {
+                GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+                regions = map.regions.length();
+                for (GLT::world::region_info& r : map.regions) {
+                    region_names.push(r.name.clone());
+                    group_list.push(GLT::editor::outline_group{ .region = r.id.value, .parent = r.parent.value });
+                }
+                for (GLT::world::folder_entry& f : map.folders) { kept.push(f.clone()); }
+            }
+            for (usize g : 1..group_list.length()) {
+                // child regions, in map order (prepended from the back)
+                usize back = group_list.length() - g;
+                u32 parent = group_list[back].parent;
+                if (parent != 0 && cast<usize>(parent) < group_list.length()) {
+                    group_list[back].next_group = group_list[cast<usize>(parent)].first_group;
+                    group_list[cast<usize>(parent)].first_group = cast::truncate<u32>(back);
+                }
+            }
+
+            // the known folders emptied (a folder nothing is in any more stays known with nothing in it: no row)
+            for (mut GLT::editor::outline_folder& f : folder_list) {
+                f.first_folder = 0;
+                f.next_folder = 0;
+                f.first_entity = 0;
+                f.count = 0;
+                f.hidden = 0;
+                f.empty_kept = false;
+                f.used = false;
+            }
+
+            // entities, one pass: their region, parent and folder (looked up only when new to it)
+            usize entry_count = entries.length();
+            for (usize i : 0..entry_count) {
+                mut GLT::editor::outline_entity& x = entries[i];
+                if (cast<usize>(x.region) > regions) {
+                    x.region = 0;
+                    x.folder = 0;
+                }
+                x.parent = 0;
+                x.first_child = 0;
+                x.next = 0;
+                x.mask = x.mask & ~GLT::editor::has_children;
+                if (!x.parent_entity.is_null() && cast<usize>(x.parent_entity.index) < slots.length()) {
+                    u32 at = slots[cast<usize>(x.parent_entity.index)];
+                    if (at != 0 && cast<usize>(at) - 1 != i && entries[cast<usize>(at) - 1].entity == x.parent_entity) {
+                        x.parent = at;
+                    }
+                }
+                if (x.parent == 0 && x.folder == 0 && !x.path.is_empty()) {
+                    std::string path = x.path.clone();
+                    u32 region = x.region;
+                    entries[i].folder = folder_at(region, path.as_str(), false);
+                }
+            }
+
+            // the map's kept folders, then every folder under its parent (or group), sorted by path
+            for (GLT::world::folder_entry& f : kept) {
+                u32 region = if (cast<usize>(f.region.value) > regions) { 0 } else { f.region.value };
+                if (!f.path.is_empty()) { _ = folder_at(region, f.path.as_str(), true); }
+            }
+            mut std::darray<u32> order = default;
+            for (usize i : 0..folder_list.length()) { order.push(cast::truncate<u32>(i)); }
+            std::darray<GLT::editor::outline_folder>& sorted = folder_list;
+            order.sort_by([&sorted](u32 a, u32 b) {
+                return sorted[cast<usize>(a)].path.as_str() < sorted[cast<usize>(b)].path.as_str();
+            });
+            for (usize k : 0..order.length()) {
+                usize i = cast<usize>(order[order.length() - 1 - k]);
+                u32 parent = folder_list[i].parent;
+                u32 me = cast::truncate<u32>(i + 1);
+                if (parent != 0) {
+                    folder_list[i].next_folder = folder_list[cast<usize>(parent) - 1].first_folder;
+                    folder_list[cast<usize>(parent) - 1].first_folder = me;
+                } else {
+                    usize g = cast<usize>(folder_list[i].region).min(group_list.length() - 1);
+                    folder_list[i].next_folder = group_list[g].first_folder;
+                    group_list[g].first_folder = me;
+                }
+            }
+
+            // entities: under their parent, else their folder, else their group (prepended from the back: in order)
+            for (usize k : 0..entry_count) {
+                usize i = entry_count - 1 - k;
+                u32 me = cast::truncate<u32>(i + 1);
+                u32 parent = entries[i].parent;
+                u32 folder = entries[i].folder;
+                usize g = cast<usize>(entries[i].region);
+                bool hidden = (entries[i].mask & GLT::editor::is_hidden) != 0;
+                group_list[g].count += 1;
+                if (hidden) { group_list[g].hidden += 1; }
+                if (parent != 0) {
+                    mut GLT::editor::outline_entity& up = entries[cast<usize>(parent) - 1];
+                    u32 next = up.first_child;
+                    up.first_child = me;
+                    up.mask = up.mask | GLT::editor::has_children;
+                    entries[i].next = next;
+                } else if (folder != 0) {
+                    mut GLT::editor::outline_folder& f = folder_list[cast<usize>(folder) - 1];
+                    u32 next = f.first_entity;
+                    f.first_entity = me;
+                    f.count += 1;
+                    if (hidden) { f.hidden += 1; }
+                    entries[i].next = next;
+                } else {
+                    u32 next = group_list[g].first_entity;
+                    group_list[g].first_entity = me;
+                    entries[i].next = next;
+                }
+            }
+
+            // what a folder holds, its sub-folders' too: a parent sorts before what is in it
+            for (usize k : 0..order.length()) {
+                usize i = cast<usize>(order[order.length() - 1 - k]);
+                u32 parent = folder_list[i].parent;
+                if (parent != 0) {
+                    folder_list[cast<usize>(parent) - 1].count += folder_list[i].count;
+                    folder_list[cast<usize>(parent) - 1].hidden += folder_list[i].hidden;
+                }
+            }
+
+            // the folders shown: with entities, or kept, and the folders they are in
+            for (usize i : 0..folder_list.length()) {
+                if (folder_list[i].count == 0 && !folder_list[i].empty_kept) { continue; }
+                mut u32 up = cast::truncate<u32>(i + 1);
+                while (up != 0 && !folder_list[cast<usize>(up) - 1].used) {
+                    folder_list[cast<usize>(up) - 1].used = true;
+                    up = folder_list[cast<usize>(up) - 1].parent;
+                }
+            }
+            mut bool global_folders = false;
+            for (GLT::editor::outline_folder& f : folder_list) {
+                if (f.region == 0 && f.used) { global_folders = true; }
+            }
+            global_shown = group_list[0].count > 0 || global_folders;
+        }
+
+
+        // The rows: the matches of the query, or the open tree
+        void flatten(mut std::ecs::world& world, std::span<u32> open_groups, std::span<std::string> open_folders,
+            std::span<u64> open_entities) mut {
+
+            shown = std::darray<GLT::editor::outline_row>{};
+            match_count = 0;
+            if (!searching.is_empty()) {
+                for (usize i : 0..entries.length()) {
+                    mut bool hit = false;
+                    for (std::darray<GLT::editor::search_term>& terms : searching.alternatives) {
+                        if (GLT::editor::matches_all(mut world, entries[i], terms.as_span(), region_names.as_span(),
+                            folder_list.as_span())) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) { shown.push(GLT::editor::outline_row{ .ref = cast::truncate<u32>(i) }); }
+                }
+                match_count = shown.length();
+                return;
+            }
+            match_count = entries.length();
+            if (group_list.length() <= 1) {
+                // no regions: the global entities at the top
+                add_group_content(0, 0, open_groups, open_folders, open_entities);
+                return;
+            }
+            for (usize g : 1..group_list.length()) {
+                if (group_list[g].parent == 0) {
+                    add_group(cast::truncate<u32>(g), 0, open_groups, open_folders, open_entities);
+                }
+            }
+            if (global_shown) {
+                add_group(0, 0, open_groups, open_folders, open_entities);
+            }
+        }
+
+
+        void add_group(u32 g, u32 depth, std::span<u32> open_groups, std::span<std::string> open_folders,
+            std::span<u64> open_entities) mut {
+
+            shown.push(GLT::editor::outline_row{ .kind = GLT::editor::outline_kind::group, .ref = g, .depth = depth });
+            mut bool open = false;
+            for (u32 o : open_groups) { if (o == group_list[cast<usize>(g)].region) { open = true; } }
+            if (!open) { return; }
+            mut u32 child = group_list[cast<usize>(g)].first_group;
+            while (child != 0) {
+                add_group(child, depth + 1, open_groups, open_folders, open_entities);
+                child = group_list[cast<usize>(child)].next_group;
+            }
+            add_group_content(g, depth + 1, open_groups, open_folders, open_entities);
+        }
+
+
+        void add_group_content(u32 g, u32 depth, std::span<u32> open_groups, std::span<std::string> open_folders,
+            std::span<u64> open_entities) mut {
+
+            mut u32 f = group_list[cast<usize>(g)].first_folder;
+            while (f != 0) {
+                if (folder_list[cast<usize>(f) - 1].used) {
+                    add_folder(f - 1, depth, open_folders, open_entities);
+                }
+                f = folder_list[cast<usize>(f) - 1].next_folder;
+            }
+            add_entities(group_list[cast<usize>(g)].first_entity, depth, open_entities);
+        }
+
+
+        void add_folder(u32 f, u32 depth, std::span<std::string> open_folders, std::span<u64> open_entities) mut {
+
+            shown.push(GLT::editor::outline_row{ .kind = GLT::editor::outline_kind::folder, .ref = f, .depth = depth });
+            std::string key = folder_key(f);
+            mut bool open = false;
+            for (std::string& o : open_folders) { if (o == key) { open = true; } }
+            if (!open) { return; }
+            mut u32 sub = folder_list[cast<usize>(f)].first_folder;
+            while (sub != 0) {
+                if (folder_list[cast<usize>(sub) - 1].used) {
+                    add_folder(sub - 1, depth + 1, open_folders, open_entities);
+                }
+                sub = folder_list[cast<usize>(sub) - 1].next_folder;
+            }
+            add_entities(folder_list[cast<usize>(f)].first_entity, depth + 1, open_entities);
+        }
+
+
+        void add_entities(u32 first, u32 depth, std::span<u64> open_entities) mut {
+
+            mut u32 at = first;
+            while (at != 0) {
+                usize i = cast<usize>(at) - 1;
+                shown.push(GLT::editor::outline_row{ .ref = cast::truncate<u32>(i), .depth = depth });
+                if (entries[i].first_child != 0) {
+                    u64 key = (cast<u64>(entries[i].entity.index) << 32) | cast<u64>(entries[i].entity.generation);
+                    mut bool open = false;
+                    for (u64 o : open_entities) { if (o == key) { open = true; } }
+                    if (open) { add_entities(entries[i].first_child, depth + 1, open_entities); }
+                }
+                at = entries[i].next;
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

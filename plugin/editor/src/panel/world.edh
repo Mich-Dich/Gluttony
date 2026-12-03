@@ -1,0 +1,34 @@
+import std;
+import app::state;
+import ui::icons;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The World panel, an outliner in the C++ editor's style: "+ Add", a new-folder button and the search (its syntax:
+    // app/outline.edh) above a list of the world's regions, their folders and their entities. Only the rows on screen
+    // are drawn, so it stays fast with millions of entities. Each row has an eye (hides it in the editor), an arrow
+    // when it holds something, its name and, for entities, the icons of what they have. A click selects (Ctrl adds,
+    // Shift selects a range), a right click opens a menu, entities and folders are dragged onto folders and regions,
+    // F2 or a double click renames a folder, Delete deletes, Ctrl+A selects every entity row
+    void world_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::editor::icon_set& icons);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

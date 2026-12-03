@@ -1,0 +1,318 @@
+import std;
+import engine::world::space;
+import app::state;
+import panel::entity_info;
+import panel::material_editor;
+import ui::icons;
+import engine::inspect::registry;
+import engine::world::naming;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::mesh;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // "in crypt · roaming", "global" while the world has regions, "" without them
+    private std::string region_text(std::ecs::world& world, std::ecs::entity e) {
+
+        if (!world.has_resource<GLT::world::world_map>()) { return std::string{}; }
+        GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+        if (map.regions.is_empty()) { return std::string{}; }
+        match (world.find<GLT::world::member>(e)) {
+            std::some(m) => {
+                std::str kind = match (m.kind) {
+                    GLT::world::membership::owned => "owned",
+                    GLT::world::membership::roaming => "roaming",
+                };
+                match (map.find(m.region)) {
+                    std::some(r) => return std::format(f"in {r.name.as_str()} · {kind}"),
+                    std::none => return std::format(f"no region yet · {kind}"),
+                }
+            },
+            std::none => return std::string::from("global"),
+        }
+    }
+
+    private bool listed(std::span<std::string> names, std::str name) {
+
+        for (std::string& n : names) { if (n.as_str() == name) { return true; } }
+        return false;
+    }
+
+
+    // Whether the component section `type_name` is open: as chosen by hand, else as Settings say it starts
+    private bool section_open(GLT::editor::state& st, std::str type_name) {
+
+        match (st.inspector.chosen.get(std::string::from(type_name))) {
+            std::some(open) => return open,
+            std::none => {},
+        }
+        for (std::string& c : st.inspector.collapsed) { if (c.as_str() == type_name) { return false; } }
+        return true;
+    }
+
+
+    // A picture for a component's section: the editor's, else a std::ui icon
+    private void component_picture(mut std::ui::painter& p, GLT::editor::icon_set& icons, std::str type_name,
+        std::ui::rect r, std::ui::color tint) {
+
+        std::str short = GLT::editor::short_name(type_name);
+        std::option<GLT::editor::icon> picture =
+            if (short == "transform") { std::some(GLT::editor::icon::translate) }
+            else if (short == "mesh" || short == "geometry") { std::some(GLT::editor::icon::mesh) }
+            else if (short == "light") { std::some(GLT::editor::icon::point_light) }
+            else if (short == "camera") { std::some(GLT::editor::icon::camera) }
+            else if (short == "material") { std::some(GLT::editor::icon::material) }
+            else if (short == "member" || short == "observer") { std::some(GLT::editor::icon::world) }
+            else if (short == "folder") { std::some(GLT::editor::icon::folder) }
+            else if (short == "hidden") { std::some(GLT::editor::icon::hide) }
+            else if (short == "parent" || short == "children") { std::some(GLT::editor::icon::relation) }
+            else { std::none };
+        match (picture) {
+            std::some(which) => match (icons.of(which)) {
+                std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 }, tint, 0.0),
+                std::none => p.list.draw_icon(std::ui::icon::cube, r, tint),
+            },
+            std::none => p.list.draw_icon(std::ui::icon::cube, r, tint),
+        }
+    }
+
+
+    // The gear's popup: every component tools can show, ticked when its section starts open
+    private void inspector_settings(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        std::ecs::world& world, std::ui::rect gear, bool clicked) {
+
+        f32 k = st.tokens.density;
+        mut std::ui::immediate::scope menu = w.popup_at("inspector settings", gear, (280.0 * k).round(), clicked);
+        menu.heading("Open at first");
+        menu.muted(f"Component sections that are open when an entity is selected");
+        if (!world.has_resource<GLT::inspect::registry>()) { return; }
+        for (GLT::inspect::component_entry& entry : world.resource<GLT::inspect::registry>().entries()) {
+            std::str name = entry.type_name;
+            mut bool open = true;
+            for (std::string& c : st.inspector.collapsed) { if (c.as_str() == name) { open = false; } }
+            mut std::ui::immediate::scope item = menu.id(entry.id);
+            if (item.checkbox(entry.label.as_str(), mut open)) {
+                if (open) { st.inspector.collapsed.retain([name](std::string& c) { return c.as_str() != name; }); }
+                else { st.inspector.collapsed.push(std::string::from(name)); }
+                _ = st.inspector.chosen.remove(std::string::from(name));       // the new default shows at once
+                st.settings_changed = true;
+            }
+        }
+        // the material section is the editor's own (not registered)
+        std::str material = std::type_name<GLT::render::material>();
+        if (world.resource<GLT::inspect::registry>().find(material).is_none()) {
+            mut bool open = true;
+            for (std::string& c : st.inspector.collapsed) { if (c.as_str() == material) { open = false; } }
+            if (menu.checkbox("Material", mut open)) {
+                if (open) {
+                    st.inspector.collapsed.retain([material](std::string& c) { return c.as_str() != material; });
+                }
+                else { st.inspector.collapsed.push(std::string::from(material)); }
+                _ = st.inspector.chosen.remove(std::string::from(material));
+                st.settings_changed = true;
+            }
+        }
+        if (GLT::editor::button(mut menu, st.tokens, std::ui::icon::none, "Open all", false,
+            std::hash("inspector open all"))) {
+            st.inspector.collapsed = std::darray<std::string>{};
+            st.inspector.chosen = std::hash_map<std::string, bool>{};
+            st.settings_changed = true;
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void inspector_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::editor::icon_set& icons) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        if (!world.alive(st.selected)) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 120.0 });
+            mut std::ui::painter p = w.painter();
+            GLT::editor::icon_tile(mut p, t,
+                std::ui::rect{ .x = r.x + (r.width - 44.0) * 0.5, .y = r.y + 20.0, .width = 44.0, .height = 44.0 },
+                std::ui::icon::cursor, false);
+            std::str message = "Select an entity in World";
+            f32 mw = p.measure(message, GLT::editor::ui_text(13.0, t.muted)).x;
+            _ = p.text(std::ui::vec2{ .x = r.x + (r.width - mw) * 0.5, .y = r.y + 76.0 }, message,
+                GLT::editor::ui_text(13.0, t.muted));
+            return;
+        }
+        std::ecs::entity e = st.selected;
+        mut std::darray<std::string> names = world.component_names(e);
+        if (world.has<GLT::render::geometry>(e) && !world.has<GLT::render::material>(e)) {
+            // drawn with the standard material: its section lets one be chosen
+            names.push(std::string::from(std::type_name<GLT::render::material>()));
+        }
+        std::string summary = GLT::editor::component_summary(names);
+
+        // the sections in the order the components were registered (the engine's first), the material after the mesh,
+        // what nothing registered last
+        mut std::darray<std::string> order = default;
+        std::str material_type = std::type_name<GLT::render::material>();
+        std::str mesh_type = std::type_name<GLT::render::mesh>();
+        bool has_material = GLT::editor::listed(names.as_span(), material_type);
+        if (world.has_resource<GLT::inspect::registry>()) {
+            for (GLT::inspect::component_entry& entry : world.resource<GLT::inspect::registry>().entries()) {
+                for (std::string& n : names) {
+                    if (n.as_str() != entry.type_name) { continue; }
+                    order.push(n.clone());
+                    if (n.as_str() == mesh_type && has_material) { order.push(std::string::from(material_type)); }
+                }
+            }
+        }
+        for (std::string& n : names) {
+            if (!GLT::editor::listed(order.as_span(), n.as_str())) { order.push(n.clone()); }
+        }
+        names = move order;
+
+        // the head: what it is, its name, numbers and place; the gear at the right
+        mut std::ui::rect gear = default;
+        mut bool gear_clicked = false;
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 56.0 });
+            f32 g = (26.0 * k).round();
+            gear = std::ui::rect{ .x = r.right() - g, .y = r.y + 4.0, .width = g, .height = g };
+            std::ui::immediate::response gear_resp = w.interact(std::hash("inspector gear"), gear);
+            w.tooltip("Which component sections start open");
+            gear_clicked = gear_resp.clicked;
+            mut std::ui::painter p = w.painter();
+            if (gear_resp.state.hover > 0.0) {
+                p.list.fill(gear, t.text.with_alpha(0.08 * gear_resp.state.hover), 5.0);
+            }
+            f32 gs = (16.0 * k).round();
+            p.list.draw_icon(std::ui::icon::settings, std::ui::rect{ .x = gear.x + ((g - gs) * 0.5).round(),
+                .y = gear.y + ((g - gs) * 0.5).round(), .width = gs, .height = gs }, t.muted.mix(t.text,
+                gear_resp.state.hover));
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 44.0, .height = 44.0 },
+                GLT::editor::entity_icon(summary.as_str()), true);
+            std::string title = match (world.find<GLT::world::name>(e)) {
+                std::some(n) => if (n.text.is_empty()) { std::format(f"Entity {e.index}") } else { n.text.clone() },
+                std::none => std::format(f"Entity {e.index}"),
+            };
+            _ = p.text(std::ui::vec2{ .x = r.x + 56.0, .y = r.y + 6.0 }, title.as_str(),
+                GLT::editor::ui_strong(17.0, t.text));
+            mut f32 x = r.x + 56.0;
+            std::string ids = std::format(f"#{e.index} · gen {e.generation}");
+            x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, ids.as_str(), t.muted,
+                t.text.with_alpha(0.06)) + 6.0;
+            match (world.find<std::ecs::parent>(e)) {
+                std::some(parent) => {
+                    std::string child_of = std::format(f"child of {parent.value.index}");
+                    x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, child_of.as_str(), t.muted,
+                        t.text.with_alpha(0.06)) + 6.0;
+                },
+                std::none => {},
+            }
+            // the region it is in (the world plugin's), and how it belongs there
+            std::string place = GLT::editor::region_text(world, e);
+            if (!place.is_empty()) {
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, place.as_str(), t.accent,
+                    t.accent.with_alpha(0.12));
+            }
+        }
+        GLT::editor::inspector_settings(mut w, mut st, world, gear, gear_clicked);
+        std::ui::styled::gap(mut w, 8.0);
+        GLT::editor::panel_heading(mut w, st, "components", std::format(f"{names.length()}").as_str());
+
+        // a section per component: a header (a click opens or closes it), then what draws it
+        f32 head_h = (30.0 * k).round();
+        for (usize i : 0..names.length()) {
+            std::str type_name = names[i].as_str();
+            bool open = GLT::editor::section_open(st, type_name);
+            std::option<GLT::inspect::component_entry> entry =
+                if (!world.has_resource<GLT::inspect::registry>()) { std::none }
+                else {
+                    match (world.resource<GLT::inspect::registry>().find(type_name)) {
+                        std::some(found) => std::some(found.clone()),
+                        std::none => std::none,
+                    }
+                };
+            bool is_material = type_name == std::type_name<GLT::render::material>();
+            std::string label = match (entry) {
+                std::some(en) => en.label.clone(),
+                std::none => if (is_material) { std::string::from("Material") }
+                    else { GLT::inspect::label_of(type_name) },
+            };
+            mut std::ui::immediate::scope section = w.id(std::hash(type_name));
+            {
+                std::ui::rect r = section.allocate(std::ui::vec2{ .x = section.available_width(), .y = head_h });
+                std::ui::immediate::response head = section.interact(std::hash("inspector section"), r);
+                if (head.clicked) { st.inspector.chosen.insert(std::string::from(type_name), !open); }
+                mut std::ui::painter p = section.painter();
+                p.list.fill(r, t.text.with_alpha(0.045 + 0.03 * head.state.hover), (6.0 * k).round());
+                f32 s = (10.0 * k).round();
+                p.list.draw_icon(if (open) { std::ui::icon::chevron_down } else { std::ui::icon::chevron_right },
+                    std::ui::rect{ .x = r.x + (9.0 * k).round(), .y = r.y + ((head_h - s) * 0.5).round(), .width = s,
+                    .height = s }, t.muted);
+                f32 is = (16.0 * k).round();
+                GLT::editor::component_picture(mut p, icons, type_name, std::ui::rect{ .x = r.x + (26.0 * k).round(),
+                    .y = r.y + ((head_h - is) * 0.5).round(), .width = is, .height = is }, t.text);
+                std::ui::text_style strong = GLT::editor::ui_strong((13.0 * k).round(), t.text);
+                f32 lx = r.x + (50.0 * k).round();
+                f32 ly = r.y + ((head_h - strong.size * 1.25) * 0.5).round();
+                f32 lw = p.text(std::ui::vec2{ .x = lx, .y = ly }, label.as_str(), strong);
+                // the type's full name, faint, where there is room
+                std::ui::text_style mono = GLT::editor::ui_mono((10.5 * k).round(), t.faint);
+                f32 tw = p.measure(type_name, mono).x;
+                if (lx + lw + tw + 24.0 < r.right()) {
+                    _ = p.text(std::ui::vec2{ .x = r.right() - tw - (10.0 * k).round(),
+                        .y = r.y + ((head_h - mono.size * 1.25) * 0.5).round() }, type_name, mono);
+                }
+            }
+            if (open) {
+                std::ui::styled::gap(mut section, (4.0 * k).round());
+                if (is_material) {
+                    GLT::editor::material_section(mut section, mut st, mut world, e);
+                } else {
+                    match (entry) {
+                        std::some(en) => {
+                            mut std::ui::immediate::scope body = section.id(en.id);
+                            _ = unsafe { (en.draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&body),
+                                cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) };
+                        },
+                        std::none => {
+                            section.muted(f"Not registered for the Inspector (GLT::inspect::register_component)");
+                        },
+                    }
+                }
+            }
+            std::ui::styled::gap(mut section, (6.0 * k).round());
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

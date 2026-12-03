@@ -1,0 +1,14 @@
+// What a material that can't be used is drawn with ("engine:error"): a magenta and black checkerboard in world space,
+// unlit and seen from both sides. A file that is missing or doesn't parse, code that doesn't compile and an instance
+// whose parent is missing all end here; the editor lists why.
+
+material {
+    shading = unlit;
+    two_sided = true;
+}
+
+void surface(surface_input i, inout surface_output o) {
+    vec3 cell = floor(i.world_position * 4.0);
+    float odd = mod(cell.x + cell.y + cell.z, 2.0);
+    o.base_color = mix(vec3(1.0, 0.0, 1.0), vec3(0.02), odd);
+}

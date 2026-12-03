@@ -1,0 +1,133 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render::shapes {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::shared_ptr<GLT::render::geometry_data> sphere(f32 radius, u32 slices, u32 stacks) {
+
+        u32 across = slices.max(3);
+        u32 down = stacks.max(2);
+        mut std::darray<GLT::render::shapes::vertex> points = default;
+        for (u32 j : 0..down + 1) {
+            f32 v = cast::round<f32>(j) / cast::round<f32>(down);
+            f32 theta = v * 3.14159265;
+            for (u32 i : 0..across + 1) {
+                f32 u = cast::round<f32>(i) / cast::round<f32>(across);
+                f32 phi = u * 6.28318531;
+                std::math::vec3 n =
+                    std::math::vec3::make(std::math::sin(std::math::rad(theta)) * std::math::cos(std::math::rad(phi)),
+                    std::math::cos(std::math::rad(theta)),
+                    std::math::sin(std::math::rad(theta)) * std::math::sin(std::math::rad(phi)));
+                std::math::vec4 t = std::math::vec4::make(-std::math::sin(std::math::rad(phi)), 0.0,
+                    std::math::cos(std::math::rad(phi)), 1.0);
+                points.push(GLT::render::shapes::vertex{ .position = n * radius, .normal = n, .tangent = t,
+                    .uv = std::math::vec2::make(u, v) });
+            }
+        }
+        mut std::darray<u32> faces = default;
+        u32 row = across + 1;
+        for (u32 j : 0..down) {
+            for (u32 i : 0..across) {
+                u32 a = j * row + i;
+                u32 b = a + row;
+                if (j > 0) {
+                    faces.push(a); faces.push(a + 1); faces.push(b);
+                }
+                if (j + 1 < down) {
+                    faces.push(a + 1); faces.push(b + 1); faces.push(b);
+                }
+            }
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, points.as_span(),
+            faces.as_span());
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> box(std::math::vec3 half) {
+
+        mut std::darray<GLT::render::shapes::vertex> corners = default;
+        mut std::darray<u32> faces = default;
+        std::array<std::math::vec3, 6> normals = [
+            std::math::vec3::make(1.0, 0.0, 0.0), std::math::vec3::make(-1.0, 0.0, 0.0),
+            std::math::vec3::make(0.0, 1.0, 0.0),
+            std::math::vec3::make(0.0, -1.0, 0.0), std::math::vec3::make(0.0, 0.0, 1.0),
+            std::math::vec3::make(0.0, 0.0, -1.0),
+        ];
+        for (std::math::vec3 n : normals) {
+            // two axes across the face with u × v = n (counter-clockwise seen from outside); the texture's x runs
+            // along u, its y against v (images go top to bottom)
+            std::math::vec3 u = if (n.y.abs() > 0.5) { std::math::vec3::make(1.0, 0.0,
+                0.0) } else { std::math::cross(std::math::vec3::make(0.0, 1.0, 0.0), n) };
+            std::math::vec3 v = std::math::cross(n, u);
+            u32 first = cast::truncate<u32>(corners.length());
+            std::array<f32, 4> su = [-1.0, 1.0, -1.0, 1.0];
+            std::array<f32, 4> sv = [-1.0, -1.0, 1.0, 1.0];
+            for (usize c : 0..4) {
+                std::math::vec3 p = n + u * su[c] + v * sv[c];
+                corners.push(GLT::render::shapes::vertex{
+                    .position = std::math::vec3::make(p.x * half.x, p.y * half.y, p.z * half.z),
+                    .normal = n,
+                    .tangent = std::math::vec4::make(u.x, u.y, u.z, -1.0),
+                    .uv = std::math::vec2::make((su[c] + 1.0) * 0.5, (1.0 - sv[c]) * 0.5),
+                });
+            }
+            faces.push(first); faces.push(first + 1); faces.push(first + 2);
+            faces.push(first + 1); faces.push(first + 3); faces.push(first + 2);
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(),
+            faces.as_span());
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> plane(f32 half, f32 repeat) {
+
+        std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4 along = std::math::vec4::make(1.0, 0.0, 0.0, -1.0);
+        std::array<GLT::render::shapes::vertex, 4> corners = [
+            GLT::render::shapes::vertex{ .position = std::math::vec3::make(-half, 0.0, -half), .normal = up,
+            .tangent = along, .uv = std::math::vec2::make(0.0, 0.0) },
+            GLT::render::shapes::vertex{ .position = std::math::vec3::make(half, 0.0, -half), .normal = up,
+            .tangent = along, .uv = std::math::vec2::make(repeat, 0.0) },
+            GLT::render::shapes::vertex{ .position = std::math::vec3::make(-half, 0.0, half), .normal = up,
+            .tangent = along, .uv = std::math::vec2::make(0.0, repeat) },
+            GLT::render::shapes::vertex{ .position = std::math::vec3::make(half, 0.0, half), .normal = up,
+            .tangent = along, .uv = std::math::vec2::make(repeat, repeat) },
+        ];
+        std::array<u32, 6> faces = [0, 2, 1, 1, 2, 3];
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(),
+            faces.as_span());
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

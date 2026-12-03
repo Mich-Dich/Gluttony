@@ -1,0 +1,264 @@
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Which of a list's draws a pass draws
+    private enum draw_pass : u8 {
+
+        depth,                                                      // the prepass: opaque and masked triangles
+        surfaces,                                                   // the forward pass's opaque and masked draws
+        blended,                                                    // the forward pass's translucent and additive draws
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Draws the items of `items` that `which` takes, with the frame data at `frame` and the clusters at `clusters`
+    private void draw_items(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
+        std::span<forward_plus::draw_item> items,
+        forward_plus::draw_pass which, u64 frame, u64 clusters) {
+
+        st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
+        for (forward_plus::draw_item& item : items) {
+            bool take = match (which) {
+                forward_plus::draw_pass::depth => item.order == forward_plus::draw_order::surface,
+                forward_plus::draw_pass::surfaces => item.order == forward_plus::draw_order::surface,
+                forward_plus::draw_pass::blended => item.order == forward_plus::draw_order::blended,
+            };
+            if (!take) { continue; }
+            if (forward_plus::mesh_of(st, item.mesh) is std::some(mesh)) {
+                forward_plus::draw_one(st, mut ctx, mesh, item, which, frame, clusters);
+            }
+        }
+    }
+
+
+    // The mesh of a draw: an entity's (none when it was dropped) or a preview shape
+    private std::option<forward_plus::gpu_mesh&> mesh_of(forward_plus::render_state& st, forward_plus::mesh_ref r) {
+
+        match (r) {
+            forward_plus::mesh_ref::entity(e) => return st.meshes.get(e),
+            forward_plus::mesh_ref::shape(i) => return std::some(st.shapes[i]),
+        }
+    }
+
+
+    // One draw of `mesh` with the item's pipelines (the prepass's for `depth`) and constants
+    private void draw_one(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
+        forward_plus::gpu_mesh& mesh, forward_plus::draw_item& item,
+        forward_plus::draw_pass which, u64 frame, u64 clusters) {
+
+        forward_plus::mesh_pipelines& p = st.pipelines[item.pipelines];
+        if (which == forward_plus::draw_pass::depth) {
+            match (p.depth) {
+                std::some(d) => d.bind(ctx.commands()),
+                std::none => return,
+            }
+        } else {
+            p.forward.bind(ctx.commands());
+        }
+        forward_plus::draw_constants c = forward_plus::draw_constants{
+            .model = item.model,
+            .frame = frame,
+            .clusters = clusters,
+            .material = item.material,
+            .flags = item.flags,
+            .alpha_cutoff = item.alpha_cutoff,
+        };
+        st.draw_layout.push(ctx.commands(), c);
+        // binding n holds attribute n (meshes/upload): position, normal, colour, uv, tangent; missing ones repeat
+        // the positions (their bindings aren't read)
+        u64 positions = mesh.streams[mesh.position_stream].handle();
+        mut std::array<u64, 5> buffers = [positions, positions, positions, positions, positions];
+        if (mesh.normal_stream is std::some(i)) { buffers[1] = mesh.streams[i].handle(); }
+        if (mesh.color_stream is std::some(i)) { buffers[2] = mesh.streams[i].handle(); }
+        if (mesh.uv_stream is std::some(i)) { buffers[3] = mesh.streams[i].handle(); }
+        if (mesh.tangent_stream is std::some(i)) { buffers[4] = mesh.streams[i].handle(); }
+        std::array<u64, 5> offsets = [0, 0, 0, 0, 0];
+        unsafe {
+            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 5, &buffers[0], &offsets[0]);
+            match (mesh.indices) {
+                std::some(ib) => {
+                    ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), ib.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
+                    ctx.vk().vkCmdDrawIndexed(ctx.commands(), mesh.count, 1, 0, 0, 0);
+                },
+                std::none => { ctx.vk().vkCmdDraw(ctx.commands(), mesh.count, 1, 0, 0); },
+            }
+        }
+    }
+
+
+    // The tonemapping of `hdr` into the pass's colour target
+    private void tonemap_into(mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
+        rg::texture hdr, usize tonemap, u32 view_mode) {
+
+        u64 set = st.slots[cast<usize>(st.slot)].sets.allocate(st.tonemap_set.handle());
+        st.slots[cast<usize>(st.slot)].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            ctx.view(hdr), st.linear.handle(),
+            vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ctx.begin_rendering();
+        st.tonemaps[tonemap].bind(ctx.commands());
+        forward_plus::tonemap_constants c = forward_plus::tonemap_constants{ .exposure = st.globals.exposure,
+            .view_mode = view_mode };
+        st.tonemap_layout.push(ctx.commands(), c);
+        unsafe {
+            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS,
+                st.tonemap_layout.handle(), 0, 1, &set, 0, nullptr);
+            ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
+        }
+        ctx.end_rendering();
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+        forward_plus::render_state& s, rg::texture target,
+        usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep) {
+
+        rg::texture depth = graph.create_texture(rg::texture_desc{ .name = "depth",
+            .format = rg::pixel_format::d32_float, .width = width, .height = height });
+        rg::texture hdr = graph.create_texture(rg::texture_desc{ .name = "hdr",
+            .format = rg::pixel_format::rgba16_float, .width = width, .height = height });
+        u64 cluster_bytes = cast<u64>(s.clusters) * cast<u64>(1 + forward_plus::lights_per_cluster) * 4;
+        rg::buffer clusters = graph.create_buffer(rg::buffer_desc{ .name = "clusters", .size = cluster_bytes });
+
+        {
+            mut auto pass = graph.pass("depth prepass");
+            pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+            pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::depth,
+                st.globals_address, 0);
+                ctx.end_rendering();
+            });
+        }
+        {
+            mut auto pass = graph.compute_pass("light culling");
+            pass.use_buffer(clusters, rg::access_kind::storage_write);
+            pass.run([clusters](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.cull.bind(ctx.commands());
+                forward_plus::cull_constants c = forward_plus::cull_constants{ .frame = st.globals_address,
+                .clusters = ctx.buffer_address(clusters) };
+                st.cull_layout.push(ctx.commands(), c);
+                u32 groups = (st.clusters + 63) / 64;
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups, 1, 1); }
+            });
+        }
+        {
+            mut auto pass = graph.pass("forward");
+            pass.color(hdr, rg::load_op::clear, rg::clear_value::rgba(clear.x, clear.y, clear.z, clear.w));
+            pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
+            pass.use_buffer(clusters, rg::access_kind::storage_read);
+            pass.run([clusters](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                u64 cluster_address = ctx.buffer_address(clusters);
+                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::surfaces,
+                st.globals_address, cluster_address);
+                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::blended,
+                st.globals_address, cluster_address);
+                ctx.end_rendering();
+            });
+        }
+        {
+            mut auto pass = graph.pass("tonemap");
+            pass.sample(hdr);
+            pass.color(target, rg::load_op::dont_care, rg::clear_value{});
+            if (keep) { pass.side_effects(); }
+            pass.run([hdr, tonemap](mut forward_plus::render_state& st,
+                mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                u32 mode = st.globals.view_mode;
+                forward_plus::tonemap_into(mut st, mut ctx, hdr, tonemap, mode);
+            });
+        }
+    }
+
+
+    void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+        forward_plus::render_state& s, rg::texture target,
+        usize tonemap) {
+
+        u32 size = match (s.preview) {
+            std::some(p) => p.size,
+            std::none => return,
+        };
+        rg::texture depth = graph.create_texture(rg::texture_desc{ .name = "preview depth",
+            .format = rg::pixel_format::d32_float, .width = size, .height = size });
+        rg::texture hdr = graph.create_texture(rg::texture_desc{ .name = "preview hdr",
+            .format = rg::pixel_format::rgba16_float, .width = size, .height = size });
+        {
+            mut auto pass = graph.pass("preview depth");
+            pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+            pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                match (st.preview) {
+                    std::some(p) => forward_plus::draw_items(st, mut ctx, p.draws.as_span(),
+                    forward_plus::draw_pass::depth, p.globals_address, 0),
+                    std::none => {},
+                }
+                ctx.end_rendering();
+            });
+        }
+        {
+            mut auto pass = graph.pass("preview forward");
+            pass.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.018, 0.02, 0.024, 1.0));
+            pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
+            pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                match (st.preview) {
+                    std::some(p) => {
+                        forward_plus::draw_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::surfaces,
+                        p.globals_address, 0);
+                        forward_plus::draw_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::blended,
+                        p.globals_address, 0);
+                    },
+                    std::none => {},
+                }
+                ctx.end_rendering();
+            });
+        }
+        {
+            mut auto pass = graph.pass("preview tonemap");
+            pass.sample(hdr);
+            pass.color(target, rg::load_op::dont_care, rg::clear_value{});
+            pass.side_effects();
+            pass.run([hdr, tonemap](mut forward_plus::render_state& st,
+                mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                forward_plus::tonemap_into(mut st, mut ctx, hdr, tonemap, 0);
+            });
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

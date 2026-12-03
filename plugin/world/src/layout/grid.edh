@@ -1,0 +1,37 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Regions wanted by distance (open terrain, a grid of cells): a region closer to an observer than `radius` is
+    // wanted, more the closer it is, at a coarser level of detail the farther it is (`lods` levels over the radius). A
+    // loaded region stays until it is a quarter of the radius farther, so it doesn't flicker at the edge
+    class grid_layout : GLT::world::layout {
+    public:
+
+        static world_plugin::grid_layout make(f32 radius);
+
+        std::str name() override;
+        void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override;
+        GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override;
+    }
+
+}

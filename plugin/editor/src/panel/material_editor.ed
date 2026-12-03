@@ -1,0 +1,1030 @@
+import std;
+import engine::render::scene;
+import engine::render::material;
+import engine::plugin_system::i_renderer;
+import app::state;
+import app::keymap;
+import ui::icons;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The width of the parameters' name column, before the density
+    private compile_time f32 label_width = 168.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What the Material window's header asked for this frame
+    private enum header_action : u8 {
+
+        nothing,
+        save,
+        revert,
+        new_instance,
+        apply,
+        close,
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private f32 number_of(GLT::render::parameter_value& v) {
+
+        return match (v) {
+            GLT::render::parameter_value::number(n) => n,
+            GLT::render::parameter_value::integer(i) => cast::round<f32>(i),
+            _ => 0.0,
+        };
+    }
+
+
+    private i32 integer_of(GLT::render::parameter_value& v) {
+
+        return match (v) {
+            GLT::render::parameter_value::integer(i) => i,
+            GLT::render::parameter_value::number(n) => cast::saturate<i32>(n.round()),
+            _ => 0,
+        };
+    }
+
+
+    private bool flag_of(GLT::render::parameter_value& v) {
+
+        return match (v) {
+            GLT::render::parameter_value::boolean(b) => b,
+            _ => false,
+        };
+    }
+
+
+    private std::math::vec4 vector_of(GLT::render::parameter_value& v) {
+
+        return match (v) {
+            GLT::render::parameter_value::vector(x) => x,
+            _ => std::math::vec4::make(0.0, 0.0, 0.0, 0.0),
+        };
+    }
+
+
+    private std::string texture_of(GLT::render::parameter_value& v) {
+
+        return match (v) {
+            GLT::render::parameter_value::texture(name) => name.clone(),
+            _ => std::string::from(""),
+        };
+    }
+
+
+    // A linear colour channel as the display shows it (sRGB)
+    private f32 shown_channel(f32 linear) {
+
+        f32 c = linear.clamp(0.0, 1.0);
+        return if (c <= 0.0031308) { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 };
+    }
+
+
+    // The project-relative name of a path inside the project, or the path as it is
+    private std::string project_name(GLT::editor::state& st, std::str path) {
+
+        std::str root = st.project_root.as_str();
+        if (path.starts_with(root) && path.length() > root.length() + 1) {
+            return std::string::from(path.slice(root.length() + 1, path.length()));
+        }
+        return std::string::from(path);
+    }
+
+
+    // A file name in `folder` (project-relative) for a new `stem`.`ext` that doesn't exist yet
+    private std::string free_name(GLT::editor::state& st, std::str folder, std::str stem, std::str ext) {
+
+        mut u32 n = 0;
+        while (n < 1000) {
+            std::string file = if (n == 0) { std::format(f"{stem}.{ext}") } else { std::format(f"{stem}_{n}.{ext}") };
+            std::string name =
+                if (folder.is_empty()) { file.clone() } else { std::format(f"{folder}/{file.as_str()}") };
+            if (!std::filesystem::exists(st.project_root / name.as_str())) { return name; }
+            n += 1;
+        }
+        return std::format(f"{folder}/{stem}_new.{ext}");
+    }
+
+
+    // The last part of a name: "stone.material" of "asset/material/stone.material"
+    private std::str file_part(std::str name) {
+
+        mut usize i = name.length();
+        while (i > 0) {
+            if (name.byte(i - 1) == 47 || name.byte(i - 1) == 58) { return name.slice(i, name.length()); }
+            i -= 1;
+        }
+        return name;
+    }
+
+
+    // A file name without its extension: "stone" of "stone.material"
+    private std::str stem_of(std::str file) {
+
+        mut usize i = file.length();
+        while (i > 0) {
+            if (file.byte(i - 1) == 46) { return file.slice(0, i - 1); }
+            i -= 1;
+        }
+        return file;
+    }
+
+
+    // The folder part of a name ("" for engine and code names)
+    private std::str folder_part(std::str name) {
+
+        if (name.contains(":")) { return ""; }
+        mut usize i = name.length();
+        while (i > 0) {
+            if (name.byte(i - 1) == 47) { return name.slice(0, i - 1); }
+            i -= 1;
+        }
+        return "";
+    }
+
+
+    // A label at the start of a row: the parameter's name, its kind beside it in small capitals
+    private void row_label(mut std::ui::immediate::scope& row, GLT::editor::state& st, std::str name, std::str kind,
+        f32 width, bool dim) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = width, .y = 30.0 });
+        mut std::ui::painter p = row.painter();
+        p.list.push_clip(r);
+        std::ui::text_style style = GLT::editor::ui_strong(13.0, if (dim) { t.muted } else { t.text });
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 7.0 }, name, style);
+        f32 used = p.measure(name, style).x;
+        if (!kind.is_empty()) {
+            _ = p.text(std::ui::vec2{ .x = r.x + used + 8.0, .y = r.y + 9.0 }, kind,
+                GLT::editor::ui_mono(10.5, t.faint));
+        }
+        p.list.pop_clip();
+    }
+
+
+    // A small square box at the row's start: whether the instance overrides the row; true in the frame it was clicked
+    private bool override_box(mut std::ui::immediate::scope& row, GLT::editor::state& st, bool on, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = 26.0, .y = 30.0 });
+        std::ui::rect b = std::ui::rect{ .x = r.x + 2.0, .y = r.y + 7.0, .width = 16.0, .height = 16.0 };
+        std::ui::immediate::response resp = row.interact(id, b);
+        mut std::ui::painter p = row.painter();
+        if (on) {
+            std::ui::styled::box(mut p, b, t.accent, 3.0);
+            p.list.draw_icon(std::ui::icon::checkmark, b.shrunk(2.0), t.on_accent);
+        } else {
+            std::ui::styled::outline(mut p, b, if (resp.state.hovered) { t.line_strong } else { t.line }, 3.0, 1.0);
+        }
+        if (resp.state.hovered) {
+            row.tooltip(if (on) { "Overridden here: click to take the parent's value" }
+                else { "From the parent: click to override it here" });
+        }
+        return resp.clicked;
+    }
+
+
+    // A heading over a group of rows
+    private void group_heading(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str text) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::gap(mut w, 6.0);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+        mut std::ui::painter p = w.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, std::ui::upper(text).as_str(),
+            std::ui::styled::caps(t.muted));
+        GLT::editor::hairline(mut p, t, r);
+    }
+
+
+    // The names of a parameter list's groups, in the order they first appear ("" for the ungrouped)
+    private std::darray<std::string> groups_of(std::span<GLT::render::parameter> parameters) {
+
+        mut std::darray<std::string> out = default;
+        for (GLT::render::parameter& p : parameters) {
+            mut bool known = false;
+            for (std::string& g : out) { if (g == p.group) { known = true; } }
+            if (!known) { out.push(p.group.clone()); }
+        }
+        return out;
+    }
+
+
+    // The Material window without a material open: every material and instance the library knows, to open one
+    private void material_list(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::render::material_library& library) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::darray<GLT::render::material_entry> all = library.entries();
+        GLT::editor::panel_heading(mut w, st, "materials", std::format(f"{all.length()}").as_str());
+        w.muted(f"Double-click a .material or .minst file in Content, or pick one here.");
+        std::ui::styled::gap(mut w, 6.0);
+        mut std::ui::immediate::scope list = w.scroll(w.available_height().max(120.0));
+        for (usize i : 0..all.length()) {
+            std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = 34.0 });
+            std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st,
+                std::hash_combine(std::hash("material list"), cast<u64>(i)), r, false);
+            mut std::ui::painter p = list.painter();
+            p.list.draw_icon(std::ui::icon::layers,
+                std::ui::rect{ .x = r.x + 10.0, .y = r.y + 9.0, .width = 16.0, .height = 16.0 },
+                if (all[i].is_instance) { t.muted } else { t.accent });
+            _ = p.text(std::ui::vec2{ .x = r.x + 36.0, .y = r.y + 9.0 }, all[i].name.as_str(),
+                GLT::editor::ui_text(13.0, t.text));
+            std::str kind = if (all[i].is_instance) { "instance" } else { "material" };
+            f32 kw = GLT::editor::pill_width(mut p, kind);
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - kw - 10.0, .y = r.y + 7.0 }, kind, t.muted,
+                t.text.with_alpha(0.06));
+            if (resp.clicked) { st.material.open_request = std::some(all[i].name.clone()); }
+        }
+    }
+
+
+    // The header: what is open, where it is from, and the buttons
+    private GLT::editor::header_action material_header(mut std::ui::immediate::scope& w, GLT::editor::state& st,
+        std::str name, bool instance, bool broken,
+        bool edited, usize problem_count) {
+
+        std::ui::styled::tokens t = st.tokens;
+        bool file = !name.contains(":");
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 52.0 });
+            mut std::ui::painter p = w.painter();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 40.0, .height = 40.0 },
+                std::ui::icon::layers, !instance);
+            p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 4.0, .height = r.height });
+            _ = p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
+                if (file) { GLT::editor::file_part(name) } else { name }, GLT::editor::ui_strong(17.0, t.text));
+            mut f32 x = r.x + 52.0;
+            std::str kind = if (instance) { "instance" } else { "material" };
+            x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, kind, t.muted,
+                t.text.with_alpha(0.06)) + 6.0;
+            std::str from =
+                if (file) { name } else if (name.starts_with("engine:")) { "engine" } else { "made by code" };
+            x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, from, t.muted,
+                t.text.with_alpha(0.06)) + 6.0;
+            if (edited) {
+                x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, "not saved", t.warn,
+                    t.warn.with_alpha(0.14)) + 6.0;
+            }
+            if (broken) {
+                x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, "drawn as the error material",
+                    t.danger, t.danger.with_alpha(0.12)) + 6.0;
+            }
+            else if (problem_count > 0) {
+                std::string count =
+                    std::format(f"{problem_count} problem{if (problem_count == 1) { "" } else { "s" }}");
+                x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, count.as_str(), t.warn,
+                    t.warn.with_alpha(0.14)) + 6.0;
+            }
+            p.list.pop_clip();
+        }
+        mut GLT::editor::header_action action = GLT::editor::header_action::nothing;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            if (file && edited) {
+                if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", true, std::hash("material save"))) {
+                    action = GLT::editor::header_action::save;
+                }
+                if (GLT::editor::button(mut bar, t, std::ui::icon::refresh, "Revert", false,
+                    std::hash("material revert"))) { action = GLT::editor::header_action::revert; }
+            }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::plus, "New instance", !(file && edited),
+                std::hash("material new instance"))) {
+                action = GLT::editor::header_action::new_instance;
+            }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::checkmark, "Apply to selection", false,
+                std::hash("material apply"))) { action = GLT::editor::header_action::apply; }
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Close", false, std::hash("material close"))) {
+                action = GLT::editor::header_action::close;
+            }
+        }
+        return action;
+    }
+
+
+    // The preview: the renderer's image of the material on the chosen shape, the shape's choice under it
+    private void preview_column(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        std::darray<std::string>& chain) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 side = w.available_width().max(120.0).min(560.0);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = side, .y = side });
+        st.material.preview_size = cast::saturate<u32>((side * st.scene.pixel_scale).round()).clamp(64, 1024);
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::box(mut p, r, t.sunken, 6.0);
+            match (st.material.preview) {
+                std::some(image) => p.list.image(image, r.shrunk(1.0), std::ui::rect{ .width = 1.0, .height = 1.0 },
+                    std::ui::color::white(), 6.0),
+                std::none => {
+                    std::str note = if (st.scene.renderer.is_empty() || st.scene.texture.is_none()) {
+                        "The preview needs the renderer drawing the Scene"
+                    }
+                        else { "Drawing the preview…" };
+                    f32 nw = p.measure(note, GLT::editor::ui_text(12.0, t.muted)).x;
+                    _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(6.0),
+                        .y = r.y + r.height * 0.5 - 8.0 }, note, GLT::editor::ui_text(12.0, t.muted));
+                },
+            }
+            std::ui::styled::outline(mut p, r, t.line, 6.0, 1.0);
+        }
+        std::ui::styled::gap(mut w, 8.0);
+        std::array<std::str, 3> shapes = ["Sphere", "Cube", "Plane"];
+        mut usize chosen = match (st.material.shape) {
+            GLT::api::preview_shape::sphere => 0,
+            GLT::api::preview_shape::cube => 1,
+            GLT::api::preview_shape::plane => 2,
+        };
+        if (GLT::editor::segmented(mut w, t, shapes.as_span(), mut chosen, std::hash("material preview shape"))) {
+            st.material.shape =
+                if (chosen == 1) { GLT::api::preview_shape::cube }
+                else if (chosen == 2) { GLT::api::preview_shape::plane } else { GLT::api::preview_shape::sphere };
+        }
+        if (chain.length() > 1) {
+            std::ui::styled::gap(mut w, 10.0);
+            GLT::editor::group_heading(mut w, st, "Parents");
+            for (usize i : 0..chain.length()) {
+                std::ui::rect line = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+                mut std::ui::painter p = w.painter();
+                f32 indent = cast::round<f32>(i) * 12.0;
+                if (i > 0) {
+                    p.list.draw_icon(std::ui::icon::chevron_right,
+                        std::ui::rect{ .x = line.x + indent - 12.0, .y = line.y + 4.0, .width = 12.0, .height = 12.0 },
+                        t.faint);
+                }
+                p.list.push_clip(line);
+                _ = p.text(std::ui::vec2{ .x = line.x + indent + 2.0, .y = line.y + 3.0 }, chain[i].as_str(),
+                    GLT::editor::ui_text(12.0, if (i + 1 == chain.length()) { t.text } else { t.muted }));
+                p.list.pop_clip();
+            }
+        }
+    }
+
+
+    // The problems: file, line and message, in the danger colour
+    private void problem_rows(mut std::ui::immediate::scope& w, GLT::editor::state& st,
+        std::span<GLT::render::source_problem> problems) {
+
+        std::ui::styled::tokens t = st.tokens;
+        for (GLT::render::source_problem& p : problems) {
+            std::string at = if (p.line > 0) { std::format(f"{p.file.as_str()}:{p.line}") } else { p.file.clone() };
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 38.0 });
+            mut std::ui::painter paint = w.painter();
+            paint.list.draw_icon(std::ui::icon::warning,
+                std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = 14.0, .height = 14.0 }, t.danger);
+            paint.list.push_clip(r);
+            _ = paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 2.0 }, at.as_str(),
+                GLT::editor::ui_mono(11.0, t.muted));
+            _ = paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 19.0 }, p.message.as_str(),
+                GLT::editor::ui_text(12.5, t.danger));
+            paint.list.pop_clip();
+        }
+    }
+
+
+    // A material's code with line numbers (of its file); the lines problems name are marked
+    private void code_view(mut std::ui::immediate::scope& w, GLT::editor::state& st,
+        GLT::render::material_source& source, std::str name,
+        std::span<GLT::render::source_problem> problems) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::darray<std::str> lines = source.code.as_str().split('\n');
+        f32 line_h = 17.0;
+        f32 height = (cast::round<f32>(lines.length()) * line_h + 12.0).min(420.0).max(60.0);
+        mut std::ui::immediate::scope view = w.scroll(height);
+        std::ui::rect r = view.allocate(std::ui::vec2{ .x = view.available_width(),
+            .y = cast::round<f32>(lines.length()) * line_h + 8.0 });
+        mut std::ui::painter p = view.painter();
+        std::ui::styled::box(mut p, r, t.sunken, 4.0);
+        for (usize i : 0..lines.length()) {
+            u32 number = source.code_line + cast::truncate<u32>(i);
+            f32 y = r.y + 4.0 + cast::round<f32>(i) * line_h;
+            mut bool marked = false;
+            for (GLT::render::source_problem& q : problems) {
+                if (q.line == number && q.file.as_str() == name) { marked = true; }
+            }
+            if (marked) {
+                p.list.fill(std::ui::rect{ .x = r.x, .y = y - 1.0, .width = r.width, .height = line_h },
+                    t.danger.with_alpha(0.16), 0.0);
+            }
+            std::string label = std::format(f"{number}");
+            f32 lw = p.measure(label.as_str(), GLT::editor::ui_mono(11.0, t.faint)).x;
+            _ = p.text(std::ui::vec2{ .x = r.x + 38.0 - lw, .y = y + 1.0 }, label.as_str(),
+                GLT::editor::ui_mono(11.0, if (marked) { t.danger } else { t.faint }));
+            _ = p.text(std::ui::vec2{ .x = r.x + 48.0, .y = y }, lines[i], GLT::editor::ui_mono(12.0, t.text));
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_material(mut GLT::editor::state& st, std::str name) {
+
+        st.material.open_request =
+            std::some(std::string::from(if (name.is_empty()) { GLT::render::standard_material } else { name }));
+    }
+
+
+    void material_requests(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::render::material_library>()) { return; }
+        match (std::take(mut st.material.create)) {
+            std::some(c) => {
+                mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
+                if (c.instance) {
+                    std::str stem = GLT::editor::stem_of(GLT::editor::file_part(c.parent.as_str()));
+                    std::string name = GLT::editor::free_name(st, c.folder.as_str(),
+                        std::format(f"{stem}_instance").as_str(), GLT::render::instance_extension);
+                    match (library.create_instance(name.as_str(),
+                        GLT::render::instance_source{ .parent = c.parent.clone() })) {
+                        std::ok(_) => {
+                            GLT::editor::notify(mut st, std::format(f"{name.as_str()} made").as_str(), false);
+                            st.material.open_request = std::some(move name);
+                        },
+                        std::error(e) => GLT::editor::notify(mut st, e.as_str(), true),
+                    }
+                } else {
+                    std::string name = GLT::editor::free_name(st, c.folder.as_str(), "new_material",
+                        GLT::render::material_extension);
+                    mut GLT::render::material_source source =
+                        library.material_source_of(GLT::render::standard_material)
+                        .value_or(GLT::render::material_source{});
+                    source.header =
+                        std::string::from(
+                        "// A material made from the engine's standard one: change its parameters and its code\n\n");
+                    match (library.create_material(name.as_str(), move source)) {
+                        std::ok(_) => {
+                            GLT::editor::notify(mut st, std::format(f"{name.as_str()} made").as_str(), false);
+                            st.material.open_request = std::some(move name);
+                        },
+                        std::error(e) => GLT::editor::notify(mut st, e.as_str(), true),
+                    }
+                }
+                st.content.refresh();
+            },
+            std::none => {},
+        }
+        match (std::take(mut st.material.open_request)) {
+            std::some(name) => {
+                st.material.name = move name;
+                GLT::editor::request(mut st, GLT::editor::action::open_material_editor);
+            },
+            std::none => {},
+        }
+    }
+
+
+    bool value_editor(mut std::ui::immediate::scope& w, GLT::editor::state& st, GLT::render::parameter& p,
+        mut GLT::render::parameter_value& value,
+        std::span<std::string> textures, f32 wide, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 room = wide.max(80.0);
+        mut bool changed = false;
+        if (p.kind == GLT::render::parameter_kind::scalar) {
+            mut f32 v = GLT::editor::number_of(value);
+            changed = if (p.min < p.max) { w.width(std::ui::px(room)).slider("", mut v, p.min,
+                p.max) } else { w.width(std::ui::px(room)).drag("", mut v, 0.01) };
+            if (changed) { value = GLT::render::parameter_value::number(v); }
+        } else if (p.kind == GLT::render::parameter_kind::integer) {
+            mut i32 v = GLT::editor::integer_of(value);
+            changed = w.width(std::ui::px(room)).drag("", mut v, 0.25);
+            if (changed) { value = GLT::render::parameter_value::integer(v); }
+        }
+            else if (p.kind == GLT::render::parameter_kind::boolean
+            || p.kind == GLT::render::parameter_kind::static_switch) {
+            mut bool b = GLT::editor::flag_of(value);
+            std::str note = if (p.kind == GLT::render::parameter_kind::static_switch) { "compiled in" } else { "" };
+            changed = w.toggle(note, mut b);
+            if (changed) { value = GLT::render::parameter_value::boolean(b); }
+        } else if (p.kind == GLT::render::parameter_kind::texture) {
+            mut std::string text = GLT::editor::texture_of(value);
+            mut std::ui::immediate::scope r = w.row();
+            if (r.width(std::ui::px((room - 40.0).max(60.0))).input_text("", mut text)) { changed = true; }
+            std::ui::rect pick = r.allocate(std::ui::vec2{ .x = 34.0, .y = 30.0 });
+            std::ui::rect button = std::ui::rect{ .x = pick.x + 4.0, .y = pick.y + 1.0, .width = 28.0, .height = 28.0 };
+            std::ui::immediate::response resp = r.interact(std::hash_combine(id, 7), button);
+            {
+                mut std::ui::painter paint = r.painter();
+                std::ui::styled::box(mut paint, button,
+                    if (resp.state.hovered) { t.text.with_alpha(0.1) } else { t.text.with_alpha(0.05) }, 4.0);
+                paint.list.draw_icon(std::ui::icon::folder, button.shrunk(7.0), t.muted);
+            }
+            if (resp.state.hovered) { r.tooltip("Pick a texture"); }
+            std::string popup_name = std::format(f"texture picker {id}");
+            mut std::ui::immediate::scope menu = r.popup_at(popup_name.as_str(), button, 340.0, resp.clicked);
+            mut bool picked = false;
+            {
+                mut std::ui::immediate::scope items =
+                    menu.scroll((cast::round<f32>(textures.length()) * 32.0).min(320.0).max(40.0));
+                for (usize i : 0..textures.length()) {
+                    mut std::ui::immediate::scope item = items.id(i);
+                    if (item.button(textures[i].as_str())) {
+                        text = textures[i].clone();
+                        changed = true;
+                        picked = true;
+                    }
+                }
+            }
+            if (picked) { menu.close_popup(); }
+            if (changed) { value = GLT::render::parameter_value::texture(move text); }
+        } else {
+            // vectors and colours: a drag per component (a colour's swatch first)
+            usize count =
+                if (p.kind == GLT::render::parameter_kind::vector2) { 2 }
+                else if (p.kind == GLT::render::parameter_kind::vector3) { 3 } else { 4 };
+            std::math::vec4 v = GLT::editor::vector_of(value);
+            mut std::array<f32, 4> c = [v.x, v.y, v.z, v.w];
+            mut std::ui::immediate::scope r = w.row();
+            mut f32 left = room;
+            if (p.kind == GLT::render::parameter_kind::color) {
+                std::ui::rect sw = r.allocate(std::ui::vec2{ .x = 30.0, .y = 30.0 });
+                std::ui::rect chip = std::ui::rect{ .x = sw.x + 1.0, .y = sw.y + 3.0, .width = 24.0, .height = 24.0 };
+                mut std::ui::painter paint = r.painter();
+                std::ui::color shown = std::ui::color{ .r = GLT::editor::shown_channel(c[0]),
+                    .g = GLT::editor::shown_channel(c[1]), .b = GLT::editor::shown_channel(c[2]), .a = 1.0 };
+                std::ui::styled::box(mut paint, chip, shown, 4.0);
+                std::ui::styled::outline(mut paint, chip, t.line_strong, 4.0, 1.0);
+                left -= 30.0;
+            }
+            f32 each = ((left - 6.0 * cast::round<f32>(count - 1)) / cast::round<f32>(count)).floor().max(40.0);
+            f64 speed = if (p.kind == GLT::render::parameter_kind::color) { 0.004 } else { 0.01 };
+            if (r.width(std::ui::px(each)).drag("", mut c[0], speed)) { changed = true; }
+            if (count > 1) { if (r.width(std::ui::px(each)).drag("", mut c[1], speed)) { changed = true; } }
+            if (count > 2) { if (r.width(std::ui::px(each)).drag("", mut c[2], speed)) { changed = true; } }
+            if (count > 3) { if (r.width(std::ui::px(each)).drag("", mut c[3], speed)) { changed = true; } }
+            if (changed) {
+                if (p.kind == GLT::render::parameter_kind::color) {
+                    for (usize i : 0..4) { c[i] = c[i].max(0.0); }
+                    c[3] = c[3].min(1.0);
+                }
+                value = GLT::render::parameter_value::vector(std::math::vec4::make(c[0], c[1], c[2], c[3]));
+            }
+        }
+        return changed;
+    }
+
+
+    void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        std::ui::styled::tokens t = st.tokens;
+        st.material.shown = true;
+        if (!world.has_resource<GLT::render::material_library>()) {
+            w.muted(f"The engine has no material library.");
+            return;
+        }
+        if (st.material.name.is_empty()) {
+            GLT::editor::material_list(mut w, mut st, mut world.resource_mut<GLT::render::material_library>());
+            return;
+        }
+        std::string name = st.material.name.clone();
+        mut GLT::editor::header_action action = GLT::editor::header_action::nothing;
+        {
+            mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
+            mut std::option<GLT::render::material_source> as_material = library.material_source_of(name.as_str());
+            mut std::option<GLT::render::instance_source> as_instance = library.instance_source_of(name.as_str());
+            std::shared_ptr<GLT::render::material_instance> resolved = library.find(name.as_str());
+            std::darray<GLT::render::source_problem> problems = library.problems(name.as_str());
+            std::darray<std::string> textures = library.texture_names();
+            bool edited = library.is_edited(name.as_str());
+            bool instance = as_instance.is_some() || name.as_str().ends_with(".minst");
+            GLT::render::material_instance& shown = *resolved;
+
+            // the parents, from the material down to this instance
+            mut std::darray<std::string> chain = default;
+            {
+                mut std::string at = name.clone();
+                mut usize depth = 0;
+                while (depth < GLT::render::max_instance_depth) {
+                    chain.insert(0, at.clone());
+                    match (library.instance_source_of(at.as_str())) {
+                        std::some(i) => { at = i.parent.clone(); },
+                        std::none => break,
+                    }
+                    depth += 1;
+                }
+            }
+
+            action = GLT::editor::material_header(mut w, st, name.as_str(), instance, shown.broken(), edited,
+                problems.length());
+            std::ui::styled::gap(mut w, 8.0);
+            f32 height = w.available_height().max(240.0);
+            mut std::ui::dock::split halves = w.split_x("material panes", 0.36, height / t.density);
+            {
+                mut std::ui::immediate::scope left = halves.first();
+                GLT::editor::preview_column(mut left, mut st, chain);
+            }
+            mut std::ui::immediate::scope right = halves.second();
+            mut std::ui::immediate::scope body = right.scroll(right.available_height().max(200.0));
+            f32 wide = (body.available_width() - GLT::editor::label_width - 40.0).max(120.0);
+
+            // SETTINGS
+            // -------------------------------------------------------------------------------------------------
+            GLT::editor::group_heading(mut body, st, "Settings");
+            GLT::render::material_settings now = shown.settings();
+            mut GLT::render::settings_override over = match (as_instance) {
+                std::some(i) => i.settings,
+                std::none => GLT::render::settings_override{},
+            };
+            mut GLT::render::material_settings set = match (as_material) {
+                std::some(m) => m.settings,
+                std::none => now,
+            };
+            mut bool settings_changed = false;
+            {
+                mut std::ui::immediate::scope row = body.row();
+                if (instance && GLT::editor::override_box(mut row, st, over.blend.is_some(),
+                    std::hash("material o blend"))) {
+                    over.blend = if (over.blend.is_some()) { std::none } else { std::some(now.blend) };
+                    settings_changed = true;
+                }
+                GLT::editor::row_label(mut row, st, "Blend", "", GLT::editor::label_width,
+                    instance && over.blend.is_none());
+                std::array<std::str, 4> blends = ["Opaque", "Masked", "Translucent", "Additive"];
+                mut usize b =
+                    cast<usize>(cast<u8>(if (instance) { over.blend.value_or(now.blend) } else { set.blend }));
+                if (GLT::editor::segmented(mut row, t, blends.as_span(), mut b, std::hash("material blend"))) {
+                    GLT::render::blend_mode chosen =
+                        if (b == 1) { GLT::render::blend_mode::masked }
+                        else if (b == 2) { GLT::render::blend_mode::translucent }
+                        else if (b == 3) { GLT::render::blend_mode::additive } else { GLT::render::blend_mode::opaque };
+                    if (instance) { over.blend = std::some(chosen); } else { set.blend = chosen; }
+                    settings_changed = true;
+                }
+            }
+            {
+                mut std::ui::immediate::scope row = body.row();
+                if (instance && GLT::editor::override_box(mut row, st, over.shading.is_some(),
+                    std::hash("material o shading"))) {
+                    over.shading = if (over.shading.is_some()) { std::none } else { std::some(now.shading) };
+                    settings_changed = true;
+                }
+                GLT::editor::row_label(mut row, st, "Shading", "", GLT::editor::label_width,
+                    instance && over.shading.is_none());
+                std::array<std::str, 2> models = ["Lit", "Unlit"];
+                mut usize m =
+                    cast<usize>(cast<u8>(if (instance) { over.shading.value_or(now.shading) } else { set.shading }));
+                if (GLT::editor::segmented(mut row, t, models.as_span(), mut m, std::hash("material shading"))) {
+                    GLT::render::shading_model chosen =
+                        if (m == 1) { GLT::render::shading_model::unlit } else { GLT::render::shading_model::lit };
+                    if (instance) { over.shading = std::some(chosen); } else { set.shading = chosen; }
+                    settings_changed = true;
+                }
+            }
+            {
+                mut std::ui::immediate::scope row = body.row();
+                if (instance && GLT::editor::override_box(mut row, st, over.two_sided.is_some(),
+                    std::hash("material o two sided"))) {
+                    over.two_sided = if (over.two_sided.is_some()) { std::none } else { std::some(now.two_sided) };
+                    settings_changed = true;
+                }
+                GLT::editor::row_label(mut row, st, "Two-sided", "", GLT::editor::label_width,
+                    instance && over.two_sided.is_none());
+                mut bool two = if (instance) { over.two_sided.value_or(now.two_sided) } else { set.two_sided };
+                if (row.toggle("", mut two)) {
+                    if (instance) { over.two_sided = std::some(two); } else { set.two_sided = two; }
+                    settings_changed = true;
+                }
+            }
+            {
+                mut std::ui::immediate::scope row = body.row();
+                if (instance && GLT::editor::override_box(mut row, st, over.alpha_cutoff.is_some(),
+                    std::hash("material o cutoff"))) {
+                    over.alpha_cutoff =
+                        if (over.alpha_cutoff.is_some()) { std::none } else { std::some(now.alpha_cutoff) };
+                    settings_changed = true;
+                }
+                GLT::editor::row_label(mut row, st, "Alpha cutoff", "masked", GLT::editor::label_width,
+                    instance && over.alpha_cutoff.is_none());
+                mut f32 cut = if (instance) { over.alpha_cutoff.value_or(now.alpha_cutoff) } else { set.alpha_cutoff };
+                if (row.width(std::ui::px(wide)).slider("", mut cut, 0.0, 1.0)) {
+                    if (instance) { over.alpha_cutoff = std::some(cut); } else { set.alpha_cutoff = cut; }
+                    settings_changed = true;
+                }
+            }
+
+            // PARAMETERS
+            // -----------------------------------------------------------------------------------------------
+            mut std::darray<GLT::render::parameter> declared =
+                std::darray<GLT::render::parameter>::from(shown.base().parameters());
+            if (as_material is std::some(m)) { declared = m.parameters.clone(); }
+            mut std::darray<GLT::render::parameter_override> own = match (as_instance) {
+                std::some(i) => i.overrides.clone(),
+                std::none => std::darray<GLT::render::parameter_override>{},
+            };
+            mut bool values_changed = false;
+            if (shown.broken() && as_material.is_none() && as_instance.is_none()) {
+                // nothing to edit: the file didn't read
+            } else {
+                std::darray<std::string> groups = GLT::editor::groups_of(declared.as_span());
+                for (std::string& g : groups) {
+                    GLT::editor::group_heading(mut body, st, if (g.is_empty()) { "Parameters" } else { g.as_str() });
+                    for (usize i : 0..declared.length()) {
+                        if (declared[i].group != g) { continue; }
+                        mut std::ui::immediate::scope item = body.id(i);
+                        {
+                        mut std::ui::immediate::scope row = item.row();
+                        mut std::option<usize> own_at = std::none;
+                        for (usize j : 0..own.length()) {
+                            if (own[j].name == declared[i].name) { own_at = std::some(j); }
+                        }
+                        if (instance) {
+                            if (GLT::editor::override_box(mut row, st, own_at.is_some(),
+                                std::hash_combine(std::hash("material o param"), cast<u64>(i)))) {
+                                match (own_at) {
+                                    std::some(j) => {
+                                        _ = own.remove(j);
+                                        own_at = std::none;             // the rows below read the value from the parent
+                                    },
+                                    std::none => {
+                                        std::span<GLT::render::parameter_value> values = shown.values();
+                                        GLT::render::parameter_value current =
+                                            if (i < values.length()) { values[i].clone() }
+                                            else { declared[i].value.clone() };
+                                        own.push(GLT::render::parameter_override{ .name = declared[i].name.clone(),
+                                            .value = move current });
+                                        own_at = std::some(own.length() - 1);
+                                    },
+                                }
+                                values_changed = true;
+                            }
+                        }
+                        GLT::editor::row_label(mut row, st, declared[i].name.as_str(),
+                            GLT::render::kind_name(declared[i].kind), GLT::editor::label_width,
+                            instance && own_at.is_none());
+                        if (instance) {
+                            std::span<GLT::render::parameter_value> values = shown.values();
+                            mut GLT::render::parameter_value value = match (own_at) {
+                                std::some(j) => own[j].value.clone(),
+                                std::none => if (i < values.length()) { values[i].clone() }
+                                    else { declared[i].value.clone() },
+                            };
+                            if (GLT::editor::value_editor(mut row, st, declared[i], mut value, textures.as_span(), wide,
+                                std::hash_combine(std::hash("material value"), cast<u64>(i)))) {
+                                match (own_at) {
+                                    std::some(j) => { own[j].value = value.clone(); },
+                                    std::none => { own.push(
+                                        GLT::render::parameter_override{ .name = declared[i].name.clone(),
+                                        .value = value.clone() }); },
+                                }
+                                values_changed = true;
+                            }
+                        } else {
+                            mut GLT::render::parameter_value value = declared[i].value.clone();
+                            if (GLT::editor::value_editor(mut row, st, declared[i], mut value, textures.as_span(), wide,
+                                std::hash_combine(std::hash("material value"), cast<u64>(i)))) {
+                                declared[i].value = move value;
+                                values_changed = true;
+                            }
+                        }
+                        }
+                        if (!declared[i].description.is_empty()) {
+                            mut std::ui::immediate::scope note = item.row();
+                            _ = note.allocate(std::ui::vec2{ .x = if (instance) { 26.0 } else { 0.0 }, .y = 1.0 });
+                            note.muted(f"{declared[i].description.as_str()}");
+                        }
+                    }
+                }
+            }
+
+            // PROBLEMS AND CODE
+            // ----------------------------------------------------------------------------------------
+            if (!problems.is_empty()) {
+                GLT::editor::group_heading(mut body, st, std::format(f"Problems  ·  {problems.length()}").as_str());
+                GLT::editor::problem_rows(mut body, st, problems.as_span());
+            }
+            if (as_material is std::some(m)) {
+                GLT::editor::group_heading(mut body, st, "Code");
+                if (name.as_str().contains(":")) {
+                    body.muted(f"From the engine or from code: make an instance to change its parameters.");
+                } else {
+                    body.muted(f"Edit the file in your code editor: it is read again when it is saved.");
+                }
+                std::ui::styled::gap(mut body, 4.0);
+                GLT::editor::code_view(mut body, st, m, name.as_str(), problems.as_span());
+            }
+
+            // the working copy: drawn at once
+            if (settings_changed || values_changed) {
+                match (move as_material) {
+                    std::some(m) => {
+                        mut GLT::render::material_source changed = move m;
+                        changed.settings = set;
+                        changed.parameters = move declared;
+                        library.edit_material(name.as_str(), move changed);
+                    },
+                    std::none => {
+                        match (move as_instance) {
+                            std::some(i) => {
+                                mut GLT::render::instance_source changed = move i;
+                                changed.settings = over;
+                                changed.overrides = move own;
+                                library.edit_instance(name.as_str(), move changed);
+                            },
+                            std::none => {},
+                        }
+                    },
+                }
+            }
+
+            match (action) {
+                GLT::editor::header_action::save => {
+                    match (library.save(name.as_str())) {
+                        std::ok(_) => GLT::editor::notify(mut st, std::format(f"{name.as_str()} saved").as_str(), false),
+                        std::error(e) => GLT::editor::notify(mut st, e.as_str(), true),
+                    }
+                },
+                GLT::editor::header_action::revert => {
+                    library.revert(name.as_str());
+                    GLT::editor::notify(mut st, std::format(f"{name.as_str()} read again").as_str(), false);
+                },
+                _ => {},
+            }
+        }
+        match (action) {
+            GLT::editor::header_action::new_instance => {
+                std::str folder = GLT::editor::folder_part(name.as_str());
+                std::string target = if (folder.is_empty()) { GLT::editor::project_name(st,
+                    st.content.current.as_str()) } else { std::string::from(folder) };
+                st.material.create = std::some(GLT::editor::material_create{ .instance = true, .folder = move target,
+                    .parent = name.clone() });
+            },
+            GLT::editor::header_action::apply => {
+                std::ecs::entity e = st.selected;
+                if (world.alive(e) && world.has<GLT::render::geometry>(e)) {
+                    if (world.has<GLT::render::material>(e)) {
+                        world.get_mut<GLT::render::material>(e).asset = name.clone();
+                    }
+                    else { world.add(e, GLT::render::material{ .asset = name.clone() }); }
+                    GLT::editor::notify(mut st, std::format(f"entity {e.index} is drawn with {name.as_str()}").as_str(), false);
+                } else {
+                    GLT::editor::notify(mut st, "select an entity with a geometry in World first", true);
+                }
+            },
+            GLT::editor::header_action::close => {
+                st.material.name.clear();
+            },
+            _ => {},
+        }
+    }
+
+
+    void material_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        std::ecs::entity e) {
+
+        if (!world.has<GLT::render::geometry>(e) || !world.has_resource<GLT::render::material_library>()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        GLT::render::material current = match (world.find<GLT::render::material>(e)) {
+            std::some(m) => m.clone(),
+            std::none => GLT::render::material{},
+        };
+        std::str shown_name =
+            if (current.asset.is_empty()) { GLT::render::standard_material } else { current.asset.as_str() };
+
+        // what the section shows, read from the library first (the world changes after)
+        mut std::darray<std::string> names = default;
+        mut std::darray<GLT::render::parameter> declared = default;
+        mut std::darray<GLT::render::parameter_value> values = default;
+        mut std::darray<std::string> textures = default;
+        mut bool broken = false;
+        {
+            mut GLT::render::material_library& library = world.resource_mut<GLT::render::material_library>();
+            for (GLT::render::material_entry& entry : library.entries()) { names.push(entry.name.clone()); }
+            std::shared_ptr<GLT::render::material_instance> resolved = library.find(shown_name);
+            declared = std::darray<GLT::render::parameter>::from((*resolved).base().parameters());
+            values = std::darray<GLT::render::parameter_value>::from((*resolved).values());
+            textures = library.texture_names();
+            broken = (*resolved).broken();
+        }
+
+        if (broken) { w.muted(f"The material is broken: the Material window says why"); }
+        mut std::option<std::string> chosen_asset = std::none;
+        {
+            mut std::ui::immediate::scope row = w.row();
+            mut usize at = 0;
+            mut std::darray<std::str> labels = default;
+            for (usize i : 0..names.length()) {
+                labels.push(names[i].as_str());
+                if (names[i].as_str() == shown_name) { at = i; }
+            }
+            f32 combo_w = (row.available_width() - 90.0).max(120.0);
+            if (row.width(std::ui::px(combo_w)).combo("", mut at, labels.as_span())) {
+                chosen_asset = std::some(names[at].clone());
+            }
+            if (GLT::editor::button(mut row, t, std::ui::icon::layers, "Edit", false,
+                std::hash("inspector material edit"))) {
+                GLT::editor::open_material(mut st, shown_name);
+            }
+        }
+
+        // the entity's own values (a dynamic instance): a line with the name and a button to take it away, the
+        // value's editor under it
+        f32 wide = w.available_width().max(100.0);
+        mut std::option<std::string> removed = std::none;
+        mut std::option<GLT::render::parameter_override> set = std::none;
+        for (usize j : 0..current.overrides.length()) {
+            GLT::render::parameter_override& o = current.overrides[j];
+            mut std::option<usize> found = std::none;
+            for (usize i : 0..declared.length()) { if (declared[i].name == o.name) { found = std::some(i); } }
+            mut std::ui::immediate::scope item = w.id(j);
+            {
+                mut std::ui::immediate::scope row = item.row();
+                GLT::editor::row_label(mut row, st, o.name.as_str(), "own value", (wide - 34.0).max(60.0), false);
+                std::ui::rect x = row.allocate(std::ui::vec2{ .x = 30.0, .y = 30.0 });
+                std::ui::rect b = std::ui::rect{ .x = x.x + 4.0, .y = x.y + 4.0, .width = 22.0, .height = 22.0 };
+                std::ui::immediate::response resp = row.interact(std::hash_combine(std::hash("inspector own remove"),
+                    cast<u64>(j)), b);
+                mut std::ui::painter p = row.painter();
+                p.list.draw_icon(std::ui::icon::close, b.shrunk(4.0),
+                    if (resp.state.hovered) { t.danger } else { t.faint });
+                if (resp.state.hovered) { row.tooltip("Take this value from the material again"); }
+                if (resp.clicked) { removed = std::some(o.name.clone()); }
+            }
+            match (found) {
+                std::some(i) => {
+                    mut GLT::render::parameter_value value = o.value.clone();
+                    if (GLT::editor::value_editor(mut item, st, declared[i], mut value, textures.as_span(), wide,
+                        std::hash_combine(std::hash("inspector own value"), cast<u64>(j)))) {
+                        set = std::some(GLT::render::parameter_override{ .name = o.name.clone(), .value = move value });
+                    }
+                },
+                std::none => { item.muted(f"not a parameter of {shown_name}"); },
+            }
+        }
+        {
+            mut std::darray<std::str> addable = default;
+            mut std::darray<usize> addable_at = default;
+            addable.push("Add a value of its own…");
+            addable_at.push(0);
+            for (usize i : 0..declared.length()) {
+                if (declared[i].kind == GLT::render::parameter_kind::static_switch) { continue; }
+                mut bool taken = false;
+                for (GLT::render::parameter_override& o : current.overrides) {
+                    if (o.name == declared[i].name) { taken = true; }
+                }
+                if (!taken) {
+                    addable.push(declared[i].name.as_str());
+                    addable_at.push(i);
+                }
+            }
+            if (addable.length() > 1) {
+                mut usize pick = 0;
+                if (w.width(std::ui::px(w.available_width().min(320.0))).combo("", mut pick,
+                    addable.as_span()) && pick > 0) {
+                    usize i = addable_at[pick];
+                    GLT::render::parameter_value current_value =
+                        if (i < values.length()) { values[i].clone() } else { declared[i].value.clone() };
+                    set = std::some(GLT::render::parameter_override{ .name = declared[i].name.clone(),
+                        .value = move current_value });
+                }
+            }
+        }
+
+        // the changes, into the world
+        match (move chosen_asset) {
+            std::some(asset) => {
+                if (world.has<GLT::render::material>(e)) { world.get_mut<GLT::render::material>(e).asset = move asset; }
+                else { world.add(e, GLT::render::material{ .asset = move asset }); }
+            },
+            std::none => {},
+        }
+        match (move set) {
+            std::some(o) => GLT::render::set_parameter(mut world, e, o.name.as_str(), o.value.clone()),
+            std::none => {},
+        }
+        match (move removed) {
+            std::some(name) => GLT::render::clear_parameter(mut world, e, name.as_str()),
+            std::none => {},
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

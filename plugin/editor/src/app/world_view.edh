@@ -1,0 +1,42 @@
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the editor does with the world plugin's regions besides listing them (panel::world): the Scene's overlay of
+// region bounds and links, the fly camera that moves the scene's camera, and the world's line in the status bar. All of
+// it reads GLT::world::world_map; without the world plugin the map is empty and nothing shows
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The active camera with the lowest order, the one the Scene shows
+    std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world);
+
+    // While the right button is held over the Scene: the mouse turns the scene's camera, W A S D move it, Space up and
+    // Tab down, Shift faster, the wheel changes the speed. `typing`: a text field has the keyboard (no moving)
+    void fly_camera(mut GLT::editor::state& st, mut std::ecs::world& world, std::windowing::input_state& input,
+        f32 seconds, bool typing);
+
+    // The Scene's overlay for this pass: every region's bounds and every link, seen from the scene's camera
+    void update_overlay(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+    // The status bar's world line
+    void update_world_status(mut GLT::editor::state& st, std::ecs::world& world);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

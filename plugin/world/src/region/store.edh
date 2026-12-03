@@ -1,0 +1,82 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The regions' entities while they aren't in the world: read from their files on a thread of its own, loaded into the
+// world in one step (std::ecs::world::load_entities), saved back into bytes when they unload and kept in memory until
+// the world is saved, so an unloaded region keeps what changed in it without writing files behind the user's back
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A region whose entities can be loaded now: its bytes (empty: it has none) or why they couldn't be read
+    struct ready_region {
+
+        GLT::world::region_id                       region = default;
+        std::darray<u8>                             bytes = default;
+        std::string                                 error = default;        // empty: read
+    }
+
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The regions' entities outside the world (see above). Main thread only, except its reading thread
+    class region_store {
+    public:
+
+        // A store with its reading thread running
+        static world_plugin::region_store make();
+
+        // Forgets every region (and reads still under way) for a world of `count` regions whose files are in `folder`
+        void open(std::filesystem::path location, usize count) mut;
+
+        // Starts getting `region`'s entities: from memory when it was unloaded before, else from its file on the
+        // reading thread. They come out of `finished`
+        void request(GLT::world::region_info& region) mut;
+
+        // The regions whose entities can be loaded now, the oldest request first
+        std::darray<world_plugin::ready_region> finished() mut;
+
+        // Makes `bytes`' entities in `world`, members of `region` (owned unless they say roaming); how many. What the
+        // region kept in memory is handed over: it is in the world now
+        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region,
+            std::darray<u8> bytes) mut;
+
+        // The members of `region` and their descendants
+        std::darray<std::ecs::entity> members_of(mut std::ecs::world& world, GLT::world::region_id region);
+
+        // `region`'s entities as bytes, as a region file holds them (they stay in the world)
+        std::darray<u8> snapshot(mut std::ecs::world& world, GLT::world::region_id region) mut;
+
+        // Destroys `region`'s entities; `changed` (they differ from its file): saved into memory first. How many
+        usize unload(mut std::ecs::world& world, GLT::world::region_id region, bool changed) mut;
+
+        // What an unloaded region keeps in memory (none: its file says it all)
+        std::option<std::span<u8>> kept(GLT::world::region_id region);
+
+        // `region`'s file holds its entities now: nothing to keep
+        void saved(GLT::world::region_id region) mut;
+
+        // Ends the reading thread (waits for it); the store reads nothing after
+        void stop() mut;
+
+        std::filesystem::path& folder();
+
+        ~region_store();
+    }
+
+}

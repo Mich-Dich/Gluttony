@@ -1,0 +1,134 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // Hops of a region no observer reaches
+    private compile_time u32 unreached = 0xffffffff;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class cell_layout {
+    public:
+
+        static world_plugin::cell_layout make(u32 depth) { return world_plugin::cell_layout{ .depth = depth }; }
+
+
+        std::str name() override { return "cells"; }
+
+
+        void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override {
+
+            usize count = map.regions.length();
+            distance = std::darray<u32>{};
+            distance.resize(count, world_plugin::unreached);
+            wanted = std::darray<f32>{};
+            wanted.resize(count, 0.0);
+
+            // the neighbours of each region: both ends of its links, and its children
+            mut std::darray<std::darray<usize>> next = default;
+            for (usize i : 0..count) { next.push(std::darray<usize>{}); }
+            for (GLT::world::link& l : map.links) {
+                if (l.from.is_none() || l.to.is_none()) { continue; }
+                usize a = cast<usize>(l.from.value) - 1;
+                usize b = cast<usize>(l.to.value) - 1;
+                if (a >= count || b >= count) { continue; }
+                next[a].push(b);
+                next[b].push(a);
+            }
+            for (usize i : 0..count) {
+                GLT::world::region_id parent = map.regions[i].parent;
+                if (!parent.is_none() && cast<usize>(parent.value) <= count) {
+                    next[cast<usize>(parent.value) - 1].push(i);
+                }
+            }
+
+            // breadth first from each observer's region
+            for (GLT::world::observer_view& o : observers) {
+                if (o.region.is_none() || cast<usize>(o.region.value) > count) { continue; }
+                mut std::darray<u32> seen = default;
+                seen.resize(count, world_plugin::unreached);
+                mut std::darray<usize> queue = default;
+                usize start = cast<usize>(o.region.value) - 1;
+                seen[start] = 0;
+                queue.push(start);
+                mut usize head = 0;
+                while (head < queue.length()) {
+                    usize at = queue[head];
+                    head += 1;
+                    if (seen[at] > depth) { continue; }        // one more than depth: what loaded regions may keep
+                    for (usize n : next[at]) {
+                        if (seen[n] == world_plugin::unreached) {
+                            seen[n] = seen[at] + 1;
+                            queue.push(n);
+                        }
+                    }
+                }
+                for (usize i : 0..count) {
+                    if (seen[i] == world_plugin::unreached) { continue; }
+                    distance[i] = distance[i].min(seen[i]);
+                    f32 w = o.weight / cast::round<f32>(seen[i] + 1);
+                    wanted[i] = wanted[i].max(w);
+                }
+            }
+        }
+
+
+        GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override {
+
+            usize i = cast<usize>(region.id.value) - 1;
+            if (region.id.is_none() || i >= distance.length() || distance[i] == world_plugin::unreached) {
+                return GLT::world::relevance{};
+            }
+            bool kept =
+                region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
+            u32 reach = if (kept) { depth + 1 } else { depth };
+            if (distance[i] > reach) { return GLT::world::relevance{}; }
+            return GLT::world::relevance{ .priority = wanted[i], .lod = 0 };
+        }
+
+
+        std::option<u32> hops(usize index) {
+
+            if (index >= distance.length() || distance[index] == world_plugin::unreached) { return std::none; }
+            return std::some(distance[index]);
+        }
+
+    private:
+        u32                                         depth = 1;
+        // per region: the fewest hops from an observer
+        std::darray<u32>                            distance = default;
+        std::darray<f32>                            wanted = default;       // per region: the most an observer wants it
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

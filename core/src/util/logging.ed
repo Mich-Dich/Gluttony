@@ -10,7 +10,8 @@ namespace GLT::util {
 
     // CONSTANTS =======================================================================================================
 
-    compile_time private std::log::pattern log_pattern = std::log::pattern{ .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {target} {thread} {/color}{file_name}:{function_name}:{line}] {color}{message}{/color}"};
+    compile_time private std::log::pattern log_pattern =
+        std::log::pattern{ .text = "[{color}{time}.{millis}{/color}] [{color}{level:<5} {target} {thread} {/color}{file_name}:{function_name}:{line}] {color}{message}{/color}"};
 
     // MACROS ==========================================================================================================
 
@@ -30,7 +31,8 @@ namespace GLT::util {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir, std::static_str file_name, std::log::level log_level) {
+    void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir,
+        std::static_str file_name, std::log::level log_level) {
 
         _ = log.add(std::log::console::make(), std::log::sink_options{
             .pattern = log_pattern.clone(),
@@ -47,13 +49,17 @@ namespace GLT::util {
     }
 
 
-    std::result<std::log::session, std::exit_code> init_default_logger(std::filesystem::absolute_path project_path, std::filesystem::relative_path offset_path, std::log::level log_level) {
+    std::result<std::log::session, std::exit_code> init_default_logger(std::filesystem::absolute_path project_path,
+        std::filesystem::relative_path offset_path, std::log::level log_level) {
 
         bool project_found = std::filesystem::exists(project_path);
-        std::filesystem::absolute_path log_dir = if (project_found) { project_path / offset_path } else { std::filesystem::executable_dir() / offset_path };
+        std::filesystem::absolute_path log_dir =
+            if (project_found) { project_path / offset_path } else { std::filesystem::executable_dir() / offset_path };
         mut std::log::session log = std::log::start(std::log::options{});
         GLT::util::install_default_sinks(mut log, log_dir, "engine.log", log_level);
-        std::log::validate(project_found, f"project folder [{project_path.as_str()}] is not there") else { return std::error(std::exit_code::failure); }
+        std::log::validate(project_found, f"project folder [{project_path.as_str()}] is not there") else {
+            return std::error(std::exit_code::failure);
+        }
         std::log::trace(f"project [{project_path.as_str()}]");
         return std::ok(move log);
     }
@@ -81,7 +87,8 @@ namespace GLT::util {
                 .file    = std::string::from(r.where.file_name),
                 .line    = r.where.line,
                 .time    = r.time,
-            });                                                     // the router is gone at the very end: nothing to show it then
+            // the router is gone at the very end: nothing to show it then
+            });
         }
 
 

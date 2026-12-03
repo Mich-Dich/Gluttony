@@ -1,0 +1,330 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_renderer;
+import app::keymap;
+import asset::content;
+import app::outline;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The console keeps the newest lines only
+    compile_time usize console_capacity = 2000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What the viewport's gizmo does with the selection (the gizmo itself comes with the scene view)
+    enum tool : u8 {
+
+        translate = 0,
+        rotate,
+        scale,
+    }
+
+
+    // Whether the gizmo moves along the world's axes or the selection's own
+    enum gizmo_space : u8 {
+
+        world = 0,
+        local,
+    }
+
+
+    // The gizmo's settings, shown on the viewport (saved in editor.cfg)
+    struct gizmo_settings {
+
+        GLT::editor::gizmo_space                    space = GLT::editor::gizmo_space::world;
+        bool                                        snap = false;
+        std::array<f32, 3>                          snap_translate = [0.5, 0.5, 0.5];   // units per axis
+        f32                                         snap_rotate = 15.0;                 // degrees
+        f32                                         snap_scale = 0.1;
+    }
+
+
+    // Which of the log's lines the console shows
+    enum log_filter : u8 {
+
+        all = 0,
+        info,                               // info and above
+        warnings,                           // warnings and above
+        errors,                             // errors and fatal ones
+    }
+
+
+    // A line of the console: one record of the engine's log
+    struct console_line {
+
+        std::log::level                             level = std::log::level::info;
+        std::string                                 message = default;
+        std::string                                 source = default;       // "file.ed:42"
+        std::string                                 time = default;         // "19:42:07"
+    }
+
+
+    // Everything the editor's panels show and change, apart from the window and its GPU objects
+    // What the Scene window shows of the renderer: the newest image as a texture of the main window's UI, its size, the
+    // views the renderer offers, and what the window asks of it
+    struct scene_view {
+
+        std::string                                 renderer = default;     // the project's renderer ("" for none)
+        // the renderer's newest image (main window only)
+        std::option<std::ui::texture>               texture = std::none;
+        u32                                         width = 0;
+        u32                                         height = 0;
+        std::darray<std::string>                    views = default;        // "Lit", "Light complexity", ...
+        usize                                       chosen = 0;
+        // the Scene window's image area this frame, in pixels
+        std::windowing::size                        wanted = default;
+        f32                                         pixel_scale = 1.0;      // framebuffer pixels per UI unit (HiDPI)
+        std::string                                 status = default;       // why there is no image
+    }
+
+
+    // A file the Content browser or the Material window asks to be made: a material from the standard template, or an
+    // instance of `parent`, in `folder` (relative to the project)
+    struct material_create {
+
+        bool                                        instance = false;
+        std::string                                 folder = default;
+        std::string                                 parent = default;
+    }
+
+
+    // What the Material window shows: the material or instance open, the preview the renderer draws of it, and what
+    // other panels asked of it this frame
+    struct material_view {
+
+        std::string                                 name = default;         // a library name ("" for none)
+        GLT::api::preview_shape                     shape = GLT::api::preview_shape::sphere;
+        std::option<std::ui::texture>               preview = std::none;    // the renderer's newest preview image
+        u64                                         preview_generation = 0;
+        u32                                         preview_size = 256;     // what the window shows it at, in pixels
+        // the window was drawn this frame (it wants a preview)
+        bool                                        shown = false;
+        bool                                        show_code = true;
+        std::option<std::string>                    open_request = std::none;   // open this one next frame
+        std::option<GLT::editor::material_create>   create = std::none;
+        std::string                                 texture_filter = default;   // the texture picker's search
+    }
+
+
+    // What a line of the Scene's world overlay shows
+    enum overlay_kind : u8 {
+
+        region_loaded = 0,
+        region_busy,                        // loading or unloading
+        region_unloaded,
+        region_selected,                    // the region of the selected entity
+        link,
+    }
+
+
+    // A line of the Scene's world overlay, in the scene image's coordinates (0 to 1, y down)
+    struct overlay_line {
+
+        std::ui::vec2                               from = default;
+        std::ui::vec2                               to = default;
+        GLT::editor::overlay_kind                   kind = GLT::editor::overlay_kind::region_loaded;
+    }
+
+
+    // What the editor shows of the world plugin's regions, and the Scene's fly camera
+    struct world_view {
+
+        // made each pass from the camera and the regions
+        std::darray<GLT::editor::overlay_line>      overlay = default;
+        bool                                        show_bounds = true;     // the regions and links over the Scene
+        // regions the World panel lists the entities of
+        std::darray<u32>                            open_regions = default;
+        // "Sample dungeon · 4/6 regions" ("" without a world)
+        std::string                                 status = default;
+        // the right button went down over the Scene and is held
+        bool                                        flying = false;
+        // meters per second; the wheel changes it while flying
+        f32                                         fly_speed = 6.0;
+        // the cursor was over the Scene's image last frame
+        bool                                        scene_hovered = false;
+        // a save was asked for and its answer hasn't come
+        bool                                        saving = false;
+    }
+
+
+    // The main window's mouse and keys this pass, for panels that need more than std::ui gives (right clicks,
+    // modifiers, held buttons)
+    struct editor_input {
+
+        bool                                        left_down = false;
+        bool                                        left_pressed = false;
+        bool                                        left_released = false;
+        bool                                        right_pressed = false;
+        bool                                        ctrl = false;
+        bool                                        shift = false;
+        bool                                        enter = false;
+        bool                                        escape = false;
+        bool                                        delete_key = false;
+        bool                                        f2 = false;
+        bool                                        select_all = false;     // Ctrl+A
+        std::ui::vec2                               cursor = default;       // in the main window
+        f32                                         seconds = 0.0;          // since the last frame
+    }
+
+
+    // A folder of the World panel, by its region and path
+    struct folder_ref {
+
+        u32                                         region = 0;             // 0: the global entities
+        std::string                                 path = default;
+    }
+
+
+    // What the World panel drags: the selected entities, or a folder
+    enum outline_drag : u8 {
+
+        none = 0,
+        armed,                                      // pressed on a row, not moved far enough yet
+        entities,
+        folder,
+    }
+
+
+    // The World panel: its model, what is open, selected, renamed and dragged
+    struct outline_view {
+
+        GLT::editor::outline_model                  model = GLT::editor::outline_model::make();
+        std::darray<std::string>                    open_folders = default; // "<region>/<path>"
+        std::darray<u64>                            open_entities = default;    // (index << 32) | generation
+        std::darray<std::ecs::entity>               selection = default;    // st.selected is the primary one
+        std::ecs::entity                            anchor = std::ecs::entity::null();  // where Shift ranges start
+        std::option<GLT::editor::folder_ref>        focused_folder = std::none;
+        u32                                         focused_group = 0;      // the region new things go into
+        bool                                        group_chosen = false;   // focused_group was clicked (it is lit)
+        std::option<GLT::editor::folder_ref>        renaming = std::none;
+        std::string                                 rename_text = default;
+        u32                                         rename_frames = 0;      // frames the rename field has been up
+        GLT::editor::outline_drag                   drag = GLT::editor::outline_drag::none;
+        std::ui::vec2                               drag_from = default;
+        std::option<GLT::editor::folder_ref>        drag_folder = std::none;
+        std::ui::vec2                               cursor = default;       // over the panel, last frame
+        bool                                        hovered = false;        // the cursor was over the panel last frame
+        // the row the context menu is for: an entity, a folder or a group
+        std::option<GLT::editor::outline_row>       context = std::none;
+        std::ui::rect                               context_at = default;
+        bool                                        context_flip = false;
+        // the eye's drag: whether it hides (else shows), and the row it reached last
+        std::option<bool>                           paint = std::none;
+        usize                                       paint_last = 0;
+        f64                                         last_click = -1.0;      // when a row was last clicked (st.clock)
+        u64                                         last_click_row = 0;     // and which
+    }
+
+
+    // The Inspector: which component sections start closed, and which were opened or closed by hand
+    struct inspector_view {
+
+        // type names (std::type_name) of the components that start closed (editor.cfg: inspector.collapsed)
+        std::darray<std::string>                    collapsed = default;
+        // type names opened or closed by hand this session, for every entity: true open
+        std::hash_map<std::string, bool>            chosen = default;
+        bool                                        settings_open = false;
+    }
+
+
+    struct state {
+
+        std::ui::styled::settings                   look = default;
+        // the look the colour fields were filled from
+        std::ui::styled::settings                   texts_of = default;
+        // Settings › Appearance: the accent's and the colours' hex fields
+        std::darray<std::string>                    color_texts = default;
+        std::string                                 settings_search = default;
+        // 0 every section, else the section's number
+        usize                                       settings_filter = 0;
+        // the settings rows that match the search this frame
+        usize                                       settings_shown = 0;
+        // the theme colour shown cycling through the rainbow (Settings)
+        std::option<usize>                          color_preview = std::none;
+        std::ui::styled::tokens                     tokens = default;       // the theme's colours this frame
+        GLT::editor::keymap                         keys = default;
+        // Settings › Keys waits for this action's new keys
+        std::option<GLT::editor::action>            capturing = std::none;
+        bool                                        open_floating = false;  // windows open floating instead of docked
+        // the project's renderer draws with OpenGL: the editor does too
+        bool                                        renderer_opengl = false;
+        // what draws it now: "VULKAN", "OPENGL" (a fallback says why)
+        std::string                                 ui_graphics = default;
+        bool                                        settings_changed = false;   // editor.cfg must be written
+        // what the panels asked for this frame (menus, buttons)
+        std::darray<GLT::editor::action>            requested = default;
+        GLT::editor::tool                           tool = GLT::editor::tool::translate;
+        GLT::editor::gizmo_settings                 gizmo = default;
+        std::ecs::entity                            selected = std::ecs::entity::null();
+        std::string                                 world_filter = default;
+        GLT::editor::content_browser                content = default;
+        std::darray<GLT::editor::console_line>      console = default;
+        GLT::editor::log_filter                     console_filter = GLT::editor::log_filter::all;
+        std::string                                 console_search = default;
+        u32                                         warnings = 0;
+        u32                                         errors = 0;
+        std::string                                 project = default;      // the project folder's name
+        GLT::editor::scene_view                     scene = default;
+        GLT::editor::material_view                  material = default;
+        u64                                         plugins = 0;            // active plugins (application_ready)
+        f32                                         frame_ms = 0.0;         // the last pass, smoothed
+        f64                                         clock = 0.0;            // seconds since the editor started
+        std::string                                 notice = default;       // a short message in the status bar
+        f64                                         notice_until = 0.0;
+        bool                                        notice_is_error = false;
+        // the last press on the title bar: double-clicks maximize
+        f64                                         title_clicked_at = -10.0;
+        // where Profiler › Export writes `traces/`
+        std::filesystem::path                       project_root = default;
+        // what the Profiler shows: the newest seconds recorded
+        std::trace::capture                         trace = default;
+        std::ui::profiler::view_state               trace_view = default;
+        bool                                        trace_tail = false;     // recording stopped: collect once more
+        bool                                        trace_compiled = false; // std::trace is compiled into the editor
+        GLT::editor::world_view                     world = default;
+        GLT::editor::outline_view                   outline = default;
+        GLT::editor::inspector_view                 inspector = default;
+        GLT::editor::editor_input                   input = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Asks for `a` (done after the frame, by the editor)
+    void request(mut GLT::editor::state& st, GLT::editor::action a);
+
+
+    // The main window's input this pass into st.input; `typing`: a text field has the keyboard (keys stay with it)
+    void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, f32 seconds);
+
+
+    // Shows `text` in the status bar for a few seconds
+    void notify(mut GLT::editor::state& st, std::str text, bool is_error);
+
+
+    // Adds a line of the engine's log to the console
+    void add_log(mut GLT::editor::state& st, GLT::api::log_record& r);
+
+
+    // Whether the console shows lines of `level` with `filter`
+    bool shows(GLT::editor::log_filter filter, std::log::level level);
+
+
+    // The binding's text for menus and hints: "F11", "" when unbound
+    std::string shortcut_of(GLT::editor::state& st, GLT::editor::action a);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

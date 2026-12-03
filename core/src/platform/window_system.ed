@@ -21,7 +21,8 @@ namespace GLT::platform {
         std::option<std::windowing::window>         plain = std::none;
         std::option<std::windowing::gl_window>      gl = std::none;
         std::option<std::windowing::vulkan_window>  vulkan = std::none;
-        GLT::platform::window_attributes            attributes = default;  // title, vsync and close_on_request are read back
+        // title, vsync and close_on_request are read back
+        GLT::platform::window_attributes            attributes = default;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -50,7 +51,8 @@ namespace GLT::platform {
 
 
     // Puts a window into `wanted` from whatever state it is in
-    private void apply_state(mut std::windowing::window& w, GLT::platform::window_state wanted, std::option<u32> monitor) {
+    private void apply_state(mut std::windowing::window& w, GLT::platform::window_state wanted,
+        std::option<u32> monitor) {
 
         match (w.mode()) {
             std::windowing::window_mode::fullscreen(_) => {
@@ -75,7 +77,8 @@ namespace GLT::platform {
 
 
     // A window of the kind `wanted` asks for, in a new slot
-    private std::result<GLT::platform::slot, std::windowing::error> create_slot(mut std::windowing::system& s, GLT::platform::window_attributes& wanted) {
+    private std::result<GLT::platform::slot, std::windowing::error> create_slot(mut std::windowing::system& s,
+        GLT::platform::window_attributes& wanted) {
 
         mut GLT::platform::slot made = GLT::platform::slot{ .attributes = wanted.clone() };
         match (wanted.graphics) {
@@ -107,9 +110,11 @@ namespace GLT::platform {
 
         static GLT::platform::window_system make(mut std::event::router& events, bool connect) {
 
-            std::event::inbox<GLT::platform::open_window> opens = events.claim<GLT::platform::open_window>(std::event::inbox_options{})
+            std::event::inbox<GLT::platform::open_window> opens =
+                events.claim<GLT::platform::open_window>(std::event::inbox_options{})
                 .expect("the window system claims open_window first");
-            std::event::inbox<GLT::platform::window_request> requests = events.claim<GLT::platform::window_request>(std::event::inbox_options{})
+            std::event::inbox<GLT::platform::window_request> requests =
+                events.claim<GLT::platform::window_request>(std::event::inbox_options{})
                 .expect("the window system claims window_request first");
             std::option<std::windowing::system> started = if (connect) {
                 match (std::windowing::system::start()) {
@@ -135,7 +140,8 @@ namespace GLT::platform {
         bool connected() { return sys.is_some(); }
 
 
-        std::result<GLT::platform::window_handle, std::windowing::error> open(GLT::platform::window_attributes& wanted, u64 token) mut {
+        std::result<GLT::platform::window_handle, std::windowing::error> open(GLT::platform::window_attributes& wanted,
+            u64 token) mut {
 
             mut GLT::platform::slot made = match (mut sys) {
                 std::some(connection) => GLT::platform::create_slot(mut connection, wanted)?,
@@ -158,11 +164,14 @@ namespace GLT::platform {
             match (find(handle)) {
                 std::some(w) => {
                     w.set_cursor_mode(wanted.cursor);
-                    if (wanted.state != GLT::platform::window_state::windowed) { apply_state(mut w, wanted.state, monitor); }
+                    if (wanted.state != GLT::platform::window_state::windowed) {
+                        apply_state(mut w, wanted.state, monitor);
+                    }
                 },
                 std::none => {},
             }
-            std::log::debug(f"window [{handle.index}] opened: [{wanted.title}] [{wanted.size.width}]x[{wanted.size.height}]");
+            std::log::debug(
+                f"window [{handle.index}] opened: [{wanted.title}] [{wanted.size.width}]x[{wanted.size.height}]");
             _ = poster.post(GLT::platform::window_opened{ .window = handle, .token = token });
             return std::ok(handle);
         }
@@ -188,7 +197,8 @@ namespace GLT::platform {
         void close_all() mut {
 
             for (usize i : 0..slots.length()) {
-                GLT::platform::window_handle h = GLT::platform::window_handle{ .index = cast::truncate<u32>(i), .generation = slots[i].generation };
+                GLT::platform::window_handle h = GLT::platform::window_handle{ .index = cast::truncate<u32>(i),
+                    .generation = slots[i].generation };
                 if (is_valid(h)) { close(h); }
             }
         }
@@ -203,7 +213,8 @@ namespace GLT::platform {
             mut std::darray<std::windowing::event> drained = default;
             mut std::darray<GLT::platform::window_handle> closing = default;
             for (usize i : 0..slots.length()) {
-                GLT::platform::window_handle h = GLT::platform::window_handle{ .index = cast::truncate<u32>(i), .generation = slots[i].generation };
+                GLT::platform::window_handle h = GLT::platform::window_handle{ .index = cast::truncate<u32>(i),
+                    .generation = slots[i].generation };
                 bool close_on_request = slots[i].attributes.close_on_request;
                 match (find(h)) {
                     std::some(w) => {
@@ -232,7 +243,8 @@ namespace GLT::platform {
 
             if (cast<usize>(window.index) >= slots.length()) { return false; }
             GLT::platform::slot& place = slots[cast<usize>(window.index)];
-            return place.generation == window.generation && (place.plain.is_some() || place.gl.is_some() || place.vulkan.is_some());
+            return place.generation == window.generation
+                && (place.plain.is_some() || place.gl.is_some() || place.vulkan.is_some());
         }
 
 
@@ -281,7 +293,8 @@ namespace GLT::platform {
             match (look(window)) {
                 std::some(w) => {
                     match (w.mode()) {
-                        std::windowing::window_mode::fullscreen(_) => { found = GLT::platform::window_state::fullscreen; },
+                        std::windowing::window_mode::fullscreen(
+                            _) => { found = GLT::platform::window_state::fullscreen; },
                         std::windowing::window_mode::windowed => {
                             if (w.is_minimized()) { found = GLT::platform::window_state::minimized; }
                             else if (w.is_maximized()) { found = GLT::platform::window_state::maximized; }
@@ -413,7 +426,8 @@ namespace GLT::platform {
             place.attributes.vsync = enabled;
             match (mut place.gl) {
                 std::some(w) => w.set_swap_interval(if (enabled) { 1 } else { 0 }),
-                std::none => {},                                            // Vulkan: the renderer's swapchain reads vsync()
+                // Vulkan: the renderer's swapchain reads vsync()
+                std::none => {},
             }
         }
 
@@ -491,7 +505,8 @@ namespace GLT::platform {
 
     private:
 
-        std::option<std::windowing::system>                 sys;                // none: headless; destroyed after the windows
+        // none: headless; destroyed after the windows
+        std::option<std::windowing::system>                 sys;
         std::darray<GLT::platform::slot>                    slots = default;
         std::darray<u32>                                    free = default;     // indices of closed slots
         std::event::poster                                  poster;

@@ -6,22 +6,28 @@ namespace build {
     compile_time void build(mut std::build::graph& graph) {
 
         graph.output_dir("../build/{name}/{mode}");
-        std::build::target engine = graph.add_executable(std::build::edax_target{ .name = "engine", .root = "src/entry_point.ed", .modules = "src" });
+        std::build::target engine = graph.add_executable(std::build::edax_target{ .name = "engine",
+            .root = "src/entry_point.ed", .modules = "src" });
+        graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`
 
-        // what other projects (the launcher, the plugins) import as `engine::...`
-        graph.export_modules(engine, "engine", "src");
-
-        // every folder of `plugins` with a build.ed is a plugin: built before the engine, into `plugin` next to it,
-        // where its plugin manager looks
-        std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugins");
+        // Add all plugins in the plugins dir
+        std::trace::build_options tracing = std::trace::read_options(mut graph);
+        tracing.apply(mut graph, engine);
+        std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugin");
         std::filesystem::walk_options  top_level = std::filesystem::walk_options{ .max_depth = 0 };
-        for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins, top_level).expect("no plugins folder")) {
+        for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins,
+            top_level).expect("no plugins folder")) {
 
             if (!entry.is_directory() || !std::filesystem::exists(entry.path / "build.ed")) { continue; }
             std::build::project project = graph.dependency(std::build::local{ .path = entry.path.as_str() });
             std::build::target  plugin = graph.target_of(project, entry.name());
             graph.output_dir(plugin, "../build/engine/{mode}/plugin");
             graph.depends_on(engine, plugin);
+            tracing.apply(mut graph, plugin);
         }
+
+        // `edaxc test`: the material system without a GPU
+        _ = graph.add_test(std::build::edax_target{ .name = "materials_test", .root = "test/materials_test.ed",
+            .modules = "src" });
     }
 }

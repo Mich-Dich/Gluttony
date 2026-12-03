@@ -1,0 +1,42 @@
+import std;
+import engine::platform::window_types;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace rg = std::graphics::graph;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Adds the passes of a frame of `width` x `height` to `graph` (begun, `target` imported): the depth prepass of the
+    // opaque and masked surfaces, the light culling into the clusters, the forward pass (surfaces, then blended draws)
+    // into the HDR target and the tonemapping into `target` with the tonemap pipeline `tonemap`. `keep` marks the last
+    // pass as having side effects (an offscreen image nobody presents)
+    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+        forward_plus::render_state& s, rg::texture target,
+        usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep);
+
+
+    // Adds the passes of the material preview (s.preview) into `target` (imported, s.preview's size): its own depth
+    // and HDR targets, no light culling (it has directional lights only)
+    void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+        forward_plus::render_state& s, rg::texture target,
+        usize tonemap);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

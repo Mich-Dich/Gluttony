@@ -1,0 +1,96 @@
+import std;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// How tools show components: the editor's Inspector lists an entity's components and draws each through this
+// registry. A component type is shown once something registers it: the engine's own when it starts, a plugin's when the
+// plugin is activated (`GLT::inspect::register_component<my_component>(mut ctx.world)`). By default its fields are
+// shown and edited by reflection (std::ui's inspect_fields, with std::ui's field annotations: @std::ui::range,
+// @std::ui::unit, @std::ui::hidden, @std::ui::read_only, ...); a plugin may give a drawing function of its own instead.
+// The functions live in the code of whoever registered them: when a plugin is unloaded, its entries go with it
+
+namespace GLT::inspect {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // On a component type: how the Inspector calls it ("Point light"; default: its name with spaces, capitalized)
+    annotation(std::meta::target::type)
+    struct label {
+
+        std::static_str                             text = "";
+    }
+
+
+    // A component type the Inspector can show
+    struct component_entry {
+
+        u64                                         id = 0;                 // std::meta::type_id
+        std::static_str                             type_name = "";         // std::type_name, as world.component_names
+        std::string                                 label = default;
+        // draws (and edits) the component of the entity: the std::ui::immediate::scope and the std::ecs::world are
+        // passed by address, so the code of any plugin can draw through it
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // "point_light" of "GLT::render::point_light" as "Point light"
+    std::string label_of(std::str type_name);
+
+    // The field widgets the reflected editors use for the engine's math types: a mat4x3 as position, rotation (degrees)
+    // and scale; an angle in degrees; a quaternion as degrees; an entity and a region as their numbers (not edited)
+    @std::ui::field_widget{ .for_type = std::math::mat4x3<f32> }
+    std::ui::edit edit_matrix(mut std::ui::immediate::scope& s, std::str label, mut std::math::mat4x3& value);
+    @std::ui::field_widget{ .for_type = std::math::radians }
+    std::ui::edit edit_angle(mut std::ui::immediate::scope& s, std::str label, mut std::math::radians& value);
+    @std::ui::field_widget{ .for_type = std::math::quat<f32> }
+    std::ui::edit edit_rotation(mut std::ui::immediate::scope& s, std::str label, mut std::math::quat& value);
+    @std::ui::field_widget{ .for_type = std::ecs::entity }
+    std::ui::edit show_entity(mut std::ui::immediate::scope& s, std::str label, mut std::ecs::entity& value);
+    @std::ui::field_widget{ .for_type = GLT::world::region_id }
+    std::ui::edit show_region(mut std::ui::immediate::scope& s, std::str label, mut GLT::world::region_id& value);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Makes C shown in the Inspector, its fields edited by reflection. Call it with the code that owns C (a plugin in
+    // on_activate): the drawing code is made there
+    template<type C>
+    void register_component(mut std::ecs::world& world);
+
+    // Makes C shown in the Inspector, drawn by `draw`
+    template<type C>
+    void register_component_with(mut std::ecs::world& world,
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The component types tools can show, in the order they were registered
+    @std::ecs::resource
+    class registry {
+    public:
+
+        static GLT::inspect::registry make();
+
+        // Adds `entry`, or replaces the entry of the same type (a plugin loaded again)
+        void add(GLT::inspect::component_entry entry) mut;
+
+        std::span<GLT::inspect::component_entry> entries();
+
+        std::option<GLT::inspect::component_entry&> find(std::str type_name);
+
+        // Drops the entries whose drawing code `owns` (`bool(std::raw_ptr<u8>)`, like std::ecs::world::forget_code);
+        // how many
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+}

@@ -36,7 +36,8 @@ namespace GLT {
 
             std::channel<GLT::job> queue = std::channel<GLT::job>::unbounded();
             std::channel_receiver<GLT::job> input = queue.receiver();
-            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = name }, [move input, name]() {
+            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = name },
+                [move input, name]() {
                 std::log::trace(f"thread [{name}] started");
                 for (GLT::job work : input) { work(); }                 // until the queue is closed and drained
                 std::log::trace(f"thread [{name}] stopped");

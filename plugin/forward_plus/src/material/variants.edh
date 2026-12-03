@@ -1,0 +1,76 @@
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace shaders = std::graphics::shaders;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What turns a frame's placements into draws: the compiler for material variants, the uploads of textures, where
+    // compile errors are reported, what a material that doesn't compile is drawn with, and the frame (for the
+    // textures' last use)
+    view struct draw_context {
+
+        mut shaders::compiler&                      compiler;
+        mut vk::uploader<GLT::platform::vulkan>&    uploads;
+        GLT::render::material_reports&              reports;
+        std::shared_ptr<GLT::render::material_instance> fallback;
+        u64                                         frame = 0;
+    }
+
+
+    // A material preview to draw this frame: the material on one of render_state.shapes, `size` pixels square
+    struct preview_job {
+
+        std::shared_ptr<GLT::render::material_instance> material;
+        usize                                       shape = 0;
+        std::math::mat4                             model = default;
+        u32                                         size = 256;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A shader of the renderer that isn't a draw (culling, tonemapping), compiled: the header, `defines`,
+    // common.glsl and `body`
+    std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
+        mut shaders::compiler& c, std::str body,
+        std::str name, shaders::stage stage);
+
+    // The prepass's fragment shader of opaque materials (no material code), compiled
+    std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_shared_depth(
+        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c);
+
+    // The draws of this frame into s.draws (surfaces, then blended ones back to front from `eye`), and the preview's
+    // into s.preview.draws: per placement whose mesh is uploaded, its material's variant and pipelines (compiled and
+    // made the first time), its parameter block with its textures' table indices (textures uploaded the first time),
+    // all blocks written into the slot's parameter buffer. A variant that doesn't compile is reported (once) and drawn
+    // with ctx.fallback
+    std::result<void, std::string> prepare_draws(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        std::span<forward_plus::placement> placements, std::math::vec3 eye,
+        std::option<forward_plus::preview_job> preview);
+
+    // Frees the textures no draw used for texture_idle_frames
+    void drop_idle_textures(mut forward_plus::render_state& s, u64 frame);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,382 @@
+import std;
+import engine::render::scene;
+import engine::render::mesh;
+import engine::render::material;
+import engine::world::space;
+import engine::world::naming;
+import app::state;
+import app::outline;
+import app::world_view;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The region of `e` as the panel counts it (0: global)
+    private u32 region_value(std::ecs::world& world, std::ecs::entity e) {
+
+        match (world.find<GLT::world::member>(e)) {
+            std::some(m) => return m.region.value,
+            std::none => return 0,
+        }
+    }
+
+
+    // `path` joined below `parent`
+    private std::string joined(std::str parent, std::str leaf) {
+
+        if (parent.is_empty()) { return std::string::from(leaf); }
+        return std::format(f"{parent}/{leaf}");
+    }
+
+
+    // Sets `e`'s folder path (removes the component for the top)
+    private void file_in(mut std::ecs::world& world, std::ecs::entity e, std::str path) {
+
+        if (path.is_empty()) {
+            if (!world.has<GLT::world::folder>(e)) { return; }
+            world.remove<GLT::world::folder>(e);
+            // a removed component leaves no change behind for the world plugin to see: its region differs from its file
+            u32 region = GLT::editor::region_value(world, e);
+            if (region != 0 && world.has_resource<GLT::world::world_map>()) {
+                mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
+                if (map.find_mut(GLT::world::region_id{ .value = region }) is std::some(r)) { r.changed = true; }
+            }
+        } else {
+            world.add(e, GLT::world::folder{ .path = std::string::from(path) });
+        }
+    }
+
+
+    // Whether `region` has a folder `path` (kept by the map, or used by an entity)
+    private bool folder_exists(mut std::ecs::world& world, u32 region, std::str path) {
+
+        if (world.has_resource<GLT::world::world_map>()) {
+            for (GLT::world::folder_entry& f : world.resource<GLT::world::world_map>().folders) {
+                if (f.region.value == region && GLT::world::folder_within(f.path.as_str(), path)) { return true; }
+            }
+        }
+        mut std::darray<std::ecs::entity> users = default;
+        world.each([mut &users, path](std::ecs::entity e, GLT::world::folder& f) {
+            if (GLT::world::folder_within(f.path.as_str(), path)) { users.push(e); }
+        });
+        for (std::ecs::entity e : users) {
+            if (GLT::editor::region_value(world, e) == region) { return true; }
+        }
+        return false;
+    }
+
+
+    // Every folder entity and map entry within `path` of `region` gets `to` in place of `path` (`into`: its region)
+    private void repath(mut std::ecs::world& world, u32 region, std::str path, u32 into, std::str to) {
+
+        mut std::darray<std::ecs::entity> filed = default;
+        mut std::darray<std::string> paths = default;
+        world.each([mut &filed, mut &paths, path](std::ecs::entity e, GLT::world::folder& f) {
+            if (GLT::world::folder_within(f.path.as_str(), path)) {
+                filed.push(e);
+                paths.push(f.path.clone());
+            }
+        });
+        mut std::darray<std::ecs::entity> moved = default;
+        mut std::darray<std::string> new_paths = default;
+        for (usize i : 0..filed.length()) {
+            if (GLT::editor::region_value(world, filed[i]) != region) { continue; }
+            std::str rest = paths[i].as_str().slice(path.length(), paths[i].length());
+            moved.push(filed[i]);
+            new_paths.push(std::format(f"{to}{rest}"));
+        }
+        for (usize i : 0..moved.length()) {
+            std::array<std::ecs::entity, 1> one = [moved[i]];
+            GLT::editor::move_to_folder(mut world, one.as_span(), into,
+                GLT::world::clean_folder(new_paths[i].as_str()).as_str());
+        }
+        if (world.has_resource<GLT::world::world_map>()) {
+            mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
+            for (mut GLT::world::folder_entry& f : map.folders) {
+                if (f.region.value == region && GLT::world::folder_within(f.path.as_str(), path)) {
+                    std::string rest = std::string::from(f.path.as_str().slice(path.length(), f.path.length()));
+                    f.path = GLT::world::clean_folder(std::format(f"{to}{rest.as_str()}").as_str());
+                    f.region = GLT::world::region_id{ .value = into };
+                }
+            }
+            map.folders.retain([](GLT::world::folder_entry& f) { return !f.path.is_empty(); });
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::array<GLT::editor::entity_preset, 7> all_presets() {
+
+        return [
+            GLT::editor::entity_preset::empty, GLT::editor::entity_preset::cube, GLT::editor::entity_preset::sphere,
+            GLT::editor::entity_preset::plane, GLT::editor::entity_preset::point_light,
+            GLT::editor::entity_preset::spot_light, GLT::editor::entity_preset::camera,
+        ];
+    }
+
+
+    std::static_str preset_name(GLT::editor::entity_preset p) {
+
+        return match (p) {
+            GLT::editor::entity_preset::empty => "Empty",
+            GLT::editor::entity_preset::cube => "Cube",
+            GLT::editor::entity_preset::sphere => "Sphere",
+            GLT::editor::entity_preset::plane => "Plane",
+            GLT::editor::entity_preset::point_light => "Point light",
+            GLT::editor::entity_preset::spot_light => "Spot light",
+            GLT::editor::entity_preset::camera => "Camera",
+        };
+    }
+
+
+    void move_to_folder(mut std::ecs::world& world, std::span<std::ecs::entity> list, u32 region, std::str path) {
+
+        for (std::ecs::entity e : list) {
+            if (!world.alive(e)) { continue; }
+            u32 now = GLT::editor::region_value(world, e);
+            if (now != region) {
+                GLT::world::frame from = GLT::world::frame_of(world, e);
+                GLT::world::frame to = if (region == 0 || !world.has_resource<GLT::world::world_map>()) {
+                    GLT::world::frame::identity()
+                } else {
+                    world.resource<GLT::world::world_map>().frame_of(GLT::world::region_id{ .value = region })
+                };
+                if (world.has<GLT::render::transform>(e)) {
+                    std::math::mat4x3 local = world.get<GLT::render::transform>(e).world;
+                    world.get_mut<GLT::render::transform>(e).world = from.into(to, local);
+                }
+                if (region == 0) {
+                    world.remove<GLT::world::member>(e);
+                } else if (world.has<GLT::world::member>(e)) {
+                    world.get_mut<GLT::world::member>(e).region = GLT::world::region_id{ .value = region };
+                } else {
+                    world.add(e, GLT::world::member{ .region = GLT::world::region_id{ .value = region } });
+                }
+            }
+            GLT::editor::file_in(mut world, e, path);
+        }
+    }
+
+
+    std::string create_folder(mut std::ecs::world& world, u32 region, std::str parent) {
+
+        mut std::string path = GLT::editor::joined(parent, "New folder");
+        mut u32 n = 2;
+        while (GLT::editor::folder_exists(mut world, region, path.as_str())) {
+            path = GLT::editor::joined(parent, std::format(f"New folder {n}").as_str());
+            n += 1;
+        }
+        if (world.has_resource<GLT::world::world_map>()) {
+            world.resource_mut<GLT::world::world_map>().folders.push(GLT::world::folder_entry{
+                .region = GLT::world::region_id{ .value = region }, .path = path.clone() });
+        }
+        return path;
+    }
+
+
+    std::option<std::string> rename_folder(mut std::ecs::world& world, u32 region, std::str path, std::str leaf) {
+
+        std::string clean = GLT::world::clean_folder(leaf);
+        if (clean.is_empty() || clean.as_str().contains("/")) { return std::none; }
+        std::string to = GLT::editor::joined(GLT::world::folder_parent(path), clean.as_str());
+        if (to.as_str() == path) { return std::some(move to); }
+        if (GLT::editor::folder_exists(mut world, region, to.as_str())) { return std::none; }
+        GLT::editor::repath(mut world, region, path, region, to.as_str());
+        return std::some(move to);
+    }
+
+
+    void move_folder(mut std::ecs::world& world, u32 region, std::str path, u32 into, std::str parent) {
+
+        if (into == region && GLT::world::folder_within(parent, path)) { return; }      // into itself
+        mut std::string to = GLT::editor::joined(parent, GLT::world::folder_leaf(path));
+        mut u32 n = 2;
+        while (!(into == region && to.as_str() == path) && GLT::editor::folder_exists(mut world, into, to.as_str())) {
+            to = GLT::editor::joined(parent, std::format(f"{GLT::world::folder_leaf(path)} {n}").as_str());
+            n += 1;
+        }
+        GLT::editor::repath(mut world, region, path, into, to.as_str());
+    }
+
+
+    void remove_folder(mut std::ecs::world& world, u32 region, std::str path) {
+
+        std::string up = std::string::from(GLT::world::folder_parent(path));
+        // entities right in it go up; sub-folders move up a level
+        mut std::darray<std::ecs::entity> filed = default;
+        mut std::darray<std::string> paths = default;
+        world.each([mut &filed, mut &paths, path](std::ecs::entity e, GLT::world::folder& f) {
+            if (GLT::world::folder_within(f.path.as_str(), path)) {
+                filed.push(e);
+                paths.push(f.path.clone());
+            }
+        });
+        for (usize i : 0..filed.length()) {
+            if (GLT::editor::region_value(world, filed[i]) != region) { continue; }
+            std::str rest = paths[i].as_str().slice(path.length(), paths[i].length());
+            std::string to = GLT::world::clean_folder(std::format(f"{up.as_str()}{rest}").as_str());
+            GLT::editor::file_in(mut world, filed[i], to.as_str());
+        }
+        if (world.has_resource<GLT::world::world_map>()) {
+            mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
+            map.folders.retain([region, path](GLT::world::folder_entry& f) {
+                return !(f.region.value == region && f.path.as_str() == path);
+            });
+            for (mut GLT::world::folder_entry& f : map.folders) {
+                if (f.region.value == region && GLT::world::folder_within(f.path.as_str(), path)) {
+                    std::string rest = std::string::from(f.path.as_str().slice(path.length(), f.path.length()));
+                    f.path = GLT::world::clean_folder(std::format(f"{up.as_str()}{rest.as_str()}").as_str());
+                }
+            }
+        }
+    }
+
+
+    std::darray<std::ecs::entity> entities_in(mut std::ecs::world& world, u32 region, std::str path,
+        bool whole_region) {
+
+        mut std::darray<std::ecs::entity> roots = default;
+        mut std::darray<std::ecs::entity> candidates = default;
+        world.each([mut &candidates](std::ecs::entity e) { candidates.push(e); });
+        for (std::ecs::entity e : candidates) {
+            if (world.has<std::ecs::parent>(e) || GLT::editor::region_value(world, e) != region) { continue; }
+            if (whole_region) {
+                roots.push(e);
+                continue;
+            }
+            match (world.find<GLT::world::folder>(e)) {
+                std::some(f) => { if (GLT::world::folder_within(f.path.as_str(), path)) { roots.push(e); } },
+                std::none => {},
+            }
+        }
+        mut std::darray<std::ecs::entity> out = default;
+        for (std::ecs::entity r : roots) { world.each_descendant(r, [mut &out](std::ecs::entity e) { out.push(e); }); }
+        return out;
+    }
+
+
+    void set_hidden(mut std::ecs::world& world, std::span<std::ecs::entity> list, bool hidden) {
+
+        mut std::darray<std::ecs::entity> all = default;
+        for (std::ecs::entity e : list) {
+            if (world.alive(e)) { world.each_descendant(e, [mut &all](std::ecs::entity d) { all.push(d); }); }
+        }
+        for (std::ecs::entity e : all) {
+            if (hidden && !world.has<GLT::render::hidden>(e)) { world.add(e, GLT::render::hidden{}); }
+            if (!hidden && world.has<GLT::render::hidden>(e)) { world.remove<GLT::render::hidden>(e); }
+        }
+    }
+
+
+    void delete_entities(mut std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        for (std::ecs::entity e : list) {
+            if (world.alive(e)) { world.destroy_recursive(e); }
+        }
+    }
+
+
+    std::darray<std::ecs::entity> duplicate(mut std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        mut std::darray<std::ecs::entity> alive = default;
+        for (std::ecs::entity e : list) { if (world.alive(e)) { alive.push(e); } }
+        mut std::darray<std::ecs::entity> out = default;
+        if (alive.is_empty()) { return out; }
+        mut std::archive::writer writer = std::archive::writer::make();
+        _ = world.save_entities(alive.as_span(), mut writer);
+        std::darray<u8> bytes = writer.finish();
+        mut std::archive::reader reader = std::archive::reader::of(bytes.as_span());
+        match (world.load_entities(mut reader)) {
+            std::ok(report) => { for (std::ecs::moved_entity m : report.entities) { out.push(m.to); } },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region,
+        std::str path) {
+
+        // three meters in front of the scene's camera, in the frame of `region`
+        mut GLT::world::world_point at = GLT::world::world_point{};
+        match (GLT::editor::scene_camera(mut world)) {
+            std::some(camera) => {
+                std::math::mat4x3 view = world.get<GLT::render::transform>(camera).world;
+                GLT::world::frame frame = GLT::world::frame_of(world, camera);
+                at = frame.to_world(view.c3 - std::math::normalize(view.c2) * 3.0);
+            },
+            std::none => {},
+        }
+        GLT::world::frame place = if (region == 0 || !world.has_resource<GLT::world::world_map>()) {
+            GLT::world::frame::identity()
+        }
+            else { world.resource<GLT::world::world_map>().frame_of(GLT::world::region_id{ .value = region }) };
+        std::math::vec3 local = place.to_local(at);
+        std::ecs::entity e = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::translation(local) },
+            GLT::world::name{ .text = std::string::from(GLT::editor::preset_name(preset)) },
+        );
+        if (region != 0) { world.add(e, GLT::world::member{ .region = GLT::world::region_id{ .value = region } }); }
+        if (!path.is_empty()) { world.add(e, GLT::world::folder{ .path = std::string::from(path) }); }
+        match (preset) {
+            GLT::editor::entity_preset::cube => world.add(e,
+                GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) }),
+            GLT::editor::entity_preset::sphere => world.add(e,
+                GLT::render::mesh{ .asset = std::string::from(GLT::render::sphere_mesh) }),
+            GLT::editor::entity_preset::plane => world.add(e,
+                GLT::render::mesh{ .asset = std::string::from(GLT::render::plane_mesh) }),
+            GLT::editor::entity_preset::point_light => world.add(e, GLT::render::light{}),
+            GLT::editor::entity_preset::spot_light => world.add(e,
+                GLT::render::light{ .kind = GLT::render::light_kind::spot }),
+            GLT::editor::entity_preset::camera => world.add(e, GLT::render::camera{ .active = false }),
+            GLT::editor::entity_preset::empty => {},
+        }
+        return e;
+    }
+
+    void stress_world(mut std::ecs::world& world, usize count) {
+
+        std::array<std::static_str, 6> kinds = ["Rock", "Torch", "Crate", "Barrel", "Banner", "Bone pile"];
+        for (usize i : 0..count) {
+            std::string path = std::format(f"Stress/Block {i / 100000}/Row {(i / 1000) % 100}");
+            std::math::vec3 at = std::math::vec3::make(cast::round<f32>(i % 1000) * 2.0, 0.0,
+                cast::round<f32>(i / 1000) * 2.0);
+            std::ecs::entity e = world.spawn(
+                GLT::render::transform{ .world = std::math::mat4x3::translation(at) },
+                GLT::world::name{ .text = std::format(f"{kinds[i % kinds.length()]} {i}") },
+                GLT::world::folder{ .path = move path },
+            );
+            if (i % 1000 == 1) { world.add(e, GLT::render::light{ .range = 4.0 }); }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

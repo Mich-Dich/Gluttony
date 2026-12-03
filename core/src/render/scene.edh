@@ -88,7 +88,8 @@ namespace GLT::render {
 
         // The same, with indices into the elements (u32)
         template<type T>
-        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology, std::span<T> elements, std::span<u32> indices);
+        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology,
+            std::span<T> elements, std::span<u32> indices);
 
         // A geometry being built: add streams, then share it with `share()`
         static GLT::render::geometry_data build(GLT::render::topology topology);
@@ -119,9 +120,10 @@ namespace GLT::render {
 
     // COMPONENTS ======================================================================================================
 
-    // What an entity shows: shared CPU data. Replacing `data` changes the geometry
+    // What an entity shows: shared CPU data. Replacing `data` changes the geometry. Not saved: an entity saved in a
+    // file names its mesh (render::mesh), and the engine makes its geometry from that
     @std::ecs::tracked
-    @std::ecs::persist{ .name = "glt.geometry" }
+    @std::ecs::transient
     struct geometry {
 
         std::shared_ptr<GLT::render::geometry_data> data;
@@ -143,8 +145,12 @@ namespace GLT::render {
     @std::ecs::persist{ .name = "glt.camera" }
     struct camera {
 
+        @std::ui::label{ .text = "Field of view" }
         std::math::radians                          vertical_fov = std::math::deg(60.0);
+        @std::ui::step{ .value = 0.01 }
+        @std::ui::unit{ .text = "m" }
         f32                                         near = 0.1;
+        @std::ui::unit{ .text = "m" }
         f32                                         far = 1000.0;
         std::math::vec4                             clear_color = std::math::vec4::make(0.05, 0.05, 0.08, 1.0);
         i32                                         order = 0;
@@ -152,34 +158,29 @@ namespace GLT::render {
     }
 
 
-    // A light at the entity's transform. `color` is linear RGB, `intensity` scales it (point and spot: candela-like, the
-    // light falls off with the square of the distance and reaches nothing beyond `range`; directional: the light on a
-    // surface facing it). A spot's cone is full inside `inner_angle` and fades out to `outer_angle` (half angles)
+    // A light at the entity's transform. `color` is linear RGB, `intensity` scales it (point and spot: candela-like,
+    // the light falls off with the square of the distance and reaches nothing beyond `range`; directional: the light on
+    // a surface facing it). A spot's cone is full inside `inner_angle` and fades out to `outer_angle` (half angles)
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.light" }
     struct light {
 
         GLT::render::light_kind                     kind = GLT::render::light_kind::point;
         std::math::vec3                             color = std::math::vec3::make(1.0, 1.0, 1.0);
+        @std::ui::step{ .value = 0.1 }
         f32                                         intensity = 10.0;
+        @std::ui::unit{ .text = "m" }
         f32                                         range = 10.0;
         std::math::radians                          inner_angle = std::math::deg(20.0);
         std::math::radians                          outer_angle = std::math::deg(30.0);
     }
 
-
-    // How a surface reflects light: metallic-roughness, as glTF has it. `base_color` is linear RGB with alpha (alpha is
-    // kept for later; surfaces are opaque), `emissive` is light the surface gives off itself (linear RGB, may be over 1).
-    // An entity without a material is drawn with the default one (white, rough, not metallic); a geometry's "color"
-    // field multiplies `base_color`
+    // Hidden in the editor (the World panel's eye): renderers skip it. Not saved: the game never sees it
     @std::ecs::tracked
-    @std::ecs::persist{ .name = "glt.material" }
-    struct material {
+    @std::ecs::transient
+    struct hidden { }
 
-        std::math::vec4                             base_color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
-        f32                                         metallic = 0.0;
-        f32                                         roughness = 0.6;
-        std::math::vec3                             emissive = std::math::vec3::make(0.0, 0.0, 0.0);
-    }
+    // What an entity is drawn with is GLT::render::material (render/material.edh): a material or instance by name and
+    // values of its own
 
 }

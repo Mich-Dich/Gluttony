@@ -1,0 +1,305 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Where things are in a big world: the contract between the world plugin (which streams regions), renderers and tools.
+//
+// A world is a tree of regions. Each region has a frame (an f64 origin and a rotation) and a shape in that frame; the
+// transforms of the entities in a region are f32 and relative to its frame, so they stay precise a million meters from
+// the origin. Positions across regions are GLT::world::world_point (f64): a distinct type, so a local position can't be
+// mixed up with a world one. A renderer draws relative to the camera (view_space): nothing large reaches the GPU.
+//
+// An entity is in a region when it has a `member` component: `owned` ones load and unload with their region, `roaming`
+// ones also move between regions when their transform leaves the region. Entities without one are global: always there,
+// their transforms relative to the world's origin.
+//
+// The world plugin keeps the regions in the GLT::world::world_map resource (made empty by the application) and tells
+// what it does with events: region_loaded, region_unloaded, world_saved; save_requested asks it to save
+
+namespace GLT::world {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A region of the world map: 1 is the first region, 0 none
+    struct region_id {
+
+        u32                                         value = 0;
+
+        static GLT::world::region_id none();
+        bool is_none();
+        bool operator==(GLT::world::region_id& other) = default;
+    }
+
+    // A position in the whole world (f64), not relative to a region
+    struct world_point {
+
+        std::math::vec3<f64>                        at = default;
+
+        static GLT::world::world_point make(f64 x, f64 y, f64 z);
+        // The point moved by `offset`
+        GLT::world::world_point operator+(std::math::vec3<f64> offset);
+        // The offset from `other` to this point
+        std::math::vec3<f64> operator-(GLT::world::world_point other);
+        f64 distance(GLT::world::world_point other);
+        void format(mut std::formatter& out);
+    }
+
+    // Where a region is: its origin in the world and its rotation. Local positions are f32 in this frame
+    struct frame {
+
+        GLT::world::world_point                     origin = default;
+        std::math::quat<f64>                        rotation = default;
+
+        static GLT::world::frame identity();
+        static GLT::world::frame make(GLT::world::world_point origin, std::math::quat<f64> rotation);
+        // The frame of a child placed at `offset` with `turn` in this frame
+        GLT::world::frame child(std::math::vec3<f64> offset, std::math::quat<f64> turn);
+        // A position of this frame in the world, and back
+        GLT::world::world_point to_world(std::math::vec3 local);
+        std::math::vec3 to_local(GLT::world::world_point point);
+        // A direction of this frame in the world (not moved), and back
+        std::math::vec3<f64> direction_to_world(std::math::vec3 local);
+        std::math::vec3 direction_to_local(std::math::vec3<f64> direction);
+        // `local` (a transform in this frame) relative to `eye`: the eye at 0, the axes the world's. What renderers
+        // draw
+        std::math::mat4x3 relative_to(GLT::world::world_point eye, std::math::mat4x3 local);
+        // `local` (a transform in this frame) as a transform in `other`: what an entity moving between regions becomes
+        std::math::mat4x3 into(GLT::world::frame& other, std::math::mat4x3 local);
+    }
+
+    // The shape of a region in its frame, centred on the origin
+    enum region_shape : u8 {
+
+        box(std::math::vec3),                                       // half extents
+        sphere(f32),                                                // radius
+    }
+
+    // How an entity belongs to its region
+    enum membership : u8 {
+
+        owned,                                                      // loads, unloads and is saved with the region
+        roaming,                                                    // the same, and moves to the region it walks into
+    }
+
+    // Where a region is in its life
+    enum region_state : u8 {
+
+        unloaded,
+        loading,                                                    // its file is being read
+        loaded,
+        unloading,                                                  // wanted no more; unloads after the world's delay
+    }
+
+    // A region of the world map
+    struct region_info {
+
+        GLT::world::region_id                       id = default;
+        std::string                                 name = default;
+        GLT::world::region_id                       parent = default;
+        // the origin in the parent's frame (the world's without one)
+        std::math::vec3<f64>                        offset = default;
+        // degrees: pitch, yaw, roll in the parent's frame
+        std::math::vec3                             turn = default;
+        GLT::world::frame                           place = default;    // the frame in the world, from offset and turn
+        GLT::world::region_shape                    shape = GLT::world::region_shape::box(std::math::vec3::make(8.0,
+            4.0, 8.0));
+        std::string                                 file = default;     // the region's entities, next to the world file
+        u8                                          lods = 1;           // detail levels; 0 is the most detailed
+        // ---- kept by the streamer ----
+        GLT::world::region_state                    state = GLT::world::region_state::unloaded;
+        u8                                          lod = 0;            // the level it is loaded with
+        // how much the observers want it now; 0 not at all
+        f32                                         priority = 0.0;
+        usize                                       entities = 0;       // members while loaded
+        bool                                        changed = false;    // its entities differ from its file
+    }
+
+    // A way between two regions: a portal, a door, an open side. `at`, `normal` and `half_size` are in `from`'s frame
+    struct link {
+
+        GLT::world::region_id                       from = default;
+        GLT::world::region_id                       to = default;
+        std::math::vec3                             at = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 0.0, -1.0);
+        std::math::vec2                             half_size = std::math::vec2::make(1.0, 1.5);
+    }
+
+    // A folder of the World panel: kept so a folder stays when nothing is filed in it (entities name their folder
+    // themselves, GLT::world::folder). `region` none: a folder of the global entities
+    struct folder_entry {
+
+        GLT::world::region_id                       region = default;
+        std::string                                 path = default;
+    }
+
+    // How much a region is wanted, and at which detail
+    struct relevance {
+
+        f32                                         priority = 0.0;     // 0: not wanted
+        u8                                          lod = 0;
+    }
+
+    // Something that wants the world around it loaded: a camera, a player, a network peer
+    struct observer_view {
+
+        GLT::world::world_point                     at = default;
+        // the region it is in, none outside every region
+        GLT::world::region_id                       region = default;
+        f32                                         weight = 1.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code (see render::register_components)
+    void register_components(mut std::ecs::world& world);
+
+    // How far `local` (a position in the shape's frame) is outside `shape`; 0 inside
+    f32 outside_by(GLT::world::region_shape& shape, std::math::vec3 local);
+
+    // The corners of the box around `shape` in its frame (8), for drawing its bounds
+    std::array<std::math::vec3, 8> corners_of(GLT::world::region_shape& shape);
+
+    // The region of `e` (none for a global entity), and its frame (the world's for a global one)
+    GLT::world::region_id region_of(std::ecs::world& world, std::ecs::entity e);
+    GLT::world::frame frame_of(std::ecs::world& world, std::ecs::entity e);
+
+    // Where `e` is in the world: its transform's position through its frame
+    GLT::world::world_point point_of(std::ecs::world& world, std::ecs::entity e);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // The region an entity is in: its transform is in the region's frame. Saved with it (the region is set again when
+    // the region loads it)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.member" }
+    struct member {
+
+        // none: put it in the region its transform is in
+        GLT::world::region_id                       region = default;
+        GLT::world::membership                      kind = GLT::world::membership::owned;
+    }
+
+    // An entity the world loads around: what an active camera is without one. `weight` scales how much it wants
+    @std::ecs::persist{ .name = "glt.observer" }
+    struct observer {
+
+        f32                                         weight = 1.0;
+    }
+
+    // EVENTS ==========================================================================================================
+
+    // Asks the world plugin to write the world file and the regions that changed. Claimed by the world plugin
+    @std::event::request
+    struct save_requested {
+
+        std::string                                 reason = default;   // for the log
+    }
+
+    // The world was saved, or saving failed
+    struct world_saved {
+
+        bool                                        ok = false;
+        std::string                                 message = default;
+        usize                                       regions = 0;        // region files written
+    }
+
+    // A region's entities are in the world
+    struct region_loaded {
+
+        GLT::world::region_id                       region = default;
+        std::string                                 name = default;
+        usize                                       entities = 0;
+    }
+
+    // A region's entities left the world (kept in memory until the world is saved)
+    struct region_unloaded {
+
+        GLT::world::region_id                       region = default;
+        std::string                                 name = default;
+        usize                                       entities = 0;
+    }
+
+    // INTERFACES ======================================================================================================
+
+    // How a world decides which regions it wants: by hops through links in a dungeon, by distance on a grid, by screen
+    // error on a planet. The world plugin brings some; a game may bring its own
+    interface layout {
+
+        // The name a world file uses for it (`layout = cells;`)
+        std::str name();
+        // Once per pass, before relevance_of: where the observers are
+        void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut;
+        // How much the observers want `region`. A region an observer is in should get the highest priority
+        GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region);
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The regions of the world and the links between them. The application makes it empty; the world plugin fills it
+    // from the world file and keeps the regions' states. Tools read it, and change the map only through the plugin
+    @std::ecs::resource
+    class world_map {
+    public:
+
+        static GLT::world::world_map make();
+
+        // The region of `id`, none when there is no such region
+        std::option<GLT::world::region_info&> find(GLT::world::region_id id);
+        std::option<mut GLT::world::region_info&> find_mut(GLT::world::region_id id) mut;
+        // The region called `name`
+        std::option<GLT::world::region_id> named(std::str name);
+        // The frame of `id`: the world's for none or an unknown region
+        GLT::world::frame frame_of(GLT::world::region_id id);
+        // The regions whose parent is `id` (none: the top regions), in map order
+        std::darray<GLT::world::region_id> children_of(GLT::world::region_id id);
+        // The deepest region whose shape holds `point`. `keep` (the region something is in now) wins while `point` is
+        // less than `margin` outside it, so things on a border don't flip between regions
+        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep,
+            f32 margin);
+        // Places every region again from its offset and turn (parents before children); after the regions changed
+        void place_regions() mut;
+        // Adds a region at the end (its id is set); returns the id
+        GLT::world::region_id add_region(GLT::world::region_info region) mut;
+        // Forgets every region and link
+        void clear() mut;
+
+        // ---- set by the world plugin ----
+        std::string                                 name = default;     // the world's name
+        std::filesystem::path                       file = default;     // the world file; empty: no world is open
+        std::string                                 layout = default;   // the layout's name
+        std::darray<GLT::world::region_info>        regions = default;  // region `id` is at `id.value - 1`
+        std::darray<GLT::world::link>               links = default;
+        std::darray<GLT::world::folder_entry>       folders = default;  // the editor's folders, saved in the world file
+        u64                                         generation = 0;     // changes when regions are added or removed
+    }
+
+    // Transforms relative to an eye: what a renderer draws, so the GPU never sees large coordinates. Made once per pass
+    // with each region's matrix, then cheap per entity
+    class view_space {
+    public:
+
+        // The eye at the active camera with the lowest order (the world's origin without one)
+        static GLT::world::view_space of_camera(mut std::ecs::world& world);
+        static GLT::world::view_space at(std::ecs::world& world, GLT::world::world_point eye);
+
+        GLT::world::world_point eye();
+        // `local` (a transform in `region`'s frame; none: the world's) relative to the eye
+        std::math::mat4x3 relative(GLT::world::region_id region, std::math::mat4x3 local);
+        // The same for `e` (its region from its member component)
+        std::math::mat4x3 relative_of(std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local);
+        // A world point relative to the eye
+        std::math::vec3 relative_point(GLT::world::world_point point);
+    }
+
+}

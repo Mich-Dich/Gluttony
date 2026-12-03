@@ -1,0 +1,169 @@
+import std;
+import render::material;
+
+
+
+// The material system without a GPU: reading and writing the files, instances and their parents, the parameter
+// block's layout, dynamic values, broken materials and the compiler's messages. `edaxc test` in core runs it
+
+namespace shaders = std::graphics::shaders;
+
+// A material with one parameter of every kind that has a place in the block, and a switch
+compile_time std::str sample =
+    "// a sample\nmaterial {\n    blend = masked;\n    two_sided = true;\n    alpha_cutoff = 0.25;\n}\n\nparameters {\n    float   a = 0.5     { min = 0; max = 1; group = \"G\"; }\n    vec3    b = (1, 2, 3);\n    vec2    c = (4, 5);\n    texture d = \"engine:black\" { usage = linear; wrap = clamp; }\n    int     e = 7;\n    switch  s = false;\n    color   f = (0.25, 0.5, 0.75);\n}\n\n// the code\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = params.b * params.a;\n}\n";
+
+
+f32 float_at(std::span<u8> bytes, usize at) {
+
+    u32 bits =
+        cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at
+        + 2]) << 16) | (cast<u32>(bytes[at + 3]) << 24);
+    return unsafe { cast::reinterpret<f32>(bits) };
+}
+
+
+GLT::render::parameter_override set(std::str name, GLT::render::parameter_value value) {
+
+    return GLT::render::parameter_override{ .name = std::string::from(name), .value = move value };
+}
+
+
+i32 main() {
+
+    // reading and writing a material: everything comes back, the text is stable
+    GLT::render::material_source m = GLT::render::parse_material(sample).expect("the sample reads");
+    run_time check (m.parameters.length() == 7) else "seven parameters";
+    run_time check (m.settings.blend == GLT::render::blend_mode::masked && m.settings.two_sided
+        && m.settings.alpha_cutoff == 0.25) else "the settings";
+    run_time check (m.parameters[3].usage == GLT::render::texture_usage::linear
+        && m.parameters[3].wrap == GLT::render::texture_wrap::clamp) else "texture attributes";
+    run_time check (m.header.as_str() == "// a sample\n") else "the header comment is kept";
+    run_time check (m.code.as_str().contains("// the code")) else "comments before the code stay with it";
+    std::string written = GLT::render::write_material(m);
+    GLT::render::material_source again = GLT::render::parse_material(written.as_str()).expect("the written text reads");
+    run_time check (GLT::render::write_material(again) == written) else "writing is stable";
+    run_time check (GLT::render::value_text(GLT::render::parameter_kind::color,
+        m.parameters[6].value).as_str() == "(0.25, 0.5, 0.75, 1)")
+        else "three numbers make a colour with an alpha of 1";
+
+    // mistakes: the first one stops the file, with its line
+    match (
+        GLT::render::parse_material(
+        "material {\n  blend = shiny;\n}\nvoid surface(surface_input i, inout surface_output o) {}")) {
+        std::ok(_) => std::panic("an unknown blend mode reads"),
+        std::error(p) => { run_time check (p.line == 2 && p.message.as_str().contains("shiny"))
+            else "the blend mode's line"; },
+    }
+    match (
+        GLT::render::parse_material(
+        "parameters { float x = (1, 2); }\nvoid surface(surface_input i, inout surface_output o) {}")) {
+        std::ok(_) => std::panic("a tuple for a float reads"),
+        std::error(p) => { run_time check (p.message.as_str().contains("isn't a float")) else "the kind's mistake"; },
+    }
+    match (GLT::render::parse_material("material { }\nvoid nothing() {}")) {
+        std::ok(_) => std::panic("a material without surface() reads"),
+        std::error(p) => { run_time check (p.message.as_str().contains("surface")) else "surface() is needed"; },
+    }
+
+    // the parameter block: std430, declaration order, switches take no room
+    mut GLT::render::material_library library = GLT::render::material_library::make(std::filesystem::path::from("."));
+    library.add_material("test:base", GLT::render::parse_material(sample).expect("the sample reads"));
+    std::shared_ptr<GLT::render::material_instance> base = library.find("test:base");
+    GLT::render::material_asset& asset = (*base).base();
+    run_time check (!(*base).broken()) else "the sample is usable";
+    run_time check (asset.offset_of(0) == 0 && asset.offset_of(1) == 16 && asset.offset_of(2) == 32
+        && asset.offset_of(3) == 40 && asset.offset_of(4) == 48) else "std430 offsets";
+    run_time check (asset.offset_of(6) == 64 && asset.block_size() == 80) else "the colour and the block's size";
+    std::span<u8> bytes = (*base).packed().bytes.as_span();
+    run_time check (float_at(bytes, 0) == 0.5 && float_at(bytes, 16) == 1.0 && float_at(bytes,
+        24) == 3.0 && float_at(bytes, 36) == 5.0) else "the values in the block";
+    run_time check ((*base).packed().textures.length() == 1 && (*base).packed().textures[0].offset == 40)
+        else "the texture's place";
+    run_time check ((*base).glsl().as_str().contains("const bool s = false;")) else "switches are constants";
+    run_time check ((*base).defines().as_str().contains("MATERIAL_BLEND_MASKED")
+        && (*base).defines().as_str().contains("MATERIAL_TWO_SIDED")) else "the defines";
+
+    // instances: values, switches and settings from the parents, the nearest one winning
+    library.add_instance("test:child", GLT::render::instance_source{ .parent = std::string::from("test:base"),
+        .overrides = std::darray<GLT::render::parameter_override>::from([set("a",
+        GLT::render::parameter_value::number(0.75)), set("s", GLT::render::parameter_value::boolean(true)),
+            set("e", GLT::render::parameter_value::number(3.0)),
+            set("nope", GLT::render::parameter_value::number(1.0))]) });
+    library.add_instance("test:grandchild", GLT::render::instance_source{ .parent = std::string::from("test:child"),
+        .settings = GLT::render::settings_override{ .blend = std::some(GLT::render::blend_mode::translucent) },
+        .overrides = std::darray<GLT::render::parameter_override>::from([set("a",
+        GLT::render::parameter_value::number(0.125))]) });
+    std::shared_ptr<GLT::render::material_instance> child = library.find("test:child");
+    std::shared_ptr<GLT::render::material_instance> grandchild = library.find("test:grandchild");
+    run_time check (float_at((*child).packed().bytes.as_span(),
+        0) == 0.75 && float_at((*grandchild).packed().bytes.as_span(), 0) == 0.125) else "overrides";
+    mut bool became_int = false;
+    if ((*child).values()[4] is GLT::render::parameter_value::integer(n)) { became_int = n == 3; }
+    run_time check (became_int) else "a number becomes an int";
+    run_time check ((*child).switches() == 1 && (*grandchild).switches() == 1) else "the switch is inherited";
+    run_time check ((*child).shader_key() != (*base).shader_key()) else "a switch is another variant";
+    run_time check ((*grandchild).shader_key() != (*child).shader_key()
+        && (*grandchild).settings().blend == GLT::render::blend_mode::translucent) else "a setting is another variant";
+    run_time check ((*grandchild).settings().two_sided)
+        else "settings the instance doesn't change come from its parents";
+    mut bool unknown_reported = false;
+    for (GLT::render::source_problem& p : library.problems("test:child")) {
+        if (p.message.as_str().contains("nope")) { unknown_reported = true; }
+    }
+    run_time check (unknown_reported) else "an unknown parameter is reported";
+
+    // an entity's own values: no new variant, switches stay
+    std::array<GLT::render::parameter_override, 2> own = [set("a", GLT::render::parameter_value::number(1.0)),
+        set("s", GLT::render::parameter_value::boolean(false))];
+    std::shared_ptr<GLT::render::material_instance> dynamic = library.find_with("test:child", own.as_span());
+    run_time check (float_at((*dynamic).packed().bytes.as_span(),
+        0) == 1.0 && (*dynamic).shader_key() == (*child).shader_key()) else "own values";
+
+    // an instance's file is written with its parameters' kinds
+    std::string instance_text =
+        GLT::render::write_instance(GLT::render::instance_source{ .parent = std::string::from("test:base"),
+        .overrides = std::darray<GLT::render::parameter_override>::from([set("c",
+        GLT::render::parameter_value::vector(std::math::vec4::make(4.0, 4.0, 0.0, 0.0)))]) }, asset.parameters());
+    run_time check (instance_text.as_str().contains("c = (4, 4);")) else "a vec2 is written with two numbers";
+    GLT::render::instance_source read_back =
+        GLT::render::parse_instance(instance_text.as_str()).expect("the instance reads");
+    run_time check (read_back.parent.as_str() == "test:base" && read_back.overrides.length() == 1)
+        else "the instance reads back";
+
+    // broken: a missing parent, a loop; drawn with the error material
+    library.add_instance("test:orphan", GLT::render::instance_source{ .parent = std::string::from("test:missing") });
+    library.add_instance("test:loop_a", GLT::render::instance_source{ .parent = std::string::from("test:loop_b") });
+    library.add_instance("test:loop_b", GLT::render::instance_source{ .parent = std::string::from("test:loop_a") });
+    run_time check ((*library.find("test:orphan")).broken() && (*library.find("test:loop_a")).broken())
+        else "broken instances";
+    run_time check ((*library.find("test:orphan")).base().name() == GLT::render::error_material)
+        else "the error material stands in";
+    run_time check ((*library.find("")).base().name() == GLT::render::standard_material)
+        else "\"\" is the standard material";
+
+    // code that doesn't compile (when libshaderc is there): broken, with the file and line
+    if (shaders::compiler::make().is_ok()) {
+        library.add_material("test:bad",
+            GLT::render::parse_material(
+            "material { }\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = nothing;\n}\n")
+            .expect("reads"));
+        run_time check ((*library.find("test:bad")).broken()) else "a compile error breaks the material";
+        mut bool at_line = false;
+        for (GLT::render::source_problem& p : library.problems("test:bad")) {
+            if (p.file.as_str() == "test:bad" && p.line == 3) { at_line = true; }
+        }
+        run_time check (at_line) else "the compile error's line is the file's";
+        run_time check (!(*library.find(GLT::render::standard_material)).broken()
+            && !(*library.find(GLT::render::unlit_material)).broken()) else "the engine's materials compile";
+    }
+
+    // the compiler's messages
+    std::darray<GLT::render::source_problem> found =
+        GLT::render::problems_of_compiler(
+        "asset/x.material:12: error: 'y' : undeclared identifier\nengine:contract:3: warning: z\n");
+    run_time check (found.length() == 2 && found[0].file.as_str() == "asset/x.material" && found[0].line == 12
+        && found[1].file.as_str() == "engine:contract") else "messages";
+
+    std::println("materials: every check passed");
+    return 0;
+}

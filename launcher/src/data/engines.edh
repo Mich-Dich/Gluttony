@@ -57,12 +57,15 @@ namespace GLT::launcher {
     std::filesystem::path engine_executable(GLT::launcher::engine_install& engine);
 
 
-    // The engine a project runs with: its own when it names one that exists, else the default, else the first one found. None without engines
-    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines, std::option<std::filesystem::absolute_path>& wanted,
+    // The engine a project runs with: its own when it names one that exists, else the default, else the first one
+    // found. None without engines
+    std::option<usize> engine_for(std::span<GLT::launcher::engine_install> engines,
+        std::option<std::filesystem::absolute_path>& wanted,
         std::option<std::filesystem::absolute_path>& default_dir);
 
 
-    // The repository the launcher was built from: three folders above the executable (build/launcher/<mode>), if it is a git repository
+    // The repository the launcher was built from: three folders above the executable (build/launcher/<mode>), if it is
+    // a git repository
     std::option<std::filesystem::absolute_path> source_repository();
 
     // TEMPLATE DECLARATION ============================================================================================

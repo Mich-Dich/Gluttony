@@ -1,0 +1,181 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The World panel's model: every entity of the world indexed by region, folder (GLT::world::folder) and parent, the
+// search query and the rows the panel shows. Made for worlds with millions of entities: the index is rebuilt only when
+// entities come or go (else the changed ones are updated in place), the rows of the open tree are flattened only when
+// the index, the query or what is open changes, and the panel draws only the rows on screen.
+//
+// Search syntax (words are ANDed, `|` starts another alternative):
+//
+//     torch                   the name contains "torch" (unnamed entities are "Entity <index>")
+//     "torch light"           a phrase
+//     -torch  !torch          not
+//     >light  has:light       has a component: light, point, spot, sun, camera, mesh, material, observer, roaming,
+//                             hidden, or any other by its type name
+//     region:crypt            in a region whose name contains "crypt" (region:global: in none)
+//     folder:lights           filed in a folder whose path contains "lights"
+//     id:42                   the entity with index 42
+//     torch | >camera         either
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // What an entity has, for icons and fast `has:` searches
+    compile_time u16 has_geometry = 1;
+    compile_time u16 has_point_light = 2;
+    compile_time u16 has_spot_light = 4;
+    compile_time u16 has_sun = 8;
+    compile_time u16 has_camera = 16;
+    compile_time u16 has_material = 32;
+    compile_time u16 has_observer = 64;
+    compile_time u16 is_hidden = 128;
+    compile_time u16 has_children = 256;
+    compile_time u16 is_roaming = 512;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a row of the panel is
+    enum outline_kind : u8 {
+
+        group = 0,                          // a region, or the global entities (`ref` 0)
+        folder,                             // `ref`: the folder's index
+        entity,                             // `ref`: the entity's index in the model
+    }
+
+    // A row of the panel
+    struct outline_row {
+
+        GLT::editor::outline_kind                   kind = GLT::editor::outline_kind::entity;
+        u32                                         ref = 0;
+        u32                                         depth = 0;
+    }
+
+    // An entity as the model knows it. Links are indices + 1 (0: none)
+    struct outline_entity {
+
+        std::ecs::entity                            entity = default;
+        u32                                         region = 0;             // its region's id value (0: global)
+        u32                                         folder = 0;             // its folder
+        u32                                         parent = 0;             // its parent's entry + 1 (0: none)
+        std::ecs::entity                            parent_entity = std::ecs::entity::null();
+        u32                                         first_child = 0;
+        u32                                         next = 0;               // the next entity in the same place
+        u16                                         mask = 0;               // has_... bits
+        std::string                                 name = default;         // "" when it has none
+        std::string                                 path = default;         // its folder component ("" at the top)
+    }
+
+    // A folder of a region (or of the global entities): from entities' folder components and the map's folders
+    struct outline_folder {
+
+        u32                                         region = 0;
+        std::string                                 path = default;         // "Lights/Torches"
+        u32                                         parent = 0;             // the folder it is in
+        u32                                         first_folder = 0;
+        u32                                         next_folder = 0;
+        u32                                         first_entity = 0;
+        usize                                       count = 0;              // entities in it and its sub-folders
+        usize                                       hidden = 0;             // of them hidden
+        u32                                         depth = 0;
+        bool                                        empty_kept = false;     // listed in the map (kept while empty)
+        bool                                        used = false;           // has entities, or is kept (or one inside)
+    }
+
+    // A region (or the global entities) at the top of the tree
+    struct outline_group {
+
+        u32                                         region = 0;             // 0: the global entities
+        u32                                         parent = 0;             // the region's parent group
+        u32                                         first_folder = 0;
+        u32                                         first_entity = 0;
+        u32                                         first_group = 0;        // child regions
+        u32                                         next_group = 0;
+        usize                                       count = 0;
+        usize                                       hidden = 0;             // of them hidden
+    }
+
+    // A word of the search
+    enum term_kind : u8 {
+
+        word = 0,
+        has,
+        region,
+        folder,
+        id,
+    }
+
+    struct search_term {
+
+        GLT::editor::term_kind                      kind = GLT::editor::term_kind::word;
+        std::string                                 text = default;         // lower case
+        bool                                        negate = false;
+        u16                                         mask = 0;               // has: the bits it stands for (0: by name)
+    }
+
+    // The parsed search: alternatives of terms that must all match
+    struct search_query {
+
+        std::darray<std::darray<GLT::editor::search_term>> alternatives = default;
+
+        bool is_empty();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The query of a search text (see above)
+    GLT::editor::search_query parse_query(std::str text);
+
+    // `text` as lower case ASCII contains `lower` (already lower case)
+    bool contains_folded(std::str text, std::str lower);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The model (see above). The panel calls refresh() every pass, then rows()
+    class outline_model {
+    public:
+
+        static GLT::editor::outline_model make();
+
+        // Updates the index from the world's changes, and the rows when anything they show changed. `open_groups`,
+        // `open_folders` ("<region>/<path>") and `open_entities` say what is open
+        void refresh(mut std::ecs::world& world, std::str query, std::span<u32> open_groups,
+            std::span<std::string> open_folders, std::span<u64> open_entities) mut;
+
+        // The rows to show (the open tree, or the matches of the query, flat)
+        std::span<GLT::editor::outline_row> rows();
+        bool filtering();
+
+        std::span<GLT::editor::outline_entity> entities();
+        std::span<GLT::editor::outline_folder> folders();
+        std::span<GLT::editor::outline_group> groups();
+
+        // The entity of `e`, none when the model doesn't know it (yet)
+        std::option<u32> index_of(std::ecs::entity e);
+
+        // How many entities the world has, and how many match the query
+        usize total();
+        usize matches();
+
+        // Rebuilds everything at the next refresh
+        void invalidate() mut;
+
+        // Links the rows again at the next refresh, though nothing seems changed
+        void relink_next() mut;
+
+        // The key of a folder for the open set ("<region>/<path>")
+        std::string folder_key(u32 folder);
+    }
+
+}

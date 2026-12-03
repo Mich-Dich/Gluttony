@@ -2,6 +2,7 @@ import std;
 import plugin_system::i_plugin;
 import platform::window_types;
 import render::scene;
+import render::material;
 
 
 
@@ -36,16 +37,19 @@ namespace GLT::api {
     // What a renderer plugin is, exported as `renderer` (@std::plugin_export); read without making the renderer
     view struct renderer_info {
 
-        std::graphics::api_name                     graphics = std::graphics::api_name::vulkan;    // the API it renders with
-        std::str                                    technique = "";         // "raster", "path tracing", "points", ... for the editor
+        // the API it renders with
+        std::graphics::api_name                     graphics = std::graphics::api_name::vulkan;
+        // "raster", "path tracing", "points", ... for the editor
+        std::str                                    technique = "";
         std::str                                    description = "";
-        i32                                         priority = 0;           // without --renderer the engine takes the highest
+        // without --renderer the engine takes the highest
+        i32                                         priority = 0;
     }
 
 
-    // An image an offscreen renderer finished: the frame that drew it was submitted, so the host's later submissions see
-    // it in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. `generation` counts the images the renderer made (a new one when
-    // the size changes)
+    // An image an offscreen renderer finished: the frame that drew it was submitted, so the host's later submissions
+    // see it in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. `generation` counts the images the renderer made (a new one
+    // when the size changes)
     struct offscreen_image {
 
         u64                                         image = 0;              // VkImage
@@ -54,7 +58,29 @@ namespace GLT::api {
         u32                                         width = 0;
         u32                                         height = 0;
         u64                                         generation = 0;
-        u64                                         frame = 0;              // the renderer's frames drawn into it so far
+        // the renderer's frames drawn into it so far
+        u64                                         frame = 0;
+    }
+
+
+    // The shape a material preview shows the material on
+    enum preview_shape : u8 {
+
+        sphere,
+        cube,
+        plane,
+    }
+
+
+    // What a host (the editor's material window) wants a preview of: a material or instance by name with values of its
+    // own on top, on a shape, `size` pixels square. Asked again every frame the preview is shown; a renderer draws
+    // previews only while they are asked for
+    struct preview_request {
+
+        std::string                                 material = default;
+        std::darray<GLT::render::parameter_override> overrides = default;
+        GLT::api::preview_shape                     shape = GLT::api::preview_shape::sphere;
+        u32                                         size = 256;
     }
 
 
@@ -73,7 +99,8 @@ namespace GLT::api {
     // host's device and the target to publish its images to
     view struct attach_context {
 
-        std::windowing::native_handle               window;                 // the main window, for the renderer's own surface
+        // the main window, for the renderer's own surface
+        std::windowing::native_handle               window;
         std::windowing::size                        framebuffer = default;  // in pixels
         std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen = std::none;
     }
@@ -87,7 +114,8 @@ namespace GLT::api {
         mut std::ecs::world&                        world;
         u64                                         frame = 0;
         f32                                         delta_time = 0.0;
-        std::windowing::size                        framebuffer = default;  // the main window's (offscreen: the size the host asks for), in pixels
+        // the main window's (offscreen: the size the host asks for), in pixels
+        std::windowing::size                        framebuffer = default;
         bool                                        first = false;
     }
 
@@ -100,13 +128,14 @@ namespace GLT::api {
 
     // CLASSES =========================================================================================================
 
-    // What an offscreen renderer and its host share: the host's Vulkan device, the size the host shows the image at, the
-    // debug views the renderer offers and the one chosen, and the newest image. Shared (std::shared_ptr) between the
-    // host's thread and the render thread; every method is thread-safe
+    // What an offscreen renderer and its host share: the host's Vulkan device, the size the host shows the image at,
+    // the debug views the renderer offers and the one chosen, and the newest image. Shared (std::shared_ptr) between
+    // the host's thread and the render thread; every method is thread-safe
     class offscreen_target : unsafe std::sendable, unsafe std::shareable {
     public:
 
-        static std::shared_ptr<GLT::api::offscreen_target> make(std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size);
+        static std::shared_ptr<GLT::api::offscreen_target> make(
+            std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size);
 
 
         // A handle to the host's device (the renderer keeps it: the device lives until both are done with it)
@@ -131,18 +160,32 @@ namespace GLT::api {
         std::option<GLT::api::offscreen_image> latest();
 
 
-        // Host: its frames use the image of `generation` now and no older one (call it after the frame that switched was
-        // submitted). Renderer: images older than seen() can go
+        // Host: its frames use the image of `generation` now and no older one (call it after the frame that switched
+        // was submitted). Renderer: images older than seen() can go
         void shown(u64 generation);
         u64 seen();
+
+        // MATERIAL PREVIEWS -------------------------------------------------------------------------------------------
+
+        // Host: wants this preview drawn (every frame it shows one). Renderer: the request since the last call, none
+        // when the host asked for none (then it draws no preview)
+        void request_preview(GLT::api::preview_request wanted);
+        std::option<GLT::api::preview_request> take_preview();
+
+        // Renderer: a preview image whose frame was submitted, in SHADER_READ_ONLY_OPTIMAL, of its own generations
+        // (a new image when the size changes). Host: the newest one; the generation it shows (as shown/seen)
+        void publish_preview(GLT::api::offscreen_image image);
+        std::option<GLT::api::offscreen_image> latest_preview();
+        void preview_shown(u64 generation);
+        u64 preview_seen();
     }
 
     // INTERFACES ======================================================================================================
 
     interface renderer : GLT::api::module {
 
-        // Main thread, after on_activate: makes what drawing into `ctx.window` needs (device, swapchain). An error leaves
-        // the engine without a renderer
+        // Main thread, after on_activate: makes what drawing into `ctx.window` needs (device, swapchain). An error
+        // leaves the engine without a renderer
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut;
 
 

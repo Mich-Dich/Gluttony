@@ -1,0 +1,82 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // How much farther than the radius a loaded region stays
+    private compile_time f32 keep_factor = 1.25;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class grid_layout {
+    public:
+
+        static world_plugin::grid_layout make(f32 radius) {
+
+            return world_plugin::grid_layout{ .radius = radius.max(0.001) };
+        }
+
+
+        std::str name() override { return "grid"; }
+
+
+        void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override {
+
+            seen = std::darray<GLT::world::observer_view>::from(observers);
+        }
+
+
+        GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override {
+
+            bool kept =
+                region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
+            f32 reach = if (kept) { radius * world_plugin::keep_factor } else { radius };
+            mut GLT::world::relevance best = GLT::world::relevance{};
+            for (GLT::world::observer_view& o : seen) {
+                f32 d = GLT::world::outside_by(region.shape, region.place.to_local(o.at));
+                if (d > reach) { continue; }
+                f32 priority = o.weight * (1.0 - (d / reach)).max(0.05);
+                if (priority <= best.priority) { continue; }
+                u32 band = cast::saturate<u32>(d / radius * cast::round<f32>(region.lods));
+                best = GLT::world::relevance{ .priority = priority,
+                    .lod = cast::saturate<u8>(band.min(cast<u32>(region.lods) - 1)) };
+            }
+            return best;
+        }
+
+    private:
+        f32                                         radius = 48.0;
+        std::darray<GLT::world::observer_view>      seen = default;         // the observers of this pass
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

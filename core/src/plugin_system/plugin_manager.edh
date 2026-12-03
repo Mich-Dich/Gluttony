@@ -14,20 +14,23 @@ namespace GLT::plugin_manager {
 
     // TYPES ===========================================================================================================
 
-    // What discovery read from a plugin's `info`, copied out of it: the library is closed again right after, so a plugin
-    // nobody activates holds no memory
+    // What discovery read from a plugin's `info`, copied out of it: the library is closed again right after, so a
+    // plugin nobody activates holds no memory
     struct known_plugin {
 
         std::string                 name = default;
         std::string                 display_name = default;
+        std::static_str             traced = "";                // the name of its on_update zone (std::trace::intern)
         std::version                version = default;
         GLT::api::phase             load_phase = GLT::api::phase::on_demand;
         bool                        ticks = false;
         std::darray<std::string>    dependencies = default;
         std::filesystem::path       path = default;
-        bool                        renderer = false;           // its entry class is a GLT::api::renderer: the render system loads it, not the phases
+        // its entry class is a GLT::api::renderer: the render system loads it, not the phases
+        bool                        renderer = false;
         i32                         renderer_priority = 0;      // its GLT::api::renderer_info's
-        std::graphics::api_name     renderer_graphics = std::graphics::api_name::vulkan;    // the API it renders with (renderer_info)
+        // the API it renders with (renderer_info)
+        std::graphics::api_name     renderer_graphics = std::graphics::api_name::vulkan;
 
         // how many acquired it (the phase that activated it counts as one)
         u32                         users = 0;
@@ -38,15 +41,15 @@ namespace GLT::plugin_manager {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Reads the `info` of every plugin below `plugin_dir` (subfolders too) without making anything, and orders the plugins
-    // so that each comes after its dependencies. Plugins with missing dependencies or in a dependency cycle are left out,
-    // with an error in the log. Returns how many plugins are usable. Calling it again forgets the plugins found before
-    // (none may be active)
+    // Reads the `info` of every plugin below `plugin_dir` (subfolders too) without making anything, and orders the
+    // plugins so that each comes after its dependencies. Plugins with missing dependencies or in a dependency cycle are
+    // left out, with an error in the log. Returns how many plugins are usable. Calling it again forgets the plugins
+    // found before (none may be active)
     u32 discover_plugins(std::filesystem::path& plugin_dir);
 
 
-    // Activates the plugin `name` and, first, its dependencies; counts one more user if it is active already. False (and
-    // nothing changed) when it or a dependency can't be activated
+    // Activates the plugin `name` and, first, its dependencies; counts one more user if it is active already. False
+    // (and nothing changed) when it or a dependency can't be activated
     bool acquire(std::str name, mut GLT::api::lifecycle_context& ctx);
 
 
@@ -55,8 +58,8 @@ namespace GLT::plugin_manager {
     void release(std::str name, mut GLT::api::lifecycle_context& ctx);
 
 
-    // Activates the plugins whose `load_phase` is `new_phase`, in dependency order `final_cleanup` deactivates every plugin,
-    // dependents first
+    // Activates the plugins whose `load_phase` is `new_phase`, in dependency order `final_cleanup` deactivates every
+    // plugin, dependents first
     void enter_phase(GLT::api::phase new_phase, mut GLT::api::lifecycle_context& ctx);
 
 
@@ -64,12 +67,13 @@ namespace GLT::plugin_manager {
     void update_plugins(mut GLT::api::update_context& ctx);
 
 
-    // Replaces the active plugin `name` with the build now at its path (hot reload), keeping its @std::hot_reload_state fields
+    // Replaces the active plugin `name` with the build now at its path (hot reload), keeping its @std::hot_reload_state
+    // fields
     std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx);
 
 
-    // The plugins found, in dependency order. Borrows the manager's list: no function that changes it (acquire, release,
-    // enter_phase, ...) may run while the span is used
+    // The plugins found, in dependency order. Borrows the manager's list: no function that changes it (acquire,
+    // release, enter_phase, ...) may run while the span is used
     std::span<GLT::plugin_manager::known_plugin> plugins();
 
 

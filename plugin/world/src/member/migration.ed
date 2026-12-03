@@ -1,0 +1,120 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // An entity that may change region
+    private struct candidate {
+
+        std::ecs::entity                            entity = default;
+        GLT::world::region_id                       region = default;
+        std::math::vec3                             position = default;     // in its region's frame
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Moves the candidates that left their region into the loaded region they are in now
+    private usize move_candidates(mut std::ecs::world& world, GLT::world::world_map& map,
+        std::span<world_plugin::candidate> list, f32 margin) {
+
+        mut usize moved = 0;
+        for (world_plugin::candidate& c : list) {
+            GLT::world::frame from = map.frame_of(c.region);
+            GLT::world::world_point at = from.to_world(c.position);
+            GLT::world::region_id target = match (map.locate(at, c.region, margin)) {
+                std::some(found) => found,
+                std::none => continue,
+            };
+            if (target == c.region) { continue; }
+            bool ready = match (map.find(target)) {
+                std::some(r) => r.state == GLT::world::region_state::loaded
+                    || r.state == GLT::world::region_state::unloading,
+                std::none => false,
+            };
+            if (!ready) { continue; }
+            GLT::world::frame to = map.frame_of(target);
+            mut GLT::render::transform& t = world.get_mut<GLT::render::transform>(c.entity);
+            t.world = from.into(to, t.world);
+            mut GLT::world::member& m = world.get_mut<GLT::world::member>(c.entity);
+            m.region = target;
+            moved += 1;
+        }
+        return moved;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    usize migrate_moved(mut std::ecs::world& world, GLT::world::world_map& map, f32 margin, u32 since) {
+
+        mut std::darray<world_plugin::candidate> list = default;
+        std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
+        world.each(changed, [mut &list](std::ecs::entity e, GLT::world::member& m, GLT::render::transform& t) {
+            if (m.kind == GLT::world::membership::roaming || m.region.is_none()) {
+                list.push(world_plugin::candidate{ .entity = e, .region = m.region, .position = t.world.c3 });
+            }
+        });
+        std::ecs::filter added = std::ecs::filter::make().added<GLT::world::member>().since(since);
+        world.each(added, [mut &list](std::ecs::entity e, GLT::world::member& m, GLT::render::transform& t) {
+            if (m.region.is_none()) {
+                list.push(world_plugin::candidate{ .entity = e, .region = m.region, .position = t.world.c3 });
+            }
+        });
+        return world_plugin::move_candidates(mut world, map, list.as_span(), margin);
+    }
+
+
+    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region,
+        f32 margin) {
+
+        mut std::darray<world_plugin::candidate> list = default;
+        world.each([mut &list, region](std::ecs::entity e, GLT::world::member& m, GLT::render::transform& t) {
+            if (m.region == region && m.kind == GLT::world::membership::roaming) {
+                list.push(world_plugin::candidate{ .entity = e, .region = m.region, .position = t.world.c3 });
+            }
+        });
+        return world_plugin::move_candidates(mut world, map, list.as_span(), margin);
+    }
+
+
+    void count_members(mut std::ecs::world& world, mut GLT::world::world_map& map) {
+
+        mut std::darray<usize> counts = default;
+        counts.resize(map.regions.length(), 0);
+        world.each([mut &counts](GLT::world::member& m) {
+            if (!m.region.is_none() && cast<usize>(m.region.value) <= counts.length()) {
+                counts[cast<usize>(m.region.value) - 1] += 1;
+            }
+        });
+        for (usize i : 0..counts.length()) { map.regions[i].entities = counts[i]; }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

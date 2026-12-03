@@ -1,0 +1,617 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::mesh;
+import engine::world::space;
+import engine::world::naming;
+import file::world_file;
+import region::store;
+import layout::cell;
+import layout::grid;
+import stream::streamer;
+import member::migration;
+import sample::dungeon;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The world plugin: opens the project's world (`<project>/world/main.world`; a sample dungeon is written first when
+// there is none), keeps its regions in the GLT::world::world_map resource and streams them: each pass it finds the
+// observers (entities with GLT::world::observer, else the active camera), asks the layout how much each region is
+// wanted, loads and unloads regions (their files are read on a thread of their own), moves roaming entities between
+// regions and tells what it did with region_loaded / region_unloaded. A save_requested writes the world file (its start
+// region becomes the observers' region, so the world opens where it was left) and every region that changed; unloaded
+// regions keep their changes in memory until then.
+//
+// Test hook: GLT_WORLD_TOUR=1 walks the camera (a roaming member) through the sample dungeon, from the hall to the well
+// room, waits there for the regions behind it to unload, then saves the world and quits; GLT_WORLD_VERBOSE=1 prints
+// what is loaded, unloaded and moved.
+//
+// Hot reloading the plugin keeps the regions that are loaded in the world; unsaved changes of unloaded regions are lost
+// (the log says how many)
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "world",
+        .display_name = "World",
+        .description  = "Regions streamed around the observers: the project's world file, its layouts and region files",
+        .category     = "world",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::post_application_init,
+        .ticks        = true,
+        .dependencies = [],
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The tour's way through the sample dungeon: a region and a point in it
+    private struct waypoint {
+
+        std::static_str                             region = "";
+        std::math::vec3                             at = default;
+    }
+
+
+    private std::array<world_plugin::waypoint, 7> tour_path() {
+
+        return [
+            world_plugin::waypoint{ .region = "hall_entrance", .at = std::math::vec3::make(0.0, 1.7, 4.5) },
+            world_plugin::waypoint{ .region = "hall_entrance", .at = std::math::vec3::make(0.0, 1.7, -5.0) },
+            world_plugin::waypoint{ .region = "corridor_a", .at = std::math::vec3::make(0.0, 1.7, 0.0) },
+            world_plugin::waypoint{ .region = "crypt", .at = std::math::vec3::make(0.0, 1.7, 6.0) },
+            world_plugin::waypoint{ .region = "crypt", .at = std::math::vec3::make(5.0, 1.7, 0.0) },
+            world_plugin::waypoint{ .region = "corridor_b", .at = std::math::vec3::make(0.0, 1.7, 0.0) },
+            world_plugin::waypoint{ .region = "well_room", .at = std::math::vec3::make(-1.5, 1.7, 2.5) },
+        ];
+    }
+
+    // The layout a world file names (cells when it names none or one this plugin doesn't have)
+    private std::unique_ptr<GLT::world::layout> layout_for(world_plugin::world_settings& settings) {
+
+        if (settings.layout.as_str() == "grid") {
+            return std::unique_ptr<world_plugin::grid_layout>::make(
+                world_plugin::grid_layout::make(settings.stream_radius));
+        }
+        if (!settings.layout.is_empty() && settings.layout.as_str() != "cells") {
+            std::println(f"world: there is no layout {settings.layout.as_str()}; the world streams as cells");
+        }
+        return std::unique_ptr<world_plugin::cell_layout>::make(world_plugin::cell_layout::make(settings.stream_depth));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class world_plugin_entry : GLT::api::module {
+    public:
+
+        static world_plugin_entry make() { return world_plugin_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            poster = std::some(ctx.events.poster());
+            match (ctx.events.claim<GLT::world::save_requested>(std::event::inbox_options{})) {
+                std::ok(inbox) => { saves = std::some(move inbox); },
+                std::error(_) => std::println("world: another plugin claims save_requested; this one can't save"),
+            }
+            project = ctx.project.root.clone();
+            verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            touring = match (std::env::variable("GLT_WORLD_TOUR")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            folder = project / "world";
+            store = std::some(world_plugin::region_store::make());
+            if (!ctx.world.has_resource<GLT::world::world_map>()) {
+                ctx.world.set_resource(GLT::world::world_map::make());
+            }
+            open(mut ctx.world);
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            mut usize lost = 0;
+            match (mut store) {
+                std::some(s) => {
+                    for (GLT::world::region_info& r : ctx.world.resource<GLT::world::world_map>().regions) {
+                        if (r.state == GLT::world::region_state::unloaded && s.kept(r.id).is_some()) { lost += 1; }
+                    }
+                    s.stop();
+                },
+                std::none => {},
+            }
+            if (lost > 0) { std::println(f"world: the unsaved changes of {lost} unloaded regions are lost"); }
+            // loaded regions stay in the world and are taken up again by the next activation; regions being read are
+            // not
+            if (ctx.world.has_resource<GLT::world::world_map>()) {
+                mut GLT::world::world_map& map = ctx.world.resource_mut<GLT::world::world_map>();
+                for (mut GLT::world::region_info& r : map.regions) {
+                    if (r.state == GLT::world::region_state::loading) { r.state = GLT::world::region_state::unloaded; }
+                }
+            }
+            store = std::none;
+            layout = std::none;
+            saves = std::none;
+            poster = std::none;
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override {
+
+            if (!opened) { return; }
+            std::trace::zone traced = std::trace::begin("world");
+            // the map is taken out of its resource for the pass (the world changes while it is read) and put back at
+            // the end; the resource itself stays the application's
+            if (!ctx.world.has_resource<GLT::world::world_map>()) { return; }
+            mut GLT::world::world_map map = std::take(mut ctx.world.resource_mut<GLT::world::world_map>());
+
+            // saving first: what the user saw when asking
+            mut bool save = false;
+            match (mut saves) {
+                std::some(inbox) => { while (inbox.next() is std::some(request)) { save = true; } },
+                std::none => {},
+            }
+            if (save) {
+                save_world(mut ctx.world, mut map);
+                if (touring && tour_end == 1) {
+                    tour_end = 2;
+                    if (poster is std::some(p)) {
+                        _ = p.post(GLT::api::quit_requested{ .reason = std::string::from("the world tour is over") });
+                    }
+                }
+            }
+
+            // regions whose files were read
+            receive_regions(mut ctx.world, mut map);
+
+            if (touring) { tour(mut ctx.world, map, ctx.delta_time); }
+
+            // roaming entities that moved into another region
+            u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
+            usize moved = world_plugin::migrate_moved(mut ctx.world, map, document.settings.margin, since);
+            if (verbose && moved > 0) { std::println(f"world: {moved} entities changed region"); }
+            track_changes(mut ctx.world, mut map, since);
+            seen_tick = ctx.world.tick();
+
+            // what the observers want
+            std::darray<GLT::world::observer_view> observers = observers_of(mut ctx.world, map);
+            match (mut layout) {
+                std::some(l) => {
+                    world_plugin::stream_plan plan = streams.plan(mut map, mut *l, observers.as_span(),
+                        document.settings, ctx.delta_time);
+                    for (GLT::world::region_id id : plan.loads) {
+                        if (map.find(id) is std::some(r)) { request_region(r); }
+                    }
+                    for (GLT::world::region_id id : plan.unloads) { unload_region(mut ctx.world, mut map, id); }
+                },
+                std::none => {},
+            }
+            world_plugin::count_members(mut ctx.world, mut map);
+            for (usize i : 0..map.regions.length().min(known_counts.length())) {
+                // members came or went (destroyed, created, moved to another region): the region differs from its file
+                mut GLT::world::region_info& r = map.regions[i];
+                bool settled = r.state == GLT::world::region_state::loaded && ctx.world.tick() > loaded_at[i] + 1;
+                if (settled && r.entities != known_counts[i]) { r.changed = true; }
+                known_counts[i] = r.entities;
+            }
+            ctx.world.resource_mut<GLT::world::world_map>() = move map;
+        }
+
+    private:
+        std::option<world_plugin::region_store>                         store = std::none;
+        std::option<std::unique_ptr<GLT::world::layout>>                layout = std::none;
+        std::option<std::event::inbox<GLT::world::save_requested>>      saves = std::none;
+        std::option<std::event::poster>                                 poster = std::none;
+        world_plugin::streamer                                          streams = world_plugin::streamer::make();
+        world_plugin::world_document                                    document = default;
+        std::filesystem::path                                           project = default;
+        // the world file and region files
+        std::filesystem::path                                           folder = default;
+        bool                                                            opened = false;
+        // the world's tick at the last migration
+        u32                                                             seen_tick = 0;
+        // per region: the world's tick when it was loaded
+        std::darray<u32>                                                loaded_at = default;
+        // per region: its members the last pass
+        std::darray<usize>                                              known_counts = default;
+        // GLT_WORLD_VERBOSE=1: prints what it loads and unloads
+        bool                                                            verbose = false;
+        // GLT_WORLD_TOUR=1 (see above)
+        bool                                                            touring = false;
+        f32                                                             toured = 0.0;         // meters walked
+        // 1: saving asked, 2: quit asked
+        u32                                                             tour_end = 0;
+
+
+        // Reads the world file into the map (writing the sample first when the project has none). A map that already
+        // holds this world (the plugin was reloaded) keeps its regions and their states
+        void open(mut std::ecs::world& world) mut {
+
+            std::filesystem::path main = folder / "main.world";
+            if (world_plugin::is_blank_file(main)) {
+                std::println(f"world: {project.as_str()} has no world yet; writing the sample dungeon");
+                if (world_plugin::write_sample(project.clone()) is std::error(problem)) {
+                    std::println(f"world: the sample can't be written: {problem.as_str()}");
+                    return;
+                }
+            }
+            std::string text = match (std::filesystem::read_text(main)) {
+                std::ok(t) => move t,
+                std::error(e) => {
+                    std::println(f"world: {main.as_str()} can't be read [{e}]");
+                    return;
+                },
+            };
+            mut GLT::world::world_map fresh = GLT::world::world_map::make();
+            document = match (world_plugin::read_world(text.as_str(), mut fresh)) {
+                std::ok(doc) => move doc,
+                std::error(problem) => {
+                    std::println(f"world: {main.as_str()}:{problem.line}: {problem.message.as_str()}");
+                    return;
+                },
+            };
+            fresh.file = main.clone();
+            mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
+            bool same = map.file == main && map.regions.length() == fresh.regions.length();
+            if (same) {
+                // taken up again: the loaded regions' entities are still in the world
+                for (usize i : 0..fresh.regions.length()) {
+                    fresh.regions[i].state = map.regions[i].state;
+                    fresh.regions[i].lod = map.regions[i].lod;
+                    if (fresh.regions[i].state == GLT::world::region_state::loading) {
+                        fresh.regions[i].state = GLT::world::region_state::unloaded;
+                    }
+                }
+                fresh.generation = map.generation + 1;
+            }
+            map = move fresh;
+            match (mut store) {
+                std::some(s) => {
+                    s.open(folder.clone(), map.regions.length());
+                },
+                std::none => {},
+            }
+            streams.reset(map.regions.length());
+            loaded_at = std::darray<u32>{};
+            loaded_at.resize(map.regions.length(), world.tick());
+            known_counts = std::darray<usize>{};
+            known_counts.resize(map.regions.length(), 0);
+            for (usize i : 0..map.regions.length()) { known_counts[i] = map.regions[i].entities; }
+            layout = std::some(world_plugin::layout_for(document.settings));
+            opened = true;
+            std::println(
+                f"world: {map.name.as_str()} ({map.regions.length()} regions, {map.links.length()} links, {map.layout.as_str()})");
+        }
+
+
+        // Marks the loaded regions whose members' saved components changed after tick `since` (not the pass a region
+        // loaded in: loading adds them all)
+        void track_changes(mut std::ecs::world& world, mut GLT::world::world_map& map, u32 since) mut {
+
+            mut std::darray<u32> touched = default;
+            std::ecs::filter moved = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
+            world.each(moved,
+                [mut &touched](GLT::world::member& m, GLT::render::transform& c) { touched.push(m.region.value); });
+            std::ecs::filter shown = std::ecs::filter::make().changed<GLT::render::mesh>().since(since);
+            world.each(shown,
+                [mut &touched](GLT::world::member& m, GLT::render::mesh& c) { touched.push(m.region.value); });
+            std::ecs::filter looks = std::ecs::filter::make().changed<GLT::render::material>().since(since);
+            world.each(looks,
+                [mut &touched](GLT::world::member& m, GLT::render::material& c) { touched.push(m.region.value); });
+            std::ecs::filter lit = std::ecs::filter::make().changed<GLT::render::light>().since(since);
+            world.each(lit,
+                [mut &touched](GLT::world::member& m, GLT::render::light& c) { touched.push(m.region.value); });
+            std::ecs::filter seen = std::ecs::filter::make().changed<GLT::render::camera>().since(since);
+            world.each(seen,
+                [mut &touched](GLT::world::member& m, GLT::render::camera& c) { touched.push(m.region.value); });
+            std::ecs::filter named = std::ecs::filter::make().changed<GLT::world::name>().since(since);
+            world.each(named,
+                [mut &touched](GLT::world::member& m, GLT::world::name& c) { touched.push(m.region.value); });
+            std::ecs::filter filed = std::ecs::filter::make().changed<GLT::world::folder>().since(since);
+            world.each(filed,
+                [mut &touched](GLT::world::member& m, GLT::world::folder& c) { touched.push(m.region.value); });
+            std::ecs::filter joined = std::ecs::filter::make().changed<GLT::world::member>().since(since);
+            world.each(joined, [mut &touched](GLT::world::member& m) { touched.push(m.region.value); });
+            u32 now = world.tick();
+            for (u32 id : touched) {
+                usize i = cast<usize>(id);
+                if (i == 0 || i > map.regions.length() || i > loaded_at.length()) { continue; }
+                if (now <= loaded_at[i - 1] + 1) { continue; }
+                mut GLT::world::region_info& r = map.regions[i - 1];
+                if (r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading) {
+                    r.changed = true;
+                }
+            }
+        }
+
+
+        // GLT_WORLD_TOUR: the camera walks the tour's path at 4 m/s; at its end the world is saved
+        void tour(mut std::ecs::world& world, GLT::world::world_map& map, f32 seconds) mut {
+
+            if (tour_end > 0) { return; }
+            mut std::option<std::ecs::entity> camera = std::none;
+            world.each([mut &camera](std::ecs::entity e, GLT::render::camera& c,
+                GLT::world::member& m) { if (c.active) { camera = std::some(e); } });
+            std::ecs::entity walker = match (camera) {
+                std::some(e) => e,
+                std::none => return,
+            };
+            std::array<world_plugin::waypoint, 7> path = world_plugin::tour_path();
+            mut std::darray<GLT::world::world_point> points = default;
+            for (world_plugin::waypoint& w : path) {
+                match (map.named(w.region)) {
+                    std::some(id) => points.push(map.frame_of(id).to_world(w.at)),
+                    std::none => return,                                    // not the sample dungeon
+                }
+            }
+            toured += 4.0 * seconds;
+            mut f64 left = cast<f64>(toured);
+            mut std::option<GLT::world::world_point> at = std::none;
+            for (usize i : 0..points.length() - 1) {
+                f64 length = points[i + 1].distance(points[i]);
+                if (left <= length) {
+                    at = std::some(points[i] + (points[i + 1] - points[i]) * (left / length));
+                    break;
+                }
+                left -= length;
+            }
+            match (at) {
+                std::some(point) => {
+                    GLT::world::frame frame = map.frame_of(GLT::world::region_of(world, walker));
+                    mut GLT::render::transform& t = world.get_mut<GLT::render::transform>(walker);
+                    t.world.c3 = frame.to_local(point);
+                },
+                std::none => {
+                    // waits out the unload delay at the end, so the regions left behind unload before saving
+                    if (cast<f64>(toured) - cast<f64>(4.0 * (document.settings.unload_delay
+                        + 2.0)) < total_length(points.as_span())) { return; }
+                    tour_end = 1;
+                    if (verbose) {
+                        std::string ended = match (map.find(GLT::world::region_of(world, walker))) {
+                            std::some(r) => r.name.clone(),
+                            std::none => std::string::from("no region"),
+                        };
+                        std::println(f"world: the tour is over in {ended.as_str()}");
+                    }
+                    if (poster is std::some(p)) {
+                        _ = p.post(GLT::world::save_requested{ .reason = std::string::from("the world tour") });
+                    }
+                },
+            }
+        }
+
+
+        f64 total_length(std::span<GLT::world::world_point> points) {
+
+            mut f64 sum = 0.0;
+            for (usize i : 1..points.length()) { sum += points[i].distance(points[i - 1]); }
+            return sum;
+        }
+
+
+        // Where the observers are: entities with an observer component, else the active camera
+        std::darray<GLT::world::observer_view> observers_of(mut std::ecs::world& world, GLT::world::world_map& map) {
+
+            mut std::darray<std::ecs::entity> found = default;
+            mut std::darray<f32> weights = default;
+            world.each([mut &found, mut &weights](std::ecs::entity e, GLT::world::observer& o,
+                GLT::render::transform& t) {
+                found.push(e);
+                weights.push(o.weight);
+            });
+            mut std::darray<GLT::world::observer_view> out = default;
+            for (usize i : 0..found.length()) {
+                GLT::world::region_id in = match (world.find<GLT::world::member>(found[i])) {
+                    std::some(m) => m.region,
+                    std::none => GLT::world::region_id::none(),
+                };
+                GLT::world::world_point at =
+                    map.frame_of(in).to_world(world.get<GLT::render::transform>(found[i]).world.c3);
+                GLT::world::region_id inside = map.locate(at, in,
+                    document.settings.margin).value_or(GLT::world::region_id::none());
+                out.push(GLT::world::observer_view{ .at = at, .region = inside, .weight = weights[i] });
+            }
+            if (out.is_empty()) {
+                // the active camera: its region from its member, through the map taken out of the world
+                mut std::option<std::ecs::entity> camera = std::none;
+                mut i32 order = 0;
+                world.each([mut &camera, mut &order](std::ecs::entity e, GLT::render::camera& c,
+                    GLT::render::transform& t) {
+                    if (c.active && (camera.is_none() || c.order < order)) {
+                        camera = std::some(e);
+                        order = c.order;
+                    }
+                });
+                if (camera is std::some(e)) {
+                    GLT::world::region_id in = match (world.find<GLT::world::member>(e)) {
+                        std::some(m) => m.region,
+                        std::none => GLT::world::region_id::none(),
+                    };
+                    GLT::world::world_point at =
+                        map.frame_of(in).to_world(world.get<GLT::render::transform>(e).world.c3);
+                    out.push(GLT::world::observer_view{ .at = at,
+                        .region = map.locate(at, in,
+                        document.settings.margin).value_or(GLT::world::region_id::none()) });
+                }
+            }
+            if (out.is_empty() && !document.settings.start.is_empty()) {
+                // nothing observes yet (the camera may be in a region file): the start region is wanted
+                if (map.named(document.settings.start.as_str()) is std::some(id)) {
+                    out.push(GLT::world::observer_view{ .at = map.frame_of(id).origin, .region = id });
+                }
+            }
+            return out;
+        }
+
+
+        void request_region(GLT::world::region_info& region) mut {
+
+            match (mut store) {
+                std::some(s) => s.request(region),
+                std::none => {},
+            }
+        }
+
+
+        // Loads the regions whose entities are ready, as many as the world allows per pass (the rest wait)
+        void receive_regions(mut std::ecs::world& world, mut GLT::world::world_map& map) mut {
+
+            mut world_plugin::region_store s = match (std::take(mut store)) {
+                std::some(found) => move found,
+                std::none => return,
+            };
+            mut std::darray<world_plugin::ready_region> arrived = s.finished();
+            for (mut world_plugin::ready_region& ready : arrived) {
+                match (map.find_mut(ready.region)) {
+                    std::some(r) => {
+                        if (r.state != GLT::world::region_state::loading) { continue; }     // no longer wanted
+                        if (!ready.error.is_empty()) {
+                            std::println(f"world: region {r.name.as_str()}: {ready.error.as_str()}");
+                            // empty, so it isn't asked for again and again
+                            r.state = GLT::world::region_state::loaded;
+                            continue;
+                        }
+                        bool from_memory = s.kept(r.id).is_some();
+                        match (s.load(mut world, r.id, std::take(mut ready.bytes))) {
+                            std::ok(count) => {
+                                r.state = GLT::world::region_state::loaded;
+                                r.changed = from_memory;
+                                usize i = cast<usize>(r.id.value) - 1;
+                                if (i < loaded_at.length()) {
+                                    loaded_at[i] = world.tick();
+                                    known_counts[i] = count;
+                                }
+                                if (verbose) { std::println(f"world: loaded {r.name.as_str()} ({count} entities)"); }
+                                if (poster is std::some(p)) {
+                                    _ = p.post(GLT::world::region_loaded{ .region = r.id, .name = r.name.clone(),
+                                        .entities = count });
+                                }
+                            },
+                            std::error(problem) => {
+                                std::println(f"world: region {r.name.as_str()}: {problem.as_str()}");
+                                r.state = GLT::world::region_state::loaded;
+                            },
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+            store = std::some(move s);
+        }
+
+
+        void unload_region(mut std::ecs::world& world, mut GLT::world::world_map& map, GLT::world::region_id id) mut {
+
+            _ = world_plugin::migrate_out_of(mut world, map, id, document.settings.margin);
+            bool changed = match (map.find(id)) {
+                std::some(r) => r.changed,
+                std::none => false,
+            };
+            usize count = match (mut store) {
+                std::some(s) => s.unload(mut world, id, changed),
+                std::none => return,
+            };
+            match (map.find_mut(id)) {
+                std::some(r) => {
+                    r.state = GLT::world::region_state::unloaded;
+                    r.entities = 0;
+                    if (verbose) {
+                        std::println(
+                            f"world: unloaded {r.name.as_str()} ({count} entities{if (changed) { ", kept in memory" } else { "" }})");
+                    }
+                    if (poster is std::some(p)) {
+                        _ = p.post(GLT::world::region_unloaded{ .region = id, .name = r.name.clone(),
+                            .entities = count });
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
+        // Writes the world file and every region whose entities differ from its file
+        void save_world(mut std::ecs::world& world, mut GLT::world::world_map& map) mut {
+
+            mut world_plugin::region_store s = match (std::take(mut store)) {
+                std::some(found) => move found,
+                std::none => return,
+            };
+            mut std::darray<std::string> failed = default;
+            mut usize written = 0;
+            // the next start is where the observers are now: the region of the first one that is in a region
+            for (GLT::world::observer_view& o : observers_of(mut world, map)) {
+                if (map.find(o.region) is std::some(r)) {
+                    document.settings.start = r.name.clone();
+                    break;
+                }
+            }
+            std::filesystem::path main = folder / "main.world";
+            if (std::filesystem::write_text(main, world_plugin::write_world(map, document).as_str()).is_error()) {
+                failed.push(std::string::from(main.as_str()));
+            }
+            for (mut GLT::world::region_info& r : map.regions) {
+                std::filesystem::path file = folder / world_plugin::region_file_name(r).as_str();
+                bool loaded =
+                    r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading;
+                std::darray<u8> bytes = if (loaded) {
+                    // a loaded region: when its entities changed, or it has some and no file yet
+                    if (!r.changed && (r.entities == 0 || std::filesystem::exists(file))) { continue; }
+                    s.snapshot(mut world, r.id)
+                } else {
+                    match (s.kept(r.id)) {
+                        std::some(kept) => std::darray<u8>::from(kept),
+                        std::none => continue,
+                    }
+                };
+                if (std::filesystem::write_bytes(file, bytes.as_span()).is_error()) {
+                    failed.push(std::string::from(file.as_str()));
+                    continue;
+                }
+                written += 1;
+                s.saved(r.id);
+                r.changed = false;
+            }
+            bool ok = failed.is_empty();
+            std::string message = if (ok) { std::format(f"Saved {map.name.as_str()}: {written} region files written") }
+                else { std::format(f"Saving {map.name.as_str()} failed: {failed[0].as_str()} can't be written") };
+            std::println(f"world: {message.as_str()}");
+            if (poster is std::some(p)) {
+                _ = p.post(GLT::world::world_saved{ .ok = ok, .message = move message, .regions = written });
+            }
+            store = std::some(move s);
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

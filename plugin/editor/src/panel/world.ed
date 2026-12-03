@@ -1,0 +1,1120 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+import engine::world::naming;
+import app::state;
+import app::outline;
+import app::outline_edit;
+import app::world_view;
+import ui::icons;
+import ui::skin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far the mouse moves with the button held before a press becomes a drag
+    private compile_time f32 drag_start = 5.0;
+
+    // Two clicks closer than this (seconds) on the same row are a double click
+    private compile_time f64 double_click = 0.4;
+
+    // The search field's help, line by line, shown while the mouse rests on it
+    private compile_time std::static_str help_words =
+        "torch  in the name  ·  \"torch light\"  a phrase  ·  -torch  not";
+    private compile_time std::static_str help_keys =
+        ">light  has:camera  what it has  ·  region:crypt  ·  folder:lights";
+    private compile_time std::static_str help_or = "id:42  one entity  ·  torch | >camera  either one";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A region as the panel shows it this frame (copied from the map)
+    private struct group_info {
+
+        std::string                                 name = default;
+        GLT::world::region_state                    state = GLT::world::region_state::unloaded;
+        u8                                          lod = 0;
+        bool                                        changed = false;
+    }
+
+
+    // What the rows asked for, done once every row is drawn (they change what the rows show)
+    private enum outline_action : u8 {
+
+        none = 0,
+        delete_selection,
+        duplicate_selection,
+        hide_selection,
+        show_selection,
+        new_folder,                         // in `target`
+        rename_folder,                      // `target`
+        remove_folder,                      // `target`
+        hide_folder,                        // `target` (with `whole`: the whole region)
+        show_folder,
+        select_folder,                      // its entities
+        drop,                               // the dragged things onto `target`
+        add_preset,                         // `preset` into `target`
+    }
+
+
+    // Where an action goes: a folder (`path` "" with `whole`: the region itself)
+    private struct action_target {
+
+        u32                                         region = 0;
+        std::string                                 path = default;
+        bool                                        whole = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private u64 entity_key(std::ecs::entity e) { return (cast<u64>(e.index) << 32) | cast<u64>(e.generation); }
+
+
+    private bool is_selected(GLT::editor::state& st, std::ecs::entity e) {
+
+        for (std::ecs::entity s : st.outline.selection) { if (s == e) { return true; } }
+        return false;
+    }
+
+
+    private void select_only(mut GLT::editor::state& st, std::ecs::entity e) {
+
+        st.outline.selection = std::darray<std::ecs::entity>::from([e]);
+        st.selected = e;
+        st.outline.anchor = e;
+        st.outline.focused_folder = std::none;
+        st.outline.group_chosen = false;
+    }
+
+
+    // A click on an entity row: alone, Ctrl toggles, Shift takes the range from the anchor in row order
+    private void click_entity(mut GLT::editor::state& st, GLT::editor::outline_model& model, std::ecs::entity e) {
+
+        if (st.input.shift && !st.outline.anchor.is_null()) {
+            mut std::darray<std::ecs::entity> range = default;
+            mut bool inside = false;
+            for (GLT::editor::outline_row& r : model.rows()) {
+                if (r.kind != GLT::editor::outline_kind::entity) { continue; }
+                std::ecs::entity x = model.entities()[cast<usize>(r.ref)].entity;
+                bool edge = x == e || x == st.outline.anchor;
+                if (edge && !inside) {
+                    inside = true;
+                    range.push(x);
+                    if (e == st.outline.anchor) { break; }
+                    continue;
+                }
+                if (inside) {
+                    range.push(x);
+                    if (edge) { break; }
+                }
+            }
+            st.outline.selection = move range;
+            st.selected = e;
+            return;
+        }
+        if (st.input.ctrl) {
+            if (GLT::editor::is_selected(st, e)) {
+                st.outline.selection.retain([e](std::ecs::entity x) { return !(x == e); });
+                st.selected = if (st.outline.selection.is_empty()) { std::ecs::entity::null() }
+                    else { st.outline.selection[st.outline.selection.length() - 1] };
+            } else {
+                st.outline.selection.push(e);
+                st.selected = e;
+            }
+            st.outline.anchor = e;
+            return;
+        }
+        GLT::editor::select_only(mut st, e);
+    }
+
+
+    private bool is_open_folder(GLT::editor::state& st, std::str key) {
+
+        for (std::string& o : st.outline.open_folders) { if (o.as_str() == key) { return true; } }
+        return false;
+    }
+
+
+    private bool is_open_group(GLT::editor::state& st, u32 region) {
+
+        for (u32 o : st.world.open_regions) { if (o == region) { return true; } }
+        return false;
+    }
+
+
+    private bool is_open_entity(GLT::editor::state& st, std::ecs::entity e) {
+
+        u64 key = GLT::editor::entity_key(e);
+        for (u64 o : st.outline.open_entities) { if (o == key) { return true; } }
+        return false;
+    }
+
+
+    private void toggle_group(mut GLT::editor::state& st, u32 region) {
+
+        if (GLT::editor::is_open_group(st, region)) {
+            st.world.open_regions.retain([region](u32 o) { return o != region; });
+        }
+        else { st.world.open_regions.push(region); }
+    }
+
+
+    private void toggle_folder(mut GLT::editor::state& st, std::string key) {
+
+        if (GLT::editor::is_open_folder(st, key.as_str())) {
+            st.outline.open_folders.retain([&key](std::string& o) { return o.as_str() != key.as_str(); });
+        } else {
+            st.outline.open_folders.push(move key);
+        }
+    }
+
+
+    private void toggle_entity(mut GLT::editor::state& st, std::ecs::entity e) {
+
+        u64 key = GLT::editor::entity_key(e);
+        if (GLT::editor::is_open_entity(st, e)) { st.outline.open_entities.retain([key](u64 o) { return o != key; }); }
+        else { st.outline.open_entities.push(key); }
+    }
+
+
+    // The icons of what an entity has, right to left
+    private std::darray<GLT::editor::icon> icons_of(u16 mask) {
+
+        mut std::darray<GLT::editor::icon> out = default;
+        if ((mask & GLT::editor::has_children) != 0) { out.push(GLT::editor::icon::relation); }
+        if ((mask & GLT::editor::has_camera) != 0) { out.push(GLT::editor::icon::camera); }
+        if ((mask & GLT::editor::has_sun) != 0) { out.push(GLT::editor::icon::sun); }
+        if ((mask & GLT::editor::has_spot_light) != 0) { out.push(GLT::editor::icon::spot_light); }
+        if ((mask & GLT::editor::has_point_light) != 0) { out.push(GLT::editor::icon::point_light); }
+        if ((mask & GLT::editor::has_material) != 0) { out.push(GLT::editor::icon::material); }
+        if ((mask & GLT::editor::has_geometry) != 0) { out.push(GLT::editor::icon::mesh); }
+        if (out.is_empty()) { out.push(GLT::editor::icon::empty); }
+        return out;
+    }
+
+
+    // A picture of the editor at `r`, else the std::ui icon `fallback`
+    private void picture(mut std::ui::painter& p, GLT::editor::icon_set& icons, GLT::editor::icon which,
+        std::ui::icon fallback,
+        std::ui::rect r, std::ui::color tint) {
+
+        match (icons.of(which)) {
+            std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 }, tint, 0.0),
+            std::none => p.list.draw_icon(fallback, r, tint),
+        }
+    }
+
+
+    // `text` cut with "…" to fit `width`
+    private std::string fitted(mut std::ui::painter& p, std::str text, std::ui::text_style style, f32 width) {
+
+        if (p.measure(text, style).x <= width) { return std::string::from(text); }
+        mut usize n = text.length();
+        while (n > 0) {
+            n -= 1;
+            while (n > 0 && (text.byte(n) & 192) == 128) { n -= 1; }       // not in the middle of a UTF-8 character
+            std::string shorter = std::format(f"{text.slice(0, n)}…");
+            if (p.measure(shorter.as_str(), style).x <= width) { return shorter; }
+        }
+        return std::string::from("…");
+    }
+
+
+    // The target of a folder or group row
+    private GLT::editor::action_target target_of(GLT::editor::outline_model& model, GLT::editor::outline_row& r) {
+
+        match (r.kind) {
+            GLT::editor::outline_kind::folder => {
+                GLT::editor::outline_folder& f = model.folders()[cast<usize>(r.ref)];
+                return GLT::editor::action_target{ .region = f.region, .path = f.path.clone() };
+            },
+            GLT::editor::outline_kind::group => {
+                return GLT::editor::action_target{ .region = model.groups()[cast<usize>(r.ref)].region, .whole = true };
+            },
+            GLT::editor::outline_kind::entity => {
+                GLT::editor::outline_entity& x = model.entities()[cast<usize>(r.ref)];
+                return GLT::editor::action_target{ .region = x.region, .path = x.path.clone() };
+            },
+        }
+    }
+
+
+    // Where new things go: the focused folder, else the focused group
+    private GLT::editor::action_target focus_target(GLT::editor::state& st) {
+
+        match (st.outline.focused_folder) {
+            std::some(f) => return GLT::editor::action_target{ .region = f.region, .path = f.path.clone() },
+            std::none => return GLT::editor::action_target{ .region = st.outline.focused_group, .whole = true },
+        }
+    }
+
+
+    // The text of a group row's right side: "loaded · LOD 0 · 26"
+    private std::string group_facts(GLT::editor::group_info& g, usize count) {
+
+        std::str state = match (g.state) {
+            GLT::world::region_state::loaded => "loaded",
+            GLT::world::region_state::loading => "loading",
+            GLT::world::region_state::unloading => "unloading",
+            GLT::world::region_state::unloaded => "unloaded",
+        };
+        std::str changed = if (g.changed) { " · changed" } else { "" };
+        if (g.state == GLT::world::region_state::unloaded) { return std::format(f"{state}{changed}"); }
+        return std::format(f"{state} · {count}{changed}");
+    }
+
+
+    // The toolbar: "+ Add" (its presets), a new folder, the search field with its help
+    private GLT::editor::outline_action toolbar(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        GLT::editor::icon_set& icons, mut GLT::editor::entity_preset& preset) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        f32 h = (28.0 * k).round();
+        f32 field_h = (34.0 * k).round();                   // what a text field needs
+        std::ui::rect bar = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = field_h });
+        f32 top = bar.y + ((field_h - h) * 0.5).round();
+        mut GLT::editor::outline_action asked = GLT::editor::outline_action::none;
+
+        // + Add
+        std::ui::text_style label = GLT::editor::ui_strong((12.5 * k).round(), t.on_accent);
+        f32 add_w = {
+            mut std::ui::painter p = w.painter();
+            (p.measure("Add", label).x + 30.0 * k).round()
+        };
+        std::ui::rect add = std::ui::rect{ .x = bar.x, .y = top, .width = add_w, .height = h };
+        std::ui::immediate::response add_resp = w.interact(std::hash("outline add"), add);
+        w.tooltip("Add an entity: in the selected folder or region, in front of the camera");
+        {
+            mut std::ui::painter p = w.painter();
+            p.list.fill(add, t.accent.mix(t.accent_hover, add_resp.state.hover), (5.0 * k).round());
+            f32 s = (12.0 * k).round();
+            p.list.draw_icon(std::ui::icon::plus,
+                std::ui::rect{ .x = add.x + (8.0 * k).round(), .y = add.y + ((h - s) * 0.5).round(),
+                .width = s, .height = s }, t.on_accent);
+            _ = p.text(std::ui::vec2{ .x = add.x + (23.0 * k).round(),
+                .y = add.y + ((h - label.size * 1.25) * 0.5).round() }, "Add", label);
+        }
+        {
+            // the menu's right edge where a menu as wide as it starting at the button ends: it opens to the right
+            f32 menu_w = (190.0 * k).round();
+            std::ui::rect under = std::ui::rect{ .x = add.x, .y = add.y, .width = menu_w, .height = add.height };
+            mut std::ui::immediate::scope menu = w.popup_at("outline add menu", under, menu_w, add_resp.clicked);
+            for (GLT::editor::entity_preset p : GLT::editor::all_presets()) {
+                std::ui::icon symbol = match (p) {
+                    GLT::editor::entity_preset::empty => std::ui::icon::none,
+                    GLT::editor::entity_preset::cube => std::ui::icon::cube,
+                    GLT::editor::entity_preset::sphere => std::ui::icon::cube,
+                    GLT::editor::entity_preset::plane => std::ui::icon::grid,
+                    GLT::editor::entity_preset::point_light => std::ui::icon::light,
+                    GLT::editor::entity_preset::spot_light => std::ui::icon::light,
+                    GLT::editor::entity_preset::camera => std::ui::icon::camera,
+                };
+                mut std::ui::immediate::scope item = menu.id(cast<u64>(p));
+                if (item.menu_item(symbol, GLT::editor::preset_name(p), "")) {
+                    preset = p;
+                    asked = GLT::editor::outline_action::add_preset;
+                }
+            }
+            if (asked == GLT::editor::outline_action::add_preset) { menu.close_popup(); }
+        }
+
+        // a new folder
+        f32 gap = (6.0 * k).round();
+        std::ui::rect folder = std::ui::rect{ .x = add.right() + gap, .y = top, .width = h, .height = h };
+        std::ui::immediate::response folder_resp = w.interact(std::hash("outline new folder"), folder);
+        w.tooltip(
+            "New folder (in the selected folder or region). Folders only sort this list; drag entities onto them");
+        {
+            mut std::ui::painter p = w.painter();
+            if (folder_resp.state.hover > 0.0) {
+                p.list.fill(folder, t.text.with_alpha(0.08 * folder_resp.state.hover), (5.0 * k).round());
+            }
+            f32 s = (18.0 * k).round();
+            GLT::editor::picture(mut p, icons, GLT::editor::icon::folder_add, std::ui::icon::folder,
+                std::ui::rect{ .x = folder.x + ((h - s) * 0.5).round(), .y = folder.y + ((h - s) * 0.5).round(),
+                .width = s, .height = s },
+                t.text);
+        }
+        if (folder_resp.clicked) { asked = GLT::editor::outline_action::new_folder; }
+
+        // the search
+        f32 search_w = (bar.right() - folder.right() - gap).max(40.0);
+        std::ui::rect search = std::ui::rect{ .x = folder.right() + gap, .y = bar.y, .width = search_w,
+            .height = field_h };
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash("outline search"), search, 0.0);
+            field.placeholder("Search   >light  -torch  region:…");
+            _ = field.width(std::ui::px(search_w)).input_text("", mut st.world_filter);
+            std::string help =
+                std::format(f"{GLT::editor::help_words}\n{GLT::editor::help_keys}\n{GLT::editor::help_or}");
+            field.tooltip(help.as_str());
+        }
+        return asked;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void world_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::editor::icon_set& icons) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+
+        // ---- toolbar ----
+        mut GLT::editor::entity_preset preset = GLT::editor::entity_preset::empty;
+        mut GLT::editor::outline_action asked = GLT::editor::toolbar(mut w, mut st, icons, mut preset);
+        mut GLT::editor::action_target target = GLT::editor::focus_target(st);
+        std::ui::styled::gap(mut w, (4.0 * k).round());
+
+        // ---- the model, and the regions as the map has them now ----
+        mut GLT::editor::outline_model model = std::take(mut st.outline.model);
+        model.refresh(mut world, st.world_filter.as_str(), st.world.open_regions.as_span(),
+            st.outline.open_folders.as_span(),
+            st.outline.open_entities.as_span());
+        mut std::darray<GLT::editor::group_info> regions = default;
+        if (world.has_resource<GLT::world::world_map>()) {
+            for (GLT::world::region_info& r : world.resource<GLT::world::world_map>().regions) {
+                regions.push(GLT::editor::group_info{ .name = r.name.clone(), .state = r.state, .lod = r.lod,
+                    .changed = r.changed });
+            }
+        }
+        st.outline.selection.retain([&world](std::ecs::entity e) { return world.alive(e); });
+        if (!world.alive(st.selected) && !st.selected.is_null()) { st.selected = std::ecs::entity::null(); }
+
+        // ---- the rows: only those on screen ----
+        f32 row_h = (24.0 * k).round();
+        f32 eye_w = (22.0 * k).round();
+        f32 indent = (16.0 * k).round();
+        f32 icon_s = (16.0 * k).round();
+        f32 footer = (20.0 * k).round();
+        std::ui::text_style plain = GLT::editor::ui_text((13.0 * k).round(), t.text);
+        std::ui::text_style strong = GLT::editor::ui_strong((13.0 * k).round(), t.text);
+        std::ui::text_style faint = GLT::editor::ui_text((11.5 * k).round(), t.faint);
+        bool filtering = model.filtering();
+        mut std::option<GLT::editor::outline_row> drop_on = std::none;
+        mut bool any_hovered = false;
+        mut bool background_clicked = false;
+        mut std::ui::vec2 cursor = st.outline.cursor;
+        mut std::option<GLT::editor::outline_row> renamed_row = std::none;
+        mut std::darray<GLT::editor::outline_row> painted = default;   // rows the eye's drag went over
+        {
+            f32 list_h = (w.available_height() - footer - (4.0 * k).round()).max(row_h * 3.0);
+            mut std::ui::immediate::scope list = w.scroll(list_h);
+            std::span<GLT::editor::outline_row> rows = model.rows();
+            f32 width = list.available_width();
+            std::ui::rect all = list.allocate(std::ui::vec2{ .x = width,
+                .y = row_h * cast::round<f32>(rows.length()) });
+            std::ui::rect clip = {
+                mut std::ui::painter p = list.painter();
+                p.list.current_clip()
+            };
+            // the empty space: a click there clears the selection, a drop there files at the top
+            std::ui::immediate::response back = list.interact(std::hash("outline background"), clip);
+            if (back.state.hovered) {
+                any_hovered = true;
+                cursor = back.cursor;
+            }
+            if (back.clicked) { background_clicked = true; }
+            usize first = cast::saturate<usize>(((clip.y - all.y) / row_h).floor().max(0.0));
+            usize last = cast::saturate<usize>(((clip.bottom() - all.y) / row_h).ceil().max(0.0)).min(rows.length());
+            for (usize i : first..last) {
+                GLT::editor::outline_row row = rows[i];
+                std::ui::rect r = std::ui::rect{ .x = all.x, .y = all.y + row_h * cast::round<f32>(i), .width = width,
+                    .height = row_h };
+                u64 id = std::hash_combine(std::hash_combine(std::hash("outline row"), cast<u64>(row.kind)),
+                    cast<u64>(row.ref));
+                f32 x0 = r.x + eye_w + indent * cast::round<f32>(row.depth);
+                std::ui::rect eye = std::ui::rect{ .x = r.x, .y = r.y, .width = eye_w, .height = row_h };
+                std::ui::rect arrow = std::ui::rect{ .x = x0, .y = r.y, .width = (14.0 * k).round(), .height = row_h };
+
+                // what the row is
+                mut bool selected = false;
+                mut bool focused = false;
+                mut bool hidden = false;
+                mut bool partly = false;                            // a folder or region with some hidden
+                mut bool has_eye = true;
+                mut bool openable = false;
+                mut bool open = false;
+                mut std::option<GLT::editor::icon> lead = std::none;
+                mut std::string label = default;
+                mut std::string facts = default;
+                mut bool unnamed = false;
+                mut bool primary = false;
+                mut u16 mask = 0;
+                match (row.kind) {
+                    GLT::editor::outline_kind::group => {
+                        GLT::editor::outline_group& g = model.groups()[cast<usize>(row.ref)];
+                        openable = g.first_folder != 0 || g.first_entity != 0 || g.first_group != 0;
+                        open = GLT::editor::is_open_group(st, g.region);
+                        lead = std::some(GLT::editor::icon::world);
+                        has_eye = g.count > 0;
+                        hidden = g.count > 0 && g.hidden == g.count;
+                        partly = g.hidden > 0 && !hidden;
+                        if (g.region == 0) {
+                            label = std::string::from("Global");
+                            facts = std::format(f"{g.count}");
+                        } else if (cast<usize>(g.region) <= regions.length()) {
+                            label = regions[cast<usize>(g.region) - 1].name.clone();
+                            facts = GLT::editor::group_facts(regions[cast<usize>(g.region) - 1], g.count);
+                        }
+                        focused = st.outline.group_chosen && st.outline.focused_folder.is_none()
+                            && st.outline.focused_group == g.region && st.outline.selection.is_empty();
+                    },
+                    GLT::editor::outline_kind::folder => {
+                        GLT::editor::outline_folder& f = model.folders()[cast<usize>(row.ref)];
+                        openable = f.first_folder != 0 || f.first_entity != 0;
+                        open = GLT::editor::is_open_folder(st, model.folder_key(row.ref).as_str());
+                        lead =
+                            std::some(if (open && openable) { GLT::editor::icon::folder_open }
+                            else { GLT::editor::icon::folder });
+                        label = std::string::from(GLT::world::folder_leaf(f.path.as_str()));
+                        facts = if (f.count > 0) { std::format(f"{f.count}") } else { std::string{} };
+                        has_eye = f.count > 0;
+                        hidden = f.count > 0 && f.hidden == f.count;
+                        partly = f.hidden > 0 && !hidden;
+                        focused = match (st.outline.focused_folder) {
+                            std::some(ff) => ff.region == f.region && ff.path == f.path,
+                            std::none => false,
+                        };
+                    },
+                    GLT::editor::outline_kind::entity => {
+                        GLT::editor::outline_entity& x = model.entities()[cast<usize>(row.ref)];
+                        openable = !filtering && x.first_child != 0;
+                        open = openable && GLT::editor::is_open_entity(st, x.entity);
+                        mask = x.mask;
+                        hidden = (x.mask & GLT::editor::is_hidden) != 0;
+                        unnamed = x.name.is_empty();
+                        label = if (unnamed) { std::format(f"Entity {x.entity.index}") } else { x.name.clone() };
+                        selected = GLT::editor::is_selected(st, x.entity);
+                        primary = st.selected == x.entity;
+                        if (filtering) {
+                            std::string where = if (x.region == 0) { std::string::from("Global") }
+                                else if (cast<usize>(x.region) <= regions.length()) {
+                                    regions[cast<usize>(x.region) - 1].name.clone()
+                                }
+                                else { std::string{} };
+                            facts =
+                                if (x.path.is_empty()) { where.clone() }
+                                else { std::format(f"{where.as_str()} · {x.path.as_str()}") };
+                        }
+                    },
+                }
+
+                // the row, then the eye and the arrow on it (the last one under the mouse takes it)
+                std::ui::immediate::response resp = list.interact(id, r);
+                std::ui::immediate::response eye_resp = list.interact(std::hash_combine(id, 1), eye);
+                std::ui::immediate::response arrow_resp = if (openable) {
+                    list.interact(std::hash_combine(id, 2), arrow)
+                } else { std::ui::immediate::response{} };
+                if (resp.state.hovered || eye_resp.state.hovered || arrow_resp.state.hovered) {
+                    any_hovered = true;
+                    cursor = resp.cursor;
+                    if (st.outline.drag == GLT::editor::outline_drag::entities
+                        || st.outline.drag == GLT::editor::outline_drag::folder) {
+                        drop_on = std::some(row);
+                    }
+                }
+                bool dropping_here = match (drop_on) {
+                    std::some(d) => d.kind == row.kind && d.ref == row.ref
+                        && row.kind != GLT::editor::outline_kind::entity,
+                    std::none => false,
+                };
+
+                // the background: selected, focused, a drop target, hovered or the zebra stripe
+                {
+                    mut std::ui::painter p = list.painter();
+                    f32 round = (4.0 * k).round();
+                    if (selected || focused) {
+                        p.list.fill(r, t.accent.with_alpha(0.20), round);
+                        if (primary || focused) {
+                            p.list.fill(std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = 3.0,
+                                .height = r.height - 6.0 }, t.accent, 1.5);
+                        }
+                    } else if (dropping_here) {
+                        p.list.fill(r, t.accent.with_alpha(0.12), round);
+                        p.list.stroke(r.shrunk(0.5), t.accent, round, 1.0);
+                    } else if (resp.state.hover.max(eye_resp.state.hover).max(arrow_resp.state.hover) > 0.0) {
+                        f32 lit = resp.state.hover.max(eye_resp.state.hover).max(arrow_resp.state.hover);
+                        p.list.fill(r, t.text.with_alpha(0.06 * lit), round);
+                    } else if (i % 2 == 1) {
+                        p.list.fill(r, t.text.with_alpha(0.022), round);
+                    }
+
+                    // the eye: entities, folders and regions
+                    f32 c = ((row_h - icon_s) * 0.5).round();
+                    std::ui::rect eye_icon = std::ui::rect{ .x = eye.x + ((eye_w - icon_s) * 0.5).round(),
+                        .y = eye.y + c, .width = icon_s, .height = icon_s };
+                    if (has_eye) {
+                        // a folder or region with only some hidden: its eye is open, but faint
+                        std::ui::color ink = if (hidden || partly) { t.faint }
+                            else { t.muted.mix(t.text, eye_resp.state.hover) };
+                        GLT::editor::picture(mut p, icons,
+                            if (hidden) { GLT::editor::icon::hide } else { GLT::editor::icon::show },
+                            if (hidden) { std::ui::icon::eye_off } else { std::ui::icon::eye }, eye_icon, ink);
+                    }
+
+                    // the arrow
+                    mut f32 x = x0;
+                    if (openable) {
+                        f32 s = (10.0 * k).round();
+                        p.list.draw_icon(if (open) { std::ui::icon::chevron_down }
+                            else { std::ui::icon::chevron_right },
+                            std::ui::rect{ .x = x + (2.0 * k).round(), .y = r.y + ((row_h - s) * 0.5).round(),
+                            .width = s, .height = s },
+                            t.muted.mix(t.text, arrow_resp.state.hover));
+                    }
+                    x += (16.0 * k).round();
+
+                    // the icon in front (regions and folders)
+                    match (lead) {
+                        std::some(which) => {
+                            GLT::editor::picture(mut p, icons, which, std::ui::icon::folder,
+                                std::ui::rect{ .x = x, .y = r.y + c, .width = icon_s, .height = icon_s }, t.text);
+                            x += icon_s + (6.0 * k).round();
+                        },
+                        std::none => {},
+                    }
+
+                    // what it has (entities), right-aligned
+                    mut f32 right = r.right() - (6.0 * k).round();
+                    if (row.kind == GLT::editor::outline_kind::entity) {
+                        for (GLT::editor::icon which : GLT::editor::icons_of(mask)) {
+                            right -= icon_s;
+                            GLT::editor::picture(mut p, icons, which, std::ui::icon::cube,
+                                std::ui::rect{ .x = right, .y = r.y + c, .width = icon_s, .height = icon_s },
+                                if (hidden) { t.faint } else { t.muted });
+                            right -= (3.0 * k).round();
+                        }
+                        right -= (4.0 * k).round();
+                    }
+                    if (!facts.is_empty()) {
+                        // the name first: the facts get what more than half the row the name needs leaves
+                        f32 fw = p.measure(facts.as_str(), faint).x;
+                        f32 name_need = p.measure(label.as_str(), strong).x.min((right - x) * 0.55);
+                        f32 room = (right - x - name_need - (10.0 * k)).max(0.0);
+                        std::string shown_facts = GLT::editor::fitted(mut p, facts.as_str(), faint, room.min(fw));
+                        f32 sw = p.measure(shown_facts.as_str(), faint).x;
+                        if (room > 20.0) {
+                            _ = p.text(std::ui::vec2{ .x = right - sw,
+                                .y = r.y + ((row_h - faint.size * 1.25) * 0.5).round() },
+                                shown_facts.as_str(), faint);
+                            right -= sw + (8.0 * k).round();
+                        }
+                    }
+
+                    // the name (or the rename field)
+                    bool renaming_this = row.kind == GLT::editor::outline_kind::folder && match (st.outline.renaming) {
+                        std::some(rn) => {
+                            GLT::editor::outline_folder& f = model.folders()[cast<usize>(row.ref)];
+                            rn.region == f.region && rn.path == f.path
+                        },
+                        std::none => false,
+                    };
+                    if (renaming_this) {
+                        renamed_row = std::some(row);
+                    } else {
+                        std::ui::text_style style = if (row.kind == GLT::editor::outline_kind::entity) {
+                            if (hidden || unnamed) { GLT::editor::ui_text(plain.size, t.muted) } else { plain }
+                        } else { strong };
+                        std::string shown_label = GLT::editor::fitted(mut p, label.as_str(), style,
+                            (right - x).max(10.0));
+                        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + ((row_h - style.size * 1.25) * 0.5).round() },
+                            shown_label.as_str(), style);
+                    }
+                    if (renaming_this) {
+                        // drawn below, in a region of its own
+                    }
+                }
+                if (renamed_row.is_some() && row.kind == GLT::editor::outline_kind::folder) {
+                    match (renamed_row) {
+                        std::some(rr) => {
+                            if (rr.ref == row.ref) {
+                                f32 at = x0 + (16.0 * k).round() + icon_s + (6.0 * k).round();
+                                f32 field_w = (r.right() - at - (6.0 * k)).max(60.0);
+                                // as high as a text field needs (a bit more than the row)
+                                f32 edit_h = (34.0 * k).round();
+                                std::ui::rect field = std::ui::rect{ .x = at,
+                                    .y = r.y + ((row_h - edit_h) * 0.5).round(),
+                                    .width = field_w, .height = edit_h };
+                                mut std::ui::immediate::scope edit =
+                                    list.region(std::hash("outline rename"), field, 0.0);
+                                if (st.outline.rename_frames == 0) { edit.edit_next_field(); }
+                                _ = edit.width(std::ui::px(field_w)).input_text("", mut st.outline.rename_text);
+                                st.outline.rename_frames += 1;
+                                bool done = edit.text_done() || st.input.enter;
+                                bool left = !edit.text_editing() && st.outline.rename_frames > 2;
+                                if (st.input.escape) {
+                                    st.outline.renaming = std::none;
+                                } else if (done || left) {
+                                    asked = GLT::editor::outline_action::rename_folder;
+                                }
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+
+                // what a click does
+                if (has_eye && eye_resp.state.pressed && st.input.left_pressed && st.outline.paint.is_none()) {
+                    // what the eye does to this row it does to every row the mouse goes over while held
+                    st.outline.paint = std::some(!hidden);
+                    st.outline.paint_last = i;
+                    painted.push(row);
+                    continue;
+                }
+                if (eye_resp.state.hovered || eye_resp.state.pressed) { continue; }
+                if (arrow_resp.clicked) {
+                    match (row.kind) {
+                        GLT::editor::outline_kind::group => GLT::editor::toggle_group(mut st,
+                            model.groups()[cast<usize>(row.ref)].region),
+                        GLT::editor::outline_kind::folder => GLT::editor::toggle_folder(mut st,
+                            model.folder_key(row.ref)),
+                        GLT::editor::outline_kind::entity => GLT::editor::toggle_entity(mut st,
+                            model.entities()[cast<usize>(row.ref)].entity),
+                    }
+                    continue;
+                }
+                if (resp.state.pressed && st.input.left_pressed && st.outline.drag == GLT::editor::outline_drag::none) {
+                    st.outline.drag = GLT::editor::outline_drag::armed;
+                    st.outline.drag_from = resp.cursor;
+                    st.outline.drag_folder = match (row.kind) {
+                        GLT::editor::outline_kind::folder => {
+                            GLT::editor::outline_folder& f = model.folders()[cast<usize>(row.ref)];
+                            std::some(GLT::editor::folder_ref{ .region = f.region, .path = f.path.clone() })
+                        },
+                        _ => std::none,
+                    };
+                    if (row.kind == GLT::editor::outline_kind::entity) {
+                        std::ecs::entity e = model.entities()[cast<usize>(row.ref)].entity;
+                        // a press on what isn't selected drags it alone; Ctrl and Shift choose on the click
+                        bool alone = !st.input.ctrl && !st.input.shift;
+                        if (alone && !GLT::editor::is_selected(st, e)) { GLT::editor::select_only(mut st, e); }
+                    }
+                }
+                if (resp.clicked && st.outline.drag != GLT::editor::outline_drag::entities
+                    && st.outline.drag != GLT::editor::outline_drag::folder) {
+                    bool again =
+                        st.clock - st.outline.last_click < GLT::editor::double_click && st.outline.last_click_row == id;
+                    st.outline.last_click = st.clock;
+                    st.outline.last_click_row = id;
+                    match (row.kind) {
+                        GLT::editor::outline_kind::entity => {
+                            std::ecs::entity e = model.entities()[cast<usize>(row.ref)].entity;
+                            GLT::editor::click_entity(mut st, model, e);
+                            if (again && openable) { GLT::editor::toggle_entity(mut st, e); }
+                        },
+                        GLT::editor::outline_kind::folder => {
+                            GLT::editor::outline_folder& f = model.folders()[cast<usize>(row.ref)];
+                            st.outline.selection = std::darray<std::ecs::entity>{};
+                            st.selected = std::ecs::entity::null();
+                            st.outline.focused_folder = std::some(GLT::editor::folder_ref{ .region = f.region,
+                                .path = f.path.clone() });
+                            st.outline.focused_group = f.region;
+                            if (again) {
+                                st.outline.renaming = std::some(GLT::editor::folder_ref{ .region = f.region,
+                                    .path = f.path.clone() });
+                                st.outline.rename_text = std::string::from(GLT::world::folder_leaf(f.path.as_str()));
+                                st.outline.rename_frames = 0;
+                            }
+                        },
+                        GLT::editor::outline_kind::group => {
+                            u32 region = model.groups()[cast<usize>(row.ref)].region;
+                            st.outline.selection = std::darray<std::ecs::entity>{};
+                            st.selected = std::ecs::entity::null();
+                            st.outline.focused_folder = std::none;
+                            st.outline.focused_group = region;
+                            st.outline.group_chosen = true;
+                            if (again) { GLT::editor::toggle_group(mut st, region); }
+                        },
+                    }
+                }
+                if (st.input.right_pressed && resp.state.hovered) {
+                    if (row.kind == GLT::editor::outline_kind::entity) {
+                        std::ecs::entity e = model.entities()[cast<usize>(row.ref)].entity;
+                        if (!GLT::editor::is_selected(st, e)) { GLT::editor::select_only(mut st, e); }
+                    }
+                    st.outline.context = std::some(row);
+                    st.outline.context_at = std::ui::rect{ .x = resp.cursor.x, .y = resp.cursor.y,
+                        .width = (210.0 * k).round(),
+                        .height = 1.0 };
+                    st.outline.context_flip = true;
+                }
+            }
+            bool painting = st.outline.paint.is_some() && st.input.left_down;
+            bool dragging_rows = st.input.left_down && (st.outline.drag == GLT::editor::outline_drag::entities
+                || st.outline.drag == GLT::editor::outline_drag::folder);
+            if (painting && !rows.is_empty()) {
+                // every row between the last one painted and the one under the cursor, also when it moved fast
+                f32 at = ((st.input.cursor.y - all.y) / row_h).floor().clamp(0.0, cast::round<f32>(rows.length() - 1));
+                usize now = cast::saturate<usize>(at);
+                usize from = st.outline.paint_last.min(rows.length() - 1);
+                if (now > from) {
+                    for (usize j : from + 1..now + 1) { painted.push(rows[j]); }
+                } else if (now < from) {
+                    for (usize j : now..from) { painted.push(rows[j]); }
+                }
+                st.outline.paint_last = now;
+            }
+            if (painting || dragging_rows) {
+                // near the top or bottom edge (or past it), the list scrolls: faster the further out
+                f32 edge = row_h * 1.5;
+                f32 y = st.input.cursor.y;
+                f32 rows_per_second = 18.0;
+                f32 step = row_h * rows_per_second * st.input.seconds;
+                if (y < clip.y + edge) {
+                    list.scroll_by(-step * ((clip.y + edge - y) / edge).min(4.0));
+                } else if (y > clip.bottom() - edge) {
+                    list.scroll_by(step * ((y - clip.bottom() + edge) / edge).min(4.0));
+                }
+            }
+            if (rows.is_empty()) {
+                mut std::ui::painter p = list.painter();
+                std::str empty =
+                    if (filtering) { "No entity matches the search" } else { "The world has no entities yet" };
+                _ = p.text(std::ui::vec2{ .x = clip.x + (8.0 * k).round(), .y = clip.y + (8.0 * k).round() }, empty,
+                    GLT::editor::ui_text(plain.size, t.muted));
+            }
+        }
+        st.outline.hovered = any_hovered;
+        st.outline.cursor = cursor;
+        mut bool repainted = false;
+        match (st.outline.paint) {
+            std::some(hide) => {
+                for (GLT::editor::outline_row& row : painted) {
+                    GLT::editor::action_target here = GLT::editor::target_of(model, row);
+                    std::darray<std::ecs::entity> list = match (row.kind) {
+                        GLT::editor::outline_kind::entity => {
+                            std::darray<std::ecs::entity>::from([model.entities()[cast<usize>(row.ref)].entity])
+                        },
+                        _ => GLT::editor::entities_in(mut world, here.region, here.path.as_str(), here.whole),
+                    };
+                    GLT::editor::set_hidden(mut world, list.as_span(), hide);
+                    repainted = true;
+                }
+                if (!st.input.left_down) { st.outline.paint = std::none; }
+            },
+            std::none => {},
+        }
+
+        // ---- the footer: how many ----
+        {
+            std::ui::rect line = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = footer });
+            mut std::ui::painter p = w.painter();
+            std::string count = if (filtering) { std::format(f"{model.matches()} of {model.total()} entities match") }
+                else { std::format(f"{model.total()} entities · {st.outline.selection.length()} selected") };
+            _ = p.text(std::ui::vec2{ .x = line.x + (4.0 * k).round(),
+                .y = line.y + ((footer - faint.size * 1.25) * 0.5).round() }, count.as_str(), faint);
+        }
+
+        // ---- dragging ----
+        if (st.outline.drag == GLT::editor::outline_drag::armed && st.input.left_down) {
+            f32 dx = cursor.x - st.outline.drag_from.x;
+            f32 dy = cursor.y - st.outline.drag_from.y;
+            if (dx * dx + dy * dy > GLT::editor::drag_start * GLT::editor::drag_start) {
+                st.outline.drag = if (st.outline.drag_folder.is_some()) { GLT::editor::outline_drag::folder }
+                    else if (!st.outline.selection.is_empty()) { GLT::editor::outline_drag::entities }
+                    else { GLT::editor::outline_drag::none };
+            }
+        }
+        bool dragging =
+            st.outline.drag == GLT::editor::outline_drag::entities
+            || st.outline.drag == GLT::editor::outline_drag::folder;
+        if (dragging) {
+            mut std::ui::painter p = w.painter();
+            std::string what = match (st.outline.drag_folder) {
+                std::some(f) => std::string::from(GLT::world::folder_leaf(f.path.as_str())),
+                std::none => if (st.outline.selection.length() == 1) { std::string::from("1 entity") }
+                    else { std::format(f"{st.outline.selection.length()} entities") },
+            };
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = cursor.x + 14.0, .y = cursor.y + 6.0 }, what.as_str(),
+                t.on_accent, t.accent);
+        }
+        if (st.input.escape && st.outline.drag != GLT::editor::outline_drag::none) {
+            st.outline.drag = GLT::editor::outline_drag::none;
+        }
+        if (!st.input.left_down && st.outline.drag != GLT::editor::outline_drag::none) {
+            if (dragging) {
+                match (drop_on) {
+                    std::some(d) => {
+                        target = GLT::editor::target_of(model, d);
+                        asked = GLT::editor::outline_action::drop;
+                    },
+                    std::none => {
+                        if (any_hovered && !filtering) {
+                            target = GLT::editor::action_target{ .region = 0, .whole = true };
+                            asked =
+                                if (model.groups().length() <= 1) { GLT::editor::outline_action::drop } else { asked };
+                        }
+                    },
+                }
+            } else {
+                st.outline.drag = GLT::editor::outline_drag::none;
+            }
+            if (asked != GLT::editor::outline_action::drop) { st.outline.drag = GLT::editor::outline_drag::none; }
+        }
+        if (background_clicked && !dragging && !st.input.ctrl && !st.input.shift) {
+            st.outline.selection = std::darray<std::ecs::entity>{};
+            st.selected = std::ecs::entity::null();
+            st.outline.focused_folder = std::none;
+        }
+
+        // ---- the context menu ----
+        {
+            bool flip = std::take(mut st.outline.context_flip);
+            GLT::editor::outline_action before = asked;
+            bool was_renaming = st.outline.renaming.is_some();
+            mut std::ui::immediate::scope menu = w.popup_at("outline context", st.outline.context_at,
+                (210.0 * k).round(), flip);
+            match (st.outline.context) {
+                std::some(row) => {
+                    match (row.kind) {
+                        GLT::editor::outline_kind::entity => {
+                            bool many = st.outline.selection.length() > 1;
+                            std::str copy_label = if (many) { "Duplicate all" } else { "Duplicate" };
+                            if (menu.menu_item(std::ui::icon::copy, copy_label, "")) {
+                                asked = GLT::editor::outline_action::duplicate_selection;
+                            }
+                            if (menu.menu_item(std::ui::icon::eye_off, "Hide", "")) {
+                                asked = GLT::editor::outline_action::hide_selection;
+                            }
+                            if (menu.menu_item(std::ui::icon::eye, "Show", "")) {
+                                asked = GLT::editor::outline_action::show_selection;
+                            }
+                            if (menu.menu_item(std::ui::icon::folder, "New folder with these", "")) {
+                                target = GLT::editor::target_of(model, row);
+                                target.whole = false;
+                                asked = GLT::editor::outline_action::new_folder;
+                                st.outline.drag = GLT::editor::outline_drag::entities;     // filed into the new folder
+                            }
+                            if (menu.menu_item(std::ui::icon::trash, if (many) { "Delete all" } else { "Delete" },
+                                "Del")) {
+                                asked = GLT::editor::outline_action::delete_selection;
+                            }
+                        },
+                        _ => {
+                            mut GLT::editor::action_target here = GLT::editor::target_of(model, row);
+                            if (menu.menu_item(std::ui::icon::folder, "New folder", "")) {
+                                target = here.clone();
+                                asked = GLT::editor::outline_action::new_folder;
+                            }
+                            if (row.kind == GLT::editor::outline_kind::folder && menu.menu_item(std::ui::icon::none,
+                                "Rename", "F2")) {
+                                st.outline.renaming = std::some(GLT::editor::folder_ref{ .region = here.region,
+                                    .path = here.path.clone() });
+                                st.outline.rename_text = std::string::from(GLT::world::folder_leaf(here.path.as_str()));
+                                st.outline.rename_frames = 0;
+                            }
+                            if (menu.menu_item(std::ui::icon::cursor, "Select its entities", "")) {
+                                target = here.clone();
+                                asked = GLT::editor::outline_action::select_folder;
+                            }
+                            if (menu.menu_item(std::ui::icon::eye_off, "Hide everything in it", "")) {
+                                target = here.clone();
+                                asked = GLT::editor::outline_action::hide_folder;
+                            }
+                            if (menu.menu_item(std::ui::icon::eye, "Show everything in it", "")) {
+                                target = here.clone();
+                                asked = GLT::editor::outline_action::show_folder;
+                            }
+                            if (row.kind == GLT::editor::outline_kind::folder && menu.menu_item(std::ui::icon::trash,
+                                "Remove folder", "Del")) {
+                                target = here.clone();
+                                asked = GLT::editor::outline_action::remove_folder;
+                            }
+                        },
+                    }
+                },
+                std::none => {},
+            }
+            if (asked != before || st.outline.renaming.is_some() != was_renaming) { menu.close_popup(); }
+        }
+
+        // ---- keys, while the mouse is over the panel ----
+        if (st.outline.hovered && st.outline.renaming.is_none()) {
+            if (st.input.select_all) {
+                mut std::darray<std::ecs::entity> every = default;
+                for (GLT::editor::outline_row& r : model.rows()) {
+                    if (r.kind == GLT::editor::outline_kind::entity) {
+                        every.push(model.entities()[cast<usize>(r.ref)].entity);
+                    }
+                }
+                if (!every.is_empty()) {
+                    st.selected = every[0];
+                    st.outline.anchor = every[0];
+                }
+                st.outline.selection = move every;
+            }
+            if (st.input.delete_key) {
+                if (!st.outline.selection.is_empty()) { asked = GLT::editor::outline_action::delete_selection; }
+                else if (st.outline.focused_folder is std::some(f)) {
+                    target = GLT::editor::action_target{ .region = f.region, .path = f.path.clone() };
+                    asked = GLT::editor::outline_action::remove_folder;
+                }
+            }
+            if (st.input.f2) {
+                match (st.outline.focused_folder) {
+                    std::some(f) => {
+                        st.outline.renaming = std::some(f.clone());
+                        st.outline.rename_text = std::string::from(GLT::world::folder_leaf(f.path.as_str()));
+                        st.outline.rename_frames = 0;
+                    },
+                    std::none => {},
+                }
+            }
+        }
+
+        // ---- what was asked: now that no row is drawn ----
+        std::darray<std::ecs::entity> chosen = st.outline.selection.clone();
+        match (asked) {
+            GLT::editor::outline_action::none => {},
+            GLT::editor::outline_action::delete_selection => {
+                GLT::editor::delete_entities(mut world, chosen.as_span());
+                st.outline.selection = std::darray<std::ecs::entity>{};
+                st.selected = std::ecs::entity::null();
+            },
+            GLT::editor::outline_action::duplicate_selection => {
+                std::darray<std::ecs::entity> copies = GLT::editor::duplicate(mut world, chosen.as_span());
+                if (!copies.is_empty()) {
+                    st.selected = copies[0];
+                    st.outline.anchor = copies[0];
+                }
+                st.outline.selection = move copies;
+            },
+            GLT::editor::outline_action::hide_selection => GLT::editor::set_hidden(mut world, chosen.as_span(), true),
+            GLT::editor::outline_action::show_selection => GLT::editor::set_hidden(mut world, chosen.as_span(), false),
+            GLT::editor::outline_action::new_folder => {
+                std::str parent = if (target.whole) { "" } else { target.path.as_str() };
+                std::string path = GLT::editor::create_folder(mut world, target.region, parent);
+                if (st.outline.drag == GLT::editor::outline_drag::entities) {
+                    GLT::editor::move_to_folder(mut world, chosen.as_span(), target.region, path.as_str());
+                    st.outline.drag = GLT::editor::outline_drag::none;
+                }
+                if (!parent.is_empty()) {
+                    std::string key = std::format(f"{target.region}/{parent}");
+                    if (!GLT::editor::is_open_folder(st, key.as_str())) { st.outline.open_folders.push(move key); }
+                }
+                if (target.region != 0 && !GLT::editor::is_open_group(st, target.region)) {
+                    st.world.open_regions.push(target.region);
+                }
+                if (target.region == 0 && !GLT::editor::is_open_group(st, 0)) { st.world.open_regions.push(0); }
+                st.outline.renaming = std::some(GLT::editor::folder_ref{ .region = target.region,
+                    .path = path.clone() });
+                st.outline.rename_text = std::string::from(GLT::world::folder_leaf(path.as_str()));
+                st.outline.rename_frames = 0;
+                st.outline.focused_folder = std::some(GLT::editor::folder_ref{ .region = target.region,
+                    .path = move path });
+                st.outline.focused_group = target.region;
+            },
+            GLT::editor::outline_action::rename_folder => {
+                match (std::take(mut st.outline.renaming)) {
+                    std::some(rn) => {
+                        match (GLT::editor::rename_folder(mut world, rn.region, rn.path.as_str(),
+                            st.outline.rename_text.as_str())) {
+                            std::some(to) => {
+                                std::string old_key = std::format(f"{rn.region}/{rn.path.as_str()}");
+                                std::string new_key = std::format(f"{rn.region}/{to.as_str()}");
+                                for (mut std::string& o : st.outline.open_folders) {
+                                    if (o == old_key) { o = new_key.clone(); }
+                                }
+                                st.outline.focused_folder = std::some(GLT::editor::folder_ref{ .region = rn.region,
+                                    .path = move to });
+                            },
+                            std::none => GLT::editor::notify(mut st,
+                                "A folder needs a name of its own (no '/', not taken)", true),
+                        }
+                    },
+                    std::none => {},
+                }
+            },
+            GLT::editor::outline_action::remove_folder => {
+                GLT::editor::remove_folder(mut world, target.region, target.path.as_str());
+                st.outline.focused_folder = std::none;
+            },
+            GLT::editor::outline_action::hide_folder => {
+                std::darray<std::ecs::entity> inside = GLT::editor::entities_in(mut world, target.region,
+                    target.path.as_str(), target.whole);
+                GLT::editor::set_hidden(mut world, inside.as_span(), true);
+            },
+            GLT::editor::outline_action::show_folder => {
+                std::darray<std::ecs::entity> inside = GLT::editor::entities_in(mut world, target.region,
+                    target.path.as_str(), target.whole);
+                GLT::editor::set_hidden(mut world, inside.as_span(), false);
+            },
+            GLT::editor::outline_action::select_folder => {
+                std::darray<std::ecs::entity> inside = GLT::editor::entities_in(mut world, target.region,
+                    target.path.as_str(), target.whole);
+                if (!inside.is_empty()) {
+                    st.selected = inside[0];
+                    st.outline.anchor = inside[0];
+                }
+                st.outline.selection = move inside;
+            },
+            GLT::editor::outline_action::drop => {
+                std::str into = if (target.whole) { "" } else { target.path.as_str() };
+                match (std::take(mut st.outline.drag_folder)) {
+                    std::some(f) => {
+                        if (st.outline.drag == GLT::editor::outline_drag::folder) {
+                            GLT::editor::move_folder(mut world, f.region, f.path.as_str(), target.region, into);
+                        }
+                    },
+                    std::none => {
+                        if (st.outline.drag == GLT::editor::outline_drag::entities) {
+                            GLT::editor::move_to_folder(mut world, chosen.as_span(), target.region, into);
+                        }
+                    },
+                }
+                st.outline.drag = GLT::editor::outline_drag::none;
+            },
+            GLT::editor::outline_action::add_preset => {
+                std::str into = if (target.whole) { "" } else { target.path.as_str() };
+                mut u32 region = target.region;
+                if (region == 0 && st.outline.focused_folder.is_none()) {
+                    // nothing chosen: where the camera is
+                    match (GLT::editor::scene_camera(mut world)) {
+                        std::some(camera) => {
+                            if (world.has<GLT::world::member>(camera)) {
+                                region = world.get<GLT::world::member>(camera).region.value;
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+                std::ecs::entity e = GLT::editor::spawn_preset(mut world, preset, region, into);
+                GLT::editor::select_only(mut st, e);
+            },
+        }
+        if (asked != GLT::editor::outline_action::none || repainted) {
+            // what was done shows now; the components it removed are only listed this frame
+            model.relink_next();
+            model.refresh(mut world, st.world_filter.as_str(), st.world.open_regions.as_span(),
+                st.outline.open_folders.as_span(), st.outline.open_entities.as_span());
+        }
+        st.outline.model = move model;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

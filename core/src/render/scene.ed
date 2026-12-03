@@ -1,4 +1,5 @@
 import std;
+import render::material;
 
 
 
@@ -43,6 +44,7 @@ namespace GLT::render {
         world.register_component<GLT::render::camera>();
         world.register_component<GLT::render::light>();
         world.register_component<GLT::render::material>();
+        world.register_component<GLT::render::hidden>();
     }
 
 
@@ -61,7 +63,8 @@ namespace GLT::render {
 
 
         template<type T>
-        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology, std::span<T> elements, std::span<u32> indices) {
+        static std::shared_ptr<GLT::render::geometry_data> make_indexed(GLT::render::topology topology,
+            std::span<T> elements, std::span<u32> indices) {
 
             mut GLT::render::geometry_data built = GLT::render::geometry_data::build(topology);
             built.add_stream<T>("elements", elements);
@@ -96,7 +99,10 @@ namespace GLT::render {
         void set_patch_size(u32 size) mut { patch_size = size; }
 
 
-        std::shared_ptr<GLT::render::geometry_data> share() move { return std::shared_ptr<GLT::render::geometry_data>::make(this); }
+        std::shared_ptr<GLT::render::geometry_data> share() move {
+
+            return std::shared_ptr<GLT::render::geometry_data>::make(this);
+        }
 
 
         GLT::render::topology get_topology() { return primitives; }
@@ -119,7 +125,9 @@ namespace GLT::render {
             for (usize s : 0..streams.length()) {
                 std::graphics::layout::description& d = streams[s].layout;
                 for (usize i : 0..d.count) {
-                    if (d.fields[i].name == name) { return std::some(GLT::render::found_field{ .stream = s, .field = d.fields[i] }); }
+                    if (d.fields[i].name == name) {
+                        return std::some(GLT::render::found_field{ .stream = s, .field = d.fields[i] });
+                    }
                 }
             }
             return std::none;
@@ -127,7 +135,8 @@ namespace GLT::render {
 
     private:
 
-        GLT::render::topology                       primitives = GLT::render::topology::triangles;     // how the elements make primitives
+        // how the elements make primitives
+        GLT::render::topology                       primitives = GLT::render::topology::triangles;
         u32                                         patch_size = 3;
         std::darray<GLT::render::stream>            streams = default;
         std::darray<u32>                            indices = default;

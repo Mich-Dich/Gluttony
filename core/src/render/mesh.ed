@@ -1,0 +1,143 @@
+import std;
+import render::scene;
+import render::shapes;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A mesh the library knows
+    private struct named_mesh {
+
+        std::string                                 name = default;
+        std::shared_ptr<GLT::render::geometry_data> data;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void sync_meshes(mut std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::render::mesh_library>()) { world.set_resource(GLT::render::mesh_library::make()); }
+        mut std::darray<std::ecs::entity> wanting = default;
+        mut std::darray<std::string> names = default;
+        std::ecs::filter added = std::ecs::filter::make().added<GLT::render::mesh>();
+        world.each(added, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
+            wanting.push(e);
+            names.push(m.asset.clone());
+        });
+        std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::mesh>();
+        world.each(changed, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
+            if (!wanting.contains(e)) {
+                wanting.push(e);
+                names.push(m.asset.clone());
+            }
+        });
+        mut std::darray<std::ecs::entity> lost = default;
+        for (std::ecs::entity e : world.removed<GLT::render::mesh>()) { lost.push(e); }
+        if (wanting.is_empty() && lost.is_empty()) { return; }
+
+        mut std::darray<std::option<std::shared_ptr<GLT::render::geometry_data>>> found = default;
+        {
+            GLT::render::mesh_library& library = world.resource<GLT::render::mesh_library>();
+            for (std::string& n : names) { found.push(library.find(n.as_str())); }
+        }
+        for (usize i : 0..wanting.length()) {
+            std::ecs::entity e = wanting[i];
+            if (!world.alive(e)) { continue; }
+            match (std::take(mut found[i])) {
+                std::some(data) => {
+                    if (world.has<GLT::render::geometry>(e)) {
+                        world.get_mut<GLT::render::geometry>(e).data = move data;
+                    }
+                    else { world.add(e, GLT::render::geometry{ .data = move data }); }
+                },
+                std::none => {
+                    if (world.has<GLT::render::geometry>(e)) { world.remove<GLT::render::geometry>(e); }
+                    std::log::warn(f"entity {e} shows the mesh \"{names[i].as_str()}\", which the engine doesn't know");
+                },
+            }
+        }
+        for (std::ecs::entity e : lost) {
+            if (world.alive(e) && world.has<GLT::render::geometry>(e)) { world.remove<GLT::render::geometry>(e); }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class mesh_library {
+    public:
+
+        static GLT::render::mesh_library make() {
+
+            mut GLT::render::mesh_library library = GLT::render::mesh_library{};
+            library.add(GLT::render::cube_mesh, GLT::render::shapes::box(std::math::vec3::make(0.5, 0.5, 0.5)));
+            library.add(GLT::render::sphere_mesh, GLT::render::shapes::sphere(0.5, 48, 24));
+            library.add(GLT::render::plane_mesh, GLT::render::shapes::plane(0.5, 1.0));
+            return library;
+        }
+
+
+        std::option<std::shared_ptr<GLT::render::geometry_data>> find(std::str name) {
+
+            for (GLT::render::named_mesh& m : known) {
+                if (m.name.as_str() == name) { return std::some(m.data.clone()); }
+            }
+            return std::none;
+        }
+
+
+        void add(std::str name, std::shared_ptr<GLT::render::geometry_data> data) mut {
+
+            changes += 1;
+            for (mut GLT::render::named_mesh& m : known) {
+                if (m.name.as_str() == name) {
+                    m.data = move data;
+                    return;
+                }
+            }
+            known.push(GLT::render::named_mesh{ .name = std::string::from(name), .data = move data });
+        }
+
+
+        std::darray<std::string> names() {
+
+            mut std::darray<std::string> out = default;
+            for (GLT::render::named_mesh& m : known) { out.push(m.name.clone()); }
+            return out;
+        }
+
+
+        u64 generation() { return changes; }
+
+    private:
+        std::darray<GLT::render::named_mesh>        known = default;
+        u64                                         changes = 0;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

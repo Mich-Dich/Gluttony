@@ -1,0 +1,229 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::inspect {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A model matrix as people edit it
+    private struct placement {
+
+        std::math::vec3                             position = default;
+        @std::ui::label{ .text = "Rotation (°)" }
+        std::math::vec3                             rotation = default;
+        std::math::vec3                             scale = std::math::vec3::one();
+    }
+
+
+    // A rotation as people edit it
+    private struct turn {
+
+        @std::ui::label{ .text = "Rotation (°)" }
+        std::math::vec3                             rotation = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private f32 to_deg(std::math::radians a) { return cast<f32>(a) * 57.29578; }
+
+
+    private std::math::vec3 euler_degrees(std::math::quat q) {
+
+        std::math::euler_angles e = q.to_euler();
+        return std::math::vec3::make(GLT::inspect::to_deg(e.pitch), GLT::inspect::to_deg(e.yaw),
+            GLT::inspect::to_deg(e.roll));
+    }
+
+
+    private std::math::quat from_degrees(std::math::vec3 d) {
+
+        return std::math::quat::from_euler(std::math::deg(d.x), std::math::deg(d.y), std::math::deg(d.z));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type C>
+    void register_component(mut std::ecs::world& world) {
+
+        GLT::inspect::register_component_with<C>(mut world, [](std::raw_ptr<mut u8> scope_at,
+            std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+            unsafe {
+                mut std::ui::immediate::scope& s =
+                *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
+                mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
+                if (!w.has<C>(e)) { return std::ui::edit{}; }
+                // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
+                mut C& value = w.get_mut_unmarked<C>(e);
+                std::ui::edit done = s.inspect_fields(mut value);
+                if (done.changed) { w.touch<C>(e); }
+                return done;
+            }
+        });
+    }
+
+
+    template<type C>
+    void register_component_with(mut std::ecs::world& world,
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
+
+        world.register_component<C>();
+        if (!world.has_resource<GLT::inspect::registry>()) { world.set_resource(GLT::inspect::registry::make()); }
+        std::string label = if compile_time (std::meta::has_annotation<GLT::inspect::label, C>()) {
+            std::string::from(std::meta::annotation<GLT::inspect::label, C>().expect("checked").text)
+        } else {
+            GLT::inspect::label_of(std::type_name<C>())
+        };
+        world.resource_mut<GLT::inspect::registry>().add(GLT::inspect::component_entry{
+            .id = std::meta::type_id<C>(),
+            .type_name = std::type_name<C>(),
+            .label = move label,
+            .draw = draw,
+        });
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::string label_of(std::str type_name) {
+
+        mut usize from = 0;
+        for (usize i : 0..type_name.length()) {
+            if (type_name.byte(i) == 58) { from = i + 1; }          // after the last ':'
+        }
+        std::str short = type_name.slice(from, type_name.length());
+        mut std::string out = default;
+        std::array<std::static_str, 26> capitals = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+            "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
+        for (usize i : 0..short.length()) {
+            u8 c = short.byte(i);
+            if (c == 95) { out.push(' '); }                         // '_'
+            else if (i == 0 && c >= 97 && c <= 122) { out.push_str(capitals[cast<usize>(c - 97)]); }
+            else { out.push_str(short.slice(i, i + 1)); }
+        }
+        return out;
+    }
+
+
+    std::ui::edit edit_matrix(mut std::ui::immediate::scope& s, std::str label, mut std::math::mat4x3& value) {
+
+        std::math::vec3 scale = std::math::vec3::make(std::math::length(value.c0), std::math::length(value.c1),
+            std::math::length(value.c2));
+        std::math::mat3 turned = std::math::mat3::from_columns(
+            value.c0 / scale.x.max(1.0e-12), value.c1 / scale.y.max(1.0e-12), value.c2 / scale.z.max(1.0e-12));
+        mut GLT::inspect::placement shown = GLT::inspect::placement{
+            .position = value.c3,
+            .rotation = GLT::inspect::euler_degrees(std::math::quat::from_mat3(turned)),
+            .scale = scale,
+        };
+        std::ui::edit done = s.inspect_fields(mut shown);
+        if (done.changed) {
+            value = std::math::mat4x3::trs(shown.position, GLT::inspect::from_degrees(shown.rotation), shown.scale);
+        }
+        return done;
+    }
+
+
+    std::ui::edit edit_angle(mut std::ui::immediate::scope& s, std::str label, mut std::math::radians& value) {
+
+        mut f32 degrees = GLT::inspect::to_deg(value);
+        std::string shown = std::format(f"{label} (°)");
+        mut std::ui::edit done = default;
+        if (s.drag(shown.as_str(), mut degrees, 0.5)) {
+            value = std::math::deg(degrees);
+            done.changed = true;
+        }
+        return done;
+    }
+
+
+    std::ui::edit edit_rotation(mut std::ui::immediate::scope& s, std::str label, mut std::math::quat& value) {
+
+        mut GLT::inspect::turn shown = GLT::inspect::turn{ .rotation = GLT::inspect::euler_degrees(value) };
+        std::ui::edit done = s.inspect_fields(mut shown);
+        if (done.changed) { value = GLT::inspect::from_degrees(shown.rotation); }
+        return done;
+    }
+
+
+    std::ui::edit show_entity(mut std::ui::immediate::scope& s, std::str label, mut std::ecs::entity& value) {
+
+        if (value.is_null()) { s.muted(f"{label}: none"); }
+        else { s.muted(f"{label}: entity {value.index}"); }
+        return std::ui::edit{};
+    }
+
+    std::ui::edit show_region(mut std::ui::immediate::scope& s, std::str label, mut GLT::world::region_id& value) {
+
+        if (value.is_none()) { s.muted(f"{label}: none"); }
+        else { s.muted(f"{label}: {value.value}"); }
+        return std::ui::edit{};
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class registry {
+    public:
+
+        static GLT::inspect::registry make() { return GLT::inspect::registry{}; }
+
+
+        void add(GLT::inspect::component_entry entry) mut {
+
+            for (mut GLT::inspect::component_entry& e : list) {
+                if (e.id == entry.id) {
+                    e = move entry;
+                    return;
+                }
+            }
+            list.push(move entry);
+        }
+
+
+        std::span<GLT::inspect::component_entry> entries() { return list.as_span(); }
+
+
+        std::option<GLT::inspect::component_entry&> find(std::str type_name) {
+
+            for (GLT::inspect::component_entry& e : list) {
+                if (e.type_name == type_name) { return std::some(e); }
+            }
+            return std::none;
+        }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            usize before = list.length();
+            list.retain([&owns](GLT::inspect::component_entry& e) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(e.draw) });
+            });
+            return before - list.length();
+        }
+
+    private:
+        std::darray<GLT::inspect::component_entry>  list = default;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

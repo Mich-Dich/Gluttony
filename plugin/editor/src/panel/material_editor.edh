@@ -1,0 +1,55 @@
+import std;
+import engine::render::material;
+import app::state;
+import ui::icons;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The Material window: the material or instance st.material.name with the renderer's preview of it (a sphere, a
+    // cube or a plane), its settings and parameters (an instance's with a box per row: overridden or from its parent),
+    // what is wrong with it, and a material's code with those lines marked. Every change is drawn at once (the
+    // library's working copy); Save writes the file, Revert reads it again. Without one open it lists every material to
+    // open
+    void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world);
+
+
+    // Before a frame: what other panels asked of the Material window (open a material, make a file)
+    void material_requests(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+
+    // Asks the Material window to show `name` (and to be opened)
+    void open_material(mut GLT::editor::state& st, std::str name);
+
+
+    // An editor for a value of `p`'s kind in the flow of `w`, `wide` pixels wide: a slider or a drag for numbers, a
+    // toggle for booleans and switches, a drag per component for vectors, a swatch and drags for colours, a name and a
+    // picker (`textures`) for textures. `id` keeps its widgets apart from the other rows'. True when `value` changed
+    bool value_editor(mut std::ui::immediate::scope& w, GLT::editor::state& st, GLT::render::parameter& p,
+        mut GLT::render::parameter_value& value,
+        std::span<std::string> textures, f32 wide, u64 id);
+
+
+    // The body of the Inspector's material section for `e` (an entity with a geometry): the material it is drawn with
+    // (choose another, open it in the Material window) and its own values on top (add, change, remove)
+    void material_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        std::ecs::entity e);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

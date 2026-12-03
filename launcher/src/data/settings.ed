@@ -45,9 +45,11 @@ namespace GLT::launcher {
     std::result<void, std::io_error> save_style(std::ui::styled::settings& look) {
 
         mut std::string text = std::string::from("# The Gluttony UI style, shared by the launcher and the engine\n");
-        text.push_str("# color.*: the colours of the brightness; choosing another brightness in Settings writes its defaults\n");
+        text.push_str(
+            "# color.*: the colours of the brightness; choosing another brightness in Settings writes its defaults\n");
         text.push_str(look.to_text().as_str());
-        std::log::debug(f"style saved: accent [{std::ui::styled::hex_text(look.accent)}] corners [{std::ui::styled::name_of(look.corners)}]");
+        std::log::debug(
+            f"style saved: accent [{std::ui::styled::hex_text(look.accent)}] corners [{std::ui::styled::name_of(look.corners)}]");
         match (std::filesystem::create_directories(GLT::launcher::config_dir())) {
             std::ok(_) => {},
             std::error(e) => return std::error(e),
@@ -58,7 +60,8 @@ namespace GLT::launcher {
 
     GLT::launcher::launcher_settings load_settings() {
 
-        GLT::launcher::key_values file = GLT::launcher::key_values::load(GLT::launcher::config_dir() / "launcher.cfg").value_or(default);
+        GLT::launcher::key_values file =
+            GLT::launcher::key_values::load(GLT::launcher::config_dir() / "launcher.cfg").value_or(default);
         return GLT::launcher::read_fields<GLT::launcher::launcher_settings>(file);
     }
 

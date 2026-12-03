@@ -1,0 +1,273 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+import file::world_file;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A file for the reading thread. `serial` tells the worlds apart: answers for a world closed since are dropped
+    private struct read_request {
+
+        u32                                         region = 0;
+        u64                                         serial = 0;
+        std::filesystem::path                       file = default;
+    }
+
+
+    private struct read_answer {
+
+        u32                                         region = 0;
+        u64                                         serial = 0;
+        std::darray<u8>                             bytes = default;        // empty when there is no file
+        std::string                                 error = default;
+    }
+
+
+    // What the store knows about a region
+    private struct region_record {
+
+        // its entities while unloaded, when they differ from its file
+        std::option<std::darray<u8>>                parked = std::none;
+        bool                                        reading = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The reading thread: a file per request until the channel closes
+    private void read_files(mut std::channel_receiver<world_plugin::read_request>& input,
+        std::channel_sender<world_plugin::read_answer>& output) {
+
+        while (input.receive() is std::some(request)) {
+            mut world_plugin::read_answer answer = world_plugin::read_answer{ .region = request.region,
+                .serial = request.serial };
+            if (std::filesystem::exists(request.file)) {
+                match (std::filesystem::read_bytes(request.file)) {
+                    std::ok(bytes) => { answer.bytes = move bytes; },
+                    std::error(e) => { answer.error = std::format(f"{request.file.as_str()} can't be read [{e}]"); },
+                }
+            }
+            if (output.send(move answer).is_error()) { return; }
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class region_store {
+    public:
+
+        static world_plugin::region_store make() {
+
+            std::channel<world_plugin::read_request> requests = std::channel<world_plugin::read_request>::unbounded();
+            std::channel<world_plugin::read_answer> answers = std::channel<world_plugin::read_answer>::unbounded();
+            mut std::channel_receiver<world_plugin::read_request> input = requests.receiver();
+            std::channel_sender<world_plugin::read_answer> output = answers.sender();
+            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "region reader" },
+                [mut move input, move output]() {
+                world_plugin::read_files(mut input, output);
+            });
+            return world_plugin::region_store{
+                .requests = std::some(requests.sender()),
+                .answers = std::some(answers.receiver()),
+                .request_channel = std::some(move requests),
+                .answer_channel = std::some(move answers),
+                .thread = std::some(move thread),
+            };
+        }
+
+
+        void open(std::filesystem::path location, usize count) mut {
+
+            files = move location;
+            serial += 1;
+            records = std::darray<world_plugin::region_record>{};
+            for (usize i : 0..count) { records.push(world_plugin::region_record{}); }
+            ready = std::darray<world_plugin::ready_region>{};
+        }
+
+
+        void request(GLT::world::region_info& region) mut {
+
+            usize i = cast<usize>(region.id.value) - 1;
+            if (i >= records.length() || records[i].reading) { return; }
+            if (records[i].parked is std::some(bytes)) {
+                ready.push(world_plugin::ready_region{ .region = region.id, .bytes = bytes.clone() });
+                return;
+            }
+            match (requests) {
+                std::some(sender) => {
+                    records[i].reading = true;
+                    std::filesystem::path file = files / world_plugin::region_file_name(region).as_str();
+                    _ = sender.send(world_plugin::read_request{ .region = region.id.value, .serial = serial,
+                        .file = move file });
+                },
+                std::none => ready.push(world_plugin::ready_region{ .region = region.id,
+                    .error = std::string::from("the store was stopped") }),
+            }
+        }
+
+
+        std::darray<world_plugin::ready_region> finished() mut {
+
+            if (answers is std::some(receiver)) {
+                while (true) {
+                    std::result<world_plugin::read_answer, std::receive_error> got = receiver.try_receive();
+                    mut world_plugin::read_answer answer = match (move got) {
+                        std::ok(a) => move a,
+                        std::error(_) => break,
+                    };
+                    if (answer.serial != serial) { continue; }
+                    usize i = cast<usize>(answer.region) - 1;
+                    if (i < records.length()) { records[i].reading = false; }
+                    ready.push(world_plugin::ready_region{
+                        .region = GLT::world::region_id{ .value = answer.region },
+                        .bytes = std::take(mut answer.bytes),
+                        .error = std::take(mut answer.error),
+                    });
+                }
+            }
+            return std::take(mut ready);
+        }
+
+
+        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region,
+            std::darray<u8> bytes) mut {
+
+            usize i = cast<usize>(region.value) - 1;
+            if (i < records.length()) { records[i].parked = std::none; }
+            if (bytes.is_empty()) { return std::ok(0); }
+            mut std::archive::reader input = std::archive::reader::of(bytes.as_span());
+            std::ecs::load_report report = match (world.load_entities(mut input)) {
+                std::ok(r) => move r,
+                std::error(e) => return std::error(std::format(f"the region's file is damaged [{e}]")),
+            };
+            for (std::ecs::moved_entity m : report.entities) {
+                if (world.has<GLT::world::member>(m.to)) {
+                    mut GLT::world::member& stays = world.get_mut<GLT::world::member>(m.to);
+                    stays.region = region;
+                } else {
+                    world.add(m.to, GLT::world::member{ .region = region });
+                }
+            }
+            return std::ok(report.entities.length());
+        }
+
+
+        std::darray<std::ecs::entity> members_of(mut std::ecs::world& world, GLT::world::region_id region) {
+
+            mut std::darray<std::ecs::entity> roots = default;
+            world.each([mut &roots, region](std::ecs::entity e, GLT::world::member& m) {
+                if (m.region == region) { roots.push(e); }
+            });
+            mut std::darray<std::ecs::entity> all = default;
+            for (std::ecs::entity root : roots) {
+                world.each_descendant(root, [mut &all](std::ecs::entity e) {
+                    if (!all.contains(e)) { all.push(e); }
+                });
+            }
+            return all;
+        }
+
+
+        std::darray<u8> snapshot(mut std::ecs::world& world, GLT::world::region_id region) mut {
+
+            std::darray<std::ecs::entity> list = members_of(mut world, region);
+            if (list.is_empty()) { return std::darray<u8>{}; }
+            mut std::archive::writer out = std::archive::writer::make();
+            std::ecs::save_report report = world.save_entities(list.as_span(), mut out);
+            if (!report.skipped.is_empty() && !warned) {
+                warned = true;
+                std::println(
+                    f"world: some components can't be saved and are left out of region files: {report.skipped[0]}");
+            }
+            return out.finish();
+        }
+
+
+        usize unload(mut std::ecs::world& world, GLT::world::region_id region, bool changed) mut {
+
+            std::darray<std::ecs::entity> list = members_of(mut world, region);
+            usize i = cast<usize>(region.value) - 1;
+            if (changed && i < records.length()) { records[i].parked = std::some(snapshot(mut world, region)); }
+            world.destroy_all(list.as_span());
+            return list.length();
+        }
+
+
+        std::option<std::span<u8>> kept(GLT::world::region_id region) {
+
+            usize i = cast<usize>(region.value) - 1;
+            if (i >= records.length()) { return std::none; }
+            match (records[i].parked) {
+                std::some(bytes) => return std::some(bytes.as_span()),
+                std::none => return std::none,
+            }
+        }
+
+
+        void saved(GLT::world::region_id region) mut {
+
+            usize i = cast<usize>(region.value) - 1;
+            if (i < records.length()) { records[i].parked = std::none; }
+        }
+
+
+        void stop() mut {
+
+            if (requests is std::some(sender)) { sender.close(); }
+            requests = std::none;
+            if (std::take(mut thread) is std::some(running)) { running.join(); }
+            answers = std::none;
+            request_channel = std::none;
+            answer_channel = std::none;
+        }
+
+
+        std::filesystem::path& folder() { return files; }
+
+
+        ~region_store() { stop(); }
+
+    private:
+        std::option<std::channel_sender<world_plugin::read_request>>    requests = std::none;
+        std::option<std::channel_receiver<world_plugin::read_answer>>   answers = std::none;
+        std::option<std::channel<world_plugin::read_request>>           request_channel = std::none;
+        std::option<std::channel<world_plugin::read_answer>>            answer_channel = std::none;
+        std::option<std::thread::handle<void>>                          thread = std::none;
+        std::filesystem::path                                           files = default;
+        u64                                                             serial = 0;
+        std::darray<world_plugin::region_record>                        records = default;
+        std::darray<world_plugin::ready_region>                         ready = default;
+        // about components that can't be saved
+        bool                                                            warned = false;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

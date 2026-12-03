@@ -1,0 +1,50 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Simple shapes with everything a textured, lit material reads: positions, normals, tangents and texture
+// coordinates. For previews, tests, placeholders and blocking out levels
+//
+//     ctx.world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.5, 48, 24) }, GLT::render::transform{});
+
+namespace GLT::render::shapes {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A vertex of the shapes. Triangles are counter-clockwise seen from outside; `tangent` points where `uv.x` grows,
+    // its w is the sign of the bitangent (cross(normal, tangent) * w points where `uv.y` grows)
+    struct vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = default;
+        std::math::vec4                             tangent = default;
+        std::math::vec2                             uv = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A sphere around the origin: `slices` around the y axis, `stacks` from pole to pole; uv wraps once around (x) and
+    // runs from the top pole to the bottom one (y)
+    std::shared_ptr<GLT::render::geometry_data> sphere(f32 radius, u32 slices, u32 stacks);
+
+    // A box around the origin, `half` from its centre to each face; every face shows the whole texture
+    std::shared_ptr<GLT::render::geometry_data> box(std::math::vec3 half);
+
+    // A square on the xz plane facing up (+y), `half` from its centre to each side; the texture repeats `repeat` times
+    // across it
+    std::shared_ptr<GLT::render::geometry_data> plane(f32 half, f32 repeat);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

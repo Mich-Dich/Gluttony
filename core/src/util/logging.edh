@@ -18,10 +18,12 @@ namespace GLT::util {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir, std::static_str file_name, std::log::level log_level);
+    void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir,
+        std::static_str file_name, std::log::level log_level);
 
 
-    std::result<std::log::session, std::exit_code> init_default_logger(std::filesystem::absolute_path project_path, std::filesystem::relative_path offset_path, std::log::level log_level);
+    std::result<std::log::session, std::exit_code> init_default_logger(std::filesystem::absolute_path project_path,
+        std::filesystem::relative_path offset_path, std::log::level log_level);
 
     // TEMPLATE DECLARATION ============================================================================================
 

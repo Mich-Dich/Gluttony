@@ -1,0 +1,41 @@
+import std;
+import engine::world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Hand-placed regions joined by links (rooms, corridors, portals): a region is wanted by how few links away from an
+    // observer it is. The observer's region gets its weight, one link away half of it, and so on up to `depth` links
+    // (one more for a region that is loaded, so a region at the edge doesn't load and unload as an observer walks back
+    // and forth). A region with children leads to them with one step; the streamer keeps the parents of wanted regions
+    class cell_layout : GLT::world::layout {
+    public:
+
+        static world_plugin::cell_layout make(u32 depth);
+
+        std::str name() override;
+        void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override;
+        GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override;
+
+        // The fewest links from an observer to the region at `index` after prepare (none: unreachable)
+        std::option<u32> hops(usize index);
+    }
+
+}

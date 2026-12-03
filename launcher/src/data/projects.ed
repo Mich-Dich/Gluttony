@@ -83,7 +83,8 @@ namespace GLT::launcher {
             std::some(kv) => move kv,
             std::none => {
                 std::log::warn(f"project [{root}] has no [{GLT::launcher::project_file}]");
-                return GLT::launcher::project{ .root = std::string::from(root), .name = move fallback_name, .last_opened = last_opened, .missing = true };
+                return GLT::launcher::project{ .root = std::string::from(root), .name = move fallback_name,
+                    .last_opened = last_opened, .missing = true };
             },
         };
         GLT::launcher::project read = GLT::launcher::project{
@@ -117,7 +118,8 @@ namespace GLT::launcher {
                 std::string name = std::format(f"thumbnail.{from.extension()}");
                 match (std::filesystem::read_bytes(from)) {
                     std::ok(bytes) => {
-                        match (std::filesystem::write_bytes(std::filesystem::path::from(root) / name.as_str(), bytes.as_span())) {
+                        match (std::filesystem::write_bytes(std::filesystem::path::from(root) / name.as_str(),
+                            bytes.as_span())) {
                             std::ok(_) => {
                                 std::log::trace(f"thumbnail [{thumbnail}] copied into [{root}] as [{name}]");
                                 thumbnail = move name;
@@ -147,7 +149,8 @@ namespace GLT::launcher {
     }
 
 
-    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name, std::option<std::filesystem::absolute_path>& engine) {
+    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name,
+        std::option<std::filesystem::absolute_path>& engine) {
 
         if (name.trim().is_empty()) { return std::error(std::string::from("the project needs a name")); }
         if (!parent.starts_with("/")) { return std::error(std::string::from("the location must be an absolute path")); }

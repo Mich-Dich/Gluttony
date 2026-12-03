@@ -1,0 +1,124 @@
+import std;
+import engine::world::space;
+import file::world_file;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // Regions unloaded per pass at most (each saves its entities into memory)
+    private compile_time usize unloads_per_pass = 2;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class streamer {
+    public:
+
+        static world_plugin::streamer make() { return world_plugin::streamer{}; }
+
+
+        void reset(usize count) mut {
+
+            idle = std::darray<f32>{};
+            idle.resize(count, 0.0);
+        }
+
+
+        world_plugin::stream_plan plan(mut GLT::world::world_map& map, mut GLT::world::layout& layout,
+            std::span<GLT::world::observer_view> observers,
+            world_plugin::world_settings& settings, f32 seconds) mut {
+
+            usize count = map.regions.length();
+            if (idle.length() != count) { reset(count); }
+
+            // how much each region is wanted; a parent at least as much as its children
+            layout.prepare(map, observers);
+            mut std::darray<GLT::world::relevance> wanted = default;
+            for (usize i : 0..count) { wanted.push(layout.relevance_of(map, map.regions[i])); }
+            for (usize i : 0..count) {
+                f32 p = wanted[i].priority;
+                if (p <= 0.0) { continue; }
+                mut GLT::world::region_id up = map.regions[i].parent;
+                mut usize steps = 0;
+                while (!up.is_none() && cast<usize>(up.value) <= count && steps < count) {
+                    usize u = cast<usize>(up.value) - 1;
+                    wanted[u].priority = wanted[u].priority.max(p);
+                    up = map.regions[u].parent;
+                    steps += 1;
+                }
+            }
+
+            mut world_plugin::stream_plan out = world_plugin::stream_plan{};
+            mut std::darray<usize> to_load = default;
+            mut usize loading = 0;
+            for (usize i : 0..count) {
+                mut GLT::world::region_info& r = map.regions[i];
+                r.priority = wanted[i].priority;
+                bool want = r.priority > 0.0;
+                if (want) { r.lod = wanted[i].lod; }
+                match (r.state) {
+                    GLT::world::region_state::unloaded => { if (want) { to_load.push(i); } },
+                    GLT::world::region_state::loading => { loading += 1; },
+                    GLT::world::region_state::loaded => {
+                        if (!want) {
+                            r.state = GLT::world::region_state::unloading;
+                            idle[i] = 0.0;
+                        }
+                    },
+                    GLT::world::region_state::unloading => {
+                        if (want) {
+                            r.state = GLT::world::region_state::loaded;
+                        } else {
+                            idle[i] += seconds;
+                            if (idle[i] >= settings.unload_delay
+                                && out.unloads.length() < world_plugin::unloads_per_pass) { out.unloads.push(r.id); }
+                        }
+                    },
+                }
+            }
+
+            // the most wanted first, as many as the world allows to be read at once
+            to_load.sort_by_key(std::sort_order::descending, [&wanted](usize i) { return wanted[i].priority; });
+            usize allowed = cast<usize>(settings.loads_per_pass) * 2;
+            for (usize i : to_load) {
+                if (loading >= allowed) { break; }
+                map.regions[i].state = GLT::world::region_state::loading;
+                out.loads.push(map.regions[i].id);
+                loading += 1;
+            }
+            return out;
+        }
+
+    private:
+        std::darray<f32>                            idle = default;         // per region: seconds nobody wanted it
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

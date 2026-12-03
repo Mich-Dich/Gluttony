@@ -27,7 +27,9 @@ namespace GLT::launcher {
         @std::args::option{ .short_name = "l", .value_name = "level", .help = "The lowest level the console shows" }
         std::log::level                         log_level = std::log::level::info;
 
-        @std::args::option{ .value_name = "file", .help = "Draw a few frames, save the last one as a PNG and quit (docs and tests)" }
+        @std::args::option{
+            .value_name = "file", .help = "Draw a few frames, save the last one as a PNG and quit (docs and tests)"
+        }
         std::string                             screenshot = default;
 
         @std::args::option{ .value_name = "page", .help = "The page to start on" }

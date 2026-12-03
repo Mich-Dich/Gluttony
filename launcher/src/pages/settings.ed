@@ -41,7 +41,8 @@ namespace GLT::launcher::pages {
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = 6.0 * 36.0 + 110.0, .y = 32.0 });
         mut bool changed = false;
         for (usize i : 0..6) {
-            std::ui::rect sw = std::ui::rect{ .x = r.x + cast::round<f32>(i) * 36.0 + 3.0, .y = r.y + 3.0, .width = 26.0, .height = 26.0 };
+            std::ui::rect sw = std::ui::rect{ .x = r.x + cast::round<f32>(i) * 36.0 + 3.0, .y = r.y + 3.0,
+                .width = 26.0, .height = 26.0 };
             std::ui::immediate::response resp = s.interact(std::hash_combine(std::hash("accent"), cast<u64>(i)), sw);
             std::ui::color c = std::ui::color::hex(colors[i]);
             if (resp.clicked && accent != c) {
@@ -59,7 +60,8 @@ namespace GLT::launcher::pages {
         }
         mut std::ui::painter p = s.painter();
         std::string hex = std::ui::styled::hex_text(accent);
-        _ = p.text(std::ui::vec2{ .x = r.x + 6.0 * 36.0 + 10.0, .y = r.y + 9.0 }, hex.as_str(), std::ui::styled::mono(11.0, t.faint));
+        _ = p.text(std::ui::vec2{ .x = r.x + 6.0 * 36.0 + 10.0, .y = r.y + 9.0 }, hex.as_str(),
+            std::ui::styled::mono(11.0, t.faint));
         return changed;
     }
 
@@ -77,18 +79,22 @@ namespace GLT::launcher::pages {
         std::ui::styled::box(mut p, card, t.panel, 14.0);
         std::ui::styled::outline(mut p, card, t.accent.with_alpha(0.55), 14.0, 1.0);
         f32 d = t.density;
-        std::ui::rect thumb = std::ui::rect{ .x = card.x + 1.0, .y = card.y + 1.0, .width = card.width - 2.0, .height = 110.0 };
+        std::ui::rect thumb = std::ui::rect{ .x = card.x + 1.0, .y = card.y + 1.0, .width = card.width - 2.0,
+            .height = 110.0 };
         GLT::launcher::style::draw_wireframe(mut p.list, t, thumb, GLT::launcher::style::wireframe::tunnel, 5);
         f32 x = card.x + 14.0 * d;
         mut f32 y = thumb.bottom() + 12.0 * d;
         std::ui::styled::dot(mut p, std::ui::vec2{ .x = x + 3.0, .y = y + 10.0 }, t.accent);
         _ = p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, "hollow_depths", std::ui::styled::display(16.0, t.text));
-        _ = p.text(std::ui::vec2{ .x = card.right() - 60.0, .y = y + 4.0 }, "V0.1.0", std::ui::styled::mono(10.5, t.faint));
+        _ = p.text(std::ui::vec2{ .x = card.right() - 60.0, .y = y + 4.0 }, "V0.1.0",
+            std::ui::styled::mono(10.5, t.faint));
         y += 30.0 * d;
-        std::ui::rect field = std::ui::rect{ .x = x, .y = y, .width = card.width - 28.0 * d, .height = (30.0 * d).round() };
+        std::ui::rect field = std::ui::rect{ .x = x, .y = y, .width = card.width - 28.0 * d,
+            .height = (30.0 * d).round() };
         std::ui::styled::box(mut p, field, t.sunken, 0.0);
         std::ui::styled::outline(mut p, field, t.accent, 0.0, 1.0);
-        _ = p.text(std::ui::vec2{ .x = field.x + 10.0, .y = field.y + (field.height - 17.0) * 0.5 }, "dungeon_01.scene", std::ui::styled::body(13.0, t.text));
+        _ = p.text(std::ui::vec2{ .x = field.x + 10.0, .y = field.y + (field.height - 17.0) * 0.5 }, "dungeon_01.scene",
+            std::ui::styled::body(13.0, t.text));
         y += field.height + 10.0 * d;
         f32 half = ((field.width - 8.0 * d) * 0.5).round();
         std::ui::rect a = std::ui::rect{ .x = x, .y = y, .width = half, .height = (30.0 * d).round() };
@@ -108,7 +114,8 @@ namespace GLT::launcher::pages {
         std::ui::styled::tokens t = st.tokens;
         {
             mut std::ui::immediate::scope bar = s.row();
-            std::ui::styled::page_header(mut bar, "06 · settings", "Appearance", "applies to the launcher and the engine");
+            std::ui::styled::page_header(mut bar, "06 · settings", "Appearance",
+                "applies to the launcher and the engine");
             bar.spacer();
             if (std::ui::styled::button(mut bar, std::ui::icon::undo, "Reset", std::ui::variant::ghost, 0.0)) {
                 GLT::launcher::set_look(mut st, std::ui::styled::settings{});
@@ -126,7 +133,9 @@ namespace GLT::launcher::pages {
             option_row(mut left, t, "brightness");
             std::array<std::str, 3> modes = ["dark", "oled", "light"];
             mut usize mode = std::ui::styled::index_of(look.mode);
-            if (std::ui::styled::options(mut left, modes.as_span(), mut mode)) { look = look.with_shade(std::ui::styled::shade_at(mode)); }
+            if (std::ui::styled::options(mut left, modes.as_span(), mut mode)) {
+                look = look.with_shade(std::ui::styled::shade_at(mode));
+            }
 
             option_row(mut left, t, "corners");
             std::array<std::str, 3> corners = ["cut", "square", "rounded"];
@@ -175,7 +184,9 @@ namespace GLT::launcher::pages {
                     else if (backdrop == 2) { std::ui::backdrop_style::grid }
                     else { std::ui::backdrop_style::dots };
             }
-            std::string where = std::format(f"> {GLT::launcher::style_file().as_str()} · the colours are in there too: edit them and the launcher follows");
+            std::string where =
+                std::format(
+                f"> {GLT::launcher::style_file().as_str()} · the colours are in there too: edit them and the launcher follows");
             std::ui::styled::gap(mut left, 6.0);
             std::ui::styled::line(mut left, where.as_str(), std::ui::styled::mono(10.5, t.faint));
         }
@@ -185,9 +196,12 @@ namespace GLT::launcher::pages {
             preview(mut right, t);
             std::ui::styled::gap(mut right, 8.0);
             std::ui::styled::section(mut right, "03", "launcher");
-            _ = std::ui::styled::text_field(mut right, "wiki repository", mut st.wiki_url, "empty: the engine repository's wiki");
+            _ = std::ui::styled::text_field(mut right, "wiki repository", mut st.wiki_url,
+                "empty: the engine repository's wiki");
             option_row(mut right, t, "engine console log level");
-            std::array<std::log::level, 4> levels = [std::log::level::trace, std::log::level::debug, std::log::level::info, std::log::level::warn];
+            std::array<std::log::level, 4> levels = [std::log::level::trace, std::log::level::debug,
+                std::log::level::info,
+                std::log::level::warn];
             mut std::darray<std::str> names = default;
             mut usize level = 2;
             for (usize i : 0..4) {
@@ -196,7 +210,8 @@ namespace GLT::launcher::pages {
             }
             bool level_changed = std::ui::styled::options(mut right, names.as_span(), mut level);
             if (level_changed) { st.settings.log_level = levels[level]; }
-            if (std::ui::styled::button(mut right, std::ui::icon::save, "Save launcher settings", std::ui::variant::ghost, 0.0) || level_changed) {
+            if (std::ui::styled::button(mut right, std::ui::icon::save, "Save launcher settings",
+                std::ui::variant::ghost, 0.0) || level_changed) {
                 GLT::launcher::save(mut st);
             }
         }

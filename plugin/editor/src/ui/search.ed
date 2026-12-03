@@ -1,0 +1,79 @@
+import std;
+import ui::skin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::string lower(std::str text) {
+
+        std::str letters = "abcdefghijklmnopqrstuvwxyz";
+        mut std::string out = default;
+        mut usize start = 0;
+        for (usize i : 0..text.length()) {
+            u8 b = text.byte(i);
+            if (b >= 65 && b <= 90) {
+                out.push_str(text.slice(start, i));
+                usize k = cast<usize>(b - 65);
+                out.push_str(letters.slice(k, k + 1));
+                start = i + 1;
+            }
+        }
+        out.push_str(text.slice(start, text.length()));
+        return out;
+    }
+
+
+    void match_text(mut std::ui::painter& p, std::ui::vec2 at, std::str title, std::str query,
+        std::ui::styled::tokens& t) {
+
+        std::ui::text_style plain = GLT::editor::ui_strong(13.5, t.text);
+        if (query.is_empty()) {
+            _ = p.text(at, title, plain);
+            return;
+        }
+        std::string low = GLT::editor::lower(title);
+        std::string q = GLT::editor::lower(query);
+        match (low.as_str().find(q.as_str())) {
+            std::some(start) => {
+                mut f32 x = at.x;
+                x += p.text(std::ui::vec2{ .x = x, .y = at.y }, title.slice(0, start), plain);
+                x += p.text(std::ui::vec2{ .x = x, .y = at.y }, title.slice(start, start + q.length()),
+                    GLT::editor::ui_strong(13.5, t.accent));
+                _ = p.text(std::ui::vec2{ .x = x, .y = at.y }, title.slice(start + q.length(), title.length()), plain);
+            },
+            std::none => { _ = p.text(at, title, plain); },
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

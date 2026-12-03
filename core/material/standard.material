@@ -1,0 +1,42 @@
+// The engine's standard surface ("engine:standard"): metallic-roughness as glTF has it, with optional maps. Entities
+// without a material are drawn with it, and most materials of a project can be instances of it.
+
+material {
+    blend = opaque;
+    shading = lit;
+    two_sided = false;
+    alpha_cutoff = 0.5;
+}
+
+parameters {
+    color   base_color = (1, 1, 1, 1)           { group = "Base"; description = "Linear colour; alpha is the opacity of translucent and masked instances"; }
+    texture base_color_map = "engine:white"     { group = "Base"; usage = color; }
+    switch  use_vertex_color = true             { group = "Base"; description = "Multiplies the colour by the mesh's colours"; }
+    float   metallic = 0                        { group = "Surface"; min = 0; max = 1; }
+    float   roughness = 0.6                     { group = "Surface"; min = 0; max = 1; }
+    float   specular = 0.5                      { group = "Surface"; min = 0; max = 1; description = "How much non-metals reflect head-on"; }
+    texture orm_map = "engine:white"            { group = "Surface"; usage = linear; description = "Occlusion (red), roughness (green) and metallic (blue), multiplied"; }
+    texture normal_map = "engine:flat_normal"   { group = "Normal"; usage = normal; }
+    float   normal_strength = 1                 { group = "Normal"; min = 0; max = 2; }
+    color   emissive = (0, 0, 0, 1)             { group = "Emission"; }
+    float   emissive_intensity = 1              { group = "Emission"; min = 0; max = 50; }
+    vec2    uv_scale = (1, 1)                   { group = "UV"; }
+    vec2    uv_offset = (0, 0)                  { group = "UV"; }
+}
+
+void surface(surface_input i, inout surface_output o) {
+    vec2 uv = i.uv * params.uv_scale + params.uv_offset;
+    vec4 base = params.base_color * sample_texture(params.base_color_map, uv);
+    if (use_vertex_color) {
+        base *= i.color;
+    }
+    vec3 orm = sample_texture(params.orm_map, uv).rgb;
+    o.base_color = base.rgb;
+    o.opacity = base.a;
+    o.occlusion = orm.r;
+    o.roughness = params.roughness * orm.g;
+    o.metallic = params.metallic * orm.b;
+    o.specular = params.specular;
+    o.normal = unpack_normal(sample_texture(params.normal_map, uv), params.normal_strength);
+    o.emissive = params.emissive.rgb * params.emissive_intensity;
+}

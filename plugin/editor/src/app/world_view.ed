@@ -1,0 +1,294 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // Radians the camera turns per pixel the mouse moves
+    private compile_time f32 look_speed = 0.0035;
+
+    // How far up or down the camera may look (radians short of straight up)
+    private compile_time f32 pitch_limit = 1.5;
+
+    // The line segments a sphere's circles are drawn with
+    private compile_time u32 circle_segments = 32;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How the overlay projects: the camera's view and projection, relative to the eye
+    private struct overlay_projection {
+
+        std::math::mat4                             view_projection = default;
+        f32                                         near = 0.1;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A segment from `a` to `b` (relative to the eye) on the scene image, cut at the near plane; none behind the camera
+    private std::option<GLT::editor::overlay_line> project_segment(GLT::editor::overlay_projection& proj,
+        std::math::vec3 a, std::math::vec3 b,
+        GLT::editor::overlay_kind kind) {
+
+        mut std::math::vec4 ca = proj.view_projection * std::math::vec4::from_xyz(a, 1.0);
+        mut std::math::vec4 cb = proj.view_projection * std::math::vec4::from_xyz(b, 1.0);
+        f32 limit = proj.near * 0.5;
+        if (ca.w < limit && cb.w < limit) { return std::none; }
+        if (ca.w < limit) {
+            f32 t = (limit - ca.w) / (cb.w - ca.w);
+            ca = ca + (cb - ca) * t;
+        } else if (cb.w < limit) {
+            f32 t = (limit - cb.w) / (ca.w - cb.w);
+            cb = cb + (ca - cb) * t;
+        }
+        std::ui::vec2 from = std::ui::vec2{ .x = 0.5 + 0.5 * ca.x / ca.w, .y = 0.5 - 0.5 * ca.y / ca.w };
+        std::ui::vec2 to = std::ui::vec2{ .x = 0.5 + 0.5 * cb.x / cb.w, .y = 0.5 - 0.5 * cb.y / cb.w };
+        // far outside the image on both ends' side: not worth drawing
+        if ((from.x < -1.0 && to.x < -1.0) || (from.x > 2.0 && to.x > 2.0) || (from.y < -1.0
+            && to.y < -1.0) || (from.y > 2.0 && to.y > 2.0)) { return std::none; }
+        return std::some(GLT::editor::overlay_line{ .from = from, .to = to, .kind = kind });
+    }
+
+
+    private void add_segment(mut std::darray<GLT::editor::overlay_line>& out, GLT::editor::overlay_projection& proj,
+        std::math::mat4x3& place,
+        std::math::vec3 a, std::math::vec3 b, GLT::editor::overlay_kind kind) {
+
+        match (GLT::editor::project_segment(proj, std::math::transform_point(place, a),
+            std::math::transform_point(place, b), kind)) {
+            std::some(line) => out.push(line),
+            std::none => {},
+        }
+    }
+
+
+    // A region's shape: a box's twelve edges, or a sphere's three circles
+    private void add_shape(mut std::darray<GLT::editor::overlay_line>& out, GLT::editor::overlay_projection& proj,
+        std::math::mat4x3& place,
+        GLT::world::region_shape& shape, GLT::editor::overlay_kind kind) {
+
+        match (shape) {
+            GLT::world::region_shape::box(half) => {
+                std::array<std::math::vec3, 8> c = GLT::world::corners_of(shape);
+                std::array<std::array<usize, 2>, 12> edges = [
+                    [0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7],
+                ];
+                for (std::array<usize, 2>& e : edges) {
+                    GLT::editor::add_segment(mut out, proj, place, c[e[0]], c[e[1]], kind);
+                }
+            },
+            GLT::world::region_shape::sphere(radius) => {
+                for (u32 axis : 0..3) {
+                    for (u32 i : 0..GLT::editor::circle_segments) {
+                        f32 a0 = 6.2831853 * cast::round<f32>(i) / cast::round<f32>(GLT::editor::circle_segments);
+                        f32 a1 = 6.2831853 * cast::round<f32>(i + 1) / cast::round<f32>(GLT::editor::circle_segments);
+                        std::math::vec3 p0 = GLT::editor::on_circle(axis, a0, radius);
+                        std::math::vec3 p1 = GLT::editor::on_circle(axis, a1, radius);
+                        GLT::editor::add_segment(mut out, proj, place, p0, p1, kind);
+                    }
+                }
+            },
+        }
+    }
+
+
+    // A point of the circle of `radius` around the axis `axis` (0 x, 1 y, 2 z) at `angle`
+    private std::math::vec3 on_circle(u32 axis, f32 angle, f32 radius) {
+
+        f32 c = std::math::cos(std::math::rad(angle)) * radius;
+        f32 s = std::math::sin(std::math::rad(angle)) * radius;
+        return match (axis) {
+            0 => std::math::vec3::make(0.0, c, s),
+            1 => std::math::vec3::make(c, 0.0, s),
+            _ => std::math::vec3::make(c, s, 0.0),
+        };
+    }
+
+
+    // A link: the rectangle of its opening and a short line along its normal
+    private void add_link(mut std::darray<GLT::editor::overlay_line>& out, GLT::editor::overlay_projection& proj,
+        std::math::mat4x3& place, GLT::world::link& l) {
+
+        std::math::vec3 n = std::math::normalize(l.normal);
+        std::math::vec3 helper = if (std::math::abs(n.y) > 0.9) { std::math::vec3::make(1.0, 0.0,
+            0.0) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+        std::math::vec3 side = std::math::normalize(std::math::cross(helper, n));
+        std::math::vec3 up = std::math::cross(n, side);
+        std::math::vec3 sx = side * l.half_size.x;
+        std::math::vec3 sy = up * l.half_size.y;
+        std::array<std::math::vec3, 4> c = [l.at - sx - sy, l.at + sx - sy, l.at + sx + sy, l.at - sx + sy];
+        for (usize i : 0..4) {
+            GLT::editor::add_segment(mut out, proj, place, c[i], c[(i + 1) % 4], GLT::editor::overlay_kind::link);
+        }
+        GLT::editor::add_segment(mut out, proj, place, l.at, l.at + n * 0.75, GLT::editor::overlay_kind::link);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> best = std::none;
+        mut i32 order = 0;
+        world.each([mut &best, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+            if (c.active && (best.is_none() || c.order < order)) {
+                best = std::some(e);
+                order = c.order;
+            }
+        });
+        return best;
+    }
+
+
+    void fly_camera(mut GLT::editor::state& st, mut std::ecs::world& world, std::windowing::input_state& input,
+        f32 seconds, bool typing) {
+
+        bool held = input.mouse_down(std::windowing::mouse_button::right);
+        if (!held) {
+            st.world.flying = false;
+            return;
+        }
+        if (!st.world.flying) {
+            // starts only when the button goes down over the Scene
+            if (!(input.mouse_pressed(std::windowing::mouse_button::right) && st.world.scene_hovered)) { return; }
+            st.world.flying = true;
+        }
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(e) => e,
+            std::none => return,
+        };
+        std::math::mat4x3 now = world.get<GLT::render::transform>(camera).world;
+        // the camera's frame may be turned (a region's): looking and moving are in the world's axes, through the frame
+        GLT::world::frame frame = GLT::world::frame_of(world, camera);
+
+        // where it looks: yaw and pitch from its forward (-z), turned by the mouse
+        std::math::vec3 forward = std::math::normalize(frame.direction_to_world(-now.c2).to<f32>());
+        mut f32 yaw = cast<f32>(std::math::atan2(-forward.x, -forward.z));
+        mut f32 pitch = cast<f32>(std::math::asin(forward.y.max(-1.0).min(1.0)));
+        std::windowing::position delta = input.cursor_delta();
+        yaw -= cast::round<f32>(delta.x) * GLT::editor::look_speed;
+        pitch =
+            (pitch - cast::round<f32>(delta.y) * GLT::editor::look_speed).max(-GLT::editor::pitch_limit)
+            .min(GLT::editor::pitch_limit);
+        std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw),
+            std::math::rad(0.0));
+
+        // the wheel sets the speed while flying
+        f64 wheel = input.scroll().y;
+        if (wheel != 0.0) {
+            f32 factor = if (wheel > 0.0) { 1.25 } else { 0.8 };
+            st.world.fly_speed = (st.world.fly_speed * factor).max(0.25).min(500.0);
+        }
+        mut std::math::vec3 step = std::math::vec3::zero();
+        if (!typing) {
+            if (input.key_down(std::windowing::key::w)) { step = step + turn.forward(); }
+            if (input.key_down(std::windowing::key::s)) { step = step - turn.forward(); }
+            if (input.key_down(std::windowing::key::d)) { step = step + turn.right(); }
+            if (input.key_down(std::windowing::key::a)) { step = step - turn.right(); }
+            if (input.key_down(std::windowing::key::space)) { step = step + std::math::vec3::unit_y(); }
+            if (input.key_down(std::windowing::key::tab)) { step = step - std::math::vec3::unit_y(); }
+        }
+        mut f32 speed = st.world.fly_speed;
+        if (input.key_down(std::windowing::key::left_shift) || input.key_down(std::windowing::key::right_shift)) {
+            speed *= 3.0;
+        }
+        std::math::vec3 moved =
+            if (std::math::length(step) > 0.0) { std::math::normalize(step) * speed * seconds }
+            else { std::math::vec3::zero() };
+        std::math::vec3 local_step = frame.direction_to_local(moved.to<f64>());
+        std::math::quat local_turn = (std::math::conjugate(frame.rotation) * turn.to<f64>()).to<f32>();
+        if (delta.x == 0.0 && delta.y == 0.0 && std::math::length(moved) == 0.0) { return; }
+        world.get_mut<GLT::render::transform>(camera).world = std::math::mat4x3::trs(now.c3 + local_step,
+            std::math::normalize(local_turn), std::math::vec3::one());
+    }
+
+
+    void update_overlay(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        st.world.overlay = std::darray<GLT::editor::overlay_line>{};
+        if (!st.world.show_bounds || !world.has_resource<GLT::world::world_map>()) { return; }
+        if (world.resource<GLT::world::world_map>().regions.is_empty()) { return; }
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(e) => e,
+            std::none => return,
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(camera);
+        GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
+        std::math::mat4x3 eye = space.relative_of(world, camera, world.get<GLT::render::transform>(camera).world);
+        f32 aspect =
+            if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) }
+            else { 16.0 / 9.0 };
+        std::math::mat4 projection = std::math::perspective(lens.vertical_fov, aspect, lens.near, lens.far);
+        GLT::editor::overlay_projection proj = GLT::editor::overlay_projection{
+            .view_projection = projection * std::math::affine_inverse(eye.to_mat4()),
+            .near = lens.near,
+        };
+        GLT::world::region_id chosen = if (world.alive(st.selected)) { GLT::world::region_of(world,
+            st.selected) } else { GLT::world::region_id::none() };
+        mut std::darray<GLT::editor::overlay_line> out = default;
+        GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+        for (GLT::world::region_info& r : map.regions) {
+            std::math::mat4x3 place = space.relative(r.id, std::math::mat4x3::identity());
+            GLT::editor::overlay_kind kind = if (r.id == chosen) { GLT::editor::overlay_kind::region_selected } else {
+                match (r.state) {
+                    GLT::world::region_state::loaded => GLT::editor::overlay_kind::region_loaded,
+                    GLT::world::region_state::unloaded => GLT::editor::overlay_kind::region_unloaded,
+                    _ => GLT::editor::overlay_kind::region_busy,
+                }
+            };
+            GLT::editor::add_shape(mut out, proj, place, r.shape, kind);
+        }
+        for (GLT::world::link& l : map.links) {
+            std::math::mat4x3 place = space.relative(l.from, std::math::mat4x3::identity());
+            GLT::editor::add_link(mut out, proj, place, l);
+        }
+        st.world.overlay = move out;
+    }
+
+
+    void update_world_status(mut GLT::editor::state& st, std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::world::world_map>()) {
+            st.world.status = std::string{};
+            return;
+        }
+        GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+        if (map.regions.is_empty()) {
+            st.world.status = std::string{};
+            return;
+        }
+        mut usize loaded = 0;
+        for (GLT::world::region_info& r : map.regions) {
+            if (r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading) {
+                loaded += 1;
+            }
+        }
+        st.world.status = std::format(f"{map.name.as_str()} · {loaded}/{map.regions.length()} regions");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

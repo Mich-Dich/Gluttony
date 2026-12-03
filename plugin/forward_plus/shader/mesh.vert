@@ -1,0 +1,61 @@
+// Every geometry's vertex shader: a position (any float format of up to 3 components) and, when the mesh has them, a
+// normal (HAS_NORMAL), a colour (HAS_COLOR), texture coordinates (HAS_UV) and tangents (HAS_TANGENT). A material with
+// vertex() moves the vertex in world space first. The depth prepass and the forward pass use the same module, so
+// their depths are equal.
+
+layout(location = 0) in vec3 position;
+#ifdef HAS_NORMAL
+layout(location = 1) in vec3 normal;
+#endif
+#ifdef HAS_COLOR
+layout(location = 2) in vec4 color;
+#endif
+#ifdef HAS_UV
+layout(location = 3) in vec2 uv;
+#endif
+#ifdef HAS_TANGENT
+layout(location = 4) in vec4 tangent;
+#endif
+
+layout(location = 0) out vec3 v_world;
+layout(location = 1) out vec3 v_normal;
+layout(location = 2) out vec4 v_color;
+layout(location = 3) out vec2 v_uv;
+layout(location = 4) out vec4 v_tangent;
+
+invariant gl_Position;
+
+void main() {
+    params = pc.material;
+    vertex_data v;
+    v.world_position = (pc.model * vec4(position, 1.0)).xyz;
+    v.world_normal = vec3(0.0);
+    v.world_tangent = vec4(0.0);
+    v.uv = vec2(0.0);
+    v.color = vec4(1.0);
+    v.time = pc.frame.time;
+#ifdef HAS_NORMAL
+    vec3 n = transpose(inverse(mat3(pc.model))) * normal;
+    v.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0);
+#endif
+#ifdef HAS_TANGENT
+    vec3 t = mat3(pc.model) * tangent.xyz;
+    v.world_tangent = dot(t, t) > 1e-12 ? vec4(normalize(t), tangent.w < 0.0 ? -1.0 : 1.0) : vec4(0.0);
+#endif
+#ifdef HAS_UV
+    v.uv = uv;
+#endif
+#ifdef HAS_COLOR
+    v.color = color;
+#endif
+#ifdef MATERIAL_HAS_VERTEX
+    vertex(v);
+#endif
+    v_world = v.world_position;
+    v_normal = v.world_normal;
+    v_color = v.color;
+    v_uv = v.uv;
+    v_tangent = v.world_tangent;
+    gl_Position = pc.frame.view_projection * vec4(v.world_position, 1.0);
+    gl_PointSize = 3.0;
+}

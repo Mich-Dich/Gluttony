@@ -1,0 +1,40 @@
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The trace of the engine and its plugins (std::trace): a record switch, the timeline (frames, a lane per thread
+    // and the GPU, counters) and the statistics of the selection or the view
+    void profiler_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // Starts or stops recording; starting clears what the last recording kept
+    void toggle_recording(mut GLT::editor::state& st);
+
+
+    // Takes in what was recorded since the last frame (while recording, and once after it stopped)
+    void collect_trace(mut GLT::editor::state& st);
+
+
+    // Writes the kept recording as Chrome trace JSON into the project's `traces` folder; the file's path, or why not
+    std::result<std::string, std::string> export_trace(mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

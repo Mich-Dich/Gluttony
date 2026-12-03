@@ -1,0 +1,82 @@
+import std;
+import app::state;
+import app::outline;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the World panel changes: folders (a path on each entity, GLT::world::folder, and the map's list of folders so
+// empty ones stay), which region entities are in, hiding, deleting, duplicating and adding entities. Folders belong to
+// a region (or to the global entities, region 0): the same path in two regions is two folders
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What "+ Add" makes
+    enum entity_preset : u8 {
+
+        empty = 0,
+        cube,
+        sphere,
+        plane,
+        point_light,
+        spot_light,
+        camera,
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The presets in the order "+ Add" lists them, and their names
+    std::array<GLT::editor::entity_preset, 7> all_presets();
+    std::static_str preset_name(GLT::editor::entity_preset p);
+
+    // Files `list` in `path` of region `region` (0: global). Entities from another region move there; their transforms
+    // are re-expressed in its frame, so they stay where they are
+    void move_to_folder(mut std::ecs::world& world, std::span<std::ecs::entity> list, u32 region, std::str path);
+
+    // A new folder "New folder" (made unique) in `parent` of `region`; its path
+    std::string create_folder(mut std::ecs::world& world, u32 region, std::str parent);
+
+    // Renames the folder `path` of `region` to `leaf` (its last part); what is in it follows. The new path, or none
+    // when the name is empty or taken
+    std::option<std::string> rename_folder(mut std::ecs::world& world, u32 region, std::str path, std::str leaf);
+
+    // Puts the folder `path` of `region` (with everything in it) into `parent` of `into` (another region too)
+    void move_folder(mut std::ecs::world& world, u32 region, std::str path, u32 into, std::str parent);
+
+    // Removes the folder: what is in it moves up to the folder it was in
+    void remove_folder(mut std::ecs::world& world, u32 region, std::str path);
+
+    // The entities in `path` of `region` and its sub-folders (an empty path: the whole region), with their children
+    std::darray<std::ecs::entity> entities_in(mut std::ecs::world& world, u32 region, std::str path, bool whole_region);
+
+    // Hides or shows `list` (and their children) in the editor (GLT::render::hidden)
+    void set_hidden(mut std::ecs::world& world, std::span<std::ecs::entity> list, bool hidden);
+
+    // Destroys `list` with their children
+    void delete_entities(mut std::ecs::world& world, std::span<std::ecs::entity> list);
+
+    // Copies of `list` (every component that can be saved), in the same region and folder; the copies
+    std::darray<std::ecs::entity> duplicate(mut std::ecs::world& world, std::span<std::ecs::entity> list);
+
+    // Test hook GLT_EDITOR_STRESS: `count` named global entities, filed in "Stress/Block N/Row M" (a thousand to a
+    // row), every thousandth a light
+    void stress_world(mut std::ecs::world& world, usize count);
+
+    // A new entity of `preset` three meters in front of the scene's camera, in `region`'s frame and `path`; the entity
+    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region,
+        std::str path);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

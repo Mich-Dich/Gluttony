@@ -1,0 +1,74 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Meshes by name: what entities saved in files show. A `mesh` component names a mesh ("engine:cube", or one code
+// added: "dungeon:arch"), and the engine gives the entity the matching `geometry` every pass the name changes, so a
+// region or a scene file stores the name, not the vertices. The world's GLT::render::mesh_library (a resource, made by
+// the application) knows the engine's shapes and what code adds
+//
+//     ctx.world.spawn(GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) }, GLT::render::transform{});
+//
+// Meshes read from files (glTF, OBJ) come later: today a mesh is an engine shape or one code made
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // The engine's meshes: a cube from -0.5 to 0.5, a sphere of radius 0.5 and a square of side 1 facing up (+y), all
+    // with normals, tangents and texture coordinates (render::shapes). Scale them with the transform
+    compile_time std::static_str cube_mesh = "engine:cube";
+    compile_time std::static_str sphere_mesh = "engine:sphere";
+    compile_time std::static_str plane_mesh = "engine:plane";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Gives every entity whose mesh was added or changed since the last call its geometry (an unknown name: none, told
+    // once), and takes it away from those that lost their mesh. The application calls it once per pass, after the
+    // plugins' updates
+    void sync_meshes(mut std::ecs::world& world);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // What an entity shows, by name (saved with it); its geometry follows
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.mesh" }
+    struct mesh {
+
+        std::string                                 asset = default;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The meshes the world knows by name: the engine's shapes, and what code adds. Main thread only, like the world
+    @std::ecs::resource
+    class mesh_library {
+    public:
+
+        static GLT::render::mesh_library make();
+
+        // The geometry of `name`, none when it is unknown
+        std::option<std::shared_ptr<GLT::render::geometry_data>> find(std::str name);
+
+        // `data` under `name` (a name with a ':'); entities showing it get the new geometry at the next sync
+        void add(std::str name, std::shared_ptr<GLT::render::geometry_data> data) mut;
+
+        // Every name it knows, in the order they were added
+        std::darray<std::string> names();
+
+        // Changes whenever a mesh is added
+        u64 generation();
+    }
+
+}

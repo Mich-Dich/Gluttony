@@ -23,19 +23,30 @@ namespace GLT {
     @std::args::program{ .name = "engine", .about = "The Gluttony engine" }
     struct options {
 
-        @std::args::positional{ .required = false, .value_name = "project", .help = "The project folder [default: next to the executable]" }
+        @std::args::positional{
+            .required = false, .value_name = "project", .help = "The project folder [default: next to the executable]"
+        }
         std::option<std::filesystem::path>      project = std::none;
 
-        @std::args::option{ .short_name = "l", .value_name = "level", .help = "The lowest level the console shows (the log file gets everything)" }
+        @std::args::option{
+            .short_name = "l", .value_name = "level",
+                .help = "The lowest level the console shows (the log file gets everything)"
+        }
         std::log::level                         log_level = std::log::level::info;
 
-        @std::args::option{ .value_name = "n", .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window" }
+        @std::args::option{
+            .value_name = "n",
+                .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window"
+        }
         u64                                     frames = 0;
 
         @std::args::flag{ .help = "Run without a window (servers, tests)" }
         bool                                    headless = false;
 
-        @std::args::option{ .value_name = "name", .help = "The renderer plugin [default: the one with the highest priority]; 'none' for none" }
+        @std::args::option{
+            .value_name = "name",
+                .help = "The renderer plugin [default: the one with the highest priority]; 'none' for none"
+        }
         std::option<std::string>                renderer = std::none;
     }
 
@@ -78,11 +89,14 @@ namespace GLT {
 
         // GETTERS -----------------------------------------------------------------------------------------------------
         
-        std::thread_pool& get_workers();                    // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
-        std::channel_sender<GLT::job> get_main_thread();    // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
+        // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
+        std::thread_pool& get_workers();
+        // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
+        std::channel_sender<GLT::job> get_main_thread();
         GLT::api::project_info& get_project();
         mut std::event::router& get_events() mut;           // Application's event router
-        mut std::ecs::world& get_world() mut;               // the scene: what plugins add and renderers draw (render::scene)
+        // the scene: what plugins add and renderers draw (render::scene)
+        mut std::ecs::world& get_world() mut;
         std::str get_renderer();                            // the active renderer plugin, "" for none
         f32 get_delta_time();                               // seconds the last pass took
         f64 get_total_time();                               // seconds since run() started

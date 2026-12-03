@@ -1,0 +1,52 @@
+import std;
+import engine::world::space;
+import file::world_file;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Which regions load and unload: the layout says how much the observers want each region, a region's parents are wanted
+// as much as it is, and the streamer loads the most wanted first (a few per pass) and unloads what nobody has wanted
+// for the world's unload delay. The plan is carried out by the plugin; the streamer only keeps the regions' states
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What to do this pass, the most wanted first
+    struct stream_plan {
+
+        std::darray<GLT::world::region_id>          loads = default;
+        std::darray<GLT::world::region_id>          unloads = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    class streamer {
+    public:
+
+        static world_plugin::streamer make();
+
+        // Forgets the timers for a world of `count` regions
+        void reset(usize count) mut;
+
+        // Sets every region's priority and LOD from `layout` and the observers, moves the states on (loaded regions
+        // nobody wants become `unloading`, and wanted ones back), and says which regions to start loading (they become
+        // `loading`) and which to unload now. `seconds` is the time since the last pass
+        world_plugin::stream_plan plan(mut GLT::world::world_map& map, mut GLT::world::layout& layout,
+            std::span<GLT::world::observer_view> observers,
+            world_plugin::world_settings& settings, f32 seconds) mut;
+    }
+
+}

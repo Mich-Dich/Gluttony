@@ -1,0 +1,73 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Makes `look` the context's look (faded to, or at once with `now`): std::ui::styled's theme with the editor's
+    // sizes (gaps between docked stacks, taller tabs) and the editor's painters for dock tabs, bars, stacks,
+    // dividers, drop targets, fields, sliders and scroll bars
+    void apply_look(mut std::ui::immediate::context& ui, std::ui::styled::settings& look, bool now);
+
+
+    // The editor's text: regular, semibold, mono, and small letter-spaced capitals for section labels
+    std::ui::text_style ui_text(f32 size, std::ui::color c);
+
+    std::ui::text_style ui_strong(f32 size, std::ui::color c);
+
+    std::ui::text_style ui_mono(f32 size, std::ui::color c);
+
+    std::ui::text_style ui_label(std::ui::color c);
+
+
+    // A raised surface with a hairline edge, in the theme's corners
+    void card(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r);
+
+
+    // A small pill with text (counts, states, kinds); returns its width. `pill_width` measures one
+    f32 pill(mut std::ui::painter& p, std::ui::vec2 at, std::str text, std::ui::color fg, std::ui::color bg);
+
+    f32 pill_width(mut std::ui::painter& p, std::str text);
+
+
+    // Key caps for a chord's label ("Ctrl+Q" draws two caps); return the width. `keys_width` measures them
+    f32 keys(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::vec2 at, std::str chord);
+
+    f32 keys_width(mut std::ui::painter& p, std::str chord);
+
+
+    // An icon on a small tile: tinted with the accent when `lit`
+    void icon_tile(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r, std::ui::icon symbol,
+        bool lit);
+
+
+    // A rounded chip at `r` that can be clicked (filters); true in the frame it was clicked
+    bool chip(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r, std::str label, bool on,
+        u64 id);
+
+
+    // A segmented control in the flow: the chosen part raised; true in the frame `chosen` changed
+    bool segmented(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::span<std::str> labels,
+        mut usize& chosen, u64 id);
+
+
+    // A divider line across `r`'s bottom
+    void hairline(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,104 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a key binding does. Every action has one binding (or none); Settings › Keys changes them
+    enum action : u8 {
+
+        maximize_window = 0,                // the focused window fills its dockspace, or is put back
+        open_settings,
+        move_tool,
+        rotate_tool,
+        scale_tool,
+        reset_layout,                       // the layout of the current mode back to its default
+        open_profiler,                      // shows the Profiler window
+        open_material_editor,               // shows the Material window
+        toggle_recording,                   // std::trace starts or stops recording (the Profiler window shows it)
+        save_world,                         // the world plugin writes the world file and the regions that changed
+        quit,
+    }
+
+
+    // A key and the modifiers held with it: one binding. `key::unknown` is no binding
+    struct chord {
+
+        std::windowing::key                         key = std::windowing::key::unknown;
+        bool                                        control = false;
+        bool                                        shift = false;
+        bool                                        alt = false;
+        bool                                        super = false;
+
+        // The chord of a key event; unbound for a modifier key alone (Ctrl, Shift, ...)
+        static GLT::editor::chord of(std::windowing::key_event& e);
+
+        // "ctrl+shift+f11": what the settings file holds ("" for no binding). none when `text` isn't a chord
+        static std::option<GLT::editor::chord> parse(std::str text);
+
+        bool is_bound();
+
+        // Whether pressing it may be typing into a text field: no Ctrl, Alt or Super, and not a function key or Escape
+        bool may_be_typing();
+
+        std::string to_text();
+
+        // "CTRL+SHIFT+F11", or "—" for no binding: what the UI shows
+        std::string label();
+
+        bool operator==(GLT::editor::chord& other) = default;
+    }
+
+
+    // Every action's binding
+    struct keymap {
+
+        std::darray<GLT::editor::chord>             chords = default;       // by action
+
+        // The bindings the editor starts with
+        static GLT::editor::keymap defaults();
+
+        // `key.<action> = <chord>` lines (what to_text writes); actions missing or misspelled keep their defaults
+        static GLT::editor::keymap parse(std::str text);
+
+        GLT::editor::chord of(GLT::editor::action a);
+
+        void set(GLT::editor::action a, GLT::editor::chord c) mut;
+
+        // The action bound to `c`
+        std::option<GLT::editor::action> find(GLT::editor::chord c);
+
+        // Another action with the same binding as `a`
+        std::option<GLT::editor::action> conflict(GLT::editor::action a);
+
+        std::string to_text();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Every action, in the order Settings › Keys lists them
+    std::darray<GLT::editor::action> all_actions();
+
+
+    // "Toggle focus mode": the action's name in the UI
+    std::static_str title_of(GLT::editor::action a);
+
+
+    // One line about what the action does
+    std::static_str description_of(GLT::editor::action a);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

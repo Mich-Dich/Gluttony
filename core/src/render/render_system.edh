@@ -38,8 +38,9 @@ namespace GLT {
         // active one and attaches it to `window`, or to `offscreen`'s device and images; "" leaves the engine without a
         // renderer. The one active before is detached and unloaded first (also when the same renderer is asked for with
         // another target). False when the new one can't be loaded or attached (then none is active)
-        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer,
-                 std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window,
+            std::windowing::size framebuffer,
+            std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
 
 
         // One pass: waits for the last frame, extracts the next and starts rendering it. Nothing without a renderer.

@@ -1,0 +1,25 @@
+// The engine's unlit surface ("engine:unlit"): a colour and a texture as they are, no light. For markers, debug
+// shapes, skies and screens.
+
+material {
+    blend = opaque;
+    shading = unlit;
+    two_sided = false;
+}
+
+parameters {
+    color   color = (1, 1, 1, 1)                { description = "Linear colour; alpha is the opacity of translucent instances"; }
+    texture color_map = "engine:white"          { usage = color; }
+    float   intensity = 1                       { min = 0; max = 20; description = "Brighter than 1 glows after tonemapping"; }
+    switch  use_vertex_color = true             { description = "Multiplies the colour by the mesh's colours"; }
+    vec2    uv_scale = (1, 1);
+}
+
+void surface(surface_input i, inout surface_output o) {
+    vec4 c = params.color * sample_texture(params.color_map, i.uv * params.uv_scale);
+    if (use_vertex_color) {
+        c *= i.color;
+    }
+    o.base_color = c.rgb * params.intensity;
+    o.opacity = c.a;
+}

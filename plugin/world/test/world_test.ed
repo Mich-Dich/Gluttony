@@ -1,0 +1,219 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+import file::world_file;
+import layout::cell;
+import layout::grid;
+import stream::streamer;
+import member::migration;
+import region::store;
+
+
+
+// The world plugin without a window: world files, frames far from the origin, locating with a margin, the cell and
+// grid layouts, the streamer's hysteresis, migration between turned regions and a region's entities unloaded into
+// memory and loaded back. `edaxc test` in plugin/world runs it
+
+compile_time std::str sample =
+    "// a test world\nworld {\n    name = \"Test\";\n    layout = cells;\n    stream_depth = 1;\n    unload_delay = 2;\n    margin = 0.5;\n    start = a;\n    folder = \"Global/Stuff\";\n}\n\nregion root {\n    origin = (1000000, 0, -1000000);\n    box = (50, 10, 50);\n}\n\nregion a {\n    parent = root;\n    origin = (0, 0, 0);\n    box = (5, 3, 5);\n    folder = \"Lights/ Torches /\";\n}\n\nregion b {\n    parent = root;\n    origin = (0, 0, -10);\n    box = (5, 3, 5);\n}\n\nregion c {\n    parent = root;\n    origin = (10, 0, -10);\n    rotation = (0, 90, 0);\n    box = (5, 3, 5);\n}\n\nregion d {\n    parent = root;\n    origin = (20, 0, -10);\n    sphere = 5;\n}\n\nlink a b {\n    at = (0, 1, -5);\n    normal = (0, 0, -1);\n    size = (2, 2.5);\n}\n\nlink b c {\n    at = (5, 1, 0);\n    normal = (1, 0, 0);\n    size = (2, 2.5);\n}\n\nlink c d {\n    at = (0, 1, 5);\n    normal = (0, 0, 1);\n    size = (2, 2.5);\n}\n";
+
+
+bool near(f64 a, f64 b, f64 tolerance) { return std::math::abs(a - b) <= tolerance; }
+
+
+GLT::world::region_id id_of(GLT::world::world_map& map, std::str name) {
+
+    return map.named(name).expect("the region exists");
+}
+
+
+GLT::world::region_state state_of(GLT::world::world_map& map, std::str name) {
+
+    match (map.find(id_of(map, name))) {
+        std::some(r) => return r.state,
+        std::none => return GLT::world::region_state::unloaded,
+    }
+}
+
+
+// Runs a streamer pass and marks what it loads as loaded (a store would, a pass later)
+world_plugin::stream_plan pass(mut world_plugin::streamer& s, mut GLT::world::world_map& map,
+    mut world_plugin::cell_layout& layout,
+    std::span<GLT::world::observer_view> observers, world_plugin::world_settings& settings, f32 seconds) {
+
+    // a few at a time: passes until nothing more loads
+    mut world_plugin::stream_plan plan = s.plan(mut map, mut layout, observers, settings, seconds);
+    while (!plan.loads.is_empty()) {
+        for (GLT::world::region_id id : plan.loads) {
+            match (map.find_mut(id)) {
+                std::some(r) => { r.state = GLT::world::region_state::loaded; },
+                std::none => {},
+            }
+        }
+        mut world_plugin::stream_plan more = s.plan(mut map, mut layout, observers, settings, 0.0);
+        for (GLT::world::region_id id : plan.unloads) { more.unloads.push(id); }
+        plan = move more;
+    }
+    for (GLT::world::region_id id : plan.unloads) {
+        match (map.find_mut(id)) {
+            std::some(r) => { r.state = GLT::world::region_state::unloaded; },
+            std::none => {},
+        }
+    }
+    return plan;
+}
+
+
+GLT::world::observer_view standing_in(GLT::world::world_map& map, std::str name, std::math::vec3 local) {
+
+    GLT::world::region_id id = id_of(map, name);
+    GLT::world::world_point at = map.frame_of(id).to_world(local);
+    return GLT::world::observer_view{ .at = at,
+        .region = map.locate(at, id, 0.5).value_or(GLT::world::region_id::none()) };
+}
+
+
+i32 main() {
+
+    // reading and writing: regions, parents, links and settings come back; writing is stable
+    mut GLT::world::world_map map = GLT::world::world_map::make();
+    world_plugin::world_document doc = world_plugin::read_world(sample, mut map).expect("the sample reads");
+    run_time check (map.regions.length() == 5 && map.links.length() == 3) else "five regions, three links";
+    run_time check (doc.settings.unload_delay == 2.0 && doc.settings.start.as_str() == "a"
+        && map.name.as_str() == "Test") else "the settings";
+    run_time check (map.find(id_of(map, "b")).expect("b").parent == id_of(map, "root")) else "parents by name";
+    run_time check (map.folders.length() == 2) else "a region's folder and a global one";
+    run_time check (map.folders[0].region == id_of(map, "a") && map.folders[0].path.as_str() == "Lights/Torches")
+        else "a region's folder, its path cleaned up";
+    run_time check (map.folders[1].region.is_none() && map.folders[1].path.as_str() == "Global/Stuff") else "a global folder";
+    std::string written = world_plugin::write_world(map, doc);
+    mut GLT::world::world_map again = GLT::world::world_map::make();
+    world_plugin::world_document doc_again = world_plugin::read_world(written.as_str(),
+        mut again).expect("the written file reads");
+    run_time check (world_plugin::write_world(again, doc_again) == written) else "writing is stable";
+    mut GLT::world::world_map broken = GLT::world::world_map::make();
+    match (world_plugin::read_world("world { }\nregion x { parent = nowhere; }\n", mut broken)) {
+        std::ok(_) => { run_time check (false) else "an unknown parent is an error"; },
+        std::error(p) => { run_time check (p.line == 2 && p.message.as_str().contains("nowhere"))
+            else "the problem names the line and the parent"; },
+    }
+
+    // frames: a child's frame is its parent's moved and turned; positions survive the round trip a million meters out
+    GLT::world::frame c = map.frame_of(id_of(map, "c"));
+    run_time check (near(c.origin.at.x, 1000010.0, 1e-9) && near(c.origin.at.z, -1000010.0,
+        1e-9)) else "c is placed in root's frame";
+    GLT::world::world_point p = c.to_world(std::math::vec3::make(0.0, 0.0, -1.0));
+    run_time check (near(p.at.x, 1000009.0, 1e-6) && near(p.at.z, -1000010.0,
+        1e-6)) else "c is turned 90 degrees: its -z is the world's -x";
+    std::math::vec3 back = c.to_local(p);
+    run_time check (std::math::length(back - std::math::vec3::make(0.0, 0.0,
+        -1.0)) < 1e-5) else "to_local undoes to_world";
+    std::math::mat4x3 local = std::math::mat4x3::translation(std::math::vec3::make(1.25, 1.5, 2.0));
+    GLT::world::frame a = map.frame_of(id_of(map, "a"));
+    std::math::mat4x3 in_c = a.into(c, local);
+    run_time check (a.to_world(local.c3).distance(c.to_world(in_c.c3)) < 1e-5) else "into keeps the world position";
+    GLT::world::world_point eye = a.to_world(std::math::vec3::make(0.0, 1.7, 0.0));
+    std::math::mat4x3 relative = a.relative_to(eye, local);
+    run_time check (std::math::length(relative.c3 - std::math::vec3::make(1.25, -0.2,
+        2.0)) < 1e-5) else "relative to the eye: small numbers";
+
+    // locating: the deepest region, and the one an entity is in wins within the margin
+    GLT::world::world_point in_b = map.frame_of(id_of(map, "b")).to_world(std::math::vec3::make(0.0, 1.0, 0.0));
+    run_time check (map.locate(in_b, GLT::world::region_id::none(),
+        0.5).value_or(GLT::world::region_id::none()) == id_of(map, "b")) else "b is deeper than root";
+    GLT::world::world_point border = a.to_world(std::math::vec3::make(0.0, 1.0, -5.3));     // 0.3 into b
+    run_time check (map.locate(border, id_of(map, "a"), 0.5).value_or(GLT::world::region_id::none()) == id_of(map,
+        "a")) else "a keeps it within the margin";
+    run_time check (map.locate(border, GLT::world::region_id::none(),
+        0.5).value_or(GLT::world::region_id::none()) == id_of(map, "b")) else "else it is in b";
+
+    // the cell layout and the streamer: one link deep, the parents too, unloading after the delay
+    mut world_plugin::cell_layout cells = world_plugin::cell_layout::make(doc.settings.stream_depth);
+    mut world_plugin::streamer streams = world_plugin::streamer::make();
+    std::array<GLT::world::observer_view, 1> in_a = [standing_in(map, "a", std::math::vec3::make(0.0, 1.7, 0.0))];
+    _ = pass(mut streams, mut map, mut cells, in_a.as_span(), doc.settings, 0.016);
+    run_time check (state_of(map, "a") == GLT::world::region_state::loaded && state_of(map,
+        "b") == GLT::world::region_state::loaded) else "a and its neighbour load";
+    run_time check (state_of(map,
+        "root") == GLT::world::region_state::loaded) else "the parent of wanted regions loads";
+    run_time check (state_of(map, "c") == GLT::world::region_state::unloaded) else "two links away stays unloaded";
+    run_time check (map.find(id_of(map, "a")).expect("a").priority > map.find(id_of(map,
+        "b")).expect("b").priority) else "nearer is wanted more";
+    std::array<GLT::world::observer_view, 1> in_c_now = [standing_in(map, "c", std::math::vec3::make(0.0, 1.7, 0.0))];
+    _ = pass(mut streams, mut map, mut cells, in_c_now.as_span(), doc.settings, 0.016);
+    run_time check (state_of(map, "d") == GLT::world::region_state::loaded) else "d loads next to c";
+    run_time check (state_of(map,
+        "a") == GLT::world::region_state::loaded) else "a is two links away, but loaded: it stays one link longer";
+    std::array<GLT::world::observer_view, 1> in_d = [standing_in(map, "d", std::math::vec3::make(0.0, 1.7, 0.0))];
+    _ = pass(mut streams, mut map, mut cells, in_d.as_span(), doc.settings, 0.016);
+    run_time check (state_of(map,
+        "a") == GLT::world::region_state::unloading) else "three links away a is no longer wanted";
+    _ = pass(mut streams, mut map, mut cells, in_d.as_span(), doc.settings, 1.0);
+    run_time check (state_of(map, "a") == GLT::world::region_state::unloading) else "a waits for the delay";
+    world_plugin::stream_plan late = pass(mut streams, mut map, mut cells, in_d.as_span(), doc.settings, 1.5);
+    run_time check (late.unloads.length() == 1 && state_of(map,
+        "a") == GLT::world::region_state::unloaded) else "a unloads after the delay";
+    run_time check (state_of(map,
+        "b") == GLT::world::region_state::loaded) else "b is two links from d and loaded: it stays";
+    std::array<GLT::world::observer_view, 1> back_in_a = [standing_in(map, "a", std::math::vec3::make(0.0, 1.7, 0.0))];
+    _ = pass(mut streams, mut map, mut cells, back_in_a.as_span(), doc.settings, 0.016);
+    run_time check (state_of(map, "a") == GLT::world::region_state::loaded && state_of(map,
+        "d") == GLT::world::region_state::unloading) else "walking back loads a again";
+
+    // the grid layout: generated cells, wanted by distance
+    mut GLT::world::world_map grid_map = GLT::world::world_map::make();
+    world_plugin::generate_grid(mut grid_map,
+        world_plugin::grid_spec{ .cell = std::math::vec3::make(10.0, 10.0, 10.0), .count = [5, 1, 5] });
+    run_time check (grid_map.regions.length() == 25) else "a 5 x 5 grid";
+    mut world_plugin::grid_layout grid = world_plugin::grid_layout::make(12.0);
+    std::array<GLT::world::observer_view, 1> centre =
+        [GLT::world::observer_view{ .at = GLT::world::world_point::make(0.0, 0.0, 0.0) }];
+    grid.prepare(grid_map, centre.as_span());
+    mut usize wanted = 0;
+    for (GLT::world::region_info& r : grid_map.regions) {
+        if (grid.relevance_of(grid_map, r).priority > 0.0) { wanted += 1; }
+    }
+    run_time check (wanted == 9) else "the centre cell and its eight neighbours are within 12 m";
+
+    // migration: a roaming entity walking from b into c (turned) changes region without moving in the world
+    mut std::ecs::world world = std::ecs::world::make();
+    world.register_component<GLT::world::member>();
+    GLT::world::region_id b_id = id_of(map, "b");
+    GLT::world::region_id c_id = id_of(map, "c");
+    std::ecs::entity walker = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(4.0, 1.0, 0.0)) },
+        GLT::world::member{ .region = b_id, .kind = GLT::world::membership::roaming },
+    );
+    std::ecs::entity statue = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(7.0, 1.0, 0.0)) },
+        GLT::world::member{ .region = b_id },
+    );
+    world.update();
+    GLT::world::world_point before = map.frame_of(b_id).to_world(std::math::vec3::make(7.0, 1.0, 0.0));
+    world.get_mut<GLT::render::transform>(walker).world = std::math::mat4x3::translation(std::math::vec3::make(7.0, 1.0, 0.0));
+    world.get_mut<GLT::render::transform>(statue).world = std::math::mat4x3::translation(std::math::vec3::make(7.0, 1.0, 0.0));
+    usize moved = world_plugin::migrate_moved(mut world, map, 0.5, 0);
+    run_time check (moved == 1 && world.get<GLT::world::member>(walker).region == c_id) else "the walker is in c now";
+    run_time check (world.get<GLT::world::member>(statue).region == b_id) else "owned entities stay";
+    GLT::world::world_point after = map.frame_of(c_id).to_world(world.get<GLT::render::transform>(walker).world.c3);
+    run_time check (before.distance(after) < 1e-4) else "the walker didn't move in the world";
+
+    // the store: a region unloaded into memory and loaded back, its member regions set again
+    mut world_plugin::region_store store = world_plugin::region_store::make();
+    store.open(std::filesystem::path::from("/nonexistent"), map.regions.length());
+    usize gone = store.unload(mut world, b_id, true);
+    run_time check (gone == 1 && !world.alive(statue)) else "b's statue is saved and destroyed";
+    run_time check (store.kept(b_id).is_some()) else "b keeps its entities in memory";
+    store.request(map.find(b_id).expect("b"));
+    mut std::darray<world_plugin::ready_region> ready = store.finished();
+    run_time check (ready.length() == 1 && ready[0].region == b_id) else "b is ready from memory";
+    usize loaded = store.load(mut world, b_id, std::take(mut ready[0].bytes)).expect("b loads");
+    run_time check (loaded == 1 && store.kept(b_id).is_none()) else "b's statue is back";
+    mut usize in_b_now = 0;
+    world.each([mut &in_b_now, b_id](GLT::world::member& m) { if (m.region == b_id) { in_b_now += 1; } });
+    run_time check (in_b_now == 1) else "the statue is a member of b again";
+    store.stop();
+
+    std::println("world_test: everything passed");
+    return 0;
+}

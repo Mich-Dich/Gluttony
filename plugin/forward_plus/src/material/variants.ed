@@ -1,0 +1,389 @@
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import frame::state;
+import mesh::upload;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace shaders = std::graphics::shaders;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // The text every shader starts with: the version and the extensions
+    private compile_time std::str shader_header =
+        "#version 460\n#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_nonuniform_qualifier : require\n#extension GL_GOOGLE_cpp_style_line_directive : require\n";
+
+    // What stands in for a material in shaders without one (the shared depth shader): an empty parameter block
+    private compile_time std::str no_material =
+        "layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer material_parameters {\n    uint unused;\n};\nmaterial_parameters params;\n";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `text` after a #line marker naming `file`
+    private void append_file(mut std::string& source, std::str file, std::str text) {
+
+        source.push_str(std::format(f"#line 1 \"{file}\"\n").as_str());
+        source.push_str(text);
+        source.push_str("\n");
+    }
+
+
+    // A draw shader's whole text: the header, the stage's and the material's #defines, the contract, the renderer's
+    // common code and texture functions, the material, the push constants, surface.glsl (`surface`) and `body`
+    private std::string compose(bool vertex, std::str defines, std::str material, bool surface, std::str body,
+        std::str body_name) {
+
+        mut std::string source = std::string::from(forward_plus::shader_header);
+        source.push_str(if (vertex) { "#define STAGE_VERTEX 1\n" } else { "#define STAGE_FRAGMENT 1\n" });
+        source.push_str(defines);
+        forward_plus::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
+        forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
+        forward_plus::append_file(mut source, "forward_plus/textures.glsl",
+            std::embed_text("../../shader/textures.glsl"));
+        source.push_str(material);
+        forward_plus::append_file(mut source, "forward_plus/draw.glsl", std::embed_text("../../shader/draw.glsl"));
+        if (surface) {
+            forward_plus::append_file(mut source, "forward_plus/surface.glsl",
+                std::embed_text("../../shader/surface.glsl"));
+        }
+        forward_plus::append_file(mut source, body_name, body);
+        return source;
+    }
+
+
+    private std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_text(
+        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c, std::str source,
+        std::str name, shaders::stage stage) {
+
+        std::graphics::spirv::module code = c.compile(source, name, shaders::options{ .stage = stage })?;
+        return vk::shader<GLT::platform::vulkan>::make(g, code.bytes());
+    }
+
+
+    // The #defines of a set of vertex attributes
+    private std::string attribute_defines(u32 attributes) {
+
+        mut std::string out = default;
+        if ((attributes & forward_plus::has_normal) != 0) { out.push_str("#define HAS_NORMAL 1\n"); }
+        if ((attributes & forward_plus::has_color) != 0) { out.push_str("#define HAS_COLOR 1\n"); }
+        if ((attributes & forward_plus::has_uv) != 0) { out.push_str("#define HAS_UV 1\n"); }
+        if ((attributes & forward_plus::has_tangent) != 0) { out.push_str("#define HAS_TANGENT 1\n"); }
+        return out;
+    }
+
+
+    // The shaders of material `m` for meshes with `attributes`: an index into s.variants, compiled the first time; none
+    // when they don't compile (reported to the material's library then, once)
+    private std::option<usize> variant_for(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        GLT::render::material_instance& m, u32 attributes) {
+
+        u64 id = (m.shader_key() ^ (cast<u64>(attributes) *% 0x9E3779B97F4A7C15)) *% 1099511628211;
+        match (s.variant_of.get(id)) {
+            std::some(state) => {
+                return match (state) {
+                    forward_plus::variant_state::ready(i) => std::some(i),
+                    forward_plus::variant_state::failed => std::none,
+                };
+            },
+            std::none => {},
+        }
+        std::string defines =
+            std::format(f"{forward_plus::attribute_defines(attributes).as_str()}{m.defines().as_str()}");
+        std::string material = m.glsl();
+        std::str name = m.base().name();
+        bool masked = m.settings().blend == GLT::render::blend_mode::masked;
+        std::result<forward_plus::variant_shaders, std::string> made = forward_plus::compile_variant(g,
+            mut ctx.compiler, defines.as_str(), material.as_str(),
+            name, masked);
+        match (move made) {
+            std::ok(shaders_made) => {
+                s.variants.push(move shaders_made);
+                usize index = s.variants.length() - 1;
+                _ = s.variant_of.insert(id, forward_plus::variant_state::ready(index));
+                return std::some(index);
+            },
+            std::error(message) => {
+                _ = s.variant_of.insert(id, forward_plus::variant_state::failed);
+                std::log::warn(f"forward+: material {name} doesn't compile: {message.as_str()}");
+                ctx.reports.report(name, m.base().serial(), "forward_plus", message.as_str());
+                return std::none;
+            },
+        }
+    }
+
+
+    private std::result<forward_plus::variant_shaders, std::string> compile_variant(
+        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c, std::str defines,
+        std::str material, std::str name, bool masked) {
+
+        std::string vertex_text = forward_plus::compose(true, defines, material, false,
+            std::embed_text("../../shader/mesh.vert"), "forward_plus/mesh.vert");
+        std::string forward_text = forward_plus::compose(false, defines, material, true,
+            std::embed_text("../../shader/forward.frag"), "forward_plus/forward.frag");
+        vk::shader<GLT::platform::vulkan> vertex = forward_plus::compile_text(g, mut c, vertex_text.as_str(), name,
+            shaders::stage::vertex)?;
+        vk::shader<GLT::platform::vulkan> forward = forward_plus::compile_text(g, mut c, forward_text.as_str(), name,
+            shaders::stage::fragment)?;
+        mut std::option<vk::shader<GLT::platform::vulkan>> depth = std::none;
+        if (masked) {
+            std::string depth_text = forward_plus::compose(false, defines, material, true,
+                std::embed_text("../../shader/depth.frag"), "forward_plus/depth.frag");
+            depth = std::some(forward_plus::compile_text(g, mut c, depth_text.as_str(), name,
+                shaders::stage::fragment)?);
+        }
+        return std::ok(forward_plus::variant_shaders{ .vertex = move vertex, .forward = move forward,
+            .depth = move depth });
+    }
+
+
+    // The table index of `t` on the GPU: uploaded (every mip) the first time
+    private std::result<u32, std::string> texture_index(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        GLT::render::texture_data& t, mut bool& uploaded) {
+
+        match (s.textures.get_mut(t.serial())) {
+            std::some(found) => {
+                found.used = ctx.frame;
+                return std::ok(found.index);
+            },
+            std::none => {},
+        }
+        i32 format =
+            if (t.usage() == GLT::render::texture_usage::color) { vk::VK_FORMAT_R8G8B8A8_SRGB }
+            else { vk::VK_FORMAT_R8G8B8A8_UNORM };
+        mut vk::gpu_image<GLT::platform::vulkan> image = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
+            .format = format, .width = t.width(), .height = t.height(), .mips = t.mip_count(),
+            .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            .name = "forward+ texture" })?;
+        for (u32 level : 0..t.mip_count()) { ctx.uploads.copy_to_image(image, t.mip(level), level, 0); }
+        uploaded = true;
+        u32 index = s.table.add_sampled_image(image.view());
+        _ = s.textures.insert(t.serial(),
+            forward_plus::gpu_texture{ .image = move image, .index = index, .used = ctx.frame });
+        return std::ok(index);
+    }
+
+
+    // Puts `value` little-endian at `at` of `bytes`
+    private void put_u32(mut std::darray<u8>& bytes, usize at, u32 value) {
+
+        bytes[at] = cast::truncate<u8>(value);
+        bytes[at + 1] = cast::truncate<u8>(value >> 8);
+        bytes[at + 2] = cast::truncate<u8>(value >> 16);
+        bytes[at + 3] = cast::truncate<u8>(value >> 24);
+    }
+
+
+    // `m`'s parameter block appended to `arena` (16-byte aligned) with its textures' table and sampler indices; where
+    // it starts
+    private std::result<u64, std::string> append_block(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        GLT::render::material_instance& m, mut std::darray<u8>& arena, mut bool& uploaded) {
+
+        while ((arena.length() % 16) != 0) { arena.push(0); }
+        usize at = arena.length();
+        GLT::render::packed_parameters& block = m.packed();
+        for (u8 b : block.bytes) { arena.push(b); }
+        for (GLT::render::texture_binding& binding : block.textures) {
+            u32 index = forward_plus::texture_index(g, mut s, mut ctx, *binding.texture, mut uploaded)?;
+            usize sampler = cast<usize>(cast<u8>(binding.wrap)) * 2 + cast<usize>(cast<u8>(binding.filter));
+            forward_plus::put_u32(mut arena, at + cast<usize>(binding.offset), index);
+            forward_plus::put_u32(mut arena, at + cast<usize>(binding.offset) + 4, s.sampler_indices[sampler]);
+        }
+        return std::ok(cast<u64>(at));
+    }
+
+
+    // A draw of a mesh (`key`, `attributes`, `lit`) with `material`, or ctx.fallback when its variant doesn't compile;
+    // none when neither can be drawn
+    private std::result<std::option<forward_plus::draw_item>, std::string> make_draw(
+        vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx, usize key, u32 attributes, bool lit,
+        std::shared_ptr<GLT::render::material_instance> material, mut std::darray<u8>& arena,
+        mut bool& uploaded) {
+
+        mut std::shared_ptr<GLT::render::material_instance> chosen = move material;
+        mut std::option<usize> variant = forward_plus::variant_for(g, mut s, mut ctx, *chosen, attributes);
+        if (variant.is_none()) {
+            chosen = ctx.fallback.clone();
+            variant = forward_plus::variant_for(g, mut s, mut ctx, *chosen, attributes);
+        }
+        usize v = match (variant) {
+            std::some(i) => i,
+            std::none => return std::ok(std::none),
+        };
+        GLT::render::material_instance& m = *chosen;
+        GLT::render::material_settings settings = m.settings();
+        usize pipelines = forward_plus::pipelines_for(g, mut s, key, v, settings)?;
+        u64 offset = forward_plus::append_block(g, mut s, mut ctx, m, mut arena, mut uploaded)?;
+        bool blended =
+            settings.blend == GLT::render::blend_mode::translucent
+            || settings.blend == GLT::render::blend_mode::additive;
+        return std::ok(std::some(forward_plus::draw_item{
+            .pipelines = pipelines,
+            .material = offset,
+            .flags = if (lit) { 0 } else { 1 },
+            .alpha_cutoff = settings.alpha_cutoff,
+            .order = if (blended) { forward_plus::draw_order::blended } else { forward_plus::draw_order::surface },
+        }));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
+        mut shaders::compiler& c, std::str body,
+        std::str name, shaders::stage stage) {
+
+        mut std::string source = std::string::from(forward_plus::shader_header);
+        forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
+        forward_plus::append_file(mut source, name, body);
+        return forward_plus::compile_text(g, mut c, source.as_str(), name, stage);
+    }
+
+
+    std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_shared_depth(
+        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c) {
+
+        std::string source = forward_plus::compose(false, "", forward_plus::no_material, false,
+            std::embed_text("../../shader/depth.frag"), "forward_plus/depth.frag");
+        return forward_plus::compile_text(g, mut c, source.as_str(), "forward_plus/depth.frag",
+            shaders::stage::fragment);
+    }
+
+
+    std::result<void, std::string> prepare_draws(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        std::span<forward_plus::placement> placements, std::math::vec3 eye,
+        std::option<forward_plus::preview_job> preview) {
+
+        mut std::darray<u8> arena = default;
+        mut bool uploaded = false;
+        mut std::darray<forward_plus::draw_item> surfaces = default;
+        mut std::darray<forward_plus::draw_item> blended = default;
+        for (forward_plus::placement& p : placements) {
+            // what the draw needs of the mesh, copied: making pipelines changes the state the mesh is in
+            mut usize key = 0;
+            mut u32 attributes = 0;
+            mut bool lit = true;
+            mut bool drawable = false;
+            match (s.meshes.get(p.entity)) {
+                std::some(mesh) => {
+                    key = mesh.key;
+                    attributes = mesh.attributes;
+                    lit = mesh.lit;
+                    drawable = mesh.count > 0;
+                },
+                std::none => {},
+            }
+            if (!drawable) { continue; }
+            match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit, p.material.clone(), mut arena,
+                mut uploaded)?) {
+                std::some(item) => {
+                    mut forward_plus::draw_item d = item;
+                    d.mesh = forward_plus::mesh_ref::entity(p.entity);
+                    d.model = p.model;
+                    std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
+                    d.distance = std::math::length(at - eye);
+                    if (d.order == forward_plus::draw_order::blended) { blended.push(d); } else { surfaces.push(d); }
+                },
+                std::none => {},
+            }
+        }
+        blended.sort_by([](forward_plus::draw_item& a, forward_plus::draw_item& b) { return a.distance > b.distance; });
+        for (forward_plus::draw_item& d : blended) { surfaces.push(d); }
+        s.draws = move surfaces;
+
+        s.preview = std::none;
+        match (preview) {
+            std::some(job) => {
+                if (job.shape < s.shapes.length()) {
+                    usize key = s.shapes[job.shape].key;
+                    u32 attributes = s.shapes[job.shape].attributes;
+                    match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, true, job.material.clone(),
+                        mut arena, mut uploaded)?) {
+                        std::some(item) => {
+                            mut forward_plus::draw_item d = item;
+                            d.mesh = forward_plus::mesh_ref::shape(job.shape);
+                            d.model = job.model;
+                            mut forward_plus::preview_frame frame = forward_plus::preview_frame{ .size = job.size };
+                            frame.draws.push(d);
+                            s.preview = std::some(move frame);
+                        },
+                        std::none => {},
+                    }
+                }
+            },
+            std::none => {},
+        }
+        if (uploaded) { _ = ctx.uploads.submit()?; }
+
+        // the blocks into the slot's buffer; the draws get their addresses
+        usize at = cast<usize>(s.slot);
+        if (arena.length() > s.slots[at].parameter_capacity) {
+            mut usize capacity = s.slots[at].parameter_capacity.max(4096);
+            while (capacity < arena.length()) { capacity *= 2; }
+            s.slots[at].parameters = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(capacity), .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload, .name = "forward+ parameters" })?;
+            s.slots[at].parameter_capacity = capacity;
+        }
+        if (!arena.is_empty()) { s.slots[at].parameters.write(0, arena.as_span()); }
+        u64 base = s.slots[at].parameters.address();
+        for (mut forward_plus::draw_item& d : s.draws) { d.material += base; }
+        match (mut s.preview) {
+            std::some(frame) => { for (mut forward_plus::draw_item& d : frame.draws) { d.material += base; } },
+            std::none => {},
+        }
+        return std::ok();
+    }
+
+
+    void drop_idle_textures(mut forward_plus::render_state& s, u64 frame) {
+
+        if (frame < forward_plus::texture_idle_frames) { return; }
+        mut std::darray<u64> idle = default;
+        for (std::map_entry<u64, forward_plus::gpu_texture> e : s.textures.entries()) {
+            if (e.value.used + forward_plus::texture_idle_frames < frame) { idle.push(e.key); }
+        }
+        for (u64 key : idle) {
+            match (s.textures.remove(key)) {
+                std::some(t) => s.table.remove_sampled_image(t.index),
+                std::none => {},
+            }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

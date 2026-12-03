@@ -1,0 +1,186 @@
+import std;
+import ui::icons;
+import engine::platform::window_types;
+import engine::platform::window_system;
+import ui::fonts;
+import ui::skin;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Writes `shot` to the PNG file `file`
+    private void save_png(std::image::rgba8& shot, std::str file) {
+
+        std::darray<u8> png = std::image::encode_png(shot);
+        _ = std::filesystem::write_bytes(std::filesystem::path::from(file), png.as_span());
+    }
+
+
+    // The Vulkan presenter on the main window; the error says why there is none
+    private std::result<std::ui::vulkan::presenter<GLT::platform::vulkan>, std::string> vulkan_presenter(
+        GLT::platform::window_system& windows,
+        GLT::platform::window_handle main, bool capture) {
+
+        std::windowing::native_handle native = match (windows.native(main)) {
+            std::some(handle) => handle,
+            std::none => return std::error(std::string::from("the main window is closed")),
+        };
+        std::ui::vulkan::presenter_options options = std::ui::vulkan::presenter_options{
+            .application = "gluttony editor",
+            .vsync = windows.vsync(main),
+            .validation = std::env::variable("GLT_VALIDATION").is_some(),
+            .capture = capture,
+        };
+        // the window lives in the engine's window system until after the plugins are deactivated, which drops this
+        return unsafe { std::ui::vulkan::presenter<GLT::platform::vulkan>::make_for_surface(options, native) };
+    }
+
+
+    // The OpenGL presenter in the main window's context; the error says why there is none
+    private std::result<std::ui::display::presenter, std::string> opengl_presenter(
+        mut GLT::platform::window_system& windows, GLT::platform::window_handle main) {
+
+        return match (windows.gl_window(main)) {
+            std::some(win) => match (std::ui::display::presenter::make(mut win)) {
+                std::ok(p) => std::ok(move p),
+                std::error(e) => std::error(std::format(f"{e}")),
+            },
+            std::none => std::error(std::string::from("the main window has no OpenGL context")),
+        };
+    }
+
+
+    // `picture` as a texture of whichever presenter draws
+    private std::ui::texture upload(mut GLT::editor::gpu_parts& g, std::image::rgba8& picture) {
+
+        match (mut g.vk) {
+            std::some(p) => {
+                return match (p.upload(picture)) {
+                    std::ok(t) => t,
+                    std::error(e) => {
+                        std::log::warn(f"editor: an image wasn't uploaded [{e.as_str()}]");
+                        std::ui::texture{}
+                    },
+                };
+            },
+            std::none => {},
+        }
+        return match (mut g.gl) {
+            std::some(p) => p.upload(picture),
+            std::none => std::ui::texture{},
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool present(mut GLT::editor::gpu_parts& g, mut GLT::platform::window_system& windows,
+        GLT::platform::window_handle main,
+        std::ui::color background, std::str screenshot) {
+
+        match (mut g.vk) {
+            std::some(p) => {
+                std::windowing::size units = windows.size(main);
+                std::windowing::size pixels = windows.framebuffer_size(main);
+                if (screenshot.is_empty()) {
+                    match (p.draw(g.ui.draw_data(), g.ui.fonts(), background, units, pixels)) {
+                        std::ok(_) => {},
+                        std::error(e) => std::log::error(f"editor: the frame wasn't drawn [{e.as_str()}]"),
+                    }
+                    return false;
+                }
+                match (p.draw_and_capture(g.ui.draw_data(), g.ui.fonts(), background, units, pixels)) {
+                    std::ok(shot) => {
+                        match (shot) {
+                            std::some(s) => {
+                                GLT::editor::save_png(s, screenshot);
+                                return true;
+                            },
+                            std::none => return false,
+                        }
+                    },
+                    std::error(e) => {
+                        std::log::error(f"editor: the frame wasn't drawn [{e.as_str()}]");
+                        return false;
+                    },
+                }
+            },
+            std::none => {},
+        }
+        match (mut g.gl) {
+            std::some(p) => {
+                match (windows.gl_window(main)) {
+                    std::some(win) => {
+                        if (screenshot.is_empty()) {
+                            p.draw(mut win, g.ui.draw_data(), g.ui.fonts(), background);
+                            return false;
+                        }
+                        std::image::rgba8 shot = p.draw_and_capture(mut win, g.ui.draw_data(), g.ui.fonts(),
+                            background);
+                        GLT::editor::save_png(shot, screenshot);
+                        return true;
+                    },
+                    std::none => return false,
+                }
+            },
+            std::none => return false,
+        }
+    }
+
+
+    std::result<GLT::editor::gpu_parts, std::string> make_gpu(mut GLT::platform::window_system& windows,
+        GLT::platform::window_handle window,
+        std::str graphics, bool capture, std::ui::styled::settings& look,
+        GLT::editor::icon_images& pictures) {
+
+        mut GLT::editor::gpu_parts g =
+            GLT::editor::gpu_parts{ .ui = std::ui::immediate::context::create(look.theme()) };
+        if (graphics == "VULKAN") {
+            g.vk = std::some(GLT::editor::vulkan_presenter(windows, window, capture)?);
+        } else {
+            g.gl = std::some(GLT::editor::opengl_presenter(mut windows, window)?);
+        }
+        std::image::rgba8 logo =
+            std::image::decode_png(std::embed("../../../../launcher/asset/logo.png")).expect("the logo");
+        g.mark = GLT::editor::upload(mut g, logo.resized(128, 128));
+        g.image = GLT::editor::upload(mut g, std::image::rgba8::filled(16, 9, 0, 0, 0, 255));
+        for (std::option<std::image::rgba8>& picture : pictures.pictures) {
+            g.icons.textures.push(match (picture) {
+                std::some(image) => std::some(GLT::editor::upload(mut g, image)),
+                std::none => std::none,
+            });
+        }
+        g.ui.faces = GLT::editor::make_fonts();
+        GLT::editor::apply_look(mut g.ui, look, true);
+        return std::ok(move g);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -30,7 +30,8 @@ namespace GLT::launcher {
         mut usize i = 0;
         while (i < text.length()) {
             u8 c = text.byte(i);
-            if (c == 42 || c == 96 || c == 95 && (i == 0 || text.byte(i - 1) == 32 || i + 1 == text.length() || text.byte(i + 1) == 32)) {
+            if (c == 42 || c == 96 || c == 95
+                && (i == 0 || text.byte(i - 1) == 32 || i + 1 == text.length() || text.byte(i + 1) == 32)) {
                 i += 1;                                                 // '*', '`', and '_' at a word's edge
                 continue;
             }
@@ -71,14 +72,16 @@ namespace GLT::launcher {
                 std::some(i) => inside.slice(0, i),
                 std::none => inside,
             };
-            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image, .text = std::string::from(line.slice(2, close)),
-                                                   .source = std::string::from(source) });
+            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image,
+                .text = std::string::from(line.slice(2, close)),
+                .source = std::string::from(source) });
         }
         if (line.starts_with("<img ")) {
             std::str source = attribute(line, "src");
             if (source.is_empty()) { return std::none; }
-            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image, .text = std::string::from(attribute(line, "alt")),
-                                                   .source = std::string::from(source), .width = attribute(line, "width").parse<f32>().value_or(0.0) });
+            return std::some(GLT::launcher::block{ .kind = GLT::launcher::block_kind::image,
+                .text = std::string::from(attribute(line, "alt")),
+                .source = std::string::from(source), .width = attribute(line, "width").parse<f32>().value_or(0.0) });
         }
         return std::none;
     }
@@ -109,7 +112,9 @@ namespace GLT::launcher {
             std::some(i) => url.slice(0, i),
             std::none => url,
         };
-        std::str ext = if (path.ends_with(".png")) { "png" } else if (path.ends_with(".jpg") || path.ends_with(".jpeg")) { "jpg" } else { "img" };
+        std::str ext =
+            if (path.ends_with(".png")) { "png" }
+            else if (path.ends_with(".jpg") || path.ends_with(".jpeg")) { "jpg" } else { "img" };
         return std::format(f"{h:x}.{ext}");
     }
 
@@ -139,7 +144,8 @@ namespace GLT::launcher {
                 continue;
             }
             if (in_code) {
-                out.push(GLT::launcher::block{ .kind = GLT::launcher::block_kind::code, .text = std::string::from(raw) });
+                out.push(GLT::launcher::block{ .kind = GLT::launcher::block_kind::code,
+                    .text = std::string::from(raw) });
                 continue;
             }
             match (image_of(line)) {
@@ -265,7 +271,7 @@ namespace GLT::launcher {
                 std::log::info(f"wiki: {if (was_clone) { "clone" } else { "pull" }} done");
             } else {
                 problem = if (was_clone) { std::format(f"git clone failed (code {status.code}): is [{url}] right?") }
-                               else { std::format(f"git pull failed (code {status.code})") };
+                    else { std::format(f"git pull failed (code {status.code})") };
                 std::log::warn(f"wiki: {problem}");
             }
             read();
@@ -276,9 +282,13 @@ namespace GLT::launcher {
         std::option<std::string> image_file(std::str source) mut {
 
             if (!(source.starts_with("http://") || source.starts_with("https://"))) {
-                std::str relative = if (source.starts_with("./")) { source.slice(2, source.length()) } else if (source.starts_with("/")) { source.slice(1, source.length()) } else { source };
+                std::str relative = if (source.starts_with("./")) { source.slice(2,
+                    source.length()) } else if (source.starts_with("/")) { source.slice(1,
+                    source.length()) } else { source };
                 std::string file = std::format(f"{dir}/{relative}");
-                if (std::filesystem::is_file(std::filesystem::path::from(file.as_str()))) { return std::some(move file); }
+                if (std::filesystem::is_file(std::filesystem::path::from(file.as_str()))) {
+                    return std::some(move file);
+                }
                 std::log::trace(f"wiki: picture [{source}] isn't in the clone");
                 return std::none;
             }
@@ -292,11 +302,13 @@ namespace GLT::launcher {
                 if (f.as_str() == source) { return std::none; }
             }
             _ = std::filesystem::create_directories(folder);
-            match (std::process::command::make("curl").arg("-sfL").arg("--max-time").arg("30").arg("-o").arg(file.as_str()).arg(source)
-                       .stdout(std::process::stream::discard).stderr(std::process::stream::discard).spawn()) {
+            match (std::process::command::make("curl").arg("-sfL").arg("--max-time").arg("30").arg("-o")
+                .arg(file.as_str()).arg(source)
+                .stdout(std::process::stream::discard).stderr(std::process::stream::discard).spawn()) {
                 std::ok(child) => {
                     std::log::debug(f"wiki: downloading picture [{source}]");
-                    downloads.push(GLT::launcher::download{ .url = std::string::from(source), .file = move file, .child = move child });
+                    downloads.push(GLT::launcher::download{ .url = std::string::from(source), .file = move file,
+                        .child = move child });
                 },
                 std::error(_) => {
                     std::log::warn("wiki: pictures from the web need curl");
@@ -343,7 +355,8 @@ namespace GLT::launcher {
                 std::error(_) => {},
             }
             pages.sort_by([](std::string& a, std::string& b) { return a < b; });
-            match (std::process::command::make("git").arg("-C").arg(dir.as_str()).arg("log").arg("-1").arg("--format=%h %ct").run()) {
+            match (std::process::command::make("git").arg("-C").arg(dir.as_str()).arg("log").arg("-1")
+                .arg("--format=%h %ct").run()) {
                 std::ok(out) => {
                     if (out.status.success()) {
                         std::string line = last_line(out.stdout.as_str());

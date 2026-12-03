@@ -113,9 +113,11 @@ namespace GLT::api {
 
         GLT::api::project_info&                     project;
         mut std::event::router&                     events;
-        mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
+        // the scene: entities with components (render::scene)
+        mut std::ecs::world&                        world;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
-        std::filesystem::path                       plugin_folder = default;    // where the plugin's library is: its run-time files are next to it
+        // where the plugin's library is: its run-time files are next to it
+        std::filesystem::path                       plugin_folder = default;
     }
 
 
@@ -126,10 +128,12 @@ namespace GLT::api {
         f32                                         delta_time = 0.0;       // seconds the last pass took
         u64                                         frame = 0;              // passes since the loop started
         mut std::event::router&                     events;
-        mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
+        // the scene: entities with components (render::scene)
+        mut std::ecs::world&                        world;
         std::thread_pool&                           workers;
         GLT::platform::window_handle                main_window = default;  // invalid when headless
-        mut GLT::platform::window_system&           windows;                // the engine's windows: draw into one, read its input
+        // the engine's windows: draw into one, read its input
+        mut GLT::platform::window_system&           windows;
     }
 
     // INTERFACES ======================================================================================================

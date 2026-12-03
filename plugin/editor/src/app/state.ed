@@ -1,0 +1,116 @@
+import std;
+import engine::plugin_system::i_plugin;
+import app::keymap;
+import asset::content;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // "07" for 7: clock times
+    private std::string two_digits(i64 n) {
+
+        if (n < 10) { return std::format(f"0{n}"); }
+        return std::format(f"{n}");
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void request(mut GLT::editor::state& st, GLT::editor::action a) { st.requested.push(a); }
+
+
+    void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, f32 seconds) {
+
+        std::windowing::modifiers held = input.modifiers();
+        std::windowing::position at = input.cursor();
+        st.input = GLT::editor::editor_input{
+            .cursor = std::ui::vec2{ .x = cast::round<f32>(at.x), .y = cast::round<f32>(at.y) },
+            .seconds = seconds,
+            .left_down = input.mouse_down(std::windowing::mouse_button::left),
+            .left_pressed = input.mouse_pressed(std::windowing::mouse_button::left),
+            .left_released = input.mouse_released(std::windowing::mouse_button::left),
+            .right_pressed = input.mouse_pressed(std::windowing::mouse_button::right),
+            .ctrl = held.control,
+            .shift = held.shift,
+            .enter =
+                input.key_pressed(std::windowing::key::enter) || input.key_pressed(std::windowing::key::keypad_enter),
+            .escape = input.key_pressed(std::windowing::key::escape),
+            .delete_key = !typing && input.key_pressed(std::windowing::key::delete),
+            .f2 = !typing && input.key_pressed(std::windowing::key::f2),
+            .select_all = !typing && held.control && input.key_pressed(std::windowing::key::a),
+        };
+    }
+
+
+    void notify(mut GLT::editor::state& st, std::str text, bool is_error) {
+
+        st.notice = std::string::from(text);
+        st.notice_until = st.clock + 4.0;
+        st.notice_is_error = is_error;
+    }
+
+
+    void add_log(mut GLT::editor::state& st, GLT::api::log_record& r) {
+
+        if (r.level == std::log::level::warn) { st.warnings += 1; }
+        if (r.level == std::log::level::error || r.level == std::log::level::fatal) { st.errors += 1; }
+        i64 day = r.time.seconds % 86400;
+        if (st.console.length() >= GLT::editor::console_capacity) { _ = st.console.remove(0); }
+        st.console.push(GLT::editor::console_line{
+            .level   = r.level,
+            .message = r.message.clone(),
+            .source  = std::format(f"{r.file.as_str()}:{r.line}"),
+            .time    =
+            std::format(
+            f"{GLT::editor::two_digits(day / 3600)}:{GLT::editor::two_digits((day / 60) % 60)}:{GLT::editor::two_digits(day % 60)}"),
+        });
+    }
+
+
+    bool shows(GLT::editor::log_filter filter, std::log::level level) {
+
+        return match (filter) {
+            GLT::editor::log_filter::all => true,
+            GLT::editor::log_filter::info => cast<u8>(level) >= cast<u8>(std::log::level::info),
+            GLT::editor::log_filter::warnings => cast<u8>(level) >= cast<u8>(std::log::level::warn),
+            GLT::editor::log_filter::errors => cast<u8>(level) >= cast<u8>(std::log::level::error),
+        };
+    }
+
+
+    std::string shortcut_of(GLT::editor::state& st, GLT::editor::action a) {
+
+        GLT::editor::chord c = st.keys.of(a);
+        if (!c.is_bound()) { return std::string{}; }
+        return c.label();
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

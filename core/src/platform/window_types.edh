@@ -46,14 +46,16 @@ namespace GLT::platform {
         bool                                        resizable = true;
         bool                                        decorated = true;       // title bar and borders
         bool                                        visible = true;
-        bool                                        vsync = false;          // OpenGL only: Vulkan sets it on the swapchain
+        // OpenGL only: Vulkan sets it on the swapchain
+        bool                                        vsync = false;
         std::windowing::cursor_mode                 cursor = std::windowing::cursor_mode::normal;
         std::windowing::redraw                      redraw = std::windowing::redraw::continuous;
 
         // none: a window without graphics (input only, software drawing)
         std::option<std::graphics::api>             graphics = std::some(GLT::platform::opengl);
 
-        // Whether the window closes itself when the user closes it. The main window doesn't: the application ends the loop instead
+        // Whether the window closes itself when the user closes it. The main window doesn't: the application ends the
+        // loop instead
         bool                                        close_on_request = true;
     }
 

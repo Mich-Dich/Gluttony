@@ -1,0 +1,81 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::world {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_naming(mut std::ecs::world& world) {
+
+        world.register_component<GLT::world::name>();
+        world.register_component<GLT::world::folder>();
+    }
+
+
+    std::string clean_folder(std::str path) {
+
+        mut std::string out = default;
+        for (std::str part : path.split('/')) {
+            std::str trimmed = part.trim();
+            if (trimmed.is_empty()) { continue; }
+            if (!out.is_empty()) { out.push('/'); }
+            out.push_str(trimmed);
+        }
+        return out;
+    }
+
+
+    std::str folder_leaf(std::str path) {
+
+        mut usize at = path.length();
+        while (at > 0 && path.byte(at - 1) != GLT::world::folder_separator) { at -= 1; }
+        return path.slice(at, path.length());
+    }
+
+
+    std::str folder_parent(std::str path) {
+
+        mut usize at = path.length();
+        while (at > 0 && path.byte(at - 1) != GLT::world::folder_separator) { at -= 1; }
+        if (at == 0) { return path.slice(0, 0); }
+        return path.slice(0, at - 1);
+    }
+
+
+    bool folder_within(std::str path, std::str folder) {
+
+        if (folder.is_empty()) { return true; }
+        if (!path.starts_with(folder)) { return false; }
+        return path.length() == folder.length() || path.byte(folder.length()) == GLT::world::folder_separator;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

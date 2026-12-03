@@ -1,0 +1,120 @@
+import std;
+import engine::world::space;
+import engine::world::naming;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// World files: `<project>/world/main.world`, text in the style of the material files. It says how the world streams and
+// lists its regions and the links between them; each region's entities are in a file of their own next to it
+// (`<name>.region`, written by std::ecs::world::save_entities).
+//
+//     world {
+//         name = "Hollow depths";
+//         layout = cells;             // cells: hops through links; grid: distance
+//         stream_depth = 1;           // cells: regions this many links away load too
+//         stream_radius = 48;         // grid: regions closer than this load
+//         unload_delay = 3;           // seconds a region stays after nothing wants it
+//         margin = 0.5;               // meters an entity may be outside its region before it changes region
+//         loads_per_pass = 1;
+//         start = hall;               // the region wanted while nothing observes (the camera is in a region file)
+//         folder = "Lights";          // a folder of the World panel, kept while nothing is in it (also in regions)
+//     }
+//
+//     region dungeon {                // the region tree: a parent holds its children
+//         origin = (1000000, 0, -1000000);    // in the parent's frame (the world's without a parent), f64
+//         rotation = (0, 90, 0);              // degrees: pitch, yaw, roll
+//         box = (40, 6, 40);                  // half extents; or `sphere = 12;`
+//     }
+//
+//     region crypt {
+//         parent = dungeon;
+//         origin = (0, 0, -24);
+//         box = (8, 3, 6);
+//         file = "crypt.region";              // the default
+//         lods = 1;
+//     }
+//
+//     link hall crypt {               // a way between two regions, in the first one's frame
+//         at = (0, 1.5, -8);
+//         normal = (0, 0, -1);
+//         size = (2, 3);
+//     }
+//
+//     grid {                          // regions made from a grid: cell_<x>_<y>_<z>
+//         parent = dungeon;
+//         origin = (0, 0, 0);
+//         cell = (32, 16, 32);
+//         count = (4, 1, 4);
+//     }
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How a world streams: the `world { }` block
+    struct world_settings {
+
+        std::string                                 name = default;
+        std::string                                 layout = default;       // empty: cells
+        u32                                         stream_depth = 1;
+        f32                                         stream_radius = 48.0;
+        f32                                         unload_delay = 3.0;
+        f32                                         margin = 0.5;
+        u32                                         loads_per_pass = 1;
+        std::string                                 start = default;        // a region's name; empty: none
+        std::darray<std::string>                    folders = default;      // read: the global folders (then in the map)
+    }
+
+    // Regions made from a grid: the `grid { }` block
+    struct grid_spec {
+
+        std::string                                 parent = default;       // a region's name; empty: none
+        std::math::vec3<f64>                        origin = default;       // the grid's centre in the parent's frame
+        std::math::vec3                             cell = std::math::vec3::make(32.0, 16.0, 32.0);
+        std::array<u32, 3>                          count = [4, 1, 4];
+    }
+
+    // What a world file says besides its regions and links (those go into the world map)
+    struct world_document {
+
+        world_plugin::world_settings                settings = default;
+        std::option<world_plugin::grid_spec>        grid = std::none;
+        // the map's first regions, written as region blocks
+        usize                                       authored = 0;
+    }
+
+    // What is wrong with a world file, and where
+    struct file_problem {
+
+        u32                                         line = 0;
+        std::string                                 message = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Reads a world file into `map` (cleared first; regions placed) and returns the rest of what it says
+    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text,
+        mut GLT::world::world_map& map);
+
+    // A world file for `map` and `doc`: the authored regions as blocks, the grid as its block
+    std::string write_world(GLT::world::world_map& map, world_plugin::world_document& doc);
+
+    // Adds the grid's regions to `map` (as children of its parent) and places them
+    void generate_grid(mut GLT::world::world_map& map, world_plugin::grid_spec& grid);
+
+    // The file of a region: what it says, else `<name>.region`
+    std::string region_file_name(GLT::world::region_info& region);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

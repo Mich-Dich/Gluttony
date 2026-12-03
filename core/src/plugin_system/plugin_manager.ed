@@ -2,6 +2,7 @@
 import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
+import inspect::registry;
 
 
 
@@ -35,8 +36,9 @@ namespace GLT::plugin_manager {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // Opens the library at `path` and copies out its description, or `none` when it is no plugin of this engine (another
-    // program's library, a build against another engine API). The library is closed again on return: nothing of the plugin is made
+    // Opens the library at `path` and copies out its description, or `none` when it is no plugin of this engine
+    // (another program's library, a build against another engine API). The library is closed again on return: nothing
+    // of the plugin is made
     private std::option<GLT::plugin_manager::known_plugin> read_plugin(std::filesystem::path& path) {
 
         mut std::plugin_library library = match (std::plugin_library::open(path)) {
@@ -60,7 +62,9 @@ namespace GLT::plugin_manager {
 
         mut GLT::plugin_manager::known_plugin plugin = GLT::plugin_manager::known_plugin{
             .name         = std::string::from(info.name),
-            .display_name = std::string::from(if (info.display_name.is_empty()) { info.name } else { info.display_name }),
+            .display_name =
+                std::string::from(if (info.display_name.is_empty()) { info.name } else { info.display_name }),
+            .traced       = std::trace::intern(info.name),
             .version      = info.version,
             .load_phase   = info.load_phase,
             .ticks        = info.ticks,
@@ -73,11 +77,14 @@ namespace GLT::plugin_manager {
                     plugin.renderer_priority = about.priority;
                     plugin.renderer_graphics = about.graphics;
                 },
-                std::error(e) => { std::log::warn(f"renderer [{plugin.name.as_str()}] exports no 'renderer' it can read [{e}]: priority 0"); },
+                std::error(
+                    e) => { std::log::warn(
+                    f"renderer [{plugin.name.as_str()}] exports no 'renderer' it can read [{e}]: priority 0"); },
             }
         }
         for (std::str dependency : info.dependencies) { plugin.dependencies.push(std::string::from(dependency)); }
-        std::log::trace(f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] with [{plugin.dependencies.length()}] dependencies");
+        std::log::trace(
+            f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] with [{plugin.dependencies.length()}] dependencies");
         return std::some(move plugin);
     }
 
@@ -92,9 +99,10 @@ namespace GLT::plugin_manager {
     }
 
 
-    // Puts the plugins in an order where each comes after its dependencies (Kahn's algorithm), and leaves out, with an error,
-    // those with a missing dependency and those in a dependency cycle
-    private std::darray<GLT::plugin_manager::known_plugin> in_dependency_order(mut std::darray<GLT::plugin_manager::known_plugin>& found) {
+    // Puts the plugins in an order where each comes after its dependencies (Kahn's algorithm), and leaves out, with an
+    // error, those with a missing dependency and those in a dependency cycle
+    private std::darray<GLT::plugin_manager::known_plugin> in_dependency_order(
+        mut std::darray<GLT::plugin_manager::known_plugin>& found) {
 
         // A plugin whose dependency isn't there can't be activated, and then neither can the
         // plugins that depend on it: repeat until nothing more is left out
@@ -108,7 +116,8 @@ namespace GLT::plugin_manager {
                 for (std::string& dependency : found[i].dependencies) {
                     usize d = index_of(found.as_span(), dependency.as_str());
                     if (d == usize::max || !usable[d]) {
-                        std::log::error(f"plugin '{found[i].name.as_str()}' needs '{dependency.as_str()}', which is {if (d == usize::max) { "not there" } else { "left out" }}: it is left out");
+                        std::log::error(
+                            f"plugin '{found[i].name.as_str()}' needs '{dependency.as_str()}', which is {if (d == usize::max) { "not there" } else { "left out" }}: it is left out");
                         usable[i] = false;
                         changed   = true;
                         break;
@@ -131,7 +140,8 @@ namespace GLT::plugin_manager {
                 if (!usable[i] || placed[i] || waiting[i] != 0) { continue; }
                 placed[i] = true;
                 order.push(i);
-                std::log::trace(f"plugin [{found[i].name.as_str()}] is number [{order.length()}] in the dependency order");
+                std::log::trace(
+                    f"plugin [{found[i].name.as_str()}] is number [{order.length()}] in the dependency order");
                 progress = true;
                 for (usize j : 0..found.length()) {   // the plugins that wait for this one
                     for (std::string& dependency : found[j].dependencies) {
@@ -181,9 +191,16 @@ namespace GLT::plugin_manager {
                 p->on_deactivate(mut ctx);
                 // what the world holds of the plugin's code goes while that code is still loaded: values of its
                 // component types become stored data (back when it is loaded again), its resources and systems go
-                std::ecs::forget_report forgotten = ctx.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                std::ecs::forget_report forgotten =
+                    ctx.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                // and how tools showed its components (the Inspector draws them with the plugin's code)
+                if (ctx.world.has_resource<GLT::inspect::registry>()) {
+                    _ = ctx.world.resource_mut<GLT::inspect::registry>()
+                        .forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                }
                 if (forgotten.types + forgotten.resources + forgotten.systems > 0) {
-                    std::log::debug(f"plugin [{state.known[i].name.as_str()}] leaves the world: [{forgotten.types}] component types ([{forgotten.stored}] values stored, [{forgotten.dropped}] dropped), [{forgotten.resources}] resources, [{forgotten.systems}] systems");
+                    std::log::debug(
+                        f"plugin [{state.known[i].name.as_str()}] leaves the world: [{forgotten.types}] component types ([{forgotten.stored}] values stored, [{forgotten.dropped}] dropped), [{forgotten.resources}] resources, [{forgotten.systems}] systems");
                 }
             },
             std::none => { return; },
@@ -199,12 +216,15 @@ namespace GLT::plugin_manager {
     u32 discover_plugins(std::filesystem::path& plugin_dir) {
 
         for (GLT::plugin_manager::known_plugin& plugin : state.known) {
-            std::log::validate(plugin.users == 0, f"discover_plugins: plugin '{plugin.name.as_str()}' is still active") else { return 0; }
+            std::log::validate(plugin.users == 0,
+                f"discover_plugins: plugin '{plugin.name.as_str()}' is still active") else { return 0; }
         }
-        std::log::validate(std::filesystem::exists(plugin_dir), f"plugin folder [{plugin_dir.as_str()}] is not there") else { return 0; }
+        std::log::validate(std::filesystem::exists(plugin_dir),
+            f"plugin folder [{plugin_dir.as_str()}] is not there") else { return 0; }
         std::log::trace(f"discovering plugins in [{plugin_dir.as_str()}]");
 
-        mut std::filesystem::walker<std::filesystem::path> walker = match (std::filesystem::walk(plugin_dir, std::filesystem::walk_options{ .include_directories = false })) {
+        mut std::filesystem::walker<std::filesystem::path> walker = match (std::filesystem::walk(plugin_dir,
+            std::filesystem::walk_options{ .include_directories = false })) {
             std::ok(started) => move started,
             std::error(e) => {
                 std::log::error(f"plugin folder [{plugin_dir.as_str()}] can't be read ({e})");
@@ -225,7 +245,8 @@ namespace GLT::plugin_manager {
                 std::none => continue,
             };
             if (index_of(found.as_span(), plugin.name.as_str()) != usize::max) {
-                std::log::error(f"two plugins are called '{plugin.name.as_str()}': [{entry.path.as_str()}] is left out");
+                std::log::error(
+                    f"two plugins are called '{plugin.name.as_str()}': [{entry.path.as_str()}] is left out");
                 continue;
             }
             found.push(move plugin);
@@ -234,11 +255,13 @@ namespace GLT::plugin_manager {
         usize readable = found.length();
         state.known = in_dependency_order(mut found);
         state.objects = default;
-        std::log::debug(f"[{libraries}] libraries in [{plugin_dir.as_str()}]: [{readable}] plugins, [{state.known.length()}] usable");
+        std::log::debug(
+            f"[{libraries}] libraries in [{plugin_dir.as_str()}]: [{readable}] plugins, [{state.known.length()}] usable");
         for (usize i : 0..state.known.length()) {
             state.objects.push(std::none);
             GLT::plugin_manager::known_plugin& plugin = state.known[i];
-            std::log::info(f"plugin '{plugin.name.as_str()}' {plugin.version.major}.{plugin.version.minor}.{plugin.version.patch} found");
+            std::log::info(
+                f"plugin '{plugin.name.as_str()}' {plugin.version.major}.{plugin.version.minor}.{plugin.version.patch} found");
         }
         return cast::truncate<u32>(state.known.length());
     }
@@ -252,7 +275,8 @@ namespace GLT::plugin_manager {
             return false;
         }
         if (state.known[i].renderer) {
-            std::log::error(f"plugin '{name}' is a renderer: the render system makes it the active one (renderer_switch_requested)");
+            std::log::error(
+                f"plugin '{name}' is a renderer: the render system makes it the active one (renderer_switch_requested)");
             return false;
         }
         if (state.known[i].users > 0) {
@@ -335,7 +359,8 @@ namespace GLT::plugin_manager {
             for (usize back : 0..count) {   // still held by someone who forgot to release it
                 usize i = count - 1 - back;
                 if (state.known[i].users > 0) {
-                    std::log::warn(f"plugin '{state.known[i].name.as_str()}' is still acquired {state.known[i].users} times at final cleanup: deactivated anyway");
+                    std::log::warn(
+                        f"plugin '{state.known[i].name.as_str()}' is still acquired {state.known[i].users} times at final cleanup: deactivated anyway");
                     state.known[i].users = 0;
                     deactivate(i, mut ctx);
                 }
@@ -344,7 +369,9 @@ namespace GLT::plugin_manager {
         }
         mut u32 activated = 0;
         for (usize i : 0..state.known.length()) {
-            if (state.known[i].load_phase != new_phase || state.known[i].held_by_phase || state.known[i].renderer) { continue; }
+            if (state.known[i].load_phase != new_phase || state.known[i].held_by_phase || state.known[i].renderer) {
+                continue;
+            }
             std::string name = state.known[i].name.clone();
             if (GLT::plugin_manager::acquire(name.as_str(), mut ctx)) {
                 state.known[i].held_by_phase = true;
@@ -359,9 +386,11 @@ namespace GLT::plugin_manager {
 
         for (usize i : 0..state.known.length()) {
             if (state.known[i].users == 0 || !state.known[i].ticks) { continue; }
+            std::trace::zone traced = std::trace::begin_named(state.known[i].traced);
             match (mut state.objects[i]) {
                 std::some(p) => { p->on_update(mut ctx); },
-                std::none => { _ = std::log::assert(false, f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
+                std::none => { _ = std::log::assert(false,
+                    f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
             }
         }
     }
@@ -370,7 +399,8 @@ namespace GLT::plugin_manager {
     std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx) {
 
         usize i = index_of(state.known.as_span(), name);
-        std::log::validate(i != usize::max && state.known[i].users > 0, f"plugin [{name}] can't be reloaded: it isn't active")
+        std::log::validate(i != usize::max && state.known[i].users > 0,
+            f"plugin [{name}] can't be reloaded: it isn't active")
             else { return std::error(std::plugin_error::not_found); }
         std::filesystem::path path = state.known[i].path.clone();
         std::log::trace(f"reloading plugin [{name}] from [{path.as_str()}]");

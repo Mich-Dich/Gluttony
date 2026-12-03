@@ -1,0 +1,118 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The file of each picture, in the order of GLT::editor::icon
+    private std::static_str file_of(GLT::editor::icon which) {
+
+        return match (which) {
+            GLT::editor::icon::translate => "transform_translation.png",
+            GLT::editor::icon::rotate => "transform_rotation.png",
+            GLT::editor::icon::scale => "transform_scale.png",
+            GLT::editor::icon::folder => "folder.png",
+            GLT::editor::icon::folder_open => "folder_open.png",
+            GLT::editor::icon::folder_big => "folder_big.png",
+            GLT::editor::icon::file_big => "file_big.png",
+            GLT::editor::icon::world_big => "world_big.png",
+            GLT::editor::icon::mesh_big => "mesh_asset_big.png",
+            GLT::editor::icon::material_big => "material_big.png",
+            GLT::editor::icon::texture_big => "texture_big.png",
+            GLT::editor::icon::script_big => "script_big.png",
+            GLT::editor::icon::audio_big => "audio_file_big.png",
+            GLT::editor::icon::show => "show.png",
+            GLT::editor::icon::hide => "hide.png",
+            GLT::editor::icon::folder_add => "folder_add.png",
+            GLT::editor::icon::world => "world.png",
+            GLT::editor::icon::camera => "camera.png",
+            GLT::editor::icon::point_light => "point_light.png",
+            GLT::editor::icon::spot_light => "spot_light.png",
+            GLT::editor::icon::sun => "sun.png",
+            GLT::editor::icon::mesh => "mesh_mini.png",
+            GLT::editor::icon::empty => "empty.png",
+            GLT::editor::icon::relation => "relation.png",
+            GLT::editor::icon::material => "material.png",
+            GLT::editor::icon::count => "",
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::editor::icon_images load_icons(std::filesystem::path folder) {
+
+        mut GLT::editor::icon_images out = default;
+        mut std::string missing = default;
+        // in the enum's order: pictures[i] is icon i
+        std::array<GLT::editor::icon, 25> all = [
+            GLT::editor::icon::translate, GLT::editor::icon::rotate, GLT::editor::icon::scale,
+            GLT::editor::icon::folder,
+            GLT::editor::icon::folder_open, GLT::editor::icon::folder_big, GLT::editor::icon::file_big,
+            GLT::editor::icon::world_big, GLT::editor::icon::mesh_big, GLT::editor::icon::material_big,
+            GLT::editor::icon::texture_big, GLT::editor::icon::script_big, GLT::editor::icon::audio_big,
+            GLT::editor::icon::show, GLT::editor::icon::hide, GLT::editor::icon::folder_add, GLT::editor::icon::world,
+            GLT::editor::icon::camera, GLT::editor::icon::point_light, GLT::editor::icon::spot_light,
+            GLT::editor::icon::sun, GLT::editor::icon::mesh, GLT::editor::icon::empty, GLT::editor::icon::relation,
+            GLT::editor::icon::material,
+        ];
+        for (GLT::editor::icon which : all) {
+            std::static_str name = GLT::editor::file_of(which);
+            std::option<std::image::rgba8> picture = match (std::filesystem::read_bytes(folder / name)) {
+                std::ok(bytes) => match (std::image::decode_png(bytes.as_span())) {
+                    std::ok(image) => std::some(move image),
+                    std::error(_) => std::none,
+                },
+                std::error(_) => std::none,
+            };
+            if (picture.is_none()) {
+                if (!missing.is_empty()) { missing.push_str(", "); }
+                missing.push_str(name);
+            }
+            out.pictures.push(move picture);
+        }
+        if (!missing.is_empty()) {
+            std::log::warn(
+                f"editor: pictures missing in [{folder.as_str()}] ({missing.as_str()}): std::ui icons are drawn instead");
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct icon_set {
+
+        std::option<std::ui::texture> of(GLT::editor::icon which) {
+
+            usize i = cast<usize>(cast<u8>(which));
+            if (i >= textures.length()) { return std::none; }
+            return textures[i];
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

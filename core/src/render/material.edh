@@ -1,0 +1,526 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Materials: what surfaces are made of, for every renderer. Two kinds of assets, as Unreal has them:
+//
+//   - A material (`.material` file) is a shader and what changes how it is compiled: its settings (blend mode,
+//     shading model, two-sided, the mask's cutoff), its parameters with their defaults, and GLSL that defines
+//     `surface()` (and optionally `vertex()`). The renderer wraps that code in its own passes and lighting
+//     (material/contract.glsl says what the code can use), so one material works in every renderer.
+//   - A material instance (`.minst` file) names a parent (a material or another instance) and overrides some of its
+//     parameters and settings. Changing a value doesn't compile anything; changing a switch or a setting makes the
+//     renderer compile another variant of the parent's shader.
+//
+// An entity names its material in GLT::render::material and may override parameters of its own on top (a dynamic
+// instance: `GLT::render::set_parameter(world, e, "emissive_intensity", GLT::render::parameter_value::number(4.0))`).
+// The world's GLT::render::material_library (a resource, made by the application) loads the files of the project,
+// reloads them when they change, keeps what code adds ("demo:gold") and the engine's own ("engine:standard"), and
+// gives renderers resolved instances: every parameter decided, packed into the bytes their shaders read.
+//
+//     material {                                       // a .material file
+//         blend = masked;
+//         two_sided = true;
+//     }
+//     parameters {
+//         color   tint = (1, 1, 1, 1)          { group = "Look"; }
+//         float   sway = 0.2                   { min = 0; max = 1; }
+//         texture leaves = "asset/leaves.png"  { usage = color; wrap = repeat; }
+//         switch  use_wind = true;
+//     }
+//     void vertex(inout vertex_data v) {
+//         if (use_wind) { v.world_position.x += sin(v.time + v.world_position.y) * params.sway; }
+//     }
+//     void surface(surface_input i, inout surface_output o) {
+//         vec4 c = sample_texture(params.leaves, i.uv) * params.tint;
+//         o.base_color = c.rgb;
+//         o.opacity = c.a;
+//     }
+//
+//     instance {                                       // a .minst file
+//         parent = "asset/material/leaves.material";
+//         two_sided = false;
+//     }
+//     parameters {
+//         tint = (0.8, 0.6, 0.2, 1);
+//         use_wind = false;
+//     }
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // The engine's materials, always there: the standard metallic-roughness surface (entities without a material),
+    // an unlit one, and what a broken material is drawn with
+    compile_time std::static_str standard_material = "engine:standard";
+    compile_time std::static_str unlit_material = "engine:unlit";
+    compile_time std::static_str error_material = "engine:error";
+
+    // The engine's textures: plain colours and a flat normal (texture parameters fall back to them)
+    compile_time std::static_str white_texture = "engine:white";
+    compile_time std::static_str black_texture = "engine:black";
+    compile_time std::static_str grey_texture = "engine:grey";
+    compile_time std::static_str flat_normal_texture = "engine:flat_normal";
+    compile_time std::static_str checker_texture = "engine:checker";
+
+    // The files' extensions
+    compile_time std::static_str material_extension = "material";
+    compile_time std::static_str instance_extension = "minst";
+
+    // An instance's parents go at most this deep (deeper, or a loop, is an error)
+    compile_time usize max_instance_depth = 16;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How a surface is combined with what is behind it
+    enum blend_mode : u8 {
+
+        opaque,                                                     // hides what is behind
+        // opaque where opacity >= alpha_cutoff, a hole elsewhere
+        masked,
+        // blended by opacity, drawn after the opaque surfaces, back to front
+        translucent,
+        additive,                                                   // adds its light (fire, glows), times opacity
+    }
+
+
+    // How a surface is lit
+    enum shading_model : u8 {
+
+        lit,                                                        // by the lights: metallic-roughness
+        unlit,                                                      // base colour plus emissive, as they are
+    }
+
+
+    // What a parameter holds. Switches are decided when the shader is compiled (an instance that sets one gets a
+    // shader variant of its own); everything else is read from the parameter block at run time
+    enum parameter_kind : u8 {
+
+        scalar,                                                     // f32 ("float" in the files)
+        vector2,                                                    // "vec2"
+        vector3,                                                    // "vec3"
+        vector4,                                                    // "vec4"
+        color,                                                      // linear RGBA, edited as a colour
+        integer,                                                    // i32 ("int")
+        boolean,                                                    // "bool"
+        texture,                                                    // a texture's name
+        static_switch,                                              // "switch": a bool constant of the shader
+    }
+
+
+    // What a texture parameter's texels are: colours are stored in sRGB and read as linear values, data and normal
+    // maps are read as they are
+    enum texture_usage : u8 {
+
+        color,
+        linear,
+        normal,
+    }
+
+
+    // What a texture shows outside 0 to 1
+    enum texture_wrap : u8 {
+
+        repeat,
+        clamp,
+        mirror,
+    }
+
+
+    // Between texels: interpolated or the nearest one
+    enum texture_filter : u8 {
+
+        linear,
+        nearest,
+    }
+
+
+    // A parameter's value. Vectors and colours keep 4 components (vec2 uses x and y); booleans and switches are a bool
+    enum parameter_value : u8 {
+
+        number(f32),
+        vector(std::math::vec4),
+        integer(i32),
+        boolean(bool),
+        texture(std::string),
+    }
+
+
+    // A parameter a material declares: its name in the shader (`params.<name>`), what it holds, its default, and how
+    // an editor shows it
+    struct parameter {
+
+        std::string                                 name = default;
+        GLT::render::parameter_kind                 kind = GLT::render::parameter_kind::scalar;
+        GLT::render::parameter_value                value = GLT::render::parameter_value::number(0.0);
+        std::string                                 group = default;        // the editor's section ("" for none)
+        std::string                                 description = default;
+        f32                                         min = 0.0;              // a slider's range when min < max
+        f32                                         max = 0.0;
+        GLT::render::texture_usage                  usage = GLT::render::texture_usage::color;
+        GLT::render::texture_wrap                   wrap = GLT::render::texture_wrap::repeat;
+        GLT::render::texture_filter                 filter = GLT::render::texture_filter::linear;
+    }
+
+
+    // A value an instance or an entity gives a parameter of its material
+    struct parameter_override {
+
+        std::string                                 name = default;
+        GLT::render::parameter_value                value = GLT::render::parameter_value::number(0.0);
+    }
+
+
+    // What changes how a material's shader is compiled and drawn
+    struct material_settings {
+
+        GLT::render::blend_mode                     blend = GLT::render::blend_mode::opaque;
+        GLT::render::shading_model                  shading = GLT::render::shading_model::lit;
+        bool                                        two_sided = false;      // false: back faces aren't drawn
+        f32                                         alpha_cutoff = 0.5;     // masked: the least opacity that is drawn
+    }
+
+
+    // The settings an instance changes; the others come from its parent
+    struct settings_override {
+
+        std::option<GLT::render::blend_mode>        blend = std::none;
+        std::option<GLT::render::shading_model>     shading = std::none;
+        std::option<bool>                           two_sided = std::none;
+        std::option<f32>                            alpha_cutoff = std::none;
+    }
+
+
+    // Something wrong with a material, an instance or a texture: in which file and line (0: the whole file)
+    struct source_problem {
+
+        std::string                                 file = default;
+        u32                                         line = 0;
+        std::string                                 message = default;
+    }
+
+
+    // A .material file as it reads: settings, parameters, and the GLSL after them (from line `code_line` of the file)
+    struct material_source {
+
+        // the comments before the first block, kept as they are
+        std::string                                 header = default;
+        GLT::render::material_settings              settings = default;
+        std::darray<GLT::render::parameter>         parameters = default;
+        std::string                                 code = default;
+        u32                                         code_line = 1;
+    }
+
+
+    // A .minst file as it reads: the parent's name, the settings and parameters it changes
+    struct instance_source {
+
+        std::string                                 header = default;       // the comments before the first block
+        std::string                                 parent = default;
+        GLT::render::settings_override              settings = default;
+        std::darray<GLT::render::parameter_override> overrides = default;
+    }
+
+
+    // Where a renderer puts a texture parameter's image and sampler in the parameter bytes: two u32 (texture_slot in
+    // the GLSL), written by the renderer with the indices of its tables
+    struct texture_binding {
+
+        u32                                         offset = 0;             // into packed_parameters.bytes
+        std::shared_ptr<GLT::render::texture_data>  texture;
+        GLT::render::texture_wrap                   wrap = GLT::render::texture_wrap::repeat;
+        GLT::render::texture_filter                 filter = GLT::render::texture_filter::linear;
+    }
+
+
+    // A material's parameters as its shaders read them: the bytes of its parameter block (std430, see
+    // material::block_size) and the textures to put in it
+    struct packed_parameters {
+
+        std::darray<u8>                             bytes = default;
+        std::darray<GLT::render::texture_binding>   textures = default;
+    }
+
+
+    // What the editor lists: a material or instance the library knows, and where it is from
+    struct material_entry {
+
+        // "asset/material/stone.material", "engine:standard"
+        std::string                                 name = default;
+        bool                                        is_instance = false;
+        // a file of the project (else the engine's or made by code)
+        bool                                        is_file = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Reads a .material file's text. The first problem stops it
+    std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text);
+
+    // Reads a .minst file's text. The first problem stops it
+    std::result<GLT::render::instance_source, GLT::render::source_problem> parse_instance(std::str text);
+
+    // The text of a .material file: the settings and parameters written out, then the code as it is
+    std::string write_material(GLT::render::material_source& source);
+
+    // The text of a .minst file; values are written as the kinds of `declared` (its parent material's parameters) say,
+    // with all four components when a name isn't among them
+    std::string write_instance(GLT::render::instance_source& source, std::span<GLT::render::parameter> declared);
+
+    // A kind's name in the files ("float", "vec3", "switch", ...), and the kind of a name
+    std::static_str kind_name(GLT::render::parameter_kind kind);
+    std::option<GLT::render::parameter_kind> kind_of_name(std::str name);
+
+    // The names of the settings' values in the files ("opaque", "unlit", ...)
+    std::static_str blend_name(GLT::render::blend_mode mode);
+    std::static_str shading_name(GLT::render::shading_model model);
+    std::static_str usage_name(GLT::render::texture_usage usage);
+    std::static_str wrap_name(GLT::render::texture_wrap wrap);
+    std::static_str filter_name(GLT::render::texture_filter filter);
+
+    // Whether `value` can be a value of a `kind` parameter
+    bool value_fits(GLT::render::parameter_kind kind, GLT::render::parameter_value& value);
+
+    // `value` as the files write it: `0.5`, `(1, 0.5, 0, 1)`, `true`, `"asset/a.png"`; vectors with `kind`'s count
+    std::string value_text(GLT::render::parameter_kind kind, GLT::render::parameter_value& value);
+
+    // A kind's default value: 0, (0, 0, 0, 0), white, false, "engine:white"
+    GLT::render::parameter_value default_value(GLT::render::parameter_kind kind);
+
+    // The settings after `changes`
+    GLT::render::material_settings apply_settings(GLT::render::material_settings settings,
+        GLT::render::settings_override& changes);
+
+    // The contract's GLSL (material/contract.glsl): the structs and functions a material's code uses. A renderer
+    // puts it after its own declarations, then a material's glsl_of, then its pass's main()
+    std::string surface_contract();
+
+    // Problems from libshaderc's messages ("file:12: error: ..."), for the files they name
+    std::darray<GLT::render::source_problem> problems_of_compiler(std::str message);
+
+    // Gives `e`'s material its own value of `name` (a dynamic instance), adding a material (the standard one) when it
+    // has none; clear_parameter takes it away again
+    void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name,
+        GLT::render::parameter_value value);
+    void clear_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // What an entity is drawn with: a material or an instance by name ("" is the standard material), and values of
+    // its own for that material's parameters (switches can't be overridden here: they would compile a shader per
+    // entity). Change `overrides` with set_parameter / clear_parameter
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.material" }
+    struct material {
+
+        std::string                                 asset = default;
+        std::darray<GLT::render::parameter_override> overrides = default;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // A texture's pixels: 8-bit RGBA and every mip level down to 1 x 1, made when it is loaded (colours are averaged
+    // as linear light, normals renormalized). Shared and never changed: a changed file is a new texture_data with a
+    // new serial
+    class texture_data : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        // `image` with its mips, for `usage`. `serial` tells versions apart (the library counts them)
+        static std::shared_ptr<GLT::render::texture_data> make(std::str name, std::image::rgba8 image,
+            GLT::render::texture_usage usage, u64 serial);
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        std::str name();
+        u64 serial();
+        GLT::render::texture_usage usage();
+        u32 width();
+        u32 height();
+        u32 mip_count();
+        u32 mip_width(u32 level);
+        u32 mip_height(u32 level);
+        std::span<u8> mip(u32 level);                               // tightly packed rows of RGBA8
+    }
+
+
+    // A loaded material: its settings, its parameters and where each is in the parameter block, and its code. Shared
+    // and never changed: an edited or reloaded material is a new one. `serial` changes only when the code or the
+    // parameters' names and kinds change (what shaders are compiled from), so new defaults or settings reuse them
+    class material_asset : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        static std::shared_ptr<GLT::render::material_asset> make(std::str name, GLT::render::material_source source,
+            u64 serial);
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        std::str name();
+        u64 serial();
+        GLT::render::material_source& source();
+        GLT::render::material_settings settings();
+        std::span<GLT::render::parameter> parameters();
+        std::option<usize> index_of(std::str name);
+        bool has_vertex();                                          // the code defines vertex()
+
+        // The parameter block (std430, in declaration order without the switches): its size, a multiple of 16, and
+        // where parameter `i` starts in it
+        u32 block_size();
+        u32 offset_of(usize i);
+
+        // Whether two materials compile to the same shaders (same code and parameter layout)
+        bool same_shader(GLT::render::material_asset& other);
+    }
+
+
+    // What renderers draw with: a material with every parameter and setting decided, from the material's defaults,
+    // the instances between them and the entity's own overrides. Shared and never changed
+    class material_instance : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        // `base` with `values` (one per parameter of `base`), `textures` (one per parameter, set for texture ones) and
+        // `settings`. The library makes them
+        static std::shared_ptr<GLT::render::material_instance> make(std::str name,
+            std::shared_ptr<GLT::render::material_asset> base,
+            std::darray<GLT::render::parameter_value> values,
+            std::darray<std::option<std::shared_ptr<GLT::render::texture_data>>> textures,
+            GLT::render::material_settings settings, bool broken);
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        std::str name();                                            // the material's or the instance's name
+        GLT::render::material_asset& base();
+        std::shared_ptr<GLT::render::material_asset> base_shared();
+        GLT::render::material_settings settings();
+        std::span<GLT::render::parameter_value> values();
+        std::option<std::shared_ptr<GLT::render::texture_data>> texture_at(usize i);
+        // drawn with the error material: something was wrong
+        bool broken();
+
+        // The switches' values, bit i for switch number i (in declaration order among the switches)
+        u64 switches();
+
+        // Tells shader variants apart: the material's serial, the switches and the settings that change the shader
+        // (blend, shading, two-sided). Instances with the same key share their shaders
+        u64 shader_key();
+
+        // The parameter block with these values (made once)
+        GLT::render::packed_parameters& packed();
+
+        // What a renderer compiles after the contract: the parameter block type, `params` (set by the renderer's
+        // main from the block's address), the switches as constants, and the material's code with #line markers
+        // naming its file
+        std::string glsl();
+
+        // The #defines of this variant for a renderer's template: MATERIAL_BLEND_OPAQUE / _MASKED / _TRANSLUCENT /
+        // _ADDITIVE, MATERIAL_UNLIT, MATERIAL_TWO_SIDED, MATERIAL_HAS_VERTEX
+        std::string defines();
+    }
+
+
+    // What renderers say about materials from their thread (compile errors): shared between the library and them,
+    // every method thread-safe. A report belongs to a material's serial, so reports of an older version disappear
+    class material_reports : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        static std::shared_ptr<GLT::render::material_reports> make();
+
+        // Renderer: what `renderer` found compiling `material` (an empty message clears its report)
+        void report(std::str material, u64 serial, std::str renderer, std::str message);
+
+        // The reports about `material` at `serial`, as problems
+        std::darray<GLT::render::source_problem> problems_of(std::str material, u64 serial);
+
+        // Changes whenever a report is added or cleared
+        u64 version();
+    }
+
+
+    // The materials, instances and textures of the open project (a resource of the world, set by the application):
+    // loaded on first use, reloaded when their files change (update), kept by name. Names are paths relative to the
+    // project folder ("asset/material/stone.material"); names with a ':' come from the engine ("engine:...") or from
+    // code (add_material, add_instance, add_texture). Main thread only, like the world
+    @std::ecs::resource
+    class material_library {
+    public:
+
+        static GLT::render::material_library make(std::filesystem::path root);
+
+        // The project folder the names are relative to
+        std::filesystem::path& root();
+
+        // FINDING -----------------------------------------------------------------------------------------------------
+
+        // The material or instance `name` resolved: always something, the error material (broken()) when it can't be
+        // used, "" being the standard material
+        std::shared_ptr<GLT::render::material_instance> find(std::str name) mut;
+
+        // `name` resolved with an entity's own values on top: a new instance when there are overrides (cached by
+        // nothing: call it when they change)
+        std::shared_ptr<GLT::render::material_instance> find_with(std::str name,
+            std::span<GLT::render::parameter_override> overrides) mut;
+
+        // The texture `name` read for `usage`; the usage's fallback (white, flat normal) when it can't be read
+        std::shared_ptr<GLT::render::texture_data> find_texture(std::str name, GLT::render::texture_usage usage) mut;
+
+        // Whether `name` is a material (false: an instance, or unknown)
+        bool is_material(std::str name) mut;
+
+        // The material or instance's source as loaded or edited, none when it is unknown or broken
+        std::option<GLT::render::material_source> material_source_of(std::str name) mut;
+        std::option<GLT::render::instance_source> instance_source_of(std::str name) mut;
+
+        // What is wrong with `name` (its file, its parents, its textures, the renderers' compile errors); empty:
+        // nothing
+        std::darray<GLT::render::source_problem> problems(std::str name) mut;
+
+        // Every material and instance it knows: the engine's, the ones code added, the project's files
+        std::darray<GLT::render::material_entry> entries() mut;
+
+        // Every texture name a parameter can take: the engine's, the ones code added, the project's images (PNG, JPEG,
+        // QOI)
+        std::darray<std::string> texture_names() mut;
+
+        // ADDING FROM CODE --------------------------------------------------------------------------------------------
+
+        // A material, an instance or a texture under `name` (one with a ':', so it isn't taken for a file)
+        void add_material(std::str name, GLT::render::material_source source) mut;
+        void add_instance(std::str name, GLT::render::instance_source source) mut;
+        void add_texture(std::str name, std::image::rgba8 image) mut;
+
+        // EDITING -----------------------------------------------------------------------------------------------------
+
+        // Replaces what `name` is in memory (an editor's working copy): drawn at once, written by save
+        void edit_material(std::str name, GLT::render::material_source source) mut;
+        void edit_instance(std::str name, GLT::render::instance_source source) mut;
+
+        // Writes an edited file; reads it again, dropping the edits
+        std::result<void, std::string> save(std::str name) mut;
+        void revert(std::str name) mut;
+        bool is_edited(std::str name) mut;
+
+        // Writes a new file `name` (a path relative to the project) and knows it at once
+        std::result<void, std::string> create_material(std::str name, GLT::render::material_source source) mut;
+        std::result<void, std::string> create_instance(std::str name, GLT::render::instance_source source) mut;
+
+        // FRAME -------------------------------------------------------------------------------------------------------
+
+        // Reloads what changed on disk since the last call. Once per pass, before the plugins
+        void update() mut;
+
+        // Changes whenever a material, an instance or a texture was loaded, reloaded, added or edited (and whenever
+        // a renderer reported), so a renderer or an editor knows to look again
+        u64 generation();
+
+        // Where renderers report compile errors (from their thread)
+        std::shared_ptr<GLT::render::material_reports> reports();
+    }
+
+}

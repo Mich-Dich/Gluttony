@@ -18,7 +18,8 @@ namespace GLT {
     // A frame handed to the render thread: the renderer itself and the frame's number
     private struct render_job {
 
-        std::option<std::plugin<GLT::api::renderer>> renderer = std::none;   // an option so the render thread can take it out
+        // an option so the render thread can take it out
+        std::option<std::plugin<GLT::api::renderer>> renderer = std::none;
         u64                                         frame = 0;
     }
 
@@ -33,7 +34,8 @@ namespace GLT {
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The render thread: renders each job it gets and sends the renderer back, until the job channel closes
-    private void render_loop(std::channel_receiver<GLT::render_job>& jobs, std::channel_sender<std::plugin<GLT::api::renderer>>& done) {
+    private void render_loop(std::channel_receiver<GLT::render_job>& jobs,
+        std::channel_sender<std::plugin<GLT::api::renderer>>& done) {
 
         while (jobs.receive() is std::some(job)) {
             mut GLT::render_job current = move job;
@@ -42,7 +44,10 @@ namespace GLT {
                 std::none => continue,
             };
             mut GLT::api::render_context ctx = GLT::api::render_context{ .frame = current.frame };
-            renderer->render(mut ctx);
+            {
+                std::trace::zone traced = std::trace::begin("render");
+                renderer->render(mut ctx);
+            }
             if (done.send(move renderer).is_error()) { return; }
         }
     }
@@ -59,20 +64,26 @@ namespace GLT {
         static GLT::render_system make() {
 
             std::channel<GLT::render_job> jobs = std::channel<GLT::render_job>::unbounded();
-            std::channel<std::plugin<GLT::api::renderer>> done = std::channel<std::plugin<GLT::api::renderer>>::unbounded();
+            std::channel<std::plugin<GLT::api::renderer>> done =
+                std::channel<std::plugin<GLT::api::renderer>>::unbounded();
             std::channel_receiver<GLT::render_job> job_input = jobs.receiver();
             std::channel_sender<std::plugin<GLT::api::renderer>> done_output = done.sender();
-            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "render" }, [move job_input, move done_output]() {
+            std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "render" },
+                [move job_input, move done_output]() {
                 GLT::render_loop(job_input, done_output);   // borrowed: the lambda owns both ends
             });
             return GLT::render_system{ .jobs = move jobs, .done = move done, .thread = std::some(move thread) };
         }
 
 
-        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer,
-                 std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window,
+            std::windowing::size framebuffer,
+            std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
 
-            if (current.is_some() && current_name.as_str() == name && offscreen.is_none() && target.is_none()) { return true; }  // already the one
+            // already the one
+            if (current.is_some() && current_name.as_str() == name && offscreen.is_none() && target.is_none()) {
+                return true;
+            }
             release(mut ctx);
             if (name.is_empty()) { return true; }
 
@@ -99,7 +110,8 @@ namespace GLT {
                 std::some(t) => (*t).requested(),
                 std::none => framebuffer,
             };
-            GLT::api::attach_context attach = GLT::api::attach_context{ .window = window, .framebuffer = size, .offscreen = offscreen.clone() };
+            GLT::api::attach_context attach = GLT::api::attach_context{ .window = window, .framebuffer = size,
+                .offscreen = offscreen.clone() };
             match (loaded->attach(attach)) {
                 std::ok(_) => {},
                 std::error(e) => {
@@ -120,7 +132,10 @@ namespace GLT {
 
         void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
 
-            wait();
+            {
+                std::trace::zone waiting = std::trace::begin("wait for render thread");
+                wait();
+            }
             mut std::plugin<GLT::api::renderer> renderer = match (std::take(mut current)) {
                 std::some(r) => move r,
                 std::none => return,
@@ -136,7 +151,10 @@ namespace GLT {
                 .framebuffer = size,
                 .first       = first,
             };
-            renderer->extract(mut ctx);
+            {
+                std::trace::zone traced = std::trace::begin("extract");
+                renderer->extract(mut ctx);
+            }
             first = false;
             match (jobs.sender().send(GLT::render_job{ .renderer = std::some(move renderer), .frame = pass })) {
                 std::ok(_) => { in_flight = true; },
@@ -179,9 +197,11 @@ namespace GLT {
         std::channel<GLT::render_job>                       jobs;               // to the render thread
         std::channel<std::plugin<GLT::api::renderer>>       done;               // the renderer coming back
         std::option<std::thread::handle<void>>              thread = std::none;
-        std::option<std::plugin<GLT::api::renderer>>        current = std::none;    // here while the render thread doesn't have it
+        // here while the render thread doesn't have it
+        std::option<std::plugin<GLT::api::renderer>>        current = std::none;
         std::string                                         current_name = default;
-        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;   // the active renderer draws offscreen into it
+        // the active renderer draws offscreen into it
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
         bool                                                in_flight = false;  // the render thread has the renderer
         bool                                                first = false;
         u64                                                 frames = 0;
@@ -211,7 +231,8 @@ namespace GLT {
                     mut std::plugin<GLT::api::renderer> old = move r;
                     old->detach();
                     old->on_deactivate(mut ctx);
-                    _ = ctx.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });   // its own component types
+                    // its own component types
+                    _ = ctx.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
                     std::log::info(f"renderer [{current_name.as_str()}] detached after [{frames}] frames");
                 },
                 std::none => {},

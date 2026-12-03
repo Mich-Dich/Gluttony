@@ -64,7 +64,8 @@ namespace GLT::launcher {
 
 
     // A new project folder `parent/name` with a project.edp. Error: why it couldn't be made
-    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name, std::option<std::filesystem::absolute_path>& engine);
+    std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name,
+        std::option<std::filesystem::absolute_path>& engine);
 
 
     // The thumbnail's file (`thumbnail` is relative to the root, or absolute until the project is saved); empty: none
