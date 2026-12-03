@@ -1,3 +1,4 @@
+
 import std;
 import render::scene;
 
@@ -33,7 +34,9 @@ namespace GLT::world {
         u32                                         value = 0;
 
         static GLT::world::region_id none();
+
         bool is_none();
+
         bool operator==(GLT::world::region_id& other) = default;
     }
 
@@ -43,11 +46,15 @@ namespace GLT::world {
         std::math::vec3<f64>                        at = default;
 
         static GLT::world::world_point make(f64 x, f64 y, f64 z);
+
         // The point moved by `offset`
         GLT::world::world_point operator+(std::math::vec3<f64> offset);
+
         // The offset from `other` to this point
         std::math::vec3<f64> operator-(GLT::world::world_point other);
+
         f64 distance(GLT::world::world_point other);
+
         void format(mut std::formatter& out);
     }
 
@@ -58,18 +65,26 @@ namespace GLT::world {
         std::math::quat<f64>                        rotation = default;
 
         static GLT::world::frame identity();
+
         static GLT::world::frame make(GLT::world::world_point origin, std::math::quat<f64> rotation);
+
         // The frame of a child placed at `offset` with `turn` in this frame
         GLT::world::frame child(std::math::vec3<f64> offset, std::math::quat<f64> turn);
+
         // A position of this frame in the world, and back
         GLT::world::world_point to_world(std::math::vec3 local);
+
         std::math::vec3 to_local(GLT::world::world_point point);
+
         // A direction of this frame in the world (not moved), and back
         std::math::vec3<f64> direction_to_world(std::math::vec3 local);
+
         std::math::vec3 direction_to_local(std::math::vec3<f64> direction);
+
         // `local` (a transform in this frame) relative to `eye`: the eye at 0, the axes the world's. What renderers
         // draw
         std::math::mat4x3 relative_to(GLT::world::world_point eye, std::math::mat4x3 local);
+
         // `local` (a transform in this frame) as a transform in `other`: what an entity moving between regions becomes
         std::math::mat4x3 into(GLT::world::frame& other, std::math::mat4x3 local);
     }
@@ -170,6 +185,7 @@ namespace GLT::world {
 
     // The region of `e` (none for a global entity), and its frame (the world's for a global one)
     GLT::world::region_id region_of(std::ecs::world& world, std::ecs::entity e);
+
     GLT::world::frame frame_of(std::ecs::world& world, std::ecs::entity e);
 
     // Where `e` is in the world: its transform's position through its frame
@@ -238,8 +254,10 @@ namespace GLT::world {
 
         // The name a world file uses for it (`layout = cells;`)
         std::str name();
+
         // Once per pass, before relevance_of: where the observers are
         void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut;
+
         // How much the observers want `region`. A region an observer is in should get the highest priority
         GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region);
     }
@@ -256,21 +274,29 @@ namespace GLT::world {
 
         // The region of `id`, none when there is no such region
         std::option<GLT::world::region_info&> find(GLT::world::region_id id);
+
         std::option<mut GLT::world::region_info&> find_mut(GLT::world::region_id id) mut;
+
         // The region called `name`
         std::option<GLT::world::region_id> named(std::str name);
+
         // The frame of `id`: the world's for none or an unknown region
         GLT::world::frame frame_of(GLT::world::region_id id);
+
         // The regions whose parent is `id` (none: the top regions), in map order
         std::darray<GLT::world::region_id> children_of(GLT::world::region_id id);
+
         // The deepest region whose shape holds `point`. `keep` (the region something is in now) wins while `point` is
         // less than `margin` outside it, so things on a border don't flip between regions
         std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep,
             f32 margin);
+
         // Places every region again from its offset and turn (parents before children); after the regions changed
         void place_regions() mut;
+
         // Adds a region at the end (its id is set); returns the id
         GLT::world::region_id add_region(GLT::world::region_info region) mut;
+
         // Forgets every region and link
         void clear() mut;
 
@@ -291,13 +317,17 @@ namespace GLT::world {
 
         // The eye at the active camera with the lowest order (the world's origin without one)
         static GLT::world::view_space of_camera(mut std::ecs::world& world);
+
         static GLT::world::view_space at(std::ecs::world& world, GLT::world::world_point eye);
 
         GLT::world::world_point eye();
+
         // `local` (a transform in `region`'s frame; none: the world's) relative to the eye
         std::math::mat4x3 relative(GLT::world::region_id region, std::math::mat4x3 local);
+
         // The same for `e` (its region from its member component)
         std::math::mat4x3 relative_of(std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local);
+
         // A world point relative to the eye
         std::math::vec3 relative_point(GLT::world::world_point point);
     }

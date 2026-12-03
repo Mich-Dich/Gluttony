@@ -1,3 +1,4 @@
+
 import std;
 import engine::platform::window_types;
 import engine::platform::window_system;
@@ -15,8 +16,19 @@ namespace GLT::editor {
 
     // TYPES ===========================================================================================================
 
+    // The renderer's images as textures of one window's presenter (on the main window's device): the Scene's and the
+    // material preview's, and the generations they show (0: none)
+    struct shown_images {
+
+        std::option<std::ui::texture>               scene = std::none;
+        u64                                         scene_generation = 0;
+        std::option<std::ui::texture>               preview = std::none;
+        u64                                         preview_generation = 0;
+    }
+
+
     // A stack of panels dragged out of the main window, shown in a window of its own: its key in the workspace, the
-    // engine window, what draws it, this pass's events and the title shown
+    // engine window, what draws it, this pass's events, the title shown and the renderer's images it can show
     struct outside_view {
 
         u64                                         key = 0;
@@ -24,6 +36,7 @@ namespace GLT::editor {
         std::option<GLT::editor::gpu_parts>         gpu = std::none;
         std::darray<std::windowing::event>          events = default;
         std::string                                 title = default;
+        GLT::editor::shown_images                   images = default;
     }
 
     // STATIC VARIABLES ================================================================================================

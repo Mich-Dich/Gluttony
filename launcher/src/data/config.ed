@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -83,7 +84,6 @@ namespace GLT::launcher {
         return file;
     }
 
-
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     std::filesystem::absolute_path config_dir() { return std::filesystem::user_config_dir("gluttony"); }
@@ -146,6 +146,15 @@ namespace GLT::launcher {
         }
 
 
+        std::string get(std::str key, std::str fallback) {
+
+            for (GLT::launcher::key_value& e : entries) {
+                if (e.key.as_str() == key) { return e.value.clone(); }
+            }
+            return std::string::from(fallback);
+        }
+
+
         template<type T>
         T get_as(std::str key, T fallback) {
 
@@ -153,15 +162,6 @@ namespace GLT::launcher {
                 if (e.key.as_str() == key) { return e.value.as_str().parse<T>().value_or(fallback); }
             }
             return fallback;
-        }
-
-
-        std::string get(std::str key, std::str fallback) {
-
-            for (GLT::launcher::key_value& e : entries) {
-                if (e.key.as_str() == key) { return e.value.clone(); }
-            }
-            return std::string::from(fallback);
         }
 
 

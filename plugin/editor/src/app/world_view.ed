@@ -1,7 +1,9 @@
+
 import std;
 import engine::render::scene;
 import engine::world::space;
 import app::state;
+import engine::game::session;
 import engine::game::session_manager;
 import engine::platform::window_system;
 import engine::platform::window_types;
@@ -37,6 +39,19 @@ namespace GLT::editor {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether both name the same session (none: no session)
+    private bool same_session(std::option<GLT::game::session_id> a, std::option<GLT::game::session_id> b) {
+
+        return match (a) {
+            std::some(x) => match (b) {
+                std::some(y) => x == y,
+                std::none => false,
+            },
+            std::none => b.is_none(),
+        };
+    }
+
 
     // A segment from `a` to `b` (relative to the eye) on the scene image, cut at the near plane; none behind the camera
     private std::option<GLT::editor::overlay_line> project_segment(GLT::editor::overlay_projection& proj,
@@ -165,11 +180,21 @@ namespace GLT::editor {
         match (st.play.session) {
             std::some(play) => {
                 st.world.flying = false;
-                if (st.play.captured && (escape || typing)) { st.play.captured = false; }
-                else if (!st.play.captured && left_pressed && st.world.scene_hovered && !typing) {
-                    st.play.captured = true;
+                // a click on a player's view gives it the keys and the mouse: the Scene is player 1's
+                mut std::option<GLT::game::session_id> clicked = std::none;
+                if (left_pressed && !typing) {
+                    if (st.world.scene_hovered) { clicked = std::some(play); }
+                    for (GLT::editor::player_view& v : st.play.others) {
+                        if (v.hovered) { clicked = std::some(v.session); }
+                    }
                 }
-                sessions.focus(if (st.play.captured) { std::some(play) } else { std::none });
+                if (st.play.captured && (escape || typing)) { st.play.captured = false; }
+                else if (clicked.is_some() && !(st.play.captured && GLT::editor::same_session(st.play.captured_session,
+                    clicked))) {
+                    st.play.captured = true;
+                    st.play.captured_session = clicked;
+                }
+                sessions.focus(if (st.play.captured) { st.play.captured_session } else { std::none });
             },
             std::none => {
                 st.play.captured = false;

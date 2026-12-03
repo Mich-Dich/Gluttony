@@ -1,3 +1,4 @@
+
 import std;
 import engine::render::scene;
 import engine::world::space;
@@ -301,7 +302,7 @@ namespace GLT::editor {
         w.tooltip("Add an entity: in the selected folder or region, in front of the camera");
         {
             mut std::ui::painter p = w.painter();
-            p.list.fill(add, t.accent.mix(t.accent_hover, add_resp.state.hover), (5.0 * k).round());
+            std::ui::styled::box(mut p, add, t.accent.mix(t.accent_hover, add_resp.state.hover), (5.0 * k).round());
             f32 s = (12.0 * k).round();
             p.list.draw_icon(std::ui::icon::plus,
                 std::ui::rect{ .x = add.x + (8.0 * k).round(), .y = add.y + ((h - s) * 0.5).round(),
@@ -342,7 +343,8 @@ namespace GLT::editor {
         {
             mut std::ui::painter p = w.painter();
             if (folder_resp.state.hover > 0.0) {
-                p.list.fill(folder, t.text.with_alpha(0.08 * folder_resp.state.hover), (5.0 * k).round());
+                std::ui::styled::box(mut p, folder, t.text.with_alpha(0.08 * folder_resp.state.hover),
+                    (5.0 * k).round());
             }
             f32 s = (18.0 * k).round();
             GLT::editor::picture(mut p, icons, GLT::editor::icon::folder_add, std::ui::icon::folder,
@@ -542,19 +544,19 @@ namespace GLT::editor {
                     mut std::ui::painter p = list.painter();
                     f32 round = (4.0 * k).round();
                     if (selected || focused) {
-                        p.list.fill(r, t.accent.with_alpha(0.20), round);
+                        std::ui::styled::box(mut p, r, t.accent.with_alpha(0.20), round);
                         if (primary || focused) {
                             p.list.fill(std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = 3.0,
                                 .height = r.height - 6.0 }, t.accent, 1.5);
                         }
                     } else if (dropping_here) {
-                        p.list.fill(r, t.accent.with_alpha(0.12), round);
-                        p.list.stroke(r.shrunk(0.5), t.accent, round, 1.0);
+                        std::ui::styled::box(mut p, r, t.accent.with_alpha(0.12), round);
+                        std::ui::styled::outline(mut p, r.shrunk(0.5), t.accent, round, 1.0);
                     } else if (resp.state.hover.max(eye_resp.state.hover).max(arrow_resp.state.hover) > 0.0) {
                         f32 lit = resp.state.hover.max(eye_resp.state.hover).max(arrow_resp.state.hover);
-                        p.list.fill(r, t.text.with_alpha(0.06 * lit), round);
+                        std::ui::styled::box(mut p, r, t.text.with_alpha(0.06 * lit), round);
                     } else if (i % 2 == 1) {
-                        p.list.fill(r, t.text.with_alpha(0.022), round);
+                        std::ui::styled::box(mut p, r, t.text.with_alpha(0.022), round);
                     }
 
                     // the eye: entities, folders and regions

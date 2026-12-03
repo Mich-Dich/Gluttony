@@ -1,3 +1,4 @@
+
 import std;
 import engine::render::material;
 import app::state;
@@ -25,11 +26,12 @@ namespace GLT::editor {
     // library's working copy); Save writes the file, Revert reads it again. Without one open it lists every material to
     // open
     void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        mut GLT::render::material_library& library);
+        mut GLT::render::material_library& library, mut std::asset::registry& assets);
 
 
     // Before a frame: what other panels asked of the Material window (open a material, make a file)
-    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library);
+    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library,
+        mut std::asset::registry& assets);
 
 
     // Asks the Material window to show `name` (and to be opened)

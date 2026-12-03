@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -58,6 +59,25 @@ namespace GLT::editor {
         return folders;
     }
 
+    // `text` with its ASCII letters in upper case
+    private std::string upper(std::str text) {
+
+        mut std::string out = default;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c >= 97 && c <= 122) { out.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(cast<usize>(c - 97),
+                cast<usize>(c - 96))); }
+            else { out.push_str(text.slice(i, i + 1)); }
+        }
+        return out;
+    }
+
+    // `path` (`from` or below it) where it is after `from` became `to`
+    private std::string moved_path(std::str path, std::str from, std::str to) {
+
+        return std::format(f"{to}{path.slice(from.length(), path.length())}");
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -66,12 +86,13 @@ namespace GLT::editor {
 
         std::str ext = file.extension();
         if (ext == "world" || ext == "region") { return GLT::editor::asset_kind::world; }
-        if (ext == "mesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx") {
+        if (ext == "gmesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "dae"
+            || ext == "3ds" || ext == "blend" || ext == "ply" || ext == "stl") {
             return GLT::editor::asset_kind::mesh;
         }
-        if (ext == "material" || ext == "mat" || ext == "graph") { return GLT::editor::asset_kind::material; }
-        if (ext == "minst") { return GLT::editor::asset_kind::material_instance; }
-        if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "qoi" || ext == "ktx2") {
+        if (ext == "gmat" || ext == "material") { return GLT::editor::asset_kind::material; }
+        if (ext == "gminst" || ext == "minst") { return GLT::editor::asset_kind::material_instance; }
+        if (ext == "gtex" || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "qoi" || ext == "ktx2") {
             return GLT::editor::asset_kind::image;
         }
         if (ext == "ogg" || ext == "wav" || ext == "mp3" || ext == "flac") { return GLT::editor::asset_kind::audio; }
@@ -119,6 +140,79 @@ namespace GLT::editor {
             GLT::editor::asset_kind::config => std::ui::color::hex(0x9AA3AD),
             GLT::editor::asset_kind::other => std::ui::color::hex(0x9AA3AD),
         };
+    }
+
+    std::string kind_label(std::str kind) {
+
+        mut usize start = 0;
+        for (usize i : 0..kind.length()) {
+            if (kind.byte(i) == 46) { start = i + 1; }                      // after the last '.'
+        }
+        mut std::string out = default;
+        for (usize i : start..kind.length()) {
+            u8 c = kind.byte(i);
+            if (c == 95) { out.push(' '); }                                  // '_'
+            else if (i == start) { out.push_str(GLT::editor::upper(kind.slice(i, i + 1)).as_str()); }
+            else { out.push_str(kind.slice(i, i + 1)); }
+        }
+        return out;
+    }
+
+
+    std::darray<GLT::editor::import_filter> import_filters(std::span<std::asset::binding> bindings,
+        std::span<std::asset::kind_info> kinds) {
+
+        mut std::darray<std::string> order = default;                       // the kinds, as the factories name them
+        for (std::asset::binding& b : bindings) {
+            if (!order.contains(b.kind)) { order.push(b.kind.clone()); }
+        }
+        mut std::darray<GLT::editor::import_filter> out = default;
+        mut std::string every = default;
+        for (std::asset::binding& b : bindings) {
+            if (!every.is_empty()) { every.push(' '); }
+            std::string big = GLT::editor::upper(b.extension.as_str());
+            every.push_str(std::format(f"*.{b.extension.as_str()} *.{big.as_str()}").as_str());
+        }
+        out.push(GLT::editor::import_filter{ .name = std::string::from("Everything that can be imported"),
+            .patterns = move every });
+        for (std::string& kind : order) {
+            mut std::string patterns = default;
+            for (std::asset::binding& b : bindings) {
+                if (b.kind.as_str() != kind.as_str()) { continue; }
+                if (!patterns.is_empty()) { patterns.push(' '); }
+                std::string big = GLT::editor::upper(b.extension.as_str());
+                patterns.push_str(std::format(f"*.{b.extension.as_str()} *.{big.as_str()}").as_str());
+            }
+            mut std::string extension = default;
+            for (std::asset::kind_info& k : kinds) {
+                if (k.name.as_str() == kind.as_str()) { extension = k.extension.clone(); }
+            }
+            std::string label = GLT::editor::kind_label(kind.as_str());
+            out.push(GLT::editor::import_filter{
+                .name = if (extension.is_empty()) { label.clone() }
+                    else { std::format(f"{label.as_str()} (.{extension.as_str()})") },
+                .patterns = move patterns });
+        }
+        out.push(GLT::editor::import_filter{ .name = std::string::from("All files"),
+            .patterns = std::string::from("*") });
+        return out;
+    }
+
+
+    bool valid_name(std::str name) {
+
+        if (name.is_empty() || name == "." || name == "..") { return false; }
+        for (usize i : 0..name.length()) {
+            if (name.byte(i) == 47 || name.byte(i) == 0) { return false; }
+        }
+        return true;
+    }
+
+
+    bool is_under(std::str path, std::str prefix) {
+
+        if (path == prefix) { return true; }
+        return path.length() > prefix.length() && path.starts_with(prefix) && path.byte(prefix.length()) == 47;
     }
 
     // CLASS IMPLEMENTATION ============================================================================================
@@ -251,6 +345,64 @@ namespace GLT::editor {
                 if (i + 1 == above.length()) { break; }
                 if (!is_expanded(above[i].as_str())) { expanded.push(std::string::from(above[i].as_str())); }
             }
+        }
+
+
+        std::string relative(std::str path) {
+
+            std::str base = root.as_str();
+            if (path.length() <= base.length() + 1 || !path.starts_with(base)) { return std::string{}; }
+            return std::string::from(path.slice(base.length() + 1, path.length()));
+        }
+
+
+        std::filesystem::path free_path(std::filesystem::path& folder, std::str name, std::str extension) {
+
+            mut u32 n = 1;
+            while (true) {
+                std::string base = if (n == 1) { std::string::from(name) } else { std::format(f"{name} {n}") };
+                std::string file = if (extension.is_empty()) { base.clone() }
+                    else { std::format(f"{base.as_str()}.{extension}") };
+                std::filesystem::path candidate = folder / file.as_str();
+                if (!std::filesystem::exists(candidate)) { return candidate; }
+                n += 1;
+            }
+            return folder.clone();
+        }
+
+
+        void follow_move(std::str from, std::str to) mut {
+
+            if (GLT::editor::is_under(current.as_str(), from)) {
+                current = std::filesystem::path::from(GLT::editor::moved_path(current.as_str(), from, to).as_str());
+            }
+            for (mut std::filesystem::path& h : history) {
+                if (GLT::editor::is_under(h.as_str(), from)) {
+                    h = std::filesystem::path::from(GLT::editor::moved_path(h.as_str(), from, to).as_str());
+                }
+            }
+            for (mut std::string& e : expanded) {
+                if (GLT::editor::is_under(e.as_str(), from)) {
+                    e = GLT::editor::moved_path(e.as_str(), from, to);
+                }
+            }
+            if (GLT::editor::is_under(selected.as_str(), from)) {
+                selected = GLT::editor::moved_path(selected.as_str(), from, to);
+            }
+            refresh();
+        }
+
+
+        void follow_remove(std::str path) mut {
+
+            mut std::filesystem::path above = std::filesystem::path::from(path).parent();
+            if (GLT::editor::is_under(current.as_str(), path)) { current = above.clone(); }
+            for (mut std::filesystem::path& h : history) {
+                if (GLT::editor::is_under(h.as_str(), path)) { h = above.clone(); }
+            }
+            expanded.retain([path](std::string& e) { return !GLT::editor::is_under(e.as_str(), path); });
+            if (GLT::editor::is_under(selected.as_str(), path)) { selected.clear(); }
+            refresh();
         }
     }
 

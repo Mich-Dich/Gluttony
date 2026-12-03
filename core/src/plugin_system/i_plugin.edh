@@ -191,8 +191,10 @@ namespace GLT::api {
         // A session starts (or runs already when the plugin becomes active): make what the plugin keeps for it, as
         // resources and components of `ctx.world`
         void on_session_start(mut GLT::api::session_context& ctx) mut { }
+
         // Once per pass for every started session, after the plugins' on_update, only when the plugin ticks
         void on_session_update(mut GLT::api::session_context& ctx) mut { }
+
         // A session ends (or the plugin becomes inactive): its world goes with the session, so only what lives
         // outside it needs undoing
         void on_session_end(mut GLT::api::session_context& ctx) mut { }

@@ -1,3 +1,4 @@
+
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
@@ -24,21 +25,21 @@ namespace forward_plus {
     // textures' last use)
     view struct draw_context {
 
-        mut shaders::compiler&                      compiler;
-        mut vk::uploader<GLT::platform::vulkan>&    uploads;
-        GLT::render::material_reports&              reports;
-        std::shared_ptr<GLT::render::material_instance> fallback;
-        u64                                         frame = 0;
+        mut shaders::compiler&                                      compiler;
+        mut vk::uploader<GLT::platform::vulkan>&                    uploads;
+        GLT::render::material_reports&                              reports;
+        std::shared_ptr<GLT::render::material_instance>             fallback;
+        u64                                                         frame = 0;
     }
 
 
     // A material preview to draw this frame: the material on one of render_state.shapes, `size` pixels square
     struct preview_job {
 
-        std::shared_ptr<GLT::render::material_instance> material;
-        usize                                       shape = 0;
-        std::math::mat4                             model = default;
-        u32                                         size = 256;
+        std::shared_ptr<GLT::render::material_instance>             material;
+        usize                                                       shape = 0;
+        std::math::mat4                                             model = default;
+        u32                                                         size = 256;
     }
 
     // STATIC VARIABLES ================================================================================================

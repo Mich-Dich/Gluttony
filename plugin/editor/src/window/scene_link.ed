@@ -1,8 +1,10 @@
+
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import app::state;
 import window::presenters;
+import window::outside;
 
 
 
@@ -26,6 +28,15 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The VkDevice the renderer draws on (the main window's), 0 without a target
+    private u64 main_device(GLT::editor::scene_link& link) {
+
+        return match (link.target) {
+            std::some(t) => (*t).device().handle(),
+            std::none => 0,
+        };
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -46,6 +57,8 @@ namespace GLT::editor {
                     .offscreen = std::some(target.clone()) });
                 link.target = std::some(move target);
                 link.asked_at = st.clock;
+                st.scene.detached = false;
+                st.scene.reconnect = false;
                 st.scene.status = std::format(f"Starting {st.scene.renderer.as_str()}…");
             },
             std::none => {
@@ -62,6 +75,31 @@ namespace GLT::editor {
             std::none => return,
         };
         GLT::api::offscreen_target& t = *target;
+        if (t.is_closed()) {
+            // its images are freed: nothing of them may reach the next frame
+            match (mut g.vk) {
+                std::some(p) => {
+                    match (std::take(mut st.scene.texture)) {
+                        std::some(old) => p.release(old),
+                        std::none => {},
+                    }
+                    match (std::take(mut st.material.preview)) {
+                        std::some(old) => p.release(old),
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            link.target = std::none;
+            link.generation = 0;
+            st.material.preview_generation = 0;
+            st.scene.views = std::darray<std::string>{};
+            st.scene.width = 0;
+            st.scene.height = 0;
+            st.scene.detached = true;
+            st.scene.status = std::format(f"{st.scene.renderer.as_str()} was detached · click to use it again");
+            return;
+        }
         t.request(st.scene.wanted);
         st.scene.views = t.views();
         if (!st.scene.views.is_empty()) {                   // until the renderer offers its views, the choice waits
@@ -121,14 +159,139 @@ namespace GLT::editor {
     }
 
 
-    void scene_shown(GLT::editor::scene_link& link, GLT::editor::state& st) {
+    void sync_players(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        for (mut GLT::editor::player_view& v : st.play.others) {
+            std::shared_ptr<GLT::api::offscreen_target> target = match (v.target) {
+                std::some(t) => t.clone(),
+                std::none => continue,
+            };
+            GLT::api::offscreen_target& t = *target;
+            t.request(v.wanted);
+            mut std::option<GLT::api::offscreen_image> latest = if (t.is_closed()) { std::none } else { t.latest() };
+            match (mut g.vk) {
+                std::some(p) => {
+                    match (latest) {
+                        std::some(image) => {
+                            if (image.generation != v.generation) {
+                                match (std::take(mut v.texture)) {
+                                    std::some(old) => p.release(old),
+                                    std::none => {},
+                                }
+                                v.texture = std::some(p.add_view(image.view, image.width, image.height));
+                                v.generation = image.generation;
+                            }
+                            v.width = image.width;
+                            v.height = image.height;
+                        },
+                        std::none => {
+                            match (std::take(mut v.texture)) {
+                                std::some(old) => p.release(old),
+                                std::none => {},
+                            }
+                            v.generation = 0;
+                        },
+                    }
+                },
+                std::none => {},
+            }
+        }
+    }
+
+
+    void sync_outside(GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g,
+        mut GLT::editor::shown_images& images) {
+
+        mut GLT::editor::shown_images current = std::take(mut images);
+        match (mut g.vk) {
+            std::some(p) => {
+                // its own device (none shared): the main window's images mean nothing here
+                if (!(p.device().handle() == GLT::editor::main_device(link))) {
+                    images = move current;
+                    return;
+                }
+                mut std::option<GLT::api::offscreen_image> scene = std::none;
+                mut std::option<GLT::api::offscreen_image> preview = std::none;
+                match (link.target) {
+                    std::some(t) => {
+                        if (!(*t).is_closed()) {
+                            scene = (*t).latest();
+                            preview = (*t).latest_preview();
+                        }
+                    },
+                    std::none => {},
+                }
+                match (scene) {
+                    std::some(image) => {
+                        if (image.generation != current.scene_generation) {
+                            match (std::take(mut current.scene)) {
+                                std::some(old) => p.release(old),
+                                std::none => {},
+                            }
+                            current.scene = std::some(p.add_view(image.view, image.width, image.height));
+                            current.scene_generation = image.generation;
+                        }
+                    },
+                    std::none => {
+                        match (std::take(mut current.scene)) {
+                            std::some(old) => p.release(old),
+                            std::none => {},
+                        }
+                        current.scene_generation = 0;
+                    },
+                }
+                match (preview) {
+                    std::some(image) => {
+                        if (image.generation != current.preview_generation) {
+                            match (std::take(mut current.preview)) {
+                                std::some(old) => p.release(old),
+                                std::none => {},
+                            }
+                            current.preview = std::some(p.add_view(image.view, image.width, image.height));
+                            current.preview_generation = image.generation;
+                        }
+                    },
+                    std::none => {
+                        match (std::take(mut current.preview)) {
+                            std::some(old) => p.release(old),
+                            std::none => {},
+                        }
+                        current.preview_generation = 0;
+                    },
+                }
+            },
+            std::none => {},
+        }
+        images = move current;
+    }
+
+
+    void scene_shown(GLT::editor::scene_link& link, GLT::editor::state& st,
+        std::span<GLT::editor::outside_view> others) {
 
         match (link.target) {
             std::some(t) => {
-                if (link.generation > 0) { (*t).shown(link.generation); }
-                if (st.material.preview_generation > 0) { (*t).preview_shown(st.material.preview_generation); }
+                // the oldest image a window still shows
+                mut u64 scene = link.generation;
+                mut u64 preview = st.material.preview_generation;
+                for (GLT::editor::outside_view& v : others) {
+                    if (v.images.scene_generation > 0 && (scene == 0 || v.images.scene_generation < scene)) {
+                        scene = v.images.scene_generation;
+                    }
+                    if (v.images.preview_generation > 0 && (preview == 0 || v.images.preview_generation < preview)) {
+                        preview = v.images.preview_generation;
+                    }
+                }
+                if (scene > 0) { (*t).shown(scene); }
+                if (preview > 0) { (*t).preview_shown(preview); }
             },
             std::none => {},
+        }
+        for (GLT::editor::player_view& v : st.play.others) {
+            match (v.target) {
+                std::some(t) => { if (v.generation > 0) { (*t).shown(v.generation); } },
+                std::none => {},
+            }
         }
     }
 

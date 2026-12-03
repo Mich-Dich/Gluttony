@@ -1,0 +1,2 @@
+# Written by edaxc (spec 25): the content hash of each dependency. Keep it in version control.
+package assimp git|https://github.com/assimp/assimp@v6.0.6|a79ff6bbce54d3e01186a918dc6374ed55317426|816c2548c706ac877a0347d36a69efa1e6b170ca|-

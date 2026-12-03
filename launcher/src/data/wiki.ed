@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -279,6 +280,25 @@ namespace GLT::launcher {
         }
 
 
+        bool has_page(std::str name) {
+
+            for (std::string& p : pages) {
+                if (p.as_str() == name) { return true; }
+            }
+            return false;
+        }
+
+
+        std::darray<GLT::launcher::block> page(std::str name) {
+
+            std::filesystem::path file = std::filesystem::path::from(dir.as_str()) / std::format(f"{name}.md").as_str();
+            return match (std::filesystem::read_text(file)) {
+                std::ok(text) => GLT::launcher::parse_markdown(text.as_str()),
+                std::error(_) => default,
+            };
+        }
+
+
         std::option<std::string> image_file(std::str source) mut {
 
             if (!(source.starts_with("http://") || source.starts_with("https://"))) {
@@ -316,25 +336,6 @@ namespace GLT::launcher {
                 },
             }
             return std::none;
-        }
-
-
-        bool has_page(std::str name) {
-
-            for (std::string& p : pages) {
-                if (p.as_str() == name) { return true; }
-            }
-            return false;
-        }
-
-
-        std::darray<GLT::launcher::block> page(std::str name) {
-
-            std::filesystem::path file = std::filesystem::path::from(dir.as_str()) / std::format(f"{name}.md").as_str();
-            return match (std::filesystem::read_text(file)) {
-                std::ok(text) => GLT::launcher::parse_markdown(text.as_str()),
-                std::error(_) => default,
-            };
         }
 
 

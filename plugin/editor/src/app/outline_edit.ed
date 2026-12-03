@@ -1,3 +1,4 @@
+
 import std;
 import engine::render::scene;
 import engine::render::mesh;
@@ -341,11 +342,11 @@ namespace GLT::editor {
         if (!path.is_empty()) { world.add(e, GLT::world::folder{ .path = std::string::from(path) }); }
         match (preset) {
             GLT::editor::entity_preset::cube => world.add(e,
-                GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) }),
+                GLT::render::mesh::at(GLT::render::cube_mesh)),
             GLT::editor::entity_preset::sphere => world.add(e,
-                GLT::render::mesh{ .asset = std::string::from(GLT::render::sphere_mesh) }),
+                GLT::render::mesh::at(GLT::render::sphere_mesh)),
             GLT::editor::entity_preset::plane => world.add(e,
-                GLT::render::mesh{ .asset = std::string::from(GLT::render::plane_mesh) }),
+                GLT::render::mesh::at(GLT::render::plane_mesh)),
             GLT::editor::entity_preset::point_light => world.add(e, GLT::render::light{}),
             GLT::editor::entity_preset::spot_light => world.add(e,
                 GLT::render::light{ .kind = GLT::render::light_kind::spot }),

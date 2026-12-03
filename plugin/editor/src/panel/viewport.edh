@@ -1,3 +1,4 @@
+
 import std;
 import app::state;
 import ui::icons;
@@ -25,6 +26,11 @@ namespace GLT::editor {
     // bottom
     void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
         bool main);
+
+
+    // The view of another player's session (st.play.others[index]): the renderer's image of it at the window's size,
+    // and its name. A click gives it the keyboard and mouse (Escape takes them back). Only the main window shows it
+    void player_panel(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, usize index, bool main);
 
     // TEMPLATE DECLARATION ============================================================================================
 

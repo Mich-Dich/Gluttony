@@ -1,3 +1,4 @@
+
 import std;
 import ui::icons;
 import app::state;
@@ -48,6 +49,14 @@ namespace GLT::editor {
     // `main`: the main window's frame, whose presenter shows the renderer's image (st.scene.texture)
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,
         mut GLT::game::services& services, std::ui::texture image, GLT::editor::icon_set& icons, bool main);
+
+
+    // The window of player `number`'s view ("Player 2"): in the viewport beside the Scene, shown or closed
+    std::string player_window_name(u32 number);
+
+    void open_player_window(mut std::ui::dock::workspace& ws, u32 number);
+
+    void close_player_window(mut std::ui::dock::workspace& ws, u32 number);
 
     // TEMPLATE DECLARATION ============================================================================================
 

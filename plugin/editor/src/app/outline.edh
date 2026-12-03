@@ -1,3 +1,4 @@
+
 import std;
 import engine::world::space;
 
@@ -155,10 +156,13 @@ namespace GLT::editor {
 
         // The rows to show (the open tree, or the matches of the query, flat)
         std::span<GLT::editor::outline_row> rows();
+
         bool filtering();
 
         std::span<GLT::editor::outline_entity> entities();
+
         std::span<GLT::editor::outline_folder> folders();
+
         std::span<GLT::editor::outline_group> groups();
 
         // The entity of `e`, none when the model doesn't know it (yet)
@@ -166,6 +170,7 @@ namespace GLT::editor {
 
         // How many entities the world has, and how many match the query
         usize total();
+
         usize matches();
 
         // Rebuilds everything at the next refresh

@@ -1,0 +1,113 @@
+
+import std;
+import engine::render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace importer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A texture value with its path as the asset it became
+    private void use_asset_path(mut GLT::render::parameter_value& value) {
+
+        match (value) {
+            GLT::render::parameter_value::texture(path) => {
+                value = GLT::render::parameter_value::texture(GLT::render::asset_path_of(path.as_str()));
+            },
+            _ => {},
+        }
+    }
+
+
+    private std::asset::failure read_failure(std::filesystem::path& source, GLT::render::source_problem& p) {
+
+        return std::asset::failure::of(std::asset::error::handler,
+            std::format(f"{source.as_str()}:{p.line}: {p.message.as_str()}").as_str());
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void use_asset_paths(mut GLT::render::material_source& source) {
+
+        for (mut GLT::render::parameter& p : source.parameters) { importer::use_asset_path(mut p.value); }
+    }
+
+
+    void use_asset_paths(mut GLT::render::instance_source& source) {
+
+        source.parent = GLT::render::asset_path_of(source.parent.as_str());
+        for (mut GLT::render::parameter_override& o : source.overrides) { importer::use_asset_path(mut o.value); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct material_text_factory {
+
+        std::darray<std::asset::binding> bindings() override {
+
+            mut std::darray<std::asset::binding> out = default;
+            out.push(std::asset::binding{ .extension = std::string::from(GLT::render::material_text_extension),
+                .kind = std::string::from("glt.material") });
+            out.push(std::asset::binding{ .extension = std::string::from(GLT::render::instance_text_extension),
+                .kind = std::string::from("glt.material_instance") });
+            return out;
+        }
+
+
+        std::darray<u8> default_options(std::str kind) override { return std::darray<u8>{}; }
+
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override {
+
+            std::string text = match (std::filesystem::read_text(source)) {
+                std::ok(t) => move t,
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, source.as_str())),
+            };
+            if (kind == "glt.material") {
+                mut GLT::render::material_source material = match (GLT::render::parse_material(text.as_str())) {
+                    std::ok(m) => move m,
+                    std::error(p) => return std::error(importer::read_failure(source, p)),
+                };
+                importer::use_asset_paths(mut material);
+                mut std::asset::archived<GLT::render::material_source> handler =
+                    std::asset::archived<GLT::render::material_source>{};
+                return handler.save(material, mut out);
+            }
+            mut GLT::render::instance_source instance = match (GLT::render::parse_instance(text.as_str())) {
+                std::ok(i) => move i,
+                std::error(p) => return std::error(importer::read_failure(source, p)),
+            };
+            importer::use_asset_paths(mut instance);
+            mut std::asset::archived<GLT::render::instance_source> handler =
+                std::asset::archived<GLT::render::instance_source>{};
+            return handler.save(instance, mut out);
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

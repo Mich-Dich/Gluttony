@@ -22,9 +22,9 @@ The frame is laid out with `std::graphics::graph` (barriers, transient memory); 
 
 | Component | Use |
 | --- | --- |
-| `geometry` | `position` (1 to 3 floats) is needed; `normal` (3 floats), `color`, `uv` (2 floats) and `tangent` (4 floats) are used when they are there. Triangles without normals use the triangle's own (derivatives). Patches aren't drawn. |
+| `geometry` | `position` (1 to 3 floats) is needed; `normal` (3 floats), `color`, `uv` (2 floats) and `tangent` (4 floats) are used when they are there. Triangles without normals use the triangle's own (derivatives). Patches aren't drawn. Its submeshes (index ranges with a material slot) are drawn one by one, each with its slot's material. |
 | `transform` | Where a geometry, a light or the camera is: in its region's frame for a member of a region (`GLT::world::member`), else in the world's. |
-| `material` | The material or instance it is drawn with (`asset`) and its own values (`overrides`). Without one: `engine:standard`. |
+| `material` | The material or instance it is drawn with (`asset`), per material slot of its mesh (`slots`, where one names its own; the others use `asset`), and its own values (`overrides`, for every slot). Without one: `engine:standard`. |
 | `light` | Point (range), spot (inner and outer half angles along the entity's -z) or directional (along -z). Colour × intensity, falling off with the square of the distance, smoothly to 0 at the range. |
 | `camera` | The active one with the lowest order: field of view, near, far, clear colour. |
 
@@ -36,6 +36,7 @@ Everything is drawn relative to the camera (`GLT::world::view_space`, `core/src/
 
 - **A window** (a game): its own device and swapchain on the main window.
 - **Offscreen** (the editor, `attach_context.offscreen`): on the host's device, into an RGBA8 image of the size the host asks for (a new one when it changes), left in `SHADER_READ_ONLY_OPTIMAL` and published after each frame. Older images are freed once the host says it no longer shows them. It offers the views **Lit**, **Light complexity** (a heatmap of the lights per cluster: blue few, red 24 or more), **Base colour** and **Normals**.
+- **More views** (`GLT::api::view_requested`, the editor's other players): the render system makes another object of this plugin per view, attached offscreen like the first; each keeps GPU copies of its own session's world, and the render thread draws them one after the other. When a view's target or the main one is closed (a renderer switch), the host drops its textures before the images go.
 
 ## Environment variables
 

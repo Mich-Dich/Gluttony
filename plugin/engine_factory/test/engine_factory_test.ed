@@ -1,0 +1,100 @@
+
+import std;
+import engine::render::scene;
+import engine::render::material;
+import factory::image;
+import factory::material_text;
+
+
+
+// The engine's factories without a window: a registry importing a PNG and the text form of a material and an instance
+// into assets that load again. `edaxc test` in plugin/engine_factory runs it
+
+compile_time std::str material_text =
+    "material {\n    blend = masked;\n}\n\nparameters {\n    texture look = \"asset/texture/rock.png\" { usage = color; }\n}\n\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = sample_texture(params.look, i.uv).rgb;\n}\n";
+
+compile_time std::str instance_text =
+    "instance {\n    parent = \"asset/material/rock.material\";\n}\n\nparameters {\n    look = \"asset/texture/moss.png\";\n}\n";
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+i32 main() {
+
+    // through a registry, as the engine does
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-engine-factory-test-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_materials(mut assets);
+        assets.register_factory(engine_factory::image_factory{});
+        assets.register_factory(engine_factory::material_text_factory{});
+
+        _ = std::filesystem::create_directories(root / "source");
+        std::filesystem::path png = root / "source" / "red.png";
+        _ = std::filesystem::write_bytes(png, std::image::encode_png(std::image::rgba8::filled(3, 2, 255, 0, 0, 255))
+            .as_span());
+        std::filesystem::path material = root / "source" / "rock.material";
+        _ = std::filesystem::write_text(material, material_text);
+        std::filesystem::path instance = root / "source" / "mossy.minst";
+        _ = std::filesystem::write_text(instance, instance_text);
+        _ = assets.refresh();
+        run_time check (assets.strays().length() == 3) else "the sources are strays";
+        run_time check (assets.imports_for(png).length() == 1 && assets.imports_for(png)[0].kind.as_str() == "glt.texture")
+            else "a PNG is imported as a texture";
+
+        _ = assets.import(png, "glt.texture", "texture/red.gtex", std::none).expect("the image is imported");
+        _ = assets.import(material, "glt.material", "material/rock.gmat", std::none).expect("the material is imported");
+        _ = assets.import(instance, "glt.material_instance", "material/mossy.gminst", std::none)
+            .expect("the instance is imported");
+
+        std::asset::ref<GLT::render::texture_asset> red = assets.load<GLT::render::texture_asset>("texture/red.gtex")
+            .expect("the texture loads");
+        GLT::render::texture_asset& t = assets.get(red).expect("loaded");
+        run_time check (t.image.width == 3 && t.image.height == 2 && t.image.pixels[0] == 255 && t.image.pixels[1] == 0)
+            else "the texture's pixels";
+        std::asset::ref<GLT::render::material_source> rock =
+            assets.load<GLT::render::material_source>("material/rock.gmat").expect("the material loads");
+        GLT::render::material_source& r = assets.get(rock).expect("loaded");
+        run_time check (r.parameters.length() == 1 && r.settings.blend == GLT::render::blend_mode::masked)
+            else "the material's settings and parameters";
+        match (r.parameters[0].value) {
+            GLT::render::parameter_value::texture(p) => {
+                run_time check (p.as_str() == "texture/rock.gtex") else "a texture default names the asset";
+            },
+            _ => { run_time check (false) else "a texture parameter"; },
+        }
+        std::asset::ref<GLT::render::instance_source> mossy =
+            assets.load<GLT::render::instance_source>("material/mossy.gminst").expect("the instance loads");
+        GLT::render::instance_source& i = assets.get(mossy).expect("loaded");
+        run_time check (i.parent.as_str() == "material/rock.gmat") else "the parent names the asset";
+        match (i.overrides[0].value) {
+            GLT::render::parameter_value::texture(p) => {
+                run_time check (p.as_str() == "texture/moss.gtex") else "a texture value names the asset";
+            },
+            _ => { run_time check (false) else "a texture value"; },
+        }
+        run_time check (assets.header_of(rock.asset()).expect("loaded").source.as_str().ends_with("rock.material"))
+            else "the source is kept in the header";
+    }
+    remove_tree(root);
+
+    std::println("engine_factory: every check passed");
+    return 0;
+}

@@ -1,3 +1,4 @@
+
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
@@ -53,7 +54,9 @@ import engine::game::session;
 // GLT_EDITOR_CAPTURE=1 waits for the first binding's keys, GLT_EDITOR_OPENGL=1 draws with OpenGL, GLT_EDITOR_SNAP=1
 // starts with snapping on, GLT_EDITOR_SCENE_VIEW=<n> starts with the renderer's view n, GLT_EDITOR_PROFILE=1 starts
 // recording and shows the Profiler (maximized), GLT_EDITOR_OPEN_REGIONS=1 opens every region in the World panel,
-// GLT_EDITOR_FILTER=<text> starts with that search, GLT_EDITOR_STRESS=<n> adds n named, filed entities
+// GLT_EDITOR_FILTER=<text> starts with that search, GLT_EDITOR_STRESS=<n> adds n named, filed entities,
+// GLT_EDITOR_SWITCH_AWAY=<n> asks for no renderer at frame n (as another plugin could), GLT_EDITOR_RECONNECT=<n> asks
+// for the project's renderer again at frame n
 
 namespace GLT::editor {
 
@@ -68,7 +71,7 @@ namespace GLT::editor {
         .version      = std::version{ .major = 0, .minor = 1 },
         .load_phase   = GLT::api::phase::earliest_possible,
         .ticks        = true,
-        .dependencies = [],
+        .dependencies = ["engine_factory", "assimp_factory"],
     };
 
     // MACROS ==========================================================================================================
@@ -87,6 +90,8 @@ namespace GLT::editor {
         bool                                        profile = false;
         u64                                         shot_frame = 10;
         usize                                       stress = 0;             // entities to add before the first frame
+        u64                                         switch_away = 0;        // the frame a switch is faked (0: never)
+        u64                                         reconnect = 0;          // the frame the Scene asks again (0: never)
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -129,8 +134,8 @@ namespace GLT::editor {
             world_saves = std::some(ctx.events.subscribe<GLT::world::world_saved>(std::event::inbox_options{}));
             // the Inspector shows the hierarchy's components too (std's: nothing else registers them); with the
             // editor's code, so they go when the editor is unloaded
-            GLT::inspect::register_component<std::ecs::parent>(mut ctx.services.inspectors);
-            GLT::inspect::register_component<std::ecs::children>(mut ctx.services.inspectors);
+            GLT::inspect::register_managed_component<std::ecs::parent>(mut ctx.services.inspectors);
+            GLT::inspect::register_managed_component<std::ecs::children>(mut ctx.services.inspectors);
             poster = std::some(ctx.events.poster());
             // the primary session is the world the editor edits: nothing simulates in it, and the keyboard and mouse
             // reach it only while its camera flies
@@ -161,8 +166,9 @@ namespace GLT::editor {
                 .inspector     = GLT::editor::inspector_view{ .collapsed = GLT::editor::load_collapsed() },
                 .project       = ctx.project.name.clone(),
                 .scene         = GLT::editor::scene_view{ .renderer = ctx.project.renderer.clone() },
-                .content       = GLT::editor::content_browser::make(ctx.project.root.clone()),
+                .content       = GLT::editor::content_browser::make(ctx.project.root / "asset"),
                 .project_root  = ctx.project.root.clone(),
+                .content_root  = ctx.project.root / "asset",
                 .trace_compiled = std::trace::compiled(),
             };
             ws = GLT::editor::saved_or_fresh();
@@ -181,6 +187,10 @@ namespace GLT::editor {
                     .parse<u64>().value_or(10),
                 .stress     = std::env::variable("GLT_EDITOR_STRESS").value_or(std::string::from("0")).as_str()
                     .parse<usize>().value_or(0),
+                .switch_away = std::env::variable("GLT_EDITOR_SWITCH_AWAY").value_or(std::string::from("0")).as_str()
+                    .parse<u64>().value_or(0),
+                .reconnect  = std::env::variable("GLT_EDITOR_RECONNECT").value_or(std::string::from("0")).as_str()
+                    .parse<u64>().value_or(0),
             };
             st.world_filter = std::env::variable("GLT_EDITOR_FILTER").value_or(std::string{});
             if (GLT::editor::env_flag("GLT_EDITOR_OPEN_REGIONS")) {     // the World panel lists every region's entities
@@ -264,6 +274,14 @@ namespace GLT::editor {
             ws.set_open_floating(st.open_floating);
             frames += 1;
             bool capture = !hooks.screenshot.is_empty() && frames == hooks.shot_frame;
+            if (hooks.switch_away > 0 && frames == hooks.switch_away) {
+                // as another plugin would: no renderer, so the editor's offscreen one is detached
+                match (mut poster) {
+                    std::some(p) => { _ = p.post(GLT::api::renderer_switch_requested{ .name = std::string{} }); },
+                    std::none => {},
+                }
+            }
+            if (hooks.reconnect > 0 && frames == hooks.reconnect) { st.scene.reconnect = true; }
             mut bool captured = false;
             match (mut gpu) {
                 std::some(g) => {
@@ -300,8 +318,22 @@ namespace GLT::editor {
                     std::ui::vec2 size = std::ui::window_size(ctx.windows.size(ctx.main_window));
                     std::windowing::size pixels = ctx.windows.framebuffer_size(ctx.main_window);
                     st.scene.pixel_scale = if (size.x > 0.0) { cast::round<f32>(pixels.width) / size.x } else { 1.0 };
-                    GLT::editor::material_requests(mut st, mut ctx.services.materials);
+                    GLT::editor::material_requests(mut st, mut ctx.services.materials, mut ctx.services.assets);
+                    // files added, imported or removed: the Content window reads its folder again
+                    usize files = ctx.services.assets.catalog().length() + ctx.services.assets.strays().length();
+                    if (files != st.content.files_seen) {
+                        st.content.files_seen = files;
+                        st.content.refresh();
+                    }
+                    if (st.scene.reconnect) {                  // the Scene's note asks for the detached renderer again
+                        st.scene.reconnect = false;
+                        match (mut poster) {
+                            std::some(ep) => GLT::editor::start_scene(mut scene, mut g, mut st, mut ep),
+                            std::none => {},
+                        }
+                    }
                     GLT::editor::sync_scene(mut scene, mut g, mut st);
+                    GLT::editor::sync_players(mut g, mut st);
                     std::ui::theme theme = g.ui.theme();
                     f32 tab_row = (theme.controls.window.tab_height * theme.density).round();
                     f32 top = GLT::editor::top_height(st.tokens);
@@ -330,11 +362,11 @@ namespace GLT::editor {
                         captured = GLT::editor::present(mut g, mut ctx.windows, ctx.main_window, st.tokens.base,
                             if (capture) { hooks.screenshot.as_str() } else { "" });
                     }
-                    GLT::editor::scene_shown(scene, st);
                 },
                 std::none => {},
             }
             if (gpu.is_some()) { update_outsides(mut ctx, mut world); }
+            GLT::editor::scene_shown(scene, st, outsides.as_span());
             if (captured) {
                 match (mut poster) {
                     std::some(
@@ -410,7 +442,7 @@ namespace GLT::editor {
             mut std::string why_not_vulkan = std::string::from("the renderer uses OpenGL");
             if (!want_opengl) {
                 match (GLT::editor::make_gpu(mut windows, main, "VULKAN", !hooks.screenshot.is_empty(), st.look,
-                    pictures)) {
+                    pictures, std::none)) {
                     std::ok(g) => {
                         gpu = std::some(move g);
                         st.ui_graphics = std::string::from("VULKAN");
@@ -422,7 +454,7 @@ namespace GLT::editor {
                 }
             }
             if (gpu.is_none()) {
-                match (GLT::editor::make_gpu(mut windows, main, "OPENGL", false, st.look, pictures)) {
+                match (GLT::editor::make_gpu(mut windows, main, "OPENGL", false, st.look, pictures, std::none)) {
                     std::ok(g) => {
                         gpu = std::some(move g);
                         st.ui_graphics = std::string::from("OPENGL");
@@ -519,8 +551,16 @@ namespace GLT::editor {
                     .graphics = if (vulkan) { std::none } else { std::some(GLT::platform::opengl) },
                 }, o.key)) {
                     std::ok(handle) => {
+                        // on the main window's device: the Scene and the material previews show there too
+                        std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared = match (gpu) {
+                            std::some(mg) => match (mg.vk) {
+                                std::some(p) => std::some(p.device().clone()),
+                                std::none => std::none,
+                            },
+                            std::none => std::none,
+                        };
                         match (GLT::editor::make_gpu(mut ctx.windows, handle, st.ui_graphics.as_str(), false, st.look,
-                            pictures)) {
+                            pictures, move shared)) {
                             std::ok(g) => {
                                 outsides.push(GLT::editor::outside_view{ .key = o.key, .window = handle,
                                     .gpu = std::some(move g), .title = move title });
@@ -563,6 +603,12 @@ namespace GLT::editor {
                 }
                 match (mut outsides[k].gpu) {
                     std::some(g) => {
+                        // the renderer's images as this window's textures, in place of the main window's while it draws
+                        GLT::editor::sync_outside(scene, mut g, mut outsides[k].images);
+                        std::option<std::ui::texture> main_scene = st.scene.texture;
+                        std::option<std::ui::texture> main_preview = st.material.preview;
+                        st.scene.texture = outsides[k].images.scene;
+                        st.material.preview = outsides[k].images.preview;
                         std::ui::input in = std::ui::input_of(ctx.windows.input(w), outsides[k].events.as_span(),
                             ctx.delta_time);
                         std::ui::vec2 size = std::ui::window_size(sz);
@@ -593,6 +639,8 @@ namespace GLT::editor {
                             f.finish();
                         }
                         _ = GLT::editor::present(mut g, mut ctx.windows, w, st.tokens.base, "");
+                        st.scene.texture = main_scene;
+                        st.material.preview = main_preview;
                     },
                     std::none => {},
                 }
@@ -775,18 +823,29 @@ namespace GLT::editor {
                 match (st.play.session) {
                     std::some(play) => {
                         ctx.sessions.end(play);
+                        stop_other_players(mut ctx);
                         ctx.sessions.show(ctx.sessions.primary());
-                        st.play = GLT::editor::play_view{};
+                        u32 players = st.play.players;
+                        u64 last_view = st.play.last_view;
+                        st.play = GLT::editor::play_view{ .players = players, .last_view = last_view };
                         GLT::editor::notify(mut st, "Stopped playing: the edited world is shown again", false);
                     },
                     std::none => {
                         GLT::game::session_id play = ctx.sessions.create("Play", GLT::game::session_role::standalone,
                             std::some(ctx.sessions.primary()));
                         ctx.sessions.show(play);
-                        st.play = GLT::editor::play_view{ .session = std::some(play), .captured = true };
+                        st.play.session = std::some(play);
+                        // one player takes the keys at once; with more, a click on a view picks who does
+                        st.play.captured = st.play.players < 2;
+                        st.play.captured_session = std::some(play);
+                        start_other_players(mut ctx);
                         std::string keys = GLT::editor::shortcut_of(st, GLT::editor::action::play);
-                        std::string text = std::format(
-                            f"Playing a copy of the world: Escape frees the mouse, {keys.as_str()} stops");
+                        std::string text = if (st.play.players > 1) {
+                            std::string each = std::format(f"Playing {st.play.players} copies of the world");
+                            std::format(f"{each.as_str()}: a click on a view picks who plays, {keys.as_str()} stops")
+                        } else {
+                            std::format(f"Playing a copy of the world: Escape frees the mouse, {keys.as_str()} stops")
+                        };
                         GLT::editor::notify(mut st, text.as_str(), false);
                     },
                 }
@@ -796,12 +855,19 @@ namespace GLT::editor {
             }
             if (std::take(mut st.play.toggle_pause)) {
                 match (st.play.session) {
-                    std::some(play) => match (ctx.sessions.find_mut(play)) {
-                        std::some(s) => {
-                            st.play.paused = !st.play.paused;
-                            s.world.resource_mut<GLT::game::session_clock>().paused = st.play.paused;
-                        },
-                        std::none => {},
+                    std::some(play) => {
+                        st.play.paused = !st.play.paused;
+                        mut std::darray<GLT::game::session_id> played = default;
+                        played.push(play);
+                        for (GLT::editor::player_view& v : st.play.others) { played.push(v.session); }
+                        for (GLT::game::session_id id : played) {
+                            match (ctx.sessions.find_mut(id)) {
+                                std::some(s) => {
+                                    s.world.resource_mut<GLT::game::session_clock>().paused = st.play.paused;
+                                },
+                                std::none => {},
+                            }
+                        }
                     },
                     std::none => GLT::editor::notify(mut st, "Nothing plays: Play first", false),
                 }
@@ -810,14 +876,79 @@ namespace GLT::editor {
             match (st.play.session) {
                 std::some(play) => {
                     if (ctx.sessions.find(play).is_none()) {
+                        stop_other_players(mut ctx);
                         ctx.sessions.show(ctx.sessions.primary());
-                        st.play = GLT::editor::play_view{};
+                        u32 players = st.play.players;
+                        u64 last_view = st.play.last_view;
+                        st.play = GLT::editor::play_view{ .players = players, .last_view = last_view };
                         st.selected = std::ecs::entity::null();
                         st.outline.selection = std::darray<std::ecs::entity>{};
                         st.outline.model.invalidate();
                     }
                 },
                 std::none => {},
+            }
+        }
+
+
+        // Players 2 and up: a session each (a copy of the edited world) and a view the renderer draws of it, on the
+        // main window's device, shown in a window of the viewport. Nothing without Vulkan (no shared device)
+        void start_other_players(mut GLT::api::update_context& ctx) mut {
+
+            if (st.play.players < 2) { return; }
+            std::graphics::vulkan::device<GLT::platform::vulkan> device = match (gpu) {
+                std::some(g) => match (g.vk) {
+                    std::some(p) => p.device().clone(),
+                    std::none => {
+                        GLT::editor::notify(mut st, "More players need the editor on Vulkan: one plays", true);
+                        return;
+                    },
+                },
+                std::none => return,
+            };
+            for (u32 number : 2..st.play.players + 1) {
+                std::string name = GLT::editor::player_window_name(number);
+                GLT::game::session_id session = ctx.sessions.create(name.as_str(),
+                    GLT::game::session_role::standalone, std::some(ctx.sessions.primary()));
+                std::shared_ptr<GLT::api::offscreen_target> target = GLT::api::offscreen_target::make(device.clone(),
+                    std::windowing::size{ .width = 640, .height = 360 });
+                st.play.last_view += 1;
+                u64 view = st.play.last_view;
+                match (mut poster) {
+                    std::some(p) => {
+                        _ = p.post(GLT::api::view_requested{ .id = view, .session = session,
+                            .target = std::some(target.clone()) });
+                    },
+                    std::none => {},
+                }
+                st.play.others.push(GLT::editor::player_view{ .number = number, .session = session, .view = view,
+                    .target = std::some(move target) });
+                GLT::editor::open_player_window(mut ws, number);
+            }
+        }
+
+
+        // Ends the other players' sessions and views, and closes their windows
+        void stop_other_players(mut GLT::api::update_context& ctx) mut {
+
+            std::darray<GLT::editor::player_view> others = std::take(mut st.play.others);
+            for (GLT::editor::player_view& v : others) {
+                match (mut poster) {
+                    std::some(p) => { _ = p.post(GLT::api::view_released{ .id = v.view }); },
+                    std::none => {},
+                }
+                if (ctx.sessions.find(v.session).is_some()) { ctx.sessions.end(v.session); }
+                match (v.texture) {
+                    std::some(texture) => match (mut gpu) {
+                        std::some(g) => match (mut g.vk) {
+                            std::some(p) => p.release(texture),
+                            std::none => {},
+                        },
+                        std::none => {},
+                    },
+                    std::none => {},
+                }
+                GLT::editor::close_player_window(mut ws, v.number);
             }
         }
 

@@ -1,3 +1,4 @@
+
 import std;
 import ui::icons;
 import engine::platform::window_types;
@@ -40,11 +41,14 @@ namespace GLT::editor {
 
 
     // What draws `window`: a presenter of `graphics` ("VULKAN" or "OPENGL"), a UI context in `look` and the
-    // editor's images, `pictures` among them. The error says why there is none
+    // editor's images, `pictures` among them. With Vulkan and `shared` (the main window's device) the presenter is
+    // made on that device, so the window can show the images made there (the Scene's). The error says why there is
+    // none
     std::result<GLT::editor::gpu_parts, std::string> make_gpu(mut GLT::platform::window_system& windows,
         GLT::platform::window_handle window,
         std::str graphics, bool capture, std::ui::styled::settings& look,
-        GLT::editor::icon_images& pictures);
+        GLT::editor::icon_images& pictures,
+        std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared);
 
     // TEMPLATE DECLARATION ============================================================================================
 

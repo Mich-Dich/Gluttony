@@ -1,0 +1,81 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import factory::image;
+import factory::model;
+import factory::material_text;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The importer plugin: registers the factories that turn files of other formats into the engine's assets, in the
+// registry every session shares (`ctx.services.assets`): images (PNG, JPEG, QOI) into textures, Wavefront OBJ models
+// into meshes, and the text form of materials and instances into .gmat and .gminst files. The editor's Content window
+// offers them for the files they read. Unloading the plugin takes its factories away again (the plugin manager calls
+// the registry's forget_code); the assets they made stay
+
+namespace importer {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "importer",
+        .display_name = "Importer",
+        .description  = "Turns images, OBJ models and text materials into the engine's assets",
+        .category     = "asset",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::post_application_init,
+        .ticks        = false,
+        .dependencies = [],
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class importer_entry : GLT::api::module {
+    public:
+
+        static importer_entry make() { return importer_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            ctx.services.assets.register_factory(importer::image_factory{});
+            ctx.services.assets.register_factory(importer::model_factory{});
+            ctx.services.assets.register_factory(importer::material_text_factory{});
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

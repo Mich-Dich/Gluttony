@@ -1,3 +1,4 @@
+
 import std;
 import app::state;
 import ui::icons;
@@ -95,7 +96,7 @@ namespace GLT::editor {
         s.tooltip(hint);
         mut std::ui::painter p = s.painter();
         if (enabled && resp.state.hover > 0.0) {
-            p.list.fill(r, t.text.with_alpha(0.07 * resp.state.hover), (4.0 * t.density).round());
+            std::ui::styled::box(mut p, r, t.text.with_alpha(0.07 * resp.state.hover), (4.0 * t.density).round());
         }
         f32 size = (14.0 * t.density).round();
         p.list.draw_icon(symbol,
@@ -107,9 +108,10 @@ namespace GLT::editor {
 
 
     // The sidebar: "FOLDERS" and Collapse, then the project folder and the folders below it as a tree (arrows open and
-    // close, a click opens the folder on the right)
-    private void folder_tree(mut std::ui::immediate::scope& tree, mut GLT::editor::state& st,
-        GLT::editor::icon_set& icons) {
+    // close, a click opens the folder on the right, the right button its menu; a folder renamed has its field here).
+    // The folder under the cursor while an item is dragged, to drop it into
+    private std::option<std::string> folder_tree(mut std::ui::immediate::scope& tree, mut GLT::editor::state& st,
+        GLT::editor::icon_set& icons, mut std::asset::registry& assets) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
@@ -130,7 +132,7 @@ namespace GLT::editor {
             tree.tooltip("Collapse all folders");
             mut std::ui::painter q = tree.painter();
             if (resp.state.hover > 0.0) {
-                q.list.fill(collapse, t.text.with_alpha(0.06 * resp.state.hover), (4.0 * k).round());
+                std::ui::styled::box(mut q, collapse, t.text.with_alpha(0.06 * resp.state.hover), (4.0 * k).round());
             }
             _ = q.text(std::ui::vec2{ .x = collapse.x + 6.0,
                 .y = (collapse.y + (collapse.height - small.size * 1.25) * 0.5).round() }, "Collapse",
@@ -144,6 +146,8 @@ namespace GLT::editor {
 
         mut std::option<std::filesystem::path> open = std::none;
         mut std::option<std::string> toggled = std::none;
+        mut std::option<std::string> drop_on = std::none;
+        mut u8 renamed = 0;
         // row 0 is the project folder itself ("Content"), the others the tree's folders whose parents are all open
         bool root_open = st.content.is_expanded(st.content.root.as_str());
         mut u32 hidden_below = 4294967295;                  // folders deeper than a closed one are hidden
@@ -171,8 +175,10 @@ namespace GLT::editor {
             std::ui::immediate::response resp = tree.interact(id, r);
             mut std::ui::painter p = tree.painter();
             f32 radius = (4.0 * k).round();
-            if (here) { p.list.fill(r, t.accent.with_alpha(0.18), radius); }
-            else if (resp.state.hover > 0.0) { p.list.fill(r, t.text.with_alpha(0.05 * resp.state.hover), radius); }
+            if (here) { std::ui::styled::box(mut p, r, t.accent.with_alpha(0.18), radius); }
+            else if (resp.state.hover > 0.0) {
+                std::ui::styled::box(mut p, r, t.text.with_alpha(0.05 * resp.state.hover), radius);
+            }
             if (has_children) {
                 f32 a = (8.0 * k).round();
                 p.list.draw_icon(if (open_here) { std::ui::icon::chevron_down } else { std::ui::icon::chevron_right },
@@ -188,10 +194,33 @@ namespace GLT::editor {
             std::str name = if (is_root) { "Content" } else { st.content.tree[i].name.as_str() };
             std::ui::text_style style = if (here) { GLT::editor::ui_strong((12.5 * k).round(),
                 t.text) } else { GLT::editor::ui_text((12.5 * k).round(), t.muted.mix(t.text, resp.state.hover)) };
-            p.list.push_clip(r);
-            _ = p.text(std::ui::vec2{ .x = icon_at.right() + 6.0,
-                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, name, style);
-            p.list.pop_clip();
+            bool renaming_this = st.content.renaming.as_str() == path && st.content.rename_in_tree;
+            if (!renaming_this) {
+                p.list.push_clip(r);
+                _ = p.text(std::ui::vec2{ .x = icon_at.right() + 6.0,
+                    .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, name, style);
+                p.list.pop_clip();
+            }
+            if (resp.state.hovered) { st.content.hovered = true; }
+            // an item dragged over the folder: it goes in when it is let go
+            if (st.content.dragging && resp.state.hovered && st.content.dragged.as_str() != path) {
+                std::ui::styled::outline(mut p, r.shrunk(0.75), t.accent, (4.0 * k).round(), 1.5);
+                drop_on = std::some(std::string::from(path));
+            }
+            if (tree.ctx.in.right_pressed && resp.state.hovered) {
+                st.content.context = std::string::from(path);
+                st.content.context_in_tree = true;
+                st.content.context_at = std::ui::rect{ .x = resp.cursor.x, .y = resp.cursor.y,
+                    .width = (230.0 * k).round(), .height = 1.0 };
+                st.content.context_flip = true;
+            }
+            if (renaming_this) {
+                f32 at = icon_at.right() + 4.0;
+                f32 edit_h = (30.0 * k).round();
+                renamed = GLT::editor::rename_field(mut tree, mut st, std::ui::rect{ .x = at,
+                    .y = r.y + ((r.height - edit_h) * 0.5).round(), .width = (r.right() - at - 4.0).max(60.0),
+                    .height = edit_h });
+            }
             if (resp.clicked) {
                 if (on_arrow) { toggled = std::some(std::string::from(path)); }
                 else { open = std::some(std::filesystem::path::from(path)); }
@@ -205,10 +234,13 @@ namespace GLT::editor {
             std::some(folder) => st.content.open(move folder),
             std::none => {},
         }
+        if (renamed == 1) { GLT::editor::finish_rename(mut st, mut assets); }
+        else if (renamed == 2) { st.content.renaming.clear(); }
+        return drop_on;
     }
 
 
-    // The last part of a path: "stone.material"
+    // The last part of a path: "stone.gmat"
     private std::str content_file_name(std::str path) {
 
         mut usize i = path.length();
@@ -220,9 +252,345 @@ namespace GLT::editor {
     }
 
 
-    // The bar over the cells: back, forward, up, the breadcrumbs, and the search field, New (a material or an instance
-    // of the selected one), Refresh and the view settings (a popup with the icons' size) on the right
-    private void browser_toolbar(mut std::ui::immediate::scope& files, mut GLT::editor::state& st) {
+    // The content-relative path of a path inside the content, or the path as it is
+    private std::string inside_content(GLT::editor::state& st, std::str path) {
+
+        std::str root = st.content.root.as_str();
+        if (path.starts_with(root) && path.length() > root.length() + 1) {
+            return std::string::from(path.slice(root.length() + 1, path.length()));
+        }
+        return std::string::from(path);
+    }
+
+
+    // Imports the file `source` (anywhere) as an asset of `kind` into the content folder `folder` (absolute), named
+    // after the file with the kind's extension; the result in the status bar, the new asset selected
+    private void import_as(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str source,
+        std::str kind, std::str folder) {
+
+        std::string extension = match (assets.kind_named(kind)) {
+            std::some(k) => k.extension.clone(),
+            std::none => {
+                GLT::editor::notify(mut st, std::format(f"no asset kind {kind}").as_str(), true);
+                return;
+            },
+        };
+        std::filesystem::path from = std::filesystem::path::from(source);
+        std::string inside = st.content.relative(folder);
+        std::string target = if (inside.is_empty()) { std::format(f"{from.stem()}.{extension.as_str()}") }
+            else { std::format(f"{inside.as_str()}/{from.stem()}.{extension.as_str()}") };
+        bool again = std::filesystem::exists(st.content.root / target.as_str());
+        match (assets.import(from, kind, target.as_str(), std::none)) {
+            std::ok(_) => {
+                std::str done = if (again) { "imported again" } else { "imported" };
+                GLT::editor::notify(mut st, std::format(f"{target.as_str()} {done}").as_str(), false);
+                st.content.selected = std::string::from((st.content.root / target.as_str()).as_str());
+            },
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"{from.file_name()} wasn't imported: {e.to_text().as_str()}").as_str(), true),
+        }
+        st.content.refresh();
+    }
+
+
+    // Imports the source file `path` inside the content (an image, a model, a text material) as an asset of `kind`
+    // next to it
+    private void import_source(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str path,
+        std::str kind) {
+
+        std::filesystem::path folder = std::filesystem::path::from(path).parent();
+        GLT::editor::import_as(mut st, mut assets, path, kind, folder.as_str());
+    }
+
+
+    // Imports the file `path` chosen in the import dialog into the open folder: as the one kind it can become, or
+    // with a menu of the kinds when there are several
+    private void import_file(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str path) {
+
+        std::darray<std::asset::import_choice> ways = assets.imports_for(std::filesystem::path::from(path));
+        if (ways.is_empty()) {
+            GLT::editor::notify(mut st, std::format(
+                f"nothing imports {std::filesystem::path::from(path).file_name()}: no factory takes its extension")
+                .as_str(), true);
+            return;
+        }
+        if (ways.length() == 1) {
+            std::string folder = std::string::from(st.content.current.as_str());
+            GLT::editor::import_as(mut st, mut assets, path, ways[0].kind.as_str(), folder.as_str());
+            return;
+        }
+        st.content.import_source = std::string::from(path);
+        st.content.import_kinds.clear();
+        for (std::asset::import_choice& way : ways) { st.content.import_kinds.push(way.kind.clone()); }
+        st.content.import_flip = true;
+    }
+
+
+    // Shows the import dialog (the desktop's own), with a filter for everything the factories import and one per
+    // asset kind
+    private void open_import_dialog(mut GLT::editor::state& st, std::asset::registry& assets) {
+
+        if (st.content.import_dialog.is_some()) { return; }
+        std::darray<std::asset::binding> bindings = assets.bindings();
+        if (bindings.is_empty()) {
+            GLT::editor::notify(mut st, "nothing can be imported: no factory is loaded", true);
+            return;
+        }
+        std::darray<std::asset::kind_info> kinds = assets.kinds();
+        std::darray<GLT::editor::import_filter> filters = GLT::editor::import_filters(bindings.as_span(),
+            kinds.as_span());
+        mut std::darray<std::windowing::file_filter> offered = default;
+        for (GLT::editor::import_filter& f : filters) {
+            offered.push(std::windowing::file_filter{ .name = f.name.as_str(), .patterns = f.patterns.as_str() });
+        }
+        std::string start = if (!st.content.import_from.is_empty()) { st.content.import_from.clone() }
+            else { match (std::env::variable("HOME")) {
+                std::some(home) => move home,
+                std::none => std::string{},
+            } };
+        std::string where = st.content.relative(st.content.current.as_str());
+        std::string title = if (where.is_empty()) { std::string::from("Import into Content") }
+            else { std::format(f"Import into Content/{where.as_str()}") };
+        st.content.import_dialog = std::some(std::windowing::file_dialog::show(std::windowing::dialog_options{
+            .title = title.as_str(), .start = start.as_str(), .filters = offered.as_span() }));
+    }
+
+
+    // The import dialog's answer, once it has one: the file is imported into the open folder
+    private void poll_import(mut GLT::editor::state& st, mut std::asset::registry& assets) {
+
+        std::windowing::dialog_state answer = match (mut st.content.import_dialog) {
+            std::some(d) => d.poll(),
+            std::none => return,
+        };
+        match (answer) {
+            std::windowing::dialog_state::open => {},
+            std::windowing::dialog_state::cancelled => { st.content.import_dialog = std::none; },
+            std::windowing::dialog_state::unavailable => {
+                st.content.import_dialog = std::none;
+                GLT::editor::notify(mut st, "no file dialog: install zenity (or kdialog on KDE)", true);
+            },
+            std::windowing::dialog_state::chosen(path) => {
+                st.content.import_dialog = std::none;
+                std::filesystem::path folder = std::filesystem::path::from(path.as_str()).parent();
+                st.content.import_from = std::string::from(folder.as_str());
+                GLT::editor::import_file(mut st, mut assets, path.as_str());
+            },
+        }
+    }
+
+
+    // The source an asset file was imported from, with its kind and options, when that file is still there
+    private std::option<std::asset::header> import_record(std::str path) {
+
+        std::darray<u8> bytes = match (std::filesystem::read_bytes(std::filesystem::path::from(path))) {
+            std::ok(b) => move b,
+            std::error(_) => return std::none,
+        };
+        std::asset::header head = match (std::asset::reader::parse_header(bytes.as_span())) {
+            std::ok(h) => move h,
+            std::error(_) => return std::none,
+        };
+        if (head.source.is_empty() || !std::filesystem::exists(std::filesystem::path::from(head.source.as_str()))) {
+            return std::none;
+        }
+        return std::some(move head);
+    }
+
+
+    // Imports the asset file `path` again from its source, with the options it was imported with
+    private void reimport(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str path) {
+
+        std::asset::header head = match (GLT::editor::import_record(path)) {
+            std::some(h) => move h,
+            std::none => {
+                GLT::editor::notify(mut st, "its source file isn't there any more", true);
+                return;
+            },
+        };
+        std::string target = st.content.relative(path);
+        match (assets.import(std::filesystem::path::from(head.source.as_str()), head.kind_name.as_str(),
+            target.as_str(), std::some(head.import_options.clone()))) {
+            std::ok(_) => GLT::editor::notify(mut st, std::format(f"{target.as_str()} imported again").as_str(), false),
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"{target.as_str()} wasn't imported again: {e.to_text().as_str()}").as_str(), true),
+        }
+        st.content.refresh();
+    }
+
+
+    // Starts renaming the item `path` in place: its field holds the name shown (a file's without its extension)
+    private void start_rename(mut GLT::editor::state& st, std::str path) {
+
+        if (path.is_empty() || path == st.content.root.as_str()) { return; }
+        std::filesystem::path p = std::filesystem::path::from(path);
+        st.content.renaming = std::string::from(path);
+        st.content.rename_in_tree = false;
+        st.content.rename_text = std::string::from(if (std::filesystem::is_directory(p)) { p.file_name() }
+            else { p.stem() });
+        st.content.rename_frames = 0;
+    }
+
+
+    // Gives the item being renamed the name typed (a file keeps its extension), through `assets`: assets keep their
+    // ids and references to them keep working
+    private void finish_rename(mut GLT::editor::state& st, mut std::asset::registry& assets) {
+
+        std::string path = std::take(mut st.content.renaming);
+        std::string typed = std::string::from(st.content.rename_text.as_str().trim());
+        std::filesystem::path p = std::filesystem::path::from(path.as_str());
+        if (!GLT::editor::valid_name(typed.as_str())) {
+            GLT::editor::notify(mut st, std::format(f"'{typed.as_str()}' can't be a name").as_str(), true);
+            return;
+        }
+        std::str extension = if (std::filesystem::is_directory(p)) { "" } else { p.extension() };
+        std::string name = if (extension.is_empty()) { typed.clone() }
+            else { std::format(f"{typed.as_str()}.{extension}") };
+        if (name.as_str() == p.file_name()) { return; }
+        std::filesystem::path target = p.parent() / name.as_str();
+        if (std::filesystem::exists(target)) {
+            GLT::editor::notify(mut st, std::format(f"there is a {name.as_str()} already").as_str(), true);
+            return;
+        }
+        std::string from = st.content.relative(path.as_str());
+        std::string to = st.content.relative(target.as_str());
+        match (assets.move(from.as_str(), to.as_str())) {
+            std::ok(_) => {
+                st.content.follow_move(path.as_str(), target.as_str());
+                GLT::editor::notify(mut st, std::format(f"{from.as_str()} renamed to {name.as_str()}").as_str(), false);
+            },
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"{from.as_str()} wasn't renamed: {e.to_text().as_str()}").as_str(), true),
+        }
+    }
+
+
+    // The rename field at `field`: 1 when the name is done (Enter, or the field let go of), 2 when Escape cancels it,
+    // 0 while it is typed
+    private u8 rename_field(mut std::ui::immediate::scope& s, mut GLT::editor::state& st, std::ui::rect field) {
+
+        mut std::ui::immediate::scope edit = s.region(std::hash("content rename"), field, 0.0);
+        if (st.content.rename_frames == 0) { edit.edit_next_field(); }
+        _ = edit.width(std::ui::px(field.width)).input_text("", mut st.content.rename_text);
+        st.content.rename_frames += 1;
+        if (st.input.escape) { return 2; }
+        if (edit.text_done() || st.input.enter) { return 1; }
+        if (!edit.text_editing() && st.content.rename_frames > 2) { return 1; }
+        return 0;
+    }
+
+
+    // Makes a folder ("New folder", or the next free name) in `folder` and starts renaming it
+    private void create_folder(mut GLT::editor::state& st, std::str folder) {
+
+        std::filesystem::path made = st.content.free_path(std::filesystem::path::from(folder), "New folder", "");
+        match (std::filesystem::create_directories(made)) {
+            std::ok(_) => {
+                st.content.refresh();
+                if (!st.content.is_expanded(folder)) { st.content.expanded.push(std::string::from(folder)); }
+                st.content.selected = std::string::from(made.as_str());
+                GLT::editor::start_rename(mut st, made.as_str());
+            },
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"the folder wasn't made: {e}").as_str(), true),
+        }
+    }
+
+
+    // Deletes the item `path` (a folder with everything in it) through `assets`
+    private void delete_item(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str path) {
+
+        std::string inside = st.content.relative(path);
+        if (inside.is_empty()) { return; }
+        match (assets.remove(inside.as_str())) {
+            std::ok(_) => {
+                st.content.follow_remove(path);
+                GLT::editor::notify(mut st, std::format(f"{inside.as_str()} deleted").as_str(), false);
+            },
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"{inside.as_str()} wasn't deleted: {e.to_text().as_str()}").as_str(), true),
+        }
+    }
+
+
+    // Moves the item `item` into the folder `folder` through `assets`; not into itself or a folder below it
+    private void move_into(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str item,
+        std::str folder) {
+
+        std::filesystem::path p = std::filesystem::path::from(item);
+        if (p.parent().as_str() == folder) { return; }
+        if (GLT::editor::is_under(folder, item)) {
+            GLT::editor::notify(mut st, "a folder can't go into itself", true);
+            return;
+        }
+        std::filesystem::path target = std::filesystem::path::from(folder) / p.file_name();
+        if (std::filesystem::exists(target)) {
+            GLT::editor::notify(mut st, std::format(f"there is a {p.file_name()} there already").as_str(), true);
+            return;
+        }
+        std::string from = st.content.relative(item);
+        std::string to = st.content.relative(target.as_str());
+        match (assets.move(from.as_str(), to.as_str())) {
+            std::ok(_) => {
+                st.content.follow_move(item, target.as_str());
+                GLT::editor::notify(mut st, std::format(f"{from.as_str()} moved to {to.as_str()}").as_str(), false);
+            },
+            std::error(e) => GLT::editor::notify(mut st,
+                std::format(f"{from.as_str()} wasn't moved: {e.to_text().as_str()}").as_str(), true),
+        }
+    }
+
+
+    // How many files are below the folder `path`
+    private usize files_below(std::str path) {
+
+        return match (std::filesystem::walk_all(std::filesystem::path::from(path), std::filesystem::walk_options{
+            .include_directories = false })) {
+            std::ok(all) => all.length(),
+            std::error(_) => 0,
+        };
+    }
+
+
+    // Asks to delete the item `path`: the confirmation opens at `at`
+    private void ask_delete(mut GLT::editor::state& st, std::str path, std::ui::rect at) {
+
+        if (path.is_empty() || path == st.content.root.as_str()) { return; }
+        st.content.deleting = std::string::from(path);
+        st.content.deleting_files = if (std::filesystem::is_directory(std::filesystem::path::from(path))) {
+            GLT::editor::files_below(path) } else { 0 };
+        st.content.delete_at = at;
+        st.content.delete_flip = true;
+    }
+
+
+    // A button of the toolbar with a std::ui icon and a label (Import), on a quiet fill. True when clicked
+    private bool label_button(mut std::ui::immediate::scope& s, GLT::editor::state& st, std::ui::rect r, u64 id,
+        std::ui::icon symbol, std::str label, bool enabled, std::str hint) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        std::ui::immediate::response resp = s.interact(id, r);
+        s.tooltip(hint);
+        mut std::ui::painter p = s.painter();
+        f32 lift = if (enabled) { resp.state.hover } else { 0.0 };
+        std::ui::styled::box(mut p, r, t.text.with_alpha(0.06 + 0.06 * lift), (4.0 * k).round());
+        f32 size = (14.0 * k).round();
+        std::ui::color tint = if (enabled) { t.muted.mix(t.text, lift) } else { t.faint.with_alpha(0.6) };
+        p.list.draw_icon(symbol, std::ui::rect{ .x = r.x + (8.0 * k).round(),
+            .y = (r.y + (r.height - size) * 0.5).round(), .width = size, .height = size }, tint);
+        std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), tint);
+        _ = p.text(std::ui::vec2{ .x = r.x + (8.0 * k).round() + size + (6.0 * k).round(),
+            .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, label, style);
+        return enabled && resp.clicked;
+    }
+
+
+    // The bar over the cells: back, forward, up, the breadcrumbs, and the search field, New (a material, an instance
+    // of the selected one, or the selected source file imported), Refresh and the view settings (a popup with the
+    // icons' size) on the right
+    private void browser_toolbar(mut std::ui::immediate::scope& files, mut GLT::editor::state& st,
+        mut std::asset::registry& assets) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
@@ -255,6 +623,18 @@ namespace GLT::editor {
         if (GLT::editor::nav_button(mut files, st, refresh, std::hash("content refresh"), std::ui::icon::refresh, true,
             "Refresh")) { st.content.refresh(); }
         std::ui::rect create = std::ui::rect{ .x = refresh.x - b - 2.0, .y = by, .width = b, .height = b };
+        f32 import_w = (84.0 * k).round();
+        std::ui::rect import_button = std::ui::rect{ .x = create.x - 4.0 - import_w, .y = by, .width = import_w,
+            .height = b };
+        bool choosing = st.content.import_dialog.is_some();
+        if (GLT::editor::label_button(mut files, st, import_button, std::hash("content import"), std::ui::icon::file,
+            if (choosing) { "Choosing…" } else { "Import" }, !choosing,
+            "Import a file into this folder: images, models, text materials (what the loaded factories read)")) {
+            GLT::editor::open_import_dialog(mut st, assets);
+        }
+        st.content.import_at = import_button;
+        mut std::option<std::string> importing = std::none;
+        mut bool new_folder = false;
         bool create_clicked = GLT::editor::nav_button(mut files, st, create, std::hash("content new"),
             std::ui::icon::plus, true, "New");
         {
@@ -266,13 +646,17 @@ namespace GLT::editor {
             std::string folder =
                 std::string::from(if (here.starts_with(root)
                 && here.length() > root.length() + 1) { here.slice(root.length() + 1, here.length()) } else { "" });
+            if (menu.menu_item(std::ui::icon::folder, "Folder", "")) {
+                new_folder = true;
+                menu.close_popup();
+            }
             if (menu.menu_item(std::ui::icon::layers, "Material", "")) {
                 st.material.create = std::some(GLT::editor::material_create{ .instance = false,
                     .folder = folder.clone() });
                 menu.close_popup();
             }
             std::str chosen = st.content.selected.as_str();
-            if (chosen.ends_with(".material") || chosen.ends_with(".minst")) {
+            if (chosen.ends_with(".gmat") || chosen.ends_with(".gminst")) {
                 std::string parent =
                     std::string::from(if (chosen.starts_with(root)
                     && chosen.length() > root.length() + 1) { chosen.slice(root.length() + 1,
@@ -286,8 +670,30 @@ namespace GLT::editor {
             } else {
                 menu.muted(f"Select a material to make an instance of it.");
             }
+            // a source file: the asset kinds it can be imported as
+            if (!chosen.is_empty()) {
+                std::darray<std::asset::import_choice> ways = assets.imports_for(std::filesystem::path::from(chosen));
+                for (std::asset::import_choice& way : ways) {
+                    std::string label = std::format(f"Import as {way.kind.as_str()}");
+                    if (menu.menu_item(std::ui::icon::file, label.as_str(), "")) {
+                        importing = std::some(way.kind.clone());
+                        menu.close_popup();
+                    }
+                }
+            }
         }
-        std::ui::rect search = std::ui::rect{ .x = create.x - 6.0 - search_w, .y = bar.y, .width = search_w,
+        match (move importing) {
+            std::some(kind) => {
+                std::string source = st.content.selected.clone();
+                GLT::editor::import_source(mut st, mut assets, source.as_str(), kind.as_str());
+            },
+            std::none => {},
+        }
+        if (new_folder) {
+            std::string here = std::string::from(st.content.current.as_str());
+            GLT::editor::create_folder(mut st, here.as_str());
+        }
+        std::ui::rect search = std::ui::rect{ .x = import_button.x - 6.0 - search_w, .y = bar.y, .width = search_w,
             .height = h };
         {
             mut std::ui::immediate::scope field = files.region(std::hash("content search"), search, 0.0);
@@ -348,7 +754,7 @@ namespace GLT::editor {
                 cast<u64>(i)), r);
             mut std::ui::painter q = files.painter();
             if (resp.state.hover > 0.0) {
-                q.list.fill(r, t.text.with_alpha(0.07 * resp.state.hover), (4.0 * k).round());
+                std::ui::styled::box(mut q, r, t.text.with_alpha(0.07 * resp.state.hover), (4.0 * k).round());
             }
             q.list.push_clip(r);
             _ = q.text(std::ui::vec2{ .x = r.x + pad, .y = text_y }, label,
@@ -380,15 +786,15 @@ namespace GLT::editor {
         mut std::ui::painter p = files.painter();
         f32 rounding = (6.0 * k).round();
         if (chosen) {
-            p.list.fill(cell, t.accent.with_alpha(0.16), rounding);
-            p.list.stroke(cell.shrunk(0.75), t.accent.with_alpha(0.85), rounding, 1.5);
+            std::ui::styled::box(mut p, cell, t.accent.with_alpha(0.16), rounding);
+            std::ui::styled::outline(mut p, cell.shrunk(0.75), t.accent.with_alpha(0.85), rounding, 1.5);
         } else if (resp.state.hover > 0.0) {
-            p.list.fill(cell, t.text.with_alpha(0.05 * resp.state.hover), rounding);
+            std::ui::styled::box(mut p, cell, t.text.with_alpha(0.05 * resp.state.hover), rounding);
         }
         if (!folder) {
             std::ui::rect tile = std::ui::rect{ .x = cell.x + margin * 0.5, .y = cell.y + margin * 0.5,
                 .width = cell.width - margin, .height = icon_size + margin };
-            p.list.fill(tile, t.text.with_alpha(0.07), rounding - 2.0);
+            std::ui::styled::box(mut p, tile, t.text.with_alpha(0.07), rounding - 2.0);
             f32 strip = (3.0 * k).round();
             p.list.fill(std::ui::rect{ .x = tile.x, .y = tile.bottom() - strip, .width = tile.width, .height = strip },
                 GLT::editor::strip_of(entry.kind), 1.5);
@@ -398,7 +804,8 @@ namespace GLT::editor {
         GLT::editor::draw_picture(mut p, icons.of(GLT::editor::big_icon_of(entry.kind)),
             GLT::editor::icon_of(entry.kind), icon_at, t.text.with_alpha(0.75));
 
-        // the name, centred, on one or two lines in the band under the icon
+        // the name, centred, on one or two lines in the band under the icon (the rename field instead while renamed)
+        if (st.content.renaming.as_str() == entry.path.as_str() && !st.content.rename_in_tree) { return resp; }
         std::str name = if (folder) { entry.name.as_str() } else { entry.path.stem() };
         std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), t.text);
         f32 pad_x = (8.0 * k).round();
@@ -429,19 +836,24 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons) {
+    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
+        mut std::asset::registry& assets) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
+        st.content.hovered = false;
+        GLT::editor::poll_import(mut st, mut assets);
         f32 height = w.available_height().max(120.0);
         mut std::ui::dock::split halves = w.split_x("content panes", 0.22, height / k);
+        mut std::option<std::string> drop_on = std::none;
         {
             mut std::ui::immediate::scope tree = halves.first();
-            GLT::editor::folder_tree(mut tree, mut st, icons);
+            drop_on = GLT::editor::folder_tree(mut tree, mut st, icons, mut assets);
         }
+        mut std::ui::rect selected_cell = st.content.context_at;
         {
             mut std::ui::immediate::scope files = halves.second();
-            GLT::editor::browser_toolbar(mut files, mut st);
+            GLT::editor::browser_toolbar(mut files, mut st, mut assets);
             std::ui::styled::gap(mut files, (6.0 * k).round());
 
             // the cells: as many columns as fit
@@ -460,13 +872,22 @@ namespace GLT::editor {
                 if (q.is_empty() || name_low.as_str().contains(q.as_str())) { visible.push(i); }
             }
             f32 grid_h = (files.available_height() - (12.0 * k).round()).max((60.0 * k).round());
+            mut std::option<std::string> import_now = std::none;
             mut std::option<std::filesystem::path> open = std::none;
-            mut bool clicked_any = false;
+            mut u8 renamed = 0;
             {
                 mut std::ui::immediate::scope grid = files.scroll(grid_h);
+                // the whole area behind the cells, first (the cells over it take the clicks): a click on no cell
+                // selects nothing, the right button there opens the open folder's menu
+                usize lines = (visible.length() + columns - 1) / columns;
+                std::ui::rect top = grid.allocate(std::ui::vec2{ .x = room, .y = 0.0 });
+                std::ui::rect behind = std::ui::rect{ .x = top.x, .y = top.y, .width = room,
+                    .height = (cast::round<f32>(lines) * (cell_h + spacing)).max(grid_h) };
+                std::ui::immediate::response back = grid.interact(std::hash("content background"), behind);
+                mut bool on_cell = false;
                 if (visible.is_empty()) {
                     std::ui::styled::gap(mut grid, (24.0 * k).round());
-                    if (q.is_empty()) { grid.muted(f"This folder is empty."); }
+                    if (q.is_empty()) { grid.muted(f"This folder is empty: Import brings files in, + makes folders."); }
                     else { grid.muted(f"Nothing matches your search: it looks at the names in this folder only."); }
                 }
                 mut usize at = 0;
@@ -480,36 +901,272 @@ namespace GLT::editor {
                             .y = line.y, .width = cell_w, .height = cell_h };
                         std::ui::immediate::response resp = GLT::editor::file_cell(mut grid, st, icons,
                             st.content.items[i], cell, icon_size, margin);
+                        std::string path = std::string::from(st.content.items[i].path.as_str());
+                        GLT::editor::asset_kind kind = st.content.items[i].kind;
+                        bool is_folder = kind == GLT::editor::asset_kind::folder;
+                        if (resp.state.hovered) { on_cell = true; }
+                        if (st.content.selected.as_str() == path.as_str()) { selected_cell = cell; }
+
+                        // pressed: it may be dragged onto a folder; dragged over a folder: it goes in when let go
+                        if (resp.state.pressed && grid.ctx.in.mouse_pressed
+                            && st.content.renaming.as_str() != path.as_str()) {
+                            st.content.dragged = path.clone();
+                            st.content.drag_from = grid.ctx.in.cursor;
+                            st.content.dragging = false;
+                        }
+                        if (st.content.dragging && is_folder && resp.state.hovered
+                            && st.content.dragged.as_str() != path.as_str()) {
+                            mut std::ui::painter p = grid.painter();
+                            std::ui::styled::outline(mut p, cell.shrunk(0.75), t.accent, (6.0 * k).round(), 2.0);
+                            drop_on = std::some(path.clone());
+                        }
+                        if (grid.ctx.in.right_pressed && resp.state.hovered) {
+                            st.content.selected = path.clone();
+                            st.content.context = path.clone();
+                            st.content.context_in_tree = false;
+                            st.content.context_at = std::ui::rect{ .x = resp.cursor.x, .y = resp.cursor.y,
+                                .width = (230.0 * k).round(), .height = 1.0 };
+                            st.content.context_flip = true;
+                        }
+                        if (st.content.renaming.as_str() == path.as_str() && !st.content.rename_in_tree) {
+                            f32 edit_h = (30.0 * k).round();
+                            f32 edit_w = cell.width.max((170.0 * k).round());
+                            renamed = GLT::editor::rename_field(mut grid, mut st, std::ui::rect{
+                                .x = (cell.x + (cell.width - edit_w) * 0.5).max(line.x).round(),
+                                .y = cell.y + margin + icon_size + 2.0, .width = edit_w, .height = edit_h });
+                        }
+
                         if (resp.clicked) {
-                            clicked_any = true;
-                            std::str path = st.content.items[i].path.as_str();
-                            bool twice = st.content.clicked.as_str() == path && st.clock - st.content.clicked_at < 0.35;
-                            st.content.selected = std::string::from(path);
-                            st.content.clicked = std::string::from(path);
+                            bool twice = st.content.clicked.as_str() == path.as_str()
+                                && st.clock - st.content.clicked_at < 0.35;
+                            st.content.selected = path.clone();
+                            st.content.clicked = path.clone();
                             st.content.clicked_at = st.clock;
-                            if (twice && st.content.items[i].kind == GLT::editor::asset_kind::folder) {
-                                open = std::some(st.content.items[i].path.clone());
+                            if (twice && is_folder) {
+                                open = std::some(std::filesystem::path::from(path.as_str()));
                                 st.content.clicked.clear();
                             }
-                            bool material =
-                                st.content.items[i].kind == GLT::editor::asset_kind::material
-                                || st.content.items[i].kind == GLT::editor::asset_kind::material_instance;
-                            if (twice && material && (path.ends_with(".material") || path.ends_with(".minst"))) {
-                                std::str root = st.content.root.as_str();
-                                std::str rel =
-                                    if (path.starts_with(root)
-                                    && path.length() > root.length() + 1) { path.slice(root.length() + 1,
-                                    path.length()) } else { path };
-                                GLT::editor::open_material(mut st, rel);
+                            bool material = kind == GLT::editor::asset_kind::material
+                                || kind == GLT::editor::asset_kind::material_instance;
+                            bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
+                                || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh");
+                            if (twice && material && (path.as_str().ends_with(".gmat")
+                                || path.as_str().ends_with(".gminst"))) {
+                                std::string rel = st.content.relative(path.as_str());
+                                GLT::editor::open_material(mut st, rel.as_str());
+                                st.content.clicked.clear();
+                            }
+                            // a source file (an image, a model, a text material): imported as its first kind
+                            if (twice && !asset_file && !is_folder) {
+                                std::darray<std::asset::import_choice> ways =
+                                    assets.imports_for(std::filesystem::path::from(path.as_str()));
+                                if (!ways.is_empty()) { import_now = std::some(ways[0].kind.clone()); }
                                 st.content.clicked.clear();
                             }
                         }
                     }
                 }
+
+                if (back.state.hovered) {
+                    st.content.hovered = true;
+                    if (grid.ctx.in.right_pressed && !on_cell) {
+                        st.content.context = std::string::from(st.content.current.as_str());
+                        st.content.context_in_tree = false;
+                        st.content.context_at = std::ui::rect{ .x = back.cursor.x, .y = back.cursor.y,
+                            .width = (230.0 * k).round(), .height = 1.0 };
+                        st.content.context_flip = true;
+                    }
+                    if (st.content.dragging && drop_on.is_none()
+                        && st.content.dragged.as_str() != st.content.current.as_str()) {
+                        drop_on = std::some(std::string::from(st.content.current.as_str()));
+                    }
+                }
+                if (back.clicked && !on_cell) { st.content.selected.clear(); }
             }
             match (move open) {
                 std::some(folder) => st.content.open(move folder),
                 std::none => {},
+            }
+            match (move import_now) {
+                std::some(kind) => {
+                    std::string source = st.content.selected.clone();
+                    GLT::editor::import_source(mut st, mut assets, source.as_str(), kind.as_str());
+                },
+                std::none => {},
+            }
+            if (renamed == 1) { GLT::editor::finish_rename(mut st, mut assets); }
+            else if (renamed == 2) { st.content.renaming.clear(); }
+        }
+
+        // ---- the context menu: of a folder (also the open one, from the room under the cells) or a file ----
+        mut bool do_open = false;
+        mut bool do_new_folder = false;
+        mut bool do_import = false;
+        mut bool do_rename = false;
+        mut bool do_delete = false;
+        mut bool do_refresh = false;
+        mut bool do_reimport = false;
+        mut std::option<std::string> import_kind = std::none;
+        {
+            bool flip = std::take(mut st.content.context_flip);
+            mut std::ui::immediate::scope menu = w.popup_at("content context", st.content.context_at,
+                (230.0 * k).round(), flip);
+            if (menu.open() && !st.content.context.is_empty()) {
+                std::str target = st.content.context.as_str();
+                bool is_root = target == st.content.root.as_str();
+                bool is_current = target == st.content.current.as_str();
+                std::filesystem::path p = std::filesystem::path::from(target);
+                if (std::filesystem::is_directory(p)) {
+                    if (!is_current && menu.menu_item(std::ui::icon::folder, "Open", "")) { do_open = true; }
+                    if (menu.menu_item(std::ui::icon::plus, "New folder", "")) { do_new_folder = true; }
+                    if (menu.menu_item(std::ui::icon::file, if (is_current) { "Import…" } else { "Import into it…" },
+                        "")) { do_import = true; }
+                    if (!is_root) {
+                        if (menu.menu_item(std::ui::icon::none, "Rename", "F2")) { do_rename = true; }
+                        if (menu.menu_item(std::ui::icon::trash, "Delete", "Del")) { do_delete = true; }
+                    }
+                    if (is_current && menu.menu_item(std::ui::icon::refresh, "Refresh", "")) { do_refresh = true; }
+                } else {
+                    // a source file: the kinds it can become; an asset imported from a file: imported again
+                    std::darray<std::asset::import_choice> ways = assets.imports_for(p);
+                    for (std::asset::import_choice& way : ways) {
+                        std::string kind_name = GLT::editor::kind_label(way.kind.as_str());
+                        std::string label = std::format(f"Import as {kind_name.as_str()}");
+                        if (menu.menu_item(std::ui::icon::file, label.as_str(), "")) {
+                            import_kind = std::some(way.kind.clone());
+                        }
+                    }
+                    if (ways.is_empty() && GLT::editor::import_record(target).is_some()
+                        && menu.menu_item(std::ui::icon::refresh, "Import again", "")) {
+                        do_reimport = true;
+                    }
+                    if (menu.menu_item(std::ui::icon::none, "Rename", "F2")) { do_rename = true; }
+                    if (menu.menu_item(std::ui::icon::trash, "Delete", "Del")) { do_delete = true; }
+                }
+            }
+            if (do_open || do_new_folder || do_import || do_rename || do_delete || do_refresh || do_reimport
+                || import_kind.is_some()) {
+                menu.close_popup();
+            }
+        }
+        std::string target = st.content.context.clone();
+        if (do_open) { st.content.open(std::filesystem::path::from(target.as_str())); }
+        if (do_new_folder) { GLT::editor::create_folder(mut st, target.as_str()); }
+        if (do_import) {
+            if (target.as_str() != st.content.current.as_str()) {
+                st.content.open(std::filesystem::path::from(target.as_str()));
+            }
+            GLT::editor::open_import_dialog(mut st, assets);
+        }
+        if (do_rename) {
+            GLT::editor::start_rename(mut st, target.as_str());
+            // renamed where it was clicked: in the tree, unless it is a cell of the open folder too
+            st.content.rename_in_tree = st.content.context_in_tree
+                && std::filesystem::path::from(target.as_str()).parent().as_str() != st.content.current.as_str();
+        }
+        if (do_delete) { GLT::editor::ask_delete(mut st, target.as_str(), st.content.context_at); }
+        if (do_refresh) { st.content.refresh(); }
+        if (do_reimport) { GLT::editor::reimport(mut st, mut assets, target.as_str()); }
+        match (move import_kind) {
+            std::some(kind) => GLT::editor::import_source(mut st, mut assets, target.as_str(), kind.as_str()),
+            std::none => {},
+        }
+
+        // ---- the confirmation before deleting ----
+        mut bool confirmed = false;
+        {
+            bool flip = std::take(mut st.content.delete_flip);
+            mut std::ui::immediate::scope ask = w.popup_at("content delete", st.content.delete_at, (320.0 * k).round(),
+                flip);
+            if (ask.open() && !st.content.deleting.is_empty()) {
+                std::filesystem::path p = std::filesystem::path::from(st.content.deleting.as_str());
+                ask.heading(std::format(f"Delete {p.file_name()}?").as_str());
+                if (std::filesystem::is_directory(p)) {
+                    usize n = st.content.deleting_files;
+                    if (n == 0) { ask.muted(f"The folder is empty; it is deleted from the disk."); }
+                    else if (n == 1) { ask.muted(f"The folder and the file in it are deleted from the disk."); }
+                    else { ask.muted(f"The folder and the {n} files in it are deleted from the disk."); }
+                } else {
+                    ask.muted(f"The file is deleted from the disk.");
+                }
+                ask.muted(f"This can't be undone. Assets of it that are in use are unloaded.");
+                mut bool cancelled = false;
+                {
+                    mut std::ui::immediate::scope buttons = ask.row();
+                    if (buttons.button("Delete", std::ui::variant::danger)) { confirmed = true; }
+                    if (buttons.button("Cancel")) { cancelled = true; }
+                }
+                if (confirmed || cancelled) { ask.close_popup(); }
+            }
+        }
+        if (confirmed) {
+            std::string gone = std::take(mut st.content.deleting);
+            GLT::editor::delete_item(mut st, mut assets, gone.as_str());
+        }
+
+        // ---- a file the import dialog chose that can become several kinds ----
+        mut std::option<std::string> import_as_kind = std::none;
+        {
+            bool flip = std::take(mut st.content.import_flip);
+            mut std::ui::immediate::scope menu = w.popup_at("content import kinds", st.content.import_at,
+                (260.0 * k).round(), flip);
+            if (menu.open() && !st.content.import_source.is_empty()) {
+                menu.muted(f"Import {std::filesystem::path::from(st.content.import_source.as_str()).file_name()} as");
+                for (std::string& kind : st.content.import_kinds) {
+                    if (menu.menu_item(std::ui::icon::file, GLT::editor::kind_label(kind.as_str()).as_str(), "")) {
+                        import_as_kind = std::some(kind.clone());
+                    }
+                }
+                if (import_as_kind.is_some()) { menu.close_popup(); }
+            }
+        }
+        match (move import_as_kind) {
+            std::some(kind) => {
+                std::string source = std::take(mut st.content.import_source);
+                std::string folder = std::string::from(st.content.current.as_str());
+                GLT::editor::import_as(mut st, mut assets, source.as_str(), kind.as_str(), folder.as_str());
+            },
+            std::none => {},
+        }
+
+        // ---- keys while the mouse is over the panel: F2 renames, Delete asks to delete the selection ----
+        if (st.content.hovered && st.content.renaming.is_empty() && !st.content.selected.is_empty()) {
+            std::string chosen = st.content.selected.clone();
+            if (st.input.f2) { GLT::editor::start_rename(mut st, chosen.as_str()); }
+            else if (st.input.delete_key) { GLT::editor::ask_delete(mut st, chosen.as_str(), selected_cell); }
+        }
+
+        // ---- dragging an item onto a folder ----
+        if (!st.content.dragged.is_empty()) {
+            std::ui::vec2 cursor = w.ctx.in.cursor;
+            if (w.ctx.in.mouse_down && !st.content.dragging) {
+                f32 dx = cursor.x - st.content.drag_from.x;
+                f32 dy = cursor.y - st.content.drag_from.y;
+                if (dx * dx + dy * dy > 36.0 * k * k) { st.content.dragging = true; }
+            }
+            if (st.content.dragging) {
+                // the item's name beside the cursor
+                mut std::ui::painter p = w.painter();
+                std::str name = std::filesystem::path::from(st.content.dragged.as_str()).file_name();
+                std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), t.text);
+                f32 tw = p.measure(name, style).x;
+                std::ui::rect pill = std::ui::rect{ .x = cursor.x + (14.0 * k).round(),
+                    .y = cursor.y + (10.0 * k).round(), .width = tw + (16.0 * k).round(), .height = (24.0 * k).round() };
+                std::ui::styled::box(mut p, pill, t.accent.with_alpha(0.85), (5.0 * k).round());
+                _ = p.text(std::ui::vec2{ .x = pill.x + (8.0 * k).round(),
+                    .y = (pill.y + (pill.height - style.size * 1.25) * 0.5).round() }, name, style);
+            }
+            if (!w.ctx.in.mouse_down) {
+                std::string item = std::take(mut st.content.dragged);
+                bool was_dragging = std::take(mut st.content.dragging);
+                match (move drop_on) {
+                    std::some(folder) => {
+                        if (was_dragging) {
+                            GLT::editor::move_into(mut st, mut assets, item.as_str(), folder.as_str());
+                        }
+                    },
+                    std::none => {},
+                }
             }
         }
     }

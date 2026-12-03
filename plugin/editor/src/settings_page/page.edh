@@ -1,5 +1,7 @@
+
 import std;
 import app::state;
+import engine::input::action;
 
 
 
@@ -19,8 +21,9 @@ namespace GLT::editor {
 
     // The editor's settings as a searchable list: a search field and a chip per section stay above the sections (which
     // scroll), each with its title and explanation on the left and its settings as rows on the right, every row with its
-    // controls beside its title (under it in narrow windows)
-    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    // controls beside its title (under it in narrow windows). Game input rebinds the action structs of `actions`
+    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::input::action_registry& actions);
 
     // TEMPLATE DECLARATION ============================================================================================
 

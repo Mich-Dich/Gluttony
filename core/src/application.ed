@@ -85,6 +85,15 @@ namespace GLT {
             std::event::inbox<GLT::api::renderer_switch_requested> switches =
                 events.claim<GLT::api::renderer_switch_requested>(std::event::inbox_options{})
                 .expect("the application claims renderer_switch_requested first");
+            std::event::inbox<GLT::api::view_requested> view_adds =
+                events.claim<GLT::api::view_requested>(std::event::inbox_options{})
+                .expect("the application claims view_requested first");
+            std::event::inbox<GLT::api::view_session_changed> view_moves =
+                events.claim<GLT::api::view_session_changed>(std::event::inbox_options{})
+                .expect("the application claims view_session_changed first");
+            std::event::inbox<GLT::api::view_released> view_ends =
+                events.claim<GLT::api::view_released>(std::event::inbox_options{})
+                .expect("the application claims view_released first");
             // the sessions (the primary one now, its world ready for the plugins) and what they share
             mut GLT::game::session_manager sessions = GLT::game::session_manager::make();
             mut GLT::game::services services = GLT::game::services::make(project.clone());
@@ -141,6 +150,9 @@ namespace GLT {
                 .router       = move events,
                 .quits        = move quits,
                 .switches     = move switches,
+                .view_adds    = move view_adds,
+                .view_moves   = move view_moves,
+                .view_ends    = move view_ends,
                 .pool         = move pool,
                 .sessions     = move sessions,
                 .services     = move services,
@@ -203,7 +215,7 @@ namespace GLT {
                     _ = router.deliver();                          // everything posted since the last pass
                     handle_requests();
                     pump_main_thread();
-                    services.materials.update();                   // reloads materials changed on disk
+                    services.update_assets();                      // reloads assets changed on disk
                 }
                 {
                     std::trace::zone traced = std::trace::begin("sessions starting and ending");
@@ -233,11 +245,8 @@ namespace GLT {
                 if (!settings.headless) {
                     std::trace::zone traced = std::trace::begin("hand to renderer");
                     GLT::game::session_id shown = sessions.shown();
-                    match (sessions.find_mut(shown)) {
-                        std::some(s) => renders.frame(mut s.world, shown, mut services, passes, get_delta_time(),
-                            windows.framebuffer_size(main_window)),
-                        std::none => {},
-                    }
+                    renders.frame(mut sessions, shown, mut services, passes, get_delta_time(),
+                        windows.framebuffer_size(main_window));
                 }
                 {
                     std::trace::zone traced = std::trace::begin("world update");
@@ -288,6 +297,25 @@ namespace GLT {
         }
 
 
+        bool switch_renderer(std::str name, std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
+
+            if (settings.headless) {
+                std::log::warn(f"no renderer without a window: [{name}] isn't used");
+                return false;
+            }
+            std::windowing::native_handle native = match (windows.native(main_window)) {
+                std::some(handle) => handle,
+                std::none => {
+                    std::log::error(f"the main window is closed: the renderer [{name}] has nothing to draw into");
+                    return false;
+                },
+            };
+            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router,
+                .sessions = sessions, .services = services, .main_window = main_window };
+            return renders.use(name, mut ctx, native, windows.framebuffer_size(main_window), move offscreen);
+        }
+
+
         std::thread_pool& get_workers() { return pool; }
 
 
@@ -307,25 +335,6 @@ namespace GLT {
 
 
         std::str get_renderer() { return renders.get_active(); }
-
-
-        bool switch_renderer(std::str name, std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
-
-            if (settings.headless) {
-                std::log::warn(f"no renderer without a window: [{name}] isn't used");
-                return false;
-            }
-            std::windowing::native_handle native = match (windows.native(main_window)) {
-                std::some(handle) => handle,
-                std::none => {
-                    std::log::error(f"the main window is closed: the renderer [{name}] has nothing to draw into");
-                    return false;
-                },
-            };
-            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router,
-                .sessions = sessions, .services = services, .main_window = main_window };
-            return renders.use(name, mut ctx, native, windows.framebuffer_size(main_window), move offscreen);
-        }
 
 
         f32 get_delta_time() { return cast::round<f32>(fps_limiter.delta().as_seconds_f64()); }
@@ -368,6 +377,9 @@ namespace GLT {
         std::event::router                                  router = std::event::router::make();
         std::event::inbox<GLT::api::quit_requested>         quits;              // claimed in make(): requests are ours
         std::event::inbox<GLT::api::renderer_switch_requested>  switches;
+        std::event::inbox<GLT::api::view_requested>         view_adds;
+        std::event::inbox<GLT::api::view_session_changed>   view_moves;
+        std::event::inbox<GLT::api::view_released>          view_ends;
         std::channel<GLT::job>                              inbox = std::channel<GLT::job>::unbounded();
         std::thread_pool                                    pool;
         // every session (each a world of its own) and what they share; destroyed after the plugins that use them
@@ -452,6 +464,17 @@ namespace GLT {
                 std::log::info(f"renderer switch requested [{name.as_str()}]");
                 _ = switch_renderer(name.as_str(), request.offscreen.clone());
             }
+            if (settings.headless) { return; }
+            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router,
+                .sessions = sessions, .services = services, .main_window = main_window };
+            while (view_ends.next() is std::some(request)) { renders.remove_view(request.id, mut ctx); }
+            while (view_moves.next() is std::some(request)) { renders.set_view_session(request.id, request.session); }
+            while (view_adds.next() is std::some(request)) {
+                match (request.target) {
+                    std::some(t) => { _ = renders.add_view(request.id, request.session, t.clone(), mut ctx); },
+                    std::none => {},
+                }
+            }
         }
 
 
@@ -518,8 +541,10 @@ namespace GLT {
             match (sessions.find_mut(id)) {
                 std::some(s) => {
                     std::trace::zone traced = std::trace::begin("sync meshes");
-                    // entities that name a mesh get its geometry (all of them in the session's first pass)
-                    GLT::render::sync_meshes(mut s.world, services.meshes, s.passes == 0);
+                    // entities that name a mesh get its geometry (all of them in the session's first pass, those of a
+                    // reloaded mesh again)
+                    GLT::render::sync_meshes(mut s.world, mut services.assets, s.passes == 0,
+                        services.asset_changes.as_span());
                     s.passes += 1;
                 },
                 std::none => {},

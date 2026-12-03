@@ -1,3 +1,4 @@
+
 import std;
 import engine::world::space;
 import app::state;
@@ -12,6 +13,7 @@ import engine::render::material;
 import engine::render::mesh;
 import ui::skin;
 import ui::widgets;
+import ui::search;
 
 
 
@@ -55,6 +57,39 @@ namespace GLT::editor {
             std::none => return std::string::from("global"),
         }
     }
+
+    // The mesh section: which mesh asset the entity shows, chosen among the engine's resident meshes and the
+    // content's .gmesh files
+    private void mesh_section(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
+        std::asset::registry& assets, std::ecs::entity e) {
+
+        std::string shown = match (world.find<GLT::render::mesh>(e)) {
+            std::some(m) => std::string::from(m.asset.path()),
+            std::none => return,
+        };
+        u64 mesh_kind = std::asset::key_of<GLT::render::mesh_asset>();
+        mut std::darray<std::asset::entry> choices = default;
+        for (std::asset::entry& r : assets.residents()) { if (r.kind == mesh_kind) { choices.push(r.clone()); } }
+        for (std::asset::entry& c : assets.catalog()) { if (c.kind == mesh_kind) { choices.push(c.clone()); } }
+        mut bool known = false;
+        for (std::asset::entry& c : choices) { if (c.path.as_str() == shown.as_str()) { known = true; } }
+        if (!known) {
+            // a mesh that isn't there (any more): shown as it is named
+            choices.push(std::asset::entry{ .path = shown.clone() });
+        }
+        mut usize at = 0;
+        mut std::darray<std::str> labels = default;
+        for (usize i : 0..choices.length()) {
+            labels.push(choices[i].path.as_str());
+            if (choices[i].path.as_str() == shown.as_str()) { at = i; }
+        }
+        if (w.width(std::ui::px(w.available_width().max(120.0))).combo("", mut at, labels.as_span())) {
+            std::asset::entry& chosen = choices[at];
+            world.get_mut<GLT::render::mesh>(e).asset =
+                std::asset::ref<GLT::render::mesh_asset>::to(chosen.id, chosen.path.as_str());
+        }
+    }
+
 
     private bool listed(std::span<std::string> names, std::str name) {
 
@@ -143,6 +178,100 @@ namespace GLT::editor {
         }
     }
 
+
+    // How the Inspector calls a component type: its registered label, "Material" for the editor's own section
+    private std::string component_label(GLT::game::services& services, std::str type_name) {
+
+        if (type_name == std::type_name<GLT::render::material>()) { return std::string::from("Material"); }
+        match (services.inspectors.find(type_name)) {
+            std::some(en) => return en.label.clone(),
+            std::none => return GLT::inspect::label_of(type_name),
+        }
+    }
+
+
+    // "Add component" under the sections: a popup with a search and every type the entity can be given (registered,
+    // not managed by code, not had yet; a material when it has none). The type picked, in the frame it was picked
+    private std::option<std::string> add_component_button(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        GLT::game::services& services, std::span<std::string> has, bool has_material) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (30.0 * k).round() });
+        std::ui::immediate::response resp = w.interact(std::hash("inspector add component"), r);
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::box(mut p, r, t.text.with_alpha(0.04 + 0.05 * resp.state.hover), (6.0 * k).round());
+            std::ui::styled::outline(mut p, r, t.line, (6.0 * k).round(), 1.0);
+            std::str label = "Add component";
+            std::ui::text_style style = GLT::editor::ui_strong((12.5 * k).round(), t.text);
+            f32 is = (13.0 * k).round();
+            f32 lw = p.measure(label, style).x;
+            f32 x = (r.x + (r.width - lw - is - (6.0 * k).round()) * 0.5).round();
+            p.list.draw_icon(std::ui::icon::plus, std::ui::rect{ .x = x, .y = r.y + ((r.height - is) * 0.5).round(),
+                .width = is, .height = is }, t.accent);
+            _ = p.text(std::ui::vec2{ .x = x + is + (6.0 * k).round(),
+                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, label, style);
+        }
+        if (resp.clicked) { st.inspector.add_filter.clear(); }
+        f32 wide = r.width.max((220.0 * k).round());
+        mut std::ui::immediate::scope menu = w.popup_at("inspector add", r, wide, resp.clicked);
+        if (!menu.visible) { return std::none; }
+        if (resp.clicked) { menu.edit_next_field(); }       // typing searches at once
+        _ = menu.width(std::ui::px(wide - (16.0 * k).round())).input_text("", mut st.inspector.add_filter);
+        std::string wanted = GLT::editor::lower(st.inspector.add_filter.as_str());
+        // the offers: the registered types in their order, the material after them
+        mut std::darray<std::string> types = default;
+        mut std::darray<std::string> labels = default;
+        for (GLT::inspect::component_entry& entry : services.inspectors.entries()) {
+            if (entry.add.is_none() || GLT::editor::listed(has, entry.type_name)) { continue; }
+            types.push(std::string::from(entry.type_name));
+            labels.push(entry.label.clone());
+        }
+        std::str material = std::type_name<GLT::render::material>();
+        if (!has_material && services.inspectors.find(material).is_none()) {
+            types.push(std::string::from(material));
+            labels.push(std::string::from("Material"));
+        }
+
+        mut std::option<std::string> picked = std::none;
+        {
+            // at most eight rows, the rest scrolled
+            mut std::ui::immediate::scope list = menu.scroll((8.0 * 28.0 * k).round());
+            mut usize shown = 0;
+            for (usize i : 0..types.length()) {
+                std::string hay =
+                    GLT::editor::lower(std::format(f"{labels[i].as_str()} {types[i].as_str()}").as_str());
+                if (!wanted.is_empty() && !hay.as_str().contains(wanted.as_str())) { continue; }
+                shown += 1;
+                std::ui::rect row = list.allocate(std::ui::vec2{ .x = list.available_width(),
+                    .y = (28.0 * k).round() });
+                std::ui::immediate::response hit = list.interact(std::hash_combine(std::hash("inspector add row"),
+                    std::hash(types[i].as_str())), row);
+                mut std::ui::painter p = list.painter();
+                if (hit.state.hover > 0.0) {
+                    std::ui::styled::box(mut p, row, t.text.with_alpha(0.07 * hit.state.hover), (4.0 * k).round());
+                }
+                std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), t.text);
+                f32 ly = (row.y + (row.height - style.size * 1.25) * 0.5).round();
+                f32 lw = p.text(std::ui::vec2{ .x = row.x + (8.0 * k).round(), .y = ly }, labels[i].as_str(), style);
+                std::ui::text_style mono = GLT::editor::ui_mono((10.0 * k).round(), t.faint);
+                f32 tw = p.measure(types[i].as_str(), mono).x;
+                if (row.x + lw + tw + (24.0 * k).round() < row.right()) {
+                    _ = p.text(std::ui::vec2{ .x = row.right() - tw - (8.0 * k).round(),
+                        .y = (row.y + (row.height - mono.size * 1.25) * 0.5).round() }, types[i].as_str(), mono);
+                }
+                if (hit.clicked) { picked = std::some(types[i].clone()); }
+            }
+            if (shown == 0) {
+                if (types.is_empty()) { list.muted(f"It has every component the Inspector knows"); }
+                else { list.muted(f"No component matches"); }
+            }
+        }
+        if (picked.is_some()) { menu.close_popup(); }
+        return picked;
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -178,6 +307,8 @@ namespace GLT::editor {
         std::str material_type = std::type_name<GLT::render::material>();
         std::str mesh_type = std::type_name<GLT::render::mesh>();
         bool has_material = GLT::editor::listed(names.as_span(), material_type);
+        // has one of its own (not the section a geometry gets without one)
+        bool owns_material = world.has<GLT::render::material>(e);
         for (GLT::inspect::component_entry& entry : services.inspectors.entries()) {
             for (std::string& n : names) {
                 if (n.as_str() != entry.type_name) { continue; }
@@ -202,7 +333,7 @@ namespace GLT::editor {
             gear_clicked = gear_resp.clicked;
             mut std::ui::painter p = w.painter();
             if (gear_resp.state.hover > 0.0) {
-                p.list.fill(gear, t.text.with_alpha(0.08 * gear_resp.state.hover), 5.0);
+                std::ui::styled::box(mut p, gear, t.text.with_alpha(0.08 * gear_resp.state.hover), 5.0);
             }
             f32 gs = (16.0 * k).round();
             p.list.draw_icon(std::ui::icon::settings, std::ui::rect{ .x = gear.x + ((g - gs) * 0.5).round(),
@@ -239,8 +370,9 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 8.0);
         GLT::editor::panel_heading(mut w, st, "components", std::format(f"{names.length()}").as_str());
 
-        // a section per component: a header (a click opens or closes it), then what draws it
+        // a section per component: a header (a click opens or closes it, its bin removes it), then what draws it
         f32 head_h = (30.0 * k).round();
+        mut std::option<std::string> remove_type = std::none;
         for (usize i : 0..names.length()) {
             std::str type_name = names[i].as_str();
             bool open = GLT::editor::section_open(st, type_name);
@@ -254,13 +386,32 @@ namespace GLT::editor {
                 std::none => if (is_material) { std::string::from("Material") }
                     else { GLT::inspect::label_of(type_name) },
             };
+            // what the entity really has and the Inspector may take away (not managed by code)
+            bool removable = if (is_material) { owns_material } else {
+                match (entry) {
+                    std::some(en) => en.add.is_some(),
+                    std::none => false,
+                }
+            };
             mut std::ui::immediate::scope section = w.id(std::hash(type_name));
             {
                 std::ui::rect r = section.allocate(std::ui::vec2{ .x = section.available_width(), .y = head_h });
+                f32 bin_w = (24.0 * k).round();
+                std::ui::rect bin = std::ui::rect{ .x = r.right() - bin_w - (3.0 * k).round(),
+                    .y = r.y + ((head_h - bin_w) * 0.5).round(), .width = bin_w, .height = bin_w };
+                // the head, then the bin on it (the last one under the mouse takes it)
                 std::ui::immediate::response head = section.interact(std::hash("inspector section"), r);
-                if (head.clicked) { st.inspector.chosen.insert(std::string::from(type_name), !open); }
+                std::ui::immediate::response bin_resp = if (removable) {
+                    section.interact(std::hash("inspector remove"), bin)
+                } else { std::ui::immediate::response{} };
+                if (removable && bin_resp.state.hovered) {
+                    std::string tip = std::format(f"Remove {label.as_str()} from the entity");
+                    section.tooltip(tip.as_str());
+                }
+                if (bin_resp.clicked) { remove_type = std::some(std::string::from(type_name)); }
+                else if (head.clicked) { st.inspector.chosen.insert(std::string::from(type_name), !open); }
                 mut std::ui::painter p = section.painter();
-                p.list.fill(r, t.text.with_alpha(0.045 + 0.03 * head.state.hover), (6.0 * k).round());
+                std::ui::styled::box(mut p, r, t.text.with_alpha(0.045 + 0.03 * head.state.hover), (6.0 * k).round());
                 f32 s = (10.0 * k).round();
                 p.list.draw_icon(if (open) { std::ui::icon::chevron_down } else { std::ui::icon::chevron_right },
                     std::ui::rect{ .x = r.x + (9.0 * k).round(), .y = r.y + ((head_h - s) * 0.5).round(), .width = s,
@@ -272,18 +423,31 @@ namespace GLT::editor {
                 f32 lx = r.x + (50.0 * k).round();
                 f32 ly = r.y + ((head_h - strong.size * 1.25) * 0.5).round();
                 f32 lw = p.text(std::ui::vec2{ .x = lx, .y = ly }, label.as_str(), strong);
-                // the type's full name, faint, where there is room
+                // the type's full name, faint, where there is room (left of the bin)
+                f32 right = if (removable) { bin.x - (4.0 * k).round() } else { r.right() - (10.0 * k).round() };
                 std::ui::text_style mono = GLT::editor::ui_mono((10.5 * k).round(), t.faint);
                 f32 tw = p.measure(type_name, mono).x;
-                if (lx + lw + tw + 24.0 < r.right()) {
-                    _ = p.text(std::ui::vec2{ .x = r.right() - tw - (10.0 * k).round(),
-                        .y = r.y + ((head_h - mono.size * 1.25) * 0.5).round() }, type_name, mono);
+                if (lx + lw + tw + 24.0 < right) {
+                    _ = p.text(std::ui::vec2{ .x = right - tw, .y = r.y + ((head_h - mono.size * 1.25) * 0.5).round() },
+                        type_name, mono);
+                }
+                if (removable) {
+                    if (bin_resp.state.hover > 0.0) {
+                        std::ui::styled::box(mut p, bin, t.danger.with_alpha(0.16 * bin_resp.state.hover),
+                            (5.0 * k).round());
+                    }
+                    f32 bs = (13.0 * k).round();
+                    p.list.draw_icon(std::ui::icon::trash, std::ui::rect{ .x = bin.x + ((bin_w - bs) * 0.5).round(),
+                        .y = bin.y + ((bin_w - bs) * 0.5).round(), .width = bs, .height = bs },
+                        t.faint.mix(t.danger, bin_resp.state.hover));
                 }
             }
             if (open) {
                 std::ui::styled::gap(mut section, (4.0 * k).round());
                 if (is_material) {
                     GLT::editor::material_section(mut section, mut st, mut world, mut services.materials, e);
+                } else if (type_name == std::type_name<GLT::render::mesh>()) {
+                    GLT::editor::mesh_section(mut section, mut world, services.assets, e);
                 } else {
                     match (entry) {
                         std::some(en) => {
@@ -298,6 +462,43 @@ namespace GLT::editor {
                 }
             }
             std::ui::styled::gap(mut section, (6.0 * k).round());
+        }
+
+        // what the entity can be given: every registered type it hasn't (not managed by code), and a material
+        std::ui::styled::gap(mut w, (4.0 * k).round());
+        match (GLT::editor::add_component_button(mut w, mut st, services, names.as_span(), owns_material)) {
+            std::some(type_name) => {
+                if (type_name.as_str() == material_type) { world.add(e, GLT::render::material{}); }
+                else {
+                    match (services.inspectors.find(type_name.as_str())) {
+                        std::some(en) => match (en.add) {
+                            std::some(add) => unsafe { add(cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) },
+                            std::none => {},
+                        },
+                        std::none => {},
+                    }
+                }
+                st.inspector.chosen.insert(type_name.clone(), true);       // shown open
+                std::string label = GLT::editor::component_label(services, type_name.as_str());
+                GLT::editor::notify(mut st, std::format(f"Added {label.as_str()}").as_str(), false);
+            },
+            std::none => {},
+        }
+
+        // after drawing: the section is gone from the next frame on
+        match (remove_type) {
+            std::some(type_name) => {
+                std::string label = GLT::editor::component_label(services, type_name.as_str());
+                if (type_name.as_str() == material_type) { world.remove<GLT::render::material>(e); }
+                else {
+                    match (services.inspectors.find(type_name.as_str())) {
+                        std::some(en) => unsafe { (en.remove)(cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) },
+                        std::none => {},
+                    }
+                }
+                GLT::editor::notify(mut st, std::format(f"Removed {label.as_str()}").as_str(), false);
+            },
+            std::none => {},
         }
     }
 

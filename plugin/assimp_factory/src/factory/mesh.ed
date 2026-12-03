@@ -1,0 +1,293 @@
+
+import std;
+import assimp;
+import engine::render::scene;
+import engine::render::shapes;
+import engine::render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace assimp_factory {
+
+    // CONSTANTS =======================================================================================================
+
+    // What assimp does to a scene before it is read: faces split into triangles, smooth normals and tangents where the
+    // file has none, shared corners joined, the node tree applied to the vertices (one mesh in the root's space), lines
+    // and points sorted out of the triangle meshes, and v flipped (the engine's images go top to bottom)
+    private compile_time u32 steps = cast<u32>(ai::aiPostProcessSteps::aiProcess_Triangulate)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_GenSmoothNormals)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_CalcTangentSpace)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_JoinIdenticalVertices)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_PreTransformVertices)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_SortByPType)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindDegenerates)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindInvalidData)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ImproveCacheLocality)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FlipUVs);
+
+    // Extensions assimp lists that aren't bound: names too general to mean a model (any XML file, raw bytes), a game
+    // archive, and formats of animations only (no meshes to import)
+    private compile_time std::array<std::static_str, 6> left_out = ["xml", "raw", "pk3", "bvh", "md5anim", "md5camera"];
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The text of a NUL-terminated C string
+    private std::string text_of(std::raw_ptr<i8> c) {
+
+        if (c == nullptr) { return std::string{}; }
+        std::raw_ptr<u8> bytes = unsafe { cast::reinterpret<std::raw_ptr<u8>>(c) };
+        mut usize length = 0;
+        while (unsafe { *bytes.offset(length) } != 0) { length += 1; }
+        return std::string::from(unsafe { std::raw::str_from(bytes, length) });
+    }
+
+
+    // `text` with a NUL after it, for C
+    private std::string c_text(std::str text) {
+
+        mut std::string out = std::string::from(text);
+        out.push('\0');
+        return out;
+    }
+
+
+    private bool is_left_out(std::str extension) {
+
+        for (std::static_str e : assimp_factory::left_out) {
+            if (e == extension) { return true; }
+        }
+        return false;
+    }
+
+
+    private std::math::vec3 vec3_of(ai::aiVector3D v) { return std::math::vec3::make(v.x, v.y, v.z); }
+
+
+    // Some unit vector at a right angle to `normal`, for vertices without texture coordinates (assimp makes no
+    // tangents for them)
+    private std::math::vec3 any_tangent(std::math::vec3 normal) {
+
+        std::math::vec3 axis = if (normal.y.abs() < 0.99) { std::math::vec3::make(0.0, 1.0, 0.0) }
+            else { std::math::vec3::make(1.0, 0.0, 0.0) };
+        return std::math::normalize_or_zero(std::math::cross(axis, normal));
+    }
+
+
+    // The triangle mesh `m` of `scene` (null for any other: lines, points, nothing)
+    private std::raw_ptr<ai::aiMesh> triangle_mesh(std::raw_ptr<ai::aiScene> scene, u32 m) {
+
+        u32 triangles = cast::truncate<u32>(cast<i32>(ai::aiPrimitiveType::aiPrimitiveType_TRIANGLE));
+        std::raw_ptr<ai::aiMesh> at = unsafe { *(*scene).mMeshes.offset(cast<usize>(m)) };
+        ai::aiMesh& mesh = unsafe { *at };
+        if ((mesh.mPrimitiveTypes & triangles) == 0 || mesh.mNumFaces == 0) { return nullptr; }
+        return at;
+    }
+
+
+    // The name of the material `index` of `scene` ("material <index>" when it has none)
+    private std::string material_name(std::raw_ptr<ai::aiScene> scene, u32 index) {
+
+        if (index < unsafe { (*scene).mNumMaterials }) {
+            std::raw_ptr<ai::aiMaterial> material = unsafe { *(*scene).mMaterials.offset(cast<usize>(index)) };
+            mut ai::aiString name = default;
+            ai::aiReturn found = unsafe { ai::aiGetMaterialString(material,
+                cast::reinterpret<std::raw_ptr<i8>>(c"?mat.name"), 0, 0, mut &name) };
+            if (found == ai::aiReturn::aiReturn_SUCCESS && name.length > 0) {
+                return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&name.data),
+                    cast<usize>(name.length)) });
+            }
+        }
+        return std::format(f"material {index}");
+    }
+
+
+    // Appends the vertices and triangles of `mesh` (its indices moved past the vertices already there)
+    private std::result<void, std::string> append_mesh(ai::aiMesh& mesh,
+        mut std::darray<GLT::render::shapes::vertex>& vertices, mut std::darray<u32>& indices) {
+
+        if (cast<u64>(vertices.length()) + cast<u64>(mesh.mNumVertices) > cast<u64>(u32::max)) {
+            return std::error(std::string::from("more vertices than 32-bit indices reach"));
+        }
+        u32 base = cast::truncate<u32>(vertices.length());
+        std::raw_ptr<ai::aiVector3D> uvs = mesh.mTextureCoords[0];
+        bool has_tangents = mesh.mTangents != nullptr && mesh.mBitangents != nullptr;
+        for (u32 i : 0..mesh.mNumVertices) {
+            usize v = cast<usize>(i);
+            std::math::vec3 normal = if (mesh.mNormals != nullptr) {
+                std::math::normalize_or_zero(assimp_factory::vec3_of(unsafe { *mesh.mNormals.offset(v) }))
+            } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+
+            // the tangent made orthogonal to the normal; the sign says which way the bitangent goes
+            mut std::math::vec4 tangent = default;
+            if (has_tangents) {
+                std::math::vec3 t = assimp_factory::vec3_of(unsafe { *mesh.mTangents.offset(v) });
+                std::math::vec3 b = assimp_factory::vec3_of(unsafe { *mesh.mBitangents.offset(v) });
+                mut std::math::vec3 along = std::math::normalize_or_zero(t - normal * std::math::dot(normal, t));
+                if (std::math::dot(along, along) < 0.5) { along = assimp_factory::any_tangent(normal); }
+                f32 w = if (std::math::dot(std::math::cross(normal, along), b) < 0.0) { -1.0 } else { 1.0 };
+                tangent = std::math::vec4::make(along.x, along.y, along.z, w);
+            } else {
+                std::math::vec3 along = assimp_factory::any_tangent(normal);
+                tangent = std::math::vec4::make(along.x, along.y, along.z, 1.0);
+            }
+
+            std::math::vec2 uv = if (uvs != nullptr) {
+                std::math::vec3 u = assimp_factory::vec3_of(unsafe { *uvs.offset(v) });
+                std::math::vec2::make(u.x, u.y)
+            } else { std::math::vec2::make(0.0, 0.0) };
+            vertices.push(GLT::render::shapes::vertex{
+                .position = assimp_factory::vec3_of(unsafe { *mesh.mVertices.offset(v) }),
+                .normal = normal,
+                .tangent = tangent,
+                .uv = uv,
+            });
+        }
+
+        for (u32 f : 0..mesh.mNumFaces) {
+            ai::aiFace& face = unsafe { *mesh.mFaces.offset(cast<usize>(f)) };
+            if (face.mNumIndices != 3) { continue; }
+            for (usize c : 0..3) { indices.push(base + unsafe { *face.mIndices.offset(c) }); }
+        }
+        return std::ok();
+    }
+
+
+    // The triangle meshes of `scene` as one mesh: the meshes of one material make one part, with a slot named after
+    // the material, the materials in the order the file first uses them
+    private std::result<GLT::render::mesh_asset, std::string> mesh_of(std::raw_ptr<ai::aiScene> scene) {
+
+        mut std::darray<GLT::render::shapes::vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        mut std::darray<GLT::render::submesh> parts = default;
+        mut std::darray<GLT::render::material_slot> slots = default;
+        u32 count = unsafe { (*scene).mNumMeshes };
+        mut std::darray<u32> materials = default;
+        for (u32 m : 0..count) {
+            std::raw_ptr<ai::aiMesh> at = assimp_factory::triangle_mesh(scene, m);
+            if (at == nullptr) { continue; }
+            u32 material = unsafe { (*at).mMaterialIndex };
+            if (!materials.contains(material)) { materials.push(material); }
+        }
+        for (u32 material : materials) {
+            u32 first = cast::truncate<u32>(indices.length());
+            for (u32 m : 0..count) {
+                std::raw_ptr<ai::aiMesh> at = assimp_factory::triangle_mesh(scene, m);
+                if (at == nullptr || unsafe { (*at).mMaterialIndex } != material) { continue; }
+                assimp_factory::append_mesh(unsafe { *at }, mut vertices, mut indices)?;
+            }
+            u32 added = cast::truncate<u32>(indices.length()) - first;
+            if (added == 0) { continue; }
+            parts.push(GLT::render::submesh{ .first_index = first, .index_count = added,
+                .material_slot = cast::truncate<u32>(slots.length()) });
+            slots.push(GLT::render::material_slot{ .name = assimp_factory::material_name(scene, material) });
+        }
+        if (indices.is_empty()) { return std::error(std::string::from("no triangles")); }
+        return std::ok(GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(),
+            indices.as_span(), parts.as_span(), slots.as_span()));
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct mesh_factory {
+
+        std::darray<std::asset::binding> bindings() override {
+
+            mut ai::aiString list = default;
+            unsafe { ai::aiGetExtensionList(mut &list); }
+            std::str text = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&list.data),
+                cast<usize>(list.length)) };
+            mut std::darray<std::asset::binding> out = default;
+            for (std::str entry : text.split(';')) {
+                // "*.obj"
+                std::str pattern = entry.trim();
+                std::str extension = match (pattern.find(".")) {
+                    std::some(dot) => pattern.slice(dot + 1, pattern.length()),
+                    std::none => pattern,
+                };
+                if (extension.is_empty() || assimp_factory::is_left_out(extension)) { continue; }
+                out.push(std::asset::binding{ .extension = std::string::from(extension),
+                    .kind = std::string::from("glt.mesh") });
+            }
+            return out;
+        }
+
+
+        std::darray<u8> default_options(std::str kind) override { return std::darray<u8>{}; }
+
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override {
+
+            mut std::raw_ptr<ai::aiScene> scene = nullptr;
+            match (std::filesystem::os_path(source)) {
+                std::some(on_disk) => {
+                    std::string name = assimp_factory::c_text(on_disk.as_str());
+                    std::str name_text = name;
+                    unsafe {
+                        scene = ai::aiImportFile(cast::reinterpret<std::raw_ptr<i8>>(name_text.as_ptr()),
+                            assimp_factory::steps);
+                    }
+                },
+                std::none => {
+                    std::darray<u8> bytes = match (std::filesystem::read_bytes(source)) {
+                        std::ok(b) => move b,
+                        std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io,
+                            source.as_str())),
+                    };
+                    u32 length = match (cast::checked<u32>(bytes.length())) {
+                        std::some(l) => l,
+                        std::none => return std::error(std::asset::failure::of(std::asset::error::handler,
+                            std::format(f"{source.as_str()} is larger than assimp reads from memory").as_str())),
+                    };
+                    std::string hint = assimp_factory::c_text(source.extension());
+                    std::str hint_text = hint;
+                    unsafe {
+                        scene = ai::aiImportFileFromMemory(cast::reinterpret<std::raw_ptr<i8>>(bytes.as_span().as_ptr()),
+                            length, assimp_factory::steps, cast::reinterpret<std::raw_ptr<i8>>(hint_text.as_ptr()));
+                    }
+                },
+            }
+            if (scene == nullptr) {
+                std::string why = assimp_factory::text_of(unsafe { ai::aiGetErrorString() });
+                return std::error(std::asset::failure::of(std::asset::error::handler,
+                    std::format(f"{source.as_str()}: {why.as_str()}").as_str()));
+            }
+
+            std::result<GLT::render::mesh_asset, std::string> made = assimp_factory::mesh_of(scene);
+            unsafe { ai::aiReleaseImport(scene); }
+            GLT::render::mesh_asset mesh = match (move made) {
+                std::ok(m) => move m,
+                std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
+                    std::format(f"{source.as_str()}: {why.as_str()}").as_str())),
+            };
+            mut GLT::render::mesh_handler handler = GLT::render::mesh_handler{};
+            return handler.save(mesh, mut out);
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

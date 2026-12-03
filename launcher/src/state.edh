@@ -1,3 +1,4 @@
+
 import std;
 import data::settings;
 import data::projects;
@@ -157,7 +158,6 @@ namespace GLT::launcher {
 
     // Saves the launcher's settings
     void save(mut GLT::launcher::state& st);
-
 
     // TEMPLATE DECLARATION ============================================================================================
 

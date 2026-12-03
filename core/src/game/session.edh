@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -29,6 +30,7 @@ namespace GLT::game {
         u32                                         generation = 0;         // 0: no session
 
         bool is_valid();
+
         bool operator==(GLT::game::session_id& other) = default;
     }
 

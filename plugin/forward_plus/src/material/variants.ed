@@ -1,3 +1,4 @@
+
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
@@ -291,27 +292,38 @@ namespace forward_plus {
             mut u32 attributes = 0;
             mut bool lit = true;
             mut bool drawable = false;
+            mut std::darray<GLT::render::submesh> parts = default;
             match (s.meshes.get(p.entity)) {
                 std::some(mesh) => {
                     key = mesh.key;
                     attributes = mesh.attributes;
                     lit = mesh.lit;
                     drawable = mesh.count > 0;
+                    parts = mesh.parts.clone();
                 },
                 std::none => {},
             }
-            if (!drawable) { continue; }
-            match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit, p.material.clone(), mut arena,
-                mut uploaded)?) {
-                std::some(item) => {
-                    mut forward_plus::draw_item d = item;
-                    d.mesh = forward_plus::mesh_ref::entity(p.entity);
-                    d.model = p.model;
-                    std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
-                    d.distance = std::math::length(at - eye);
-                    if (d.order == forward_plus::draw_order::blended) { blended.push(d); } else { surfaces.push(d); }
-                },
-                std::none => {},
+            if (!drawable || p.materials.is_empty()) { continue; }
+            // one draw per part, with its slot's material (a mesh without parts: one draw of everything)
+            if (parts.is_empty()) { parts.push(GLT::render::submesh{}); }
+            for (GLT::render::submesh& part : parts) {
+                usize slot = if (cast<usize>(part.material_slot) < p.materials.length()) {
+                    cast<usize>(part.material_slot) } else { 0 };
+                match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit, p.materials[slot].clone(),
+                    mut arena, mut uploaded)?) {
+                    std::some(item) => {
+                        mut forward_plus::draw_item d = item;
+                        d.mesh = forward_plus::mesh_ref::entity(p.entity);
+                        d.model = p.model;
+                        d.first_index = part.first_index;
+                        d.index_count = part.index_count;
+                        std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
+                        d.distance = std::math::length(at - eye);
+                        if (d.order == forward_plus::draw_order::blended) { blended.push(d); }
+                        else { surfaces.push(d); }
+                    },
+                    std::none => {},
+                }
             }
         }
         blended.sort_by([](forward_plus::draw_item& a, forward_plus::draw_item& b) { return a.distance > b.distance; });

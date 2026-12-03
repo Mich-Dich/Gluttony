@@ -36,6 +36,16 @@ namespace GLT::render {
     }
 
 
+    // A part of an indexed geometry drawn with one material: `index_count` indices from `first_index`, drawn with the
+    // material of slot `material_slot` (GLT::render::material::slots)
+    struct submesh {
+
+        u32                                         first_index = 0;
+        u32                                         index_count = 0;
+        u32                                         material_slot = 0;
+    }
+
+
     // What a light is: a point (light in every direction from its position), a spot (a cone along the entity's -z) or a
     // directional light (parallel light along the entity's -z, from everywhere: a sun)
     enum light_kind : u8 {
@@ -100,6 +110,9 @@ namespace GLT::render {
 
         void set_indices(std::span<u32> indices) mut;
 
+        // The parts drawn with their own materials (ranges of the indices); none: the whole geometry with slot 0
+        void set_submeshes(std::span<GLT::render::submesh> parts) mut;
+
         // Elements per patch for `topology::patches`
         void set_patch_size(u32 size) mut;
 
@@ -109,10 +122,16 @@ namespace GLT::render {
         // GETTERS -----------------------------------------------------------------------------------------------------
 
         GLT::render::topology get_topology();
+
         u32 get_patch_size();
+
         usize get_element_count();                                  // of every stream
+
         std::span<GLT::render::stream> get_streams();
+
         std::span<u32> get_indices();                               // empty: draw the elements in order
+
+        std::span<GLT::render::submesh> get_submeshes();            // empty: one part, slot 0
 
         // The field `name` ("position") in any stream, the first one found
         std::option<GLT::render::found_field> find_field(std::str name);

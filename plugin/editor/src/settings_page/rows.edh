@@ -1,6 +1,8 @@
+
 import std;
 import app::keymap;
 import app::state;
+import engine::input::action;
 
 
 
@@ -29,6 +31,9 @@ namespace GLT::editor {
         std::string                                 note = default;
         std::ui::icon                               symbol = std::ui::icon::none;
         GLT::editor::action                         action = GLT::editor::action::quit;    // key rows
+        // game input rows: the field `action_field` of the action struct `action_type` (std::type_name)
+        std::string                                 action_type = default;
+        std::string                                 action_field = default;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -38,16 +43,19 @@ namespace GLT::editor {
     std::ui::color role_color(std::ui::styled::color_set& c, usize i);
 
 
-    // The rows of a section (1 appearance, 2 key bindings, 3 windows)
-    std::darray<GLT::editor::setting_entry> section_rows(usize section);
+    // The rows of a section (1 appearance, 2 key bindings, 3 windows, 4 game input: a row per bindable field of the
+    // action structs registered in `actions`)
+    std::darray<GLT::editor::setting_entry> section_rows(usize section, GLT::input::action_registry& actions);
 
 
     // The height a row's controls take when it is open, at the theme's `density`
     f32 controls_height(GLT::editor::setting_kind kind, f32 density);
 
 
-    // A row's controls, in `inner` (a region beside or under the row's title)
-    void row_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st, GLT::editor::setting_entry& e);
+    // A row's controls, in `inner` (a region beside or under the row's title). Game input rows rebind in `actions` and
+    // save the project's bindings file at once
+    void row_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st,
+        mut GLT::input::action_registry& actions, GLT::editor::setting_entry& e);
 
 
     // What the UI shows: `st.look`, with the theme colour Settings › Theme colours previews (`st.color_preview`) cycling

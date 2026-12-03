@@ -1,3 +1,4 @@
+
 import std;
 import engine::render::scene;
 import engine::render::material;
@@ -14,11 +15,11 @@ namespace world_plugin {
 
     // CONSTANTS =======================================================================================================
 
-    private compile_time std::static_str stone = "asset/material/dungeon_stone.minst";
-    private compile_time std::static_str floor_stone = "asset/material/dungeon_floor.minst";
-    private compile_time std::static_str wood = "asset/material/dungeon_wood.minst";
-    private compile_time std::static_str flame = "asset/material/dungeon_flame.minst";
-    private compile_time std::static_str water = "asset/material/dungeon_water.minst";
+    private compile_time std::static_str stone = "material/dungeon_stone.gminst";
+    private compile_time std::static_str floor_stone = "material/dungeon_floor.gminst";
+    private compile_time std::static_str wood = "material/dungeon_wood.gminst";
+    private compile_time std::static_str flame = "material/dungeon_flame.gminst";
+    private compile_time std::static_str water = "material/dungeon_water.gminst";
 
     private compile_time f32 wall_height = 3.2;
     private compile_time f32 wall_thickness = 0.4;
@@ -87,7 +88,7 @@ namespace world_plugin {
 
         _ = w.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::trs(centre, turn, size) },
-            GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) },
+            GLT::render::mesh::at(GLT::render::cube_mesh),
             GLT::render::material{ .asset = std::string::from(look) },
             GLT::world::member{ .region = region },
         );
@@ -153,7 +154,7 @@ namespace world_plugin {
         _ = w.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::zero(),
             std::math::quat::identity(), world_plugin::v(hx * 2.0, 1.0, hz * 2.0)) },
-            GLT::render::mesh{ .asset = std::string::from(GLT::render::plane_mesh) },
+            GLT::render::mesh::at(GLT::render::plane_mesh),
             GLT::render::material{ .asset = std::string::from(world_plugin::floor_stone) },
             GLT::world::member{ .region = region },
         );
@@ -184,7 +185,7 @@ namespace world_plugin {
         _ = w.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::trs(fire, std::math::quat::identity(),
             world_plugin::v(0.16, 0.22, 0.16)) },
-            GLT::render::mesh{ .asset = std::string::from(GLT::render::sphere_mesh) },
+            GLT::render::mesh::at(GLT::render::sphere_mesh),
             GLT::render::material{ .asset = std::string::from(world_plugin::flame) },
             GLT::world::member{ .region = region },
         );
@@ -295,7 +296,7 @@ namespace world_plugin {
         _ = w.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::trs(world_plugin::v(0.0, 0.45, 0.0),
             std::math::quat::identity(), world_plugin::v(2.2, 1.0, 2.2)) },
-            GLT::render::mesh{ .asset = std::string::from(GLT::render::plane_mesh) },
+            GLT::render::mesh::at(GLT::render::plane_mesh),
             GLT::render::material{ .asset = std::string::from(world_plugin::water) },
             GLT::world::member{ .region = r },
         );
@@ -456,14 +457,24 @@ namespace world_plugin {
                 return std::error(std::format(f"{file.as_str()} can't be written"));
             }
         }
-        std::filesystem::path materials = project / "asset" / "material";
-        _ = std::filesystem::create_directories(materials);
-        std::array<world_plugin::sample_material, 5> materials_written = world_plugin::sample_materials();
-        for (world_plugin::sample_material& m : materials_written) {
-            std::filesystem::path file = project / m.path;
-            if (!std::filesystem::exists(file)) { _ = std::filesystem::write_text(file, m.text); }
-        }
         return std::ok();
+    }
+
+
+    void write_sample_materials(mut GLT::render::material_library& library, mut std::asset::registry& assets) {
+
+        std::array<world_plugin::sample_material, 5> materials = world_plugin::sample_materials();
+        for (world_plugin::sample_material& m : materials) {
+            if (std::filesystem::exists(assets.root() / m.path)) { continue; }
+            match (GLT::render::parse_instance(m.text)) {
+                std::ok(source) => {
+                    if (library.create_instance(mut assets, m.path, move source) is std::error(problem)) {
+                        std::println(f"world: the sample material {m.path} can't be written: {problem.as_str()}");
+                    }
+                },
+                std::error(p) => { std::println(f"world: the sample material {m.path}:{p.line}: {p.message.as_str()}"); },
+            }
+        }
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

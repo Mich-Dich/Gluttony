@@ -1,0 +1,139 @@
+
+import std;
+import process;
+
+
+
+// The processing functions without a window, on a closed sphere the test makes (an icosahedron subdivided five times,
+// 20,480 triangles): statistics before and after reordering, simplification, meshlets and the cluster hierarchy.
+// `edaxc test` in plugin/mesh_optimizer runs it
+
+struct sphere_mesh {
+    std::darray<std::math::vec3> positions = default;
+    std::darray<u32> indices = default;
+}
+
+
+// The point halfway between `a` and `b` on the unit sphere, made once per edge
+u32 midpoint(mut sphere_mesh& m, mut std::hash_map<u64, u32>& made, u32 a, u32 b) {
+
+    u64 key = if (a < b) { (cast<u64>(a) << 32) | cast<u64>(b) }
+        else { (cast<u64>(b) << 32) | cast<u64>(a) };
+    match (made.get(key)) {
+        std::some(at) => return at,
+        std::none => {},
+    }
+    std::math::vec3 p = std::math::normalize_or_zero(m.positions[cast<usize>(a)] + m.positions[cast<usize>(b)]);
+    u32 at = cast::truncate<u32>(m.positions.length());
+    m.positions.push(p);
+    _ = made.insert(key, at);
+    return at;
+}
+
+
+sphere_mesh icosphere(u32 levels) {
+
+    f32 t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    mut sphere_mesh m = default;
+    std::array<f32, 36> corners = [-1.0, t, 0.0, 1.0, t, 0.0, -1.0, -t, 0.0, 1.0, -t, 0.0, 0.0, -1.0, t, 0.0, 1.0, t,
+        0.0, -1.0, -t, 0.0, 1.0, -t, t, 0.0, -1.0, t, 0.0, 1.0, -t, 0.0, -1.0, -t, 0.0, 1.0];
+    for (usize i : 0..12) {
+        m.positions.push(std::math::normalize_or_zero(std::math::vec3::make(corners[i * 3], corners[i * 3 + 1],
+            corners[i * 3 + 2])));
+    }
+    std::array<u32, 60> faces = [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7,
+        6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1];
+    for (u32 f : faces) { m.indices.push(f); }
+    for (u32 level : 0..levels) {
+        mut std::hash_map<u64, u32> made = std::hash_map<u64, u32>::with_capacity(m.indices.length());
+        mut std::darray<u32> finer = default;
+        mut usize i = 0;
+        while (i < m.indices.length()) {
+            u32 a = m.indices[i];
+            u32 b = m.indices[i + 1];
+            u32 c = m.indices[i + 2];
+            u32 ab = midpoint(mut m, mut made, a, b);
+            u32 bc = midpoint(mut m, mut made, b, c);
+            u32 ca = midpoint(mut m, mut made, c, a);
+            std::array<u32, 12> four = [a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca];
+            for (u32 v : four) { finer.push(v); }
+            i += 3;
+        }
+        m.indices = move finer;
+    }
+    return m;
+}
+
+
+bool all_below(std::span<u32> indices, usize count) {
+
+    for (u32 i : indices) {
+        if (cast<usize>(i) >= count) { return false; }
+    }
+    return true;
+}
+
+
+i32 main() {
+
+    sphere_mesh m = icosphere(5);
+    usize triangles = m.indices.length() / 3;
+    run_time check (triangles == 20480) else "the sphere";
+
+    // statistics, then the same triangles in vertex cache order
+    mesh_optimizer::mesh_statistics before = mesh_optimizer::analyze(m.indices.as_span(), m.positions.as_span(), 48);
+    run_time check (before.acmr > 0.5 && before.acmr <= 3.0 && before.atvr >= 1.0 && before.overdraw >= 1.0
+        && before.overfetch >= 1.0) else "the statistics are in their ranges";
+    std::darray<u32> ordered = mesh_optimizer::optimize_vertex_cache(m.indices.as_span(), m.positions.length());
+    mesh_optimizer::mesh_statistics after = mesh_optimizer::analyze(ordered.as_span(), m.positions.as_span(), 48);
+    run_time check (ordered.length() == m.indices.length() && after.acmr <= before.acmr && after.acmr < 0.8)
+        else "the cache order shades fewer vertices";
+
+    // simplified to a tenth: within the error, every index a vertex
+    mesh_optimizer::simplified coarse = mesh_optimizer::simplify(m.indices.as_span(), m.positions.as_span(),
+        m.indices.length() / 10, 0.05, false);
+    usize kept = coarse.indices.length() / 3;
+    run_time check (kept > 0 && kept <= triangles / 10 + triangles / 100 && coarse.error <= 0.05)
+        else "a tenth of the triangles within the error";
+    run_time check (all_below(coarse.indices.as_span(), m.positions.length())) else "simplified indices are vertices";
+
+    // meshlets: every triangle in exactly one, none larger than asked
+    mesh_optimizer::meshlet_set lets = mesh_optimizer::build_meshlets(m.indices.as_span(), m.positions.as_span(), 64,
+        124);
+    mut usize in_meshlets = 0;
+    for (mesh_optimizer::meshlet& l : lets.meshlets) {
+        in_meshlets += cast<usize>(l.triangle_count);
+        run_time check (l.vertex_count <= 64 && l.triangle_count <= 124) else "meshlet limits";
+    }
+    run_time check (in_meshlets == triangles && all_below(lets.vertices.as_span(), m.positions.length()))
+        else "the meshlets hold every triangle";
+
+    // the cluster hierarchy: the source triangles once in level 0, coarser levels above, terminal groups at the top
+    mesh_optimizer::cluster_lod lod = mesh_optimizer::build_cluster_lod(m.indices.as_span(), m.positions.as_span(),
+        128);
+    mut usize source = 0;
+    mut u32 deepest = 0;
+    for (mesh_optimizer::lod_cluster& c : lod.clusters) {
+        if (c.refined == -1) { source += cast<usize>(c.index_count) / 3; }
+        run_time check (c.index_count <= 128 * 3 && c.group >= 0
+            && cast::truncate<usize>(c.group) < lod.groups.length()) else "cluster sizes and groups";
+        mesh_optimizer::lod_group& g = lod.groups[cast::truncate<usize>(c.group)];
+        if (g.depth > deepest) { deepest = g.depth; }
+        if (c.refined >= 0) {
+            // made from a finer group, at a coarser level, with at least that group's error
+            mesh_optimizer::lod_group& finer = lod.groups[cast::truncate<usize>(c.refined)];
+            run_time check (finer.depth < g.depth || finer.error <= g.error)
+                else "coarser clusters come from finer groups";
+        }
+    }
+    run_time check (source == triangles) else "every source triangle in one level 0 cluster";
+    run_time check (deepest >= 2 && all_below(lod.indices.as_span(), m.positions.length()))
+        else "a hierarchy of several levels over the mesh's vertices";
+
+    std::println(f"mesh_optimizer: acmr {before.acmr} -> {after.acmr}, simplified to {kept} triangles");
+    usize levels = cast<usize>(deepest) + 1;
+    usize clusters = lod.clusters.length();
+    std::println(f"mesh_optimizer: {lets.meshlets.length()} meshlets, {clusters} clusters in {levels} levels");
+    std::println("mesh_optimizer: every check passed");
+    return 0;
+}

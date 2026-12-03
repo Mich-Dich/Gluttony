@@ -1,3 +1,4 @@
+
 import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
@@ -15,12 +16,34 @@ namespace GLT {
 
     // TYPES ===========================================================================================================
 
-    // A frame handed to the render thread: the renderer itself and the frame's number
+    // The renderer object of a view (an option so it can be taken out), by the view's id
+    private struct view_renderer {
+
+        u64                                         id = 0;
+        std::option<std::plugin<GLT::api::renderer>> renderer = std::none;
+    }
+
+
+    // A frame handed to the render thread, and handed back: the active renderer, the views' renderers and the frame's
+    // number
     private struct render_job {
 
         // an option so the render thread can take it out
         std::option<std::plugin<GLT::api::renderer>> renderer = std::none;
+        std::darray<GLT::view_renderer>             views = default;
         u64                                         frame = 0;
+    }
+
+
+    // A view: another object of the active renderer's plugin drawing a session's world into a target of its own
+    private struct view_slot {
+
+        u64                                         id = 0;
+        GLT::game::session_id                       session = default;
+        // here while the render thread doesn't have it
+        std::option<std::plugin<GLT::api::renderer>> renderer = std::none;
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        bool                                        first = true;           // its next extract sees everything
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -33,22 +56,40 @@ namespace GLT {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // A target no renderer will draw into: the host sees it closed (is_closed) and can say why
+    private void close_target(std::option<std::shared_ptr<GLT::api::offscreen_target>>& offscreen) {
+
+        match (offscreen) {
+            std::some(t) => (*t).close(),
+            std::none => {},
+        }
+    }
+
+
     // The render thread: renders each job it gets and sends the renderer back, until the job channel closes
     private void render_loop(std::channel_receiver<GLT::render_job>& jobs,
-        std::channel_sender<std::plugin<GLT::api::renderer>>& done) {
+        std::channel_sender<GLT::render_job>& done) {
 
         while (jobs.receive() is std::some(job)) {
             mut GLT::render_job current = move job;
-            mut std::plugin<GLT::api::renderer> renderer = match (std::take(mut current.renderer)) {
-                std::some(r) => move r,
-                std::none => continue,
-            };
             mut GLT::api::render_context ctx = GLT::api::render_context{ .frame = current.frame };
-            {
-                std::trace::zone traced = std::trace::begin("render");
-                renderer->render(mut ctx);
+            match (mut current.renderer) {
+                std::some(r) => {
+                    std::trace::zone traced = std::trace::begin("render");
+                    r->render(mut ctx);
+                },
+                std::none => {},
             }
-            if (done.send(move renderer).is_error()) { return; }
+            for (mut GLT::view_renderer& v : current.views) {
+                match (mut v.renderer) {
+                    std::some(r) => {
+                        std::trace::zone traced = std::trace::begin("render view");
+                        r->render(mut ctx);
+                    },
+                    std::none => {},
+                }
+            }
+            if (done.send(move current).is_error()) { return; }
         }
     }
 
@@ -64,10 +105,9 @@ namespace GLT {
         static GLT::render_system make() {
 
             std::channel<GLT::render_job> jobs = std::channel<GLT::render_job>::unbounded();
-            std::channel<std::plugin<GLT::api::renderer>> done =
-                std::channel<std::plugin<GLT::api::renderer>>::unbounded();
+            std::channel<GLT::render_job> done = std::channel<GLT::render_job>::unbounded();
             std::channel_receiver<GLT::render_job> job_input = jobs.receiver();
-            std::channel_sender<std::plugin<GLT::api::renderer>> done_output = done.sender();
+            std::channel_sender<GLT::render_job> done_output = done.sender();
             std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "render" },
                 [move job_input, move done_output]() {
                 GLT::render_loop(job_input, done_output);   // borrowed: the lambda owns both ends
@@ -95,6 +135,7 @@ namespace GLT {
                 std::some(p) => move p,
                 std::none => {
                     std::log::error(f"there is no renderer plugin [{name}]");
+                    GLT::close_target(offscreen);
                     return false;
                 },
             };
@@ -102,6 +143,7 @@ namespace GLT {
                 std::ok(made) => move made,
                 std::error(e) => {
                     std::log::error(f"the renderer [{name}] can't be loaded [{e}]");
+                    GLT::close_target(offscreen);
                     return false;
                 },
             };
@@ -117,6 +159,7 @@ namespace GLT {
                 std::error(e) => {
                     std::log::error(f"the renderer [{name}] can't attach to the window [{e.as_str()}]");
                     loaded->on_deactivate(mut ctx);
+                    GLT::close_target(offscreen);
                     return false;
                 },
             }
@@ -130,8 +173,8 @@ namespace GLT {
         }
 
 
-        void frame(mut std::ecs::world& world, GLT::game::session_id session, mut GLT::game::services& services,
-            u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
+        void frame(mut GLT::game::session_manager& sessions, GLT::game::session_id session,
+            mut GLT::game::services& services, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut {
 
             {
                 std::trace::zone waiting = std::trace::begin("wait for render thread");
@@ -149,26 +192,154 @@ namespace GLT {
                 first = true;                               // another session: its entities are new to the renderer
                 drawn = session;
             }
-            mut GLT::api::extract_context ctx = GLT::api::extract_context{
-                .world       = world,
-                .services    = services,
-                .frame       = pass,
-                .delta_time  = delta_time,
-                .framebuffer = size,
-                .first       = first,
-            };
-            {
-                std::trace::zone traced = std::trace::begin("extract");
-                renderer->extract(mut ctx);
+            match (sessions.find_mut(session)) {
+                std::some(s) => {
+                    mut GLT::api::extract_context ctx = GLT::api::extract_context{
+                        .world       = s.world,
+                        .services    = services,
+                        .frame       = pass,
+                        .delta_time  = delta_time,
+                        .framebuffer = size,
+                        .first       = first,
+                    };
+                    std::trace::zone traced = std::trace::begin("extract");
+                    renderer->extract(mut ctx);
+                    first = false;
+                },
+                std::none => {},
             }
-            first = false;
-            match (jobs.sender().send(GLT::render_job{ .renderer = std::some(move renderer), .frame = pass })) {
+            // every view from its own session's world
+            mut std::darray<GLT::view_renderer> handed = default;
+            for (mut GLT::view_slot& v : views) {
+                mut std::plugin<GLT::api::renderer> r = match (std::take(mut v.renderer)) {
+                    std::some(made) => move made,
+                    std::none => continue,
+                };
+                std::windowing::size wanted = match (v.target) {
+                    std::some(t) => (*t).requested(),
+                    std::none => framebuffer,
+                };
+                match (sessions.find_mut(v.session)) {
+                    std::some(s) => {
+                        mut GLT::api::extract_context ctx = GLT::api::extract_context{
+                            .world       = s.world,
+                            .services    = services,
+                            .frame       = pass,
+                            .delta_time  = delta_time,
+                            .framebuffer = wanted,
+                            .first       = v.first,
+                        };
+                        std::trace::zone traced = std::trace::begin("extract view");
+                        r->extract(mut ctx);
+                        v.first = false;
+                    },
+                    std::none => {},
+                }
+                handed.push(GLT::view_renderer{ .id = v.id, .renderer = std::some(move r) });
+            }
+            match (jobs.sender().send(GLT::render_job{ .renderer = std::some(move renderer), .views = move handed,
+                .frame = pass })) {
                 std::ok(_) => { in_flight = true; },
-                std::error(job) => {
+                std::error(job) => {                        // the render thread is gone: keep them here
                     mut GLT::render_job lost = move job;
-                    current = std::take(mut lost.renderer);
-                },       // the render thread is gone: keep it here
+                    this.take_back(mut lost);
+                },
             }
+        }
+
+
+        bool add_view(u64 id, GLT::game::session_id session, std::shared_ptr<GLT::api::offscreen_target> view_target,
+            mut GLT::api::lifecycle_context& ctx) mut {
+
+            wait();
+            if (current.is_none() || current_name.is_empty()) {
+                std::log::warn(f"view [{id}]: there is no active renderer to draw it");
+                (*view_target).close();
+                return false;
+            }
+            mut std::option<std::filesystem::path> path = std::none;
+            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                if (plugin.name.as_str() == current_name.as_str() && plugin.renderer) {
+                    path = std::some(plugin.path.clone());
+                }
+            }
+            mut std::plugin<GLT::api::renderer> loaded = match (path) {
+                std::some(p) => match (std::plugin<GLT::api::renderer>::load(p)) {
+                    std::ok(made) => move made,
+                    std::error(e) => {
+                        std::log::error(f"view [{id}]: the renderer [{current_name.as_str()}] can't be loaded [{e}]");
+                        (*view_target).close();
+                        return false;
+                    },
+                },
+                std::none => {
+                    (*view_target).close();
+                    return false;
+                },
+            };
+            loaded->on_activate(mut ctx);
+            GLT::api::attach_context attach = GLT::api::attach_context{ .window = std::windowing::native_handle{},
+                .framebuffer = (*view_target).requested(), .offscreen = std::some(view_target.clone()) };
+            match (loaded->attach(attach)) {
+                std::ok(_) => {},
+                std::error(e) => {
+                    std::log::error(f"view [{id}]: the renderer [{current_name.as_str()}] can't attach [{e.as_str()}]");
+                    loaded->on_deactivate(mut ctx);
+                    (*view_target).close();
+                    return false;
+                },
+            }
+            std::log::info(f"view [{id}] of [{current_name.as_str()}] attached for session {session.index}");
+            views.push(GLT::view_slot{ .id = id, .session = session, .renderer = std::some(move loaded),
+                .target = std::some(move view_target) });
+            return true;
+        }
+
+
+        void set_view_session(u64 id, GLT::game::session_id session) mut {
+
+            for (mut GLT::view_slot& v : views) {
+                if (v.id == id && !(v.session == session)) {
+                    v.session = session;
+                    v.first = true;
+                }
+            }
+        }
+
+
+        void remove_view(u64 id, mut GLT::api::lifecycle_context& ctx) mut {
+
+            wait();
+            mut std::option<usize> at = std::none;
+            for (usize i : 0..views.length()) { if (views[i].id == id) { at = std::some(i); } }
+            usize index = match (at) {
+                std::some(i) => i,
+                std::none => return,
+            };
+            mut GLT::view_slot gone = views.remove(index);
+            match (gone.target) {
+                std::some(t) => (*t).close(),
+                std::none => {},
+            }
+            match (std::take(mut gone.renderer)) {
+                std::some(r) => {
+                    mut std::plugin<GLT::api::renderer> old = move r;
+                    old->detach();
+                    old->on_deactivate(mut ctx);
+                    // its component types stay: the active renderer runs the same code
+                    std::log::info(f"view [{id}] detached");
+                    std::log::write_queued();
+                },
+                std::none => {},
+            }
+        }
+
+
+        std::darray<u64> view_ids() {
+
+            mut std::darray<u64> out = default;
+            for (GLT::view_slot& v : views) { out.push(v.id); }
+            return out;
         }
 
 
@@ -201,7 +372,7 @@ namespace GLT {
     private:
 
         std::channel<GLT::render_job>                       jobs;               // to the render thread
-        std::channel<std::plugin<GLT::api::renderer>>       done;               // the renderer coming back
+        std::channel<GLT::render_job>                       done;               // the renderers coming back
         std::option<std::thread::handle<void>>              thread = std::none;
         // here while the render thread doesn't have it
         std::option<std::plugin<GLT::api::renderer>>        current = std::none;
@@ -212,6 +383,8 @@ namespace GLT {
         bool                                                first = false;
         GLT::game::session_id                               drawn = default;    // the session extracted last
         u64                                                 frames = 0;
+        // more views of the active renderer (the editor's sessions shown side by side)
+        std::darray<GLT::view_slot>                         views = default;
 
 
         // Waits until the render thread has sent the renderer back
@@ -220,7 +393,8 @@ namespace GLT {
             if (!in_flight) { return; }
             match (done.receiver().receive()) {
                 std::some(back) => {
-                    current = std::some(move back);
+                    mut GLT::render_job returned = move back;
+                    this.take_back(mut returned);
                     frames += 1;
                 },
                 std::none => {},
@@ -229,13 +403,31 @@ namespace GLT {
         }
 
 
-        // Detaches and unloads the active renderer
+        // The renderers a job carried: the active one and each view's, back in their places
+        void take_back(mut GLT::render_job& job) mut {
+
+            current = std::take(mut job.renderer);
+            for (mut GLT::view_renderer& back : job.views) {
+                for (mut GLT::view_slot& v : views) {
+                    if (v.id == back.id) { v.renderer = std::take(mut back.renderer); }
+                }
+            }
+        }
+
+
+        // Detaches and unloads the active renderer, its views first
         void release(mut GLT::api::lifecycle_context& ctx) mut {
 
             wait();
+            for (u64 id : this.view_ids()) { this.remove_view(id, mut ctx); }
             match (std::take(mut current)) {
                 std::some(r) => {
                     mut std::plugin<GLT::api::renderer> old = move r;
+                    // the host drops its textures of the images detach frees, before its next frame
+                    match (target) {
+                        std::some(t) => (*t).close(),
+                        std::none => {},
+                    }
                     old->detach();
                     old->on_deactivate(mut ctx);
                     // its own component types, in every session
@@ -248,6 +440,7 @@ namespace GLT {
                         }
                     }
                     std::log::info(f"renderer [{current_name.as_str()}] detached after [{frames}] frames");
+                    std::log::write_queued();       // its records point at its texts: written before it goes
                 },
                 std::none => {},
             }

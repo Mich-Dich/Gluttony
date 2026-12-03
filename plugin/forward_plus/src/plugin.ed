@@ -1,3 +1,4 @@
+
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
@@ -37,6 +38,8 @@ import material::variants;
 namespace vk = std::graphics::vulkan;
 namespace rg = std::graphics::graph;
 namespace shaders = std::graphics::shaders;
+
+namespace GLT::renderer::forward_plus { }
 namespace forward_plus {
 
     // CONSTANTS =======================================================================================================
@@ -513,8 +516,9 @@ namespace forward_plus {
         std::option<forward_plus::preview_job>                  wanted_preview = std::none;
 
         // main thread only: the entities' materials, resolved
-        std::hash_map<std::ecs::entity, std::shared_ptr<GLT::render::material_instance>> material_cache =
-            std::hash_map<std::ecs::entity, std::shared_ptr<GLT::render::material_instance>>::with_capacity(64);
+        std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>> material_cache =
+            std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(
+                64);
         u64                                                     cache_generation = 0;
 
         u64                                                     frames_drawn = 0;
@@ -893,7 +897,8 @@ namespace forward_plus {
             u64 library_generation = ctx.services.materials.generation();
             if (ctx.first || library_generation != cache_generation) {
                 material_cache =
-                    std::hash_map<std::ecs::entity, std::shared_ptr<GLT::render::material_instance>>::with_capacity(64);
+                    std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(
+                64);
                 cache_generation = library_generation;
             } else {
                 std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::material>();
@@ -901,11 +906,15 @@ namespace forward_plus {
                 ctx.world.each(changed, [mut &stale](std::ecs::entity e, GLT::render::material& m) { stale.push(e); });
                 for (std::ecs::entity e : ctx.world.removed<GLT::render::material>()) { stale.push(e); }
                 for (std::ecs::entity e : ctx.world.removed<GLT::render::geometry>()) { stale.push(e); }
+                // a new geometry can have other material slots
+                std::ecs::filter reshaped = std::ecs::filter::make().changed<GLT::render::geometry>();
+                ctx.world.each(reshaped, [mut &stale](std::ecs::entity e, GLT::render::geometry& g) { stale.push(e); });
                 for (std::ecs::entity e : stale) { _ = material_cache.remove(e); }
             }
             // what the entities without a cached material name: read first, resolved with the library after
             mut std::darray<GLT::render::material> wanted = default;
             mut std::darray<std::ecs::entity> wanting = default;
+            mut std::darray<usize> slot_counts = default;
             for (forward_plus::located& l : where) {
                 if (material_cache.contains(l.entity)) { continue; }
                 wanting.push(l.entity);
@@ -913,6 +922,17 @@ namespace forward_plus {
                     std::some(m) => m.clone(),
                     std::none => GLT::render::material{},
                 });
+                // the slots the entity's geometry uses
+                mut usize slots = 1;
+                match (ctx.world.find<GLT::render::geometry>(l.entity)) {
+                    std::some(g) => {
+                        for (GLT::render::submesh& part : (*g.data).get_submeshes()) {
+                            slots = slots.max(cast<usize>(part.material_slot) + 1);
+                        }
+                    },
+                    std::none => {},
+                }
+                slot_counts.push(slots);
             }
             std::option<GLT::api::preview_request> asked = match (target) {
                 std::some(t) => (*t).take_preview(),
@@ -920,8 +940,10 @@ namespace forward_plus {
             };
             mut GLT::render::material_library& library = ctx.services.materials;
             for (usize i : 0..wanting.length()) {
-                std::shared_ptr<GLT::render::material_instance> found = library.find_with(wanted[i].asset.as_str(),
-                    wanted[i].overrides.as_span());
+                mut std::darray<std::shared_ptr<GLT::render::material_instance>> found = default;
+                for (usize slot : 0..slot_counts[i]) {
+                    found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
+                }
                 _ = material_cache.insert(wanting[i], move found);
             }
             fallback = std::some(library.find(GLT::render::error_material));
@@ -945,7 +967,7 @@ namespace forward_plus {
             for (forward_plus::located& l : where) {
                 match (material_cache.get(l.entity)) {
                     std::some(m) => placed.push(forward_plus::placement{ .entity = l.entity, .model = l.model,
-                        .material = m.clone() }),
+                        .materials = m.clone() }),
                     std::none => {},
                 }
             }

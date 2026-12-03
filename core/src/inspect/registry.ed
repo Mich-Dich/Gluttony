@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -57,23 +58,76 @@ namespace GLT::inspect {
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
+    // C's entry: its label, `draw`, `add` (none: managed) and removing it, made in the caller's code
+    private template<type C>
+    GLT::inspect::component_entry entry_of(
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw,
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)>> add) {
+
+        std::string label = if compile_time (std::meta::has_annotation<GLT::inspect::label, C>()) {
+            std::string::from(std::meta::annotation<GLT::inspect::label, C>().expect("checked").text)
+        } else {
+            GLT::inspect::label_of(std::type_name<C>())
+        };
+        return GLT::inspect::component_entry{
+            .id = std::meta::type_id<C>(),
+            .type_name = std::type_name<C>(),
+            .label = move label,
+            .draw = draw,
+            .add = add,
+            .remove = [](std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
+
+                unsafe {
+                    mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
+                    if (w.alive(e)) { w.remove<C>(e); }
+                }
+            },
+        };
+    }
+
+
+    // The reflected drawing of C's fields
+    private template<type C>
+    std::ui::edit draw_fields(std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
+
+        unsafe {
+            mut std::ui::immediate::scope& s =
+                *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
+            mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
+            if (!w.has<C>(e)) { return std::ui::edit{}; }
+            // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
+            mut C& value = w.get_mut_unmarked<C>(e);
+            std::ui::edit done = s.inspect_fields(mut value);
+            if (done.changed) { w.touch<C>(e); }
+            return done;
+        }
+    }
+
+
+    template<type C>
+    void register_managed_component(mut GLT::inspect::registry& registry) {
+
+        GLT::inspect::register_managed_component_with<C>(mut registry, [](std::raw_ptr<mut u8> scope_at,
+            std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+            return GLT::inspect::draw_fields<C>(scope_at, world_at, e);
+        });
+    }
+
+
+    template<type C>
+    void register_managed_component_with(mut GLT::inspect::registry& registry,
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
+
+        registry.add(GLT::inspect::entry_of<C>(draw, std::none));
+    }
+
+
     template<type C>
     void register_component(mut GLT::inspect::registry& registry) {
 
         GLT::inspect::register_component_with<C>(mut registry, [](std::raw_ptr<mut u8> scope_at,
             std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
-
-            unsafe {
-                mut std::ui::immediate::scope& s =
-                *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
-                mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
-                if (!w.has<C>(e)) { return std::ui::edit{}; }
-                // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
-                mut C& value = w.get_mut_unmarked<C>(e);
-                std::ui::edit done = s.inspect_fields(mut value);
-                if (done.changed) { w.touch<C>(e); }
-                return done;
-            }
+            return GLT::inspect::draw_fields<C>(scope_at, world_at, e);
         });
     }
 
@@ -82,17 +136,17 @@ namespace GLT::inspect {
     void register_component_with(mut GLT::inspect::registry& registry,
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
 
-        std::string label = if compile_time (std::meta::has_annotation<GLT::inspect::label, C>()) {
-            std::string::from(std::meta::annotation<GLT::inspect::label, C>().expect("checked").text)
-        } else {
-            GLT::inspect::label_of(std::type_name<C>())
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> add = [](std::raw_ptr<mut u8> world_at,
+            std::ecs::entity e) {
+
+            unsafe {
+                mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
+                if (!w.alive(e) || w.has<C>(e)) { return; }
+                C made = default;
+                w.add(e, move made);
+            }
         };
-        registry.add(GLT::inspect::component_entry{
-            .id = std::meta::type_id<C>(),
-            .type_name = std::type_name<C>(),
-            .label = move label,
-            .draw = draw,
-        });
+        registry.add(GLT::inspect::entry_of<C>(draw, std::some(add)));
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================

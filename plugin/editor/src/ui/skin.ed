@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -84,7 +85,7 @@ namespace GLT::editor {
         _ = p.text(std::ui::vec2{ .x = x, .y = (tab.bounds.y + (tab.bounds.height - line) * 0.5).round() }, tab.title, style);
         if (tab.closable) {
             if (tab.close_hover > 0.0) {
-                p.list.fill(tab.close.expanded(2.0), t.text.with_alpha(0.1 * tab.close_hover), 4.0);
+                std::ui::styled::box(mut p, tab.close.expanded(2.0), t.text.with_alpha(0.1 * tab.close_hover), 4.0);
             }
             p.list.draw_icon(std::ui::icon::close, tab.close.shrunk(3.0), t.faint.mix(t.text, tab.close_hover));
         }
@@ -274,7 +275,7 @@ namespace GLT::editor {
     f32 pill(mut std::ui::painter& p, std::ui::vec2 at, std::str text, std::ui::color fg, std::ui::color bg) {
 
         f32 w = GLT::editor::pill_width(mut p, text);
-        p.list.fill(std::ui::rect{ .x = at.x, .y = at.y, .width = w, .height = 20.0 }, bg, 10.0);
+        std::ui::styled::box(mut p, std::ui::rect{ .x = at.x, .y = at.y, .width = w, .height = 20.0 }, bg, 10.0);
         _ = p.text(std::ui::vec2{ .x = at.x + 8.0, .y = at.y + 2.5 }, text, GLT::editor::ui_text(11.5, fg));
         return w;
     }
@@ -298,10 +299,10 @@ namespace GLT::editor {
         for (std::str part : chord.split('+')) {
             f32 w = (p.measure(part, GLT::editor::ui_mono(11.5, t.text)).x + 14.0).round().max(24.0);
             std::ui::rect cap = std::ui::rect{ .x = x, .y = at.y, .width = w, .height = 22.0 };
-            p.list.fill(std::ui::rect{ .x = cap.x, .y = cap.y + 2.0, .width = cap.width, .height = cap.height },
-                t.line_strong, 5.0);
-            p.list.fill(cap, t.chrome.mix(t.text, if (t.light) { 0.0 } else { 0.04 }), 5.0);
-            p.list.stroke(cap, t.line, 5.0, 1.0);
+            std::ui::styled::box(mut p, std::ui::rect{ .x = cap.x, .y = cap.y + 2.0, .width = cap.width,
+                .height = cap.height }, t.line_strong, 5.0);
+            std::ui::styled::box(mut p, cap, t.chrome.mix(t.text, if (t.light) { 0.0 } else { 0.04 }), 5.0);
+            std::ui::styled::outline(mut p, cap, t.line, 5.0, 1.0);
             f32 tw = p.measure(part, GLT::editor::ui_mono(11.5, t.text)).x;
             _ = p.text(std::ui::vec2{ .x = (cap.x + (w - tw) * 0.5).round(), .y = cap.y + 3.5 }, part,
                 GLT::editor::ui_mono(11.5, t.text));

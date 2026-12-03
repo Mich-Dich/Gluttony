@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -6,29 +7,33 @@ import std;
 
 // Materials: what surfaces are made of, for every renderer. Two kinds of assets, as Unreal has them:
 //
-//   - A material (`.material` file) is a shader and what changes how it is compiled: its settings (blend mode,
+//   - A material (`.gmat` file) is a shader and what changes how it is compiled: its settings (blend mode,
 //     shading model, two-sided, the mask's cutoff), its parameters with their defaults, and GLSL that defines
 //     `surface()` (and optionally `vertex()`). The renderer wraps that code in its own passes and lighting
 //     (material/contract.glsl says what the code can use), so one material works in every renderer.
-//   - A material instance (`.minst` file) names a parent (a material or another instance) and overrides some of its
+//   - A material instance (`.gminst` file) names a parent (a material or another instance) and overrides some of its
 //     parameters and settings. Changing a value doesn't compile anything; changing a switch or a setting makes the
 //     renderer compile another variant of the parent's shader.
 //
 // An entity names its material in GLT::render::material and may override parameters of its own on top (a dynamic
 // instance: `GLT::render::set_parameter(world, e, "emissive_intensity", GLT::render::parameter_value::number(4.0))`).
-// The GLT::render::material_library every session shares (GLT::game::services: `ctx.services.materials`, made by the
-// application) loads the files of the project,
-// reloads them when they change, keeps what code adds ("demo:gold") and the engine's own ("engine:standard"), and
-// gives renderers resolved instances: every parameter decided, packed into the bytes their shaders read.
+// The files are assets of the project's content (std::asset, binary): the GLT::render::material_library every session
+// shares (GLT::game::services: `ctx.services.materials`, made by the application) loads them through the registry
+// (`ctx.services.assets`), follows their reloads, keeps what code adds ("demo:gold") and the engine's own
+// ("engine:standard"), and gives renderers resolved instances: every parameter decided, packed into the bytes their
+// shaders read. Textures are assets too (.gtex): images are imported into them.
 //
-//     material {                                       // a .material file
+// The text form below is how the engine's own materials are written (embedded in the engine) and what the
+// engine_factory plugin turns into .gmat and .gminst files (.material and .minst sources):
+//
+//     material {                                       // a .material source
 //         blend = masked;
 //         two_sided = true;
 //     }
 //     parameters {
 //         color   tint = (1, 1, 1, 1)          { group = "Look"; }
 //         float   sway = 0.2                   { min = 0; max = 1; }
-//         texture leaves = "asset/leaves.png"  { usage = color; wrap = repeat; }
+//         texture leaves = "texture/leaves.gtex" { usage = color; wrap = repeat; }
 //         switch  use_wind = true;
 //     }
 //     void vertex(inout vertex_data v) {
@@ -40,8 +45,8 @@ import std;
 //         o.opacity = c.a;
 //     }
 //
-//     instance {                                       // a .minst file
-//         parent = "asset/material/leaves.material";
+//     instance {                                       // a .minst source
+//         parent = "material/leaves.gmat";
 //         two_sided = false;
 //     }
 //     parameters {
@@ -66,9 +71,14 @@ namespace GLT::render {
     compile_time std::static_str flat_normal_texture = "engine:flat_normal";
     compile_time std::static_str checker_texture = "engine:checker";
 
-    // The files' extensions
-    compile_time std::static_str material_extension = "material";
-    compile_time std::static_str instance_extension = "minst";
+    // The asset files' extensions
+    compile_time std::static_str material_extension = "gmat";
+    compile_time std::static_str instance_extension = "gminst";
+    compile_time std::static_str texture_extension = "gtex";
+
+    // The text sources' extensions (what the engine_factory plugin reads)
+    compile_time std::static_str material_text_extension = "material";
+    compile_time std::static_str instance_text_extension = "minst";
 
     // An instance's parents go at most this deep (deeper, or a loop, is an error)
     compile_time usize max_instance_depth = 16;
@@ -205,7 +215,9 @@ namespace GLT::render {
     }
 
 
-    // A .material file as it reads: settings, parameters, and the GLSL after them (from line `code_line` of the file)
+    // A material: settings, parameters, and the GLSL after them (from line `code_line` of its text source). A .gmat file
+    // keeps it with std::archive
+    @std::asset::kind{ .name = "glt.material", .extension = "gmat", .version = 1 }
     struct material_source {
 
         // the comments before the first block, kept as they are
@@ -217,7 +229,9 @@ namespace GLT::render {
     }
 
 
-    // A .minst file as it reads: the parent's name, the settings and parameters it changes
+    // A material instance: the parent's name, the settings and parameters it changes. A .gminst file keeps it with
+    // std::archive
+    @std::asset::kind{ .name = "glt.material_instance", .extension = "gminst", .version = 1 }
     struct instance_source {
 
         std::string                                 header = default;       // the comments before the first block
@@ -250,16 +264,50 @@ namespace GLT::render {
     // What the editor lists: a material or instance the library knows, and where it is from
     struct material_entry {
 
-        // "asset/material/stone.material", "engine:standard"
+        // "material/stone.gmat", "engine:standard"
         std::string                                 name = default;
         bool                                        is_instance = false;
         // a file of the project (else the engine's or made by code)
         bool                                        is_file = false;
     }
 
+    // A texture asset (.gtex): 8-bit RGBA pixels; renderers get them with mips for a usage (material_library)
+    @std::asset::kind{ .name = "glt.texture", .extension = "gtex", .version = 1 }
+    struct texture_asset {
+
+        std::image::rgba8                           image = default;
+    }
+
+
+    // What a .gtex file says about its pixels (chunk "size"; the pixels are the chunk "pixels")
+    struct texture_info {
+
+        u32                                         width = 0;
+        u32                                         height = 0;
+    }
+
+
+    // Reads and writes .gtex files (the registry's handler of glt.texture)
+    struct texture_handler {
+
+        std::result<GLT::render::texture_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::render::texture_asset& value, mut std::asset::writer& out) mut;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
+
+    // Registers glt.material, glt.material_instance and glt.texture in `assets` (the application does it when it
+    // starts)
+    void register_materials(mut std::asset::registry& assets);
+
+    // A path of the old text layout ("asset/material/stone.material", "asset/rock.png") as the asset it becomes when
+    // imported ("material/stone.gmat", "rock.gtex"): without the leading "asset/", with the asset extension. Names with
+    // a ':' and other paths stay as they are
+    std::string asset_path_of(std::str old_path);
 
     // Reads a .material file's text. The first problem stops it
     std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text);
@@ -276,19 +324,24 @@ namespace GLT::render {
 
     // A kind's name in the files ("float", "vec3", "switch", ...), and the kind of a name
     std::static_str kind_name(GLT::render::parameter_kind kind);
+
     std::option<GLT::render::parameter_kind> kind_of_name(std::str name);
 
     // The names of the settings' values in the files ("opaque", "unlit", ...)
     std::static_str blend_name(GLT::render::blend_mode mode);
+
     std::static_str shading_name(GLT::render::shading_model model);
+
     std::static_str usage_name(GLT::render::texture_usage usage);
+
     std::static_str wrap_name(GLT::render::texture_wrap wrap);
+
     std::static_str filter_name(GLT::render::texture_filter filter);
 
     // Whether `value` can be a value of a `kind` parameter
     bool value_fits(GLT::render::parameter_kind kind, GLT::render::parameter_value& value);
 
-    // `value` as the files write it: `0.5`, `(1, 0.5, 0, 1)`, `true`, `"asset/a.png"`; vectors with `kind`'s count
+    // `value` as the files write it: `0.5`, `(1, 0.5, 0, 1)`, `true`, `"texture/a.gtex"`; vectors with `kind`'s count
     std::string value_text(GLT::render::parameter_kind kind, GLT::render::parameter_value& value);
 
     // A kind's default value: 0, (0, 0, 0, 0), white, false, "engine:white"
@@ -309,6 +362,7 @@ namespace GLT::render {
     // has none; clear_parameter takes it away again
     void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name,
         GLT::render::parameter_value value);
+
     void clear_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name);
 
     // TEMPLATE DECLARATION ============================================================================================
@@ -317,13 +371,19 @@ namespace GLT::render {
 
     // What an entity is drawn with: a material or an instance by name ("" is the standard material), and values of
     // its own for that material's parameters (switches can't be overridden here: they would compile a shader per
-    // entity). Change `overrides` with set_parameter / clear_parameter
+    // entity). Change `overrides` with set_parameter / clear_parameter. A mesh of several parts draws each part with
+    // the material of its slot: `slots[i]` for slot i when it names one, else `asset`; the overrides apply to every
+    // slot
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.material" }
     struct material {
 
         std::string                                 asset = default;
         std::darray<GLT::render::parameter_override> overrides = default;
+        std::darray<std::string>                    slots = default;
+
+        // The material slot `slot` is drawn with
+        std::str for_slot(usize slot);
     }
 
     // CLASS DECLARATION ===============================================================================================
@@ -341,13 +401,21 @@ namespace GLT::render {
         // GETTERS -----------------------------------------------------------------------------------------------------
 
         std::str name();
+
         u64 serial();
+
         GLT::render::texture_usage usage();
+
         u32 width();
+
         u32 height();
+
         u32 mip_count();
+
         u32 mip_width(u32 level);
+
         u32 mip_height(u32 level);
+
         std::span<u8> mip(u32 level);                               // tightly packed rows of RGBA8
     }
 
@@ -364,16 +432,23 @@ namespace GLT::render {
         // GETTERS -----------------------------------------------------------------------------------------------------
 
         std::str name();
+
         u64 serial();
+
         GLT::render::material_source& source();
+
         GLT::render::material_settings settings();
+
         std::span<GLT::render::parameter> parameters();
+
         std::option<usize> index_of(std::str name);
+
         bool has_vertex();                                          // the code defines vertex()
 
         // The parameter block (std430, in declaration order without the switches): its size, a multiple of 16, and
         // where parameter `i` starts in it
         u32 block_size();
+
         u32 offset_of(usize i);
 
         // Whether two materials compile to the same shaders (same code and parameter layout)
@@ -397,11 +472,17 @@ namespace GLT::render {
         // GETTERS -----------------------------------------------------------------------------------------------------
 
         std::str name();                                            // the material's or the instance's name
+
         GLT::render::material_asset& base();
+
         std::shared_ptr<GLT::render::material_asset> base_shared();
+
         GLT::render::material_settings settings();
+
         std::span<GLT::render::parameter_value> values();
+
         std::option<std::shared_ptr<GLT::render::texture_data>> texture_at(usize i);
+
         // drawn with the error material: something was wrong
         bool broken();
 
@@ -444,17 +525,15 @@ namespace GLT::render {
     }
 
 
-    // The materials, instances and textures of the open project (shared by every session, made by the application):
-    // loaded on first use, reloaded when their files change (update), kept by name. Names are paths relative to the
-    // project folder ("asset/material/stone.material"); names with a ':' come from the engine ("engine:...") or from
-    // code (add_material, add_instance, add_texture). Main thread only, like the world
+    // The materials, instances and textures of the open project (shared by every session, made by the application),
+    // kept by name. Names are paths of the content's assets ("material/stone.gmat"); names with a ':' come from the
+    // engine ("engine:...") or from code (add_material, add_instance, add_texture). A file asked for is loaded through
+    // the registry in the next update: until then it is drawn with the standard material (or its usage's fallback
+    // texture). Main thread only, like the world
     class material_library {
     public:
 
-        static GLT::render::material_library make(std::filesystem::path root);
-
-        // The project folder the names are relative to
-        std::filesystem::path& root();
+        static GLT::render::material_library make();
 
         // FINDING -----------------------------------------------------------------------------------------------------
 
@@ -475,6 +554,7 @@ namespace GLT::render {
 
         // The material or instance's source as loaded or edited, none when it is unknown or broken
         std::option<GLT::render::material_source> material_source_of(std::str name) mut;
+
         std::option<GLT::render::instance_source> instance_source_of(std::str name) mut;
 
         // What is wrong with `name` (its file, its parents, its textures, the renderers' compile errors); empty:
@@ -484,36 +564,44 @@ namespace GLT::render {
         // Every material and instance it knows: the engine's, the ones code added, the project's files
         std::darray<GLT::render::material_entry> entries() mut;
 
-        // Every texture name a parameter can take: the engine's, the ones code added, the project's images (PNG, JPEG,
-        // QOI)
+        // Every texture name a parameter can take: the engine's, the ones code added, the project's textures
         std::darray<std::string> texture_names() mut;
 
         // ADDING FROM CODE --------------------------------------------------------------------------------------------
 
         // A material, an instance or a texture under `name` (one with a ':', so it isn't taken for a file)
         void add_material(std::str name, GLT::render::material_source source) mut;
+
         void add_instance(std::str name, GLT::render::instance_source source) mut;
+
         void add_texture(std::str name, std::image::rgba8 image) mut;
 
         // EDITING -----------------------------------------------------------------------------------------------------
 
         // Replaces what `name` is in memory (an editor's working copy): drawn at once, written by save
         void edit_material(std::str name, GLT::render::material_source source) mut;
+
         void edit_instance(std::str name, GLT::render::instance_source source) mut;
 
-        // Writes an edited file; reads it again, dropping the edits
-        std::result<void, std::string> save(std::str name) mut;
+        // Writes an edited file through `assets`; revert drops the edits (the file is read again in the next update)
+        std::result<void, std::string> save(mut std::asset::registry& assets, std::str name) mut;
+
         void revert(std::str name) mut;
+
         bool is_edited(std::str name) mut;
 
-        // Writes a new file `name` (a path relative to the project) and knows it at once
-        std::result<void, std::string> create_material(std::str name, GLT::render::material_source source) mut;
-        std::result<void, std::string> create_instance(std::str name, GLT::render::instance_source source) mut;
+        // Writes a new asset file `name` (a content-relative path) and knows it at once
+        std::result<void, std::string> create_material(mut std::asset::registry& assets, std::str name,
+            GLT::render::material_source source) mut;
+
+        std::result<void, std::string> create_instance(mut std::asset::registry& assets, std::str name,
+            GLT::render::instance_source source) mut;
 
         // FRAME -------------------------------------------------------------------------------------------------------
 
-        // Reloads what changed on disk since the last call. Once per pass, before the plugins
-        void update() mut;
+        // Loads what was asked for since the last call and follows the registry's `changes` of this pass (files
+        // changed on disk). Once per pass, after the registry's update and before the plugins
+        void update(mut std::asset::registry& assets, std::span<std::asset::change> changes) mut;
 
         // Changes whenever a material, an instance or a texture was loaded, reloaded, added or edited (and whenever
         // a renderer reported), so a renderer or an editor knows to look again

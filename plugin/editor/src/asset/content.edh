@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -17,15 +18,23 @@ namespace GLT::editor {
 
         folder = 0,
         world,                              // .world, .region
-        mesh,                               // .mesh, .obj, .gltf, .glb, .fbx
-        material,                           // .material (and .mat, .graph)
-        material_instance,                  // .minst
-        image,                              // .png, .jpg, .jpeg, .qoi, .ktx2
+        mesh,                               // .gmesh, and the models assimp reads (.obj, .gltf, .fbx, ...)
+        material,                           // .gmat, and the source .material
+        material_instance,                  // .gminst, and the source .minst
+        image,                              // .gtex, and the sources .png, .jpg, .jpeg, .qoi, .ktx2
         audio,                              // .ogg, .wav, .mp3, .flac
         code,                               // .ed, .edh
         shader,                             // .glsl, .vert, .frag, .comp, .slang, .spv
         config,                             // .cfg, .edp, .layout, .json, .toml
         other,
+    }
+
+
+    // One filter of the import dialog: its name and the files it shows ("Mesh (.gmesh)", "*.obj *.OBJ *.fbx ...")
+    struct import_filter {
+
+        std::string                                 name = default;
+        std::string                                 patterns = default;
     }
 
 
@@ -44,7 +53,7 @@ namespace GLT::editor {
     // called, not every frame
     struct content_browser {
 
-        std::filesystem::path                       root = default;         // the project folder
+        std::filesystem::path                       root = default;         // the project's content folder
         std::filesystem::path                       current = default;      // the open folder
         // the folders below root, depth first, by name
         std::darray<GLT::editor::asset_entry>       tree = default;
@@ -61,6 +70,37 @@ namespace GLT::editor {
         // the last item clicked and when: double-clicks
         std::string                                 clicked = default;
         f64                                         clicked_at = -10.0;
+        // the asset registry's files (assets and strays) when the folder was last read: another count reads it again
+        usize                                       files_seen = 0;
+        bool                                        hovered = false;        // the mouse is over the panel's items
+
+        // the item renamed in place ("" none), the name typed, and the frames its field has been up
+        std::string                                 renaming = default;
+        bool                                        rename_in_tree = false; // its field is in the tree, not a cell
+        std::string                                 rename_text = default;
+        u32                                         rename_frames = 0;
+        // the item the context menu is for ("" the open folder itself), where it opens, and the click that opens it
+        std::string                                 context = default;
+        bool                                        context_in_tree = false;
+        std::ui::rect                               context_at = default;
+        bool                                        context_flip = false;
+        // the item to delete once the confirmation under `delete_at` says so ("" none)
+        std::string                                 deleting = default;
+        usize                                       deleting_files = 0;     // in it, when it is a folder
+        std::ui::rect                               delete_at = default;
+        bool                                        delete_flip = false;
+        // the item pressed on to drag it onto a folder ("" none), where the press was, and whether it moved enough
+        std::string                                 dragged = default;
+        std::ui::vec2                               drag_from = default;
+        bool                                        dragging = false;
+        // the import dialog while it is shown, and the folder of the last file imported (where it opens next)
+        std::option<std::windowing::file_dialog>    import_dialog = std::none;
+        std::string                                 import_from = default;
+        // a file chosen that can become several kinds of asset: the menu of them under `import_at`
+        std::string                                 import_source = default;
+        std::darray<std::string>                    import_kinds = default;
+        std::ui::rect                               import_at = default;
+        bool                                        import_flip = false;
 
         static GLT::editor::content_browser make(std::filesystem::path root);
 
@@ -70,10 +110,15 @@ namespace GLT::editor {
 
         // Back and forward through the history, and up to the open folder's parent (not above root)
         void back() mut;
+
         void forward() mut;
+
         void up() mut;
+
         bool can_back();
+
         bool can_forward();
+
         bool can_up();
 
         // Reads the tree and the open folder again
@@ -87,6 +132,7 @@ namespace GLT::editor {
 
         // Whether the tree shows the folders below `folder`; toggle() opens or closes it
         bool is_expanded(std::str folder);
+
         void toggle(std::str folder) mut;
 
         // Whether `folder` has folders below it in the tree
@@ -94,6 +140,21 @@ namespace GLT::editor {
 
         // Opens the open folder's parents in the tree (root down to the folder above it)
         void reveal() mut;
+
+        // The content-relative path of `path` (root or a path below it), "" for root itself
+        std::string relative(std::str path);
+
+        // A path in `folder` for a new item called `name` (with `extension`, "" for a folder) that is free: "New
+        // folder", else "New folder 2", "New folder 3", ...
+        std::filesystem::path free_path(std::filesystem::path& folder, std::str name, std::str extension);
+
+        // After the item `from` was moved to `to` (absolute paths): the open folder, the history, the tree's open
+        // folders and the selection follow it, and the folders are read again
+        void follow_move(std::str from, std::str to) mut;
+
+        // After the item `path` was deleted: the open folder and the history leave it (to the nearest folder above),
+        // the selection goes, and the folders are read again
+        void follow_remove(std::str path) mut;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -108,6 +169,24 @@ namespace GLT::editor {
 
     // A colour per kind for the strip at the bottom of a tile (the accent marks the selection)
     std::ui::color strip_of(GLT::editor::asset_kind kind);
+
+
+    // An asset kind's name for people: "glt.material_instance" → "Material instance"
+    std::string kind_label(std::str kind);
+
+
+    // The import dialog's filters for what the factories import (`bindings`): everything they import first, then each
+    // kind's files, then all files. Patterns are given in lower and upper case (the dialogs compare cases)
+    std::darray<GLT::editor::import_filter> import_filters(std::span<std::asset::binding> bindings,
+        std::span<std::asset::kind_info> kinds);
+
+
+    // Whether `name` can name a file or a folder of the content: not empty, without '/', not "." or ".."
+    bool valid_name(std::str name);
+
+
+    // Whether `path` is `prefix` or a path below it
+    bool is_under(std::str path, std::str prefix);
 
     // TEMPLATE DECLARATION ============================================================================================
 

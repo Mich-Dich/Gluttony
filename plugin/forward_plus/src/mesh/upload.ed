@@ -1,3 +1,4 @@
+
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
@@ -34,27 +35,47 @@ namespace forward_plus {
     private void add_inputs(mut vk::graphics_pipeline_desc& d, forward_plus::mesh_key key) {
 
         d.add_binding(vk::vertex_binding{ .binding = 0, .stride = key.position_stride });
-        d.add_attribute(vk::vertex_attribute{ .location = 0, .format = key.position_format,
-            .offset = key.position_offset, .binding = 0 });
+        d.add_attribute(vk::vertex_attribute{
+            .location = 0,
+            .format = key.position_format,
+            .offset = key.position_offset,
+            .binding = 0
+        });
         if (key.normal_format != 0) {
             d.add_binding(vk::vertex_binding{ .binding = 1, .stride = key.normal_stride });
-            d.add_attribute(vk::vertex_attribute{ .location = 1, .format = key.normal_format,
-                .offset = key.normal_offset, .binding = 1 });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 1,
+                .format = key.normal_format,
+                .offset = key.normal_offset,
+                .binding = 1
+            });
         }
         if (key.color_format != 0) {
             d.add_binding(vk::vertex_binding{ .binding = 2, .stride = key.color_stride });
-            d.add_attribute(vk::vertex_attribute{ .location = 2, .format = key.color_format, .offset = key.color_offset,
-                .binding = 2 });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 2,
+                .format = key.color_format,
+                .offset = key.color_offset,
+                .binding = 2
+            });
         }
         if (key.uv_format != 0) {
             d.add_binding(vk::vertex_binding{ .binding = 3, .stride = key.uv_stride });
-            d.add_attribute(vk::vertex_attribute{ .location = 3, .format = key.uv_format, .offset = key.uv_offset,
-                .binding = 3 });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 3,
+                .format = key.uv_format,
+                .offset = key.uv_offset,
+                .binding = 3
+            });
         }
         if (key.tangent_format != 0) {
             d.add_binding(vk::vertex_binding{ .binding = 4, .stride = key.tangent_stride });
-            d.add_attribute(vk::vertex_attribute{ .location = 4, .format = key.tangent_format,
-                .offset = key.tangent_offset, .binding = 4 });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 4,
+                .format = key.tangent_format,
+                .offset = key.tangent_offset,
+                .binding = 4
+            });
         }
     }
 
@@ -190,6 +211,7 @@ namespace forward_plus {
             .streams = move buffers,
             .indices = move index_buffer,
             .count = count,
+            .parts = std::darray<GLT::render::submesh>::from(data.get_submeshes()),
             .key = key_index,
             .attributes = attributes,
             .lit = lit,

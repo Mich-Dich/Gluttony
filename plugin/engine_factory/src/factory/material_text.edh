@@ -1,0 +1,44 @@
+
+import std;
+import engine::render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace engine_factory {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Imports the text form of materials (.material) and instances (.minst) as glt.material and glt.material_instance:
+    // what the engine used before its materials were assets, and what is easiest to write by hand
+    struct material_text_factory : std::asset::factory {
+
+        std::darray<std::asset::binding> bindings() override;
+
+        std::darray<u8> default_options(std::str kind) override;
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The paths a material or an instance names (texture defaults and values, the parent) as the assets they became
+    // (GLT::render::asset_path_of: "asset/rock.png" -> "rock.gtex", "asset/material/stone.material" ->
+    // "material/stone.gmat")
+    void use_asset_paths(mut GLT::render::material_source& source);
+
+    void use_asset_paths(mut GLT::render::instance_source& source);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

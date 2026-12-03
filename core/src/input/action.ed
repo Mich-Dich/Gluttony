@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -180,6 +181,8 @@ namespace GLT::input {
             if compile_time (f.has<GLT::input::bind>()) {
                 GLT::input::bind given = f.annotation<GLT::input::bind>().expect("checked");
                 binding.text = std::string::from(given.to);
+                binding.default_text = std::string::from(given.to);
+                binding.bindable = true;
                 binding.scale = given.scale;
                 match (GLT::input::parse_binding(given.to)) {
                     std::ok(parsed) => { binding.sources = move parsed; },
@@ -382,8 +385,26 @@ namespace GLT::input {
         static GLT::input::action_registry make() { return GLT::input::action_registry{}; }
 
 
-        void add(GLT::input::action_type entry) mut {
+        void add(GLT::input::action_type given) mut {
 
+            mut GLT::input::action_type entry = move given;
+            // what the project rebound
+            for (GLT::input::binding_override& o : overrides) {
+                if (o.type_name.as_str() != entry.type_name) { continue; }
+                for (mut GLT::input::field_binding& f : entry.fields) {
+                    if (f.field != o.field.as_str() || !f.bindable) { continue; }
+                    match (GLT::input::parse_binding(o.text.as_str())) {
+                        std::ok(parsed) => {
+                            f.sources = move parsed;
+                            f.text = o.text.clone();
+                        },
+                        std::error(problem) => {
+                            std::string which = std::format(f"{o.type_name.as_str()}.{o.field.as_str()}");
+                            std::log::warn(f"input: the rebinding of {which.as_str()} is wrong: {problem.as_str()}");
+                        },
+                    }
+                }
+            }
             for (mut GLT::input::action_type& e : list) {
                 if (e.id == entry.id) {
                     e = move entry;
@@ -411,13 +432,120 @@ namespace GLT::input {
                 if (e.type_name != type_name) { continue; }
                 for (mut GLT::input::field_binding& f : e.fields) {
                     if (f.field != field) { continue; }
+                    if (!f.bindable) { return std::error(std::format(f"{type_name}.{field} has no @bind")); }
                     f.sources = GLT::input::parse_binding(text)?;
                     f.text = std::string::from(text);
+                    std::string type_text = std::string::from(type_name);
+                    std::string field_text = std::string::from(field);
+                    overrides.retain([&type_text, &field_text](GLT::input::binding_override& o) {
+                        return !(o.type_name == type_text && o.field == field_text);
+                    });
+                    if (f.text != f.default_text) {
+                        overrides.push(GLT::input::binding_override{ .type_name = move type_text,
+                            .field = move field_text, .text = f.text.clone() });
+                    }
                     return std::ok();
                 }
                 return std::error(std::format(f"{type_name} has no field '{field}'"));
             }
             return std::error(std::format(f"no action struct '{type_name}' is registered"));
+        }
+
+
+        void reset(std::str type_name, std::str field) mut {
+
+            mut std::string wanted = default;
+            for (GLT::input::action_type& e : list) {
+                if (e.type_name != type_name) { continue; }
+                for (GLT::input::field_binding& f : e.fields) {
+                    if (f.field == field) { wanted = f.default_text.clone(); }
+                }
+            }
+            _ = this.rebind(type_name, field, wanted.as_str());
+        }
+
+
+        bool is_rebound(std::str type_name, std::str field) {
+
+            for (GLT::input::binding_override& o : overrides) {
+                if (o.type_name.as_str() == type_name && o.field.as_str() == field) { return true; }
+            }
+            return false;
+        }
+
+
+        void load(std::filesystem::path file) mut {
+
+            bindings_file = std::some(file.clone());
+            std::string text = match (std::filesystem::read_text(file)) {
+                std::ok(t) => move t,
+                std::error(_) => return,
+            };
+            mut usize line_number = 0;
+            for (std::str raw : text.as_str().split('\n')) {
+                line_number += 1;
+                std::str line = raw.trim();
+                if (line.is_empty() || line.starts_with("#")) { continue; }
+                // `type_name.field = binding`: the binding has '=' of its own, the name doesn't
+                mut std::option<usize> equals = std::none;
+                mut std::option<usize> dot = std::none;
+                for (usize i : 0..line.length()) {
+                    if (line.byte(i) == 61 && equals.is_none()) { equals = std::some(i); }         // '='
+                }
+                usize at = match (equals) {
+                    std::some(i) => i,
+                    std::none => {
+                        std::log::warn(f"input: line {line_number} of the bindings file has no '='");
+                        continue;
+                    },
+                };
+                std::str name = line.slice(0, at).trim();
+                for (usize i : 0..name.length()) { if (name.byte(i) == 46) { dot = std::some(i); } }      // '.'
+                usize split = match (dot) {
+                    std::some(i) => i,
+                    std::none => {
+                        std::log::warn(f"input: line {line_number} of the bindings file names no field (type.field)");
+                        continue;
+                    },
+                };
+                GLT::input::binding_override o = GLT::input::binding_override{
+                    .type_name = std::string::from(name.slice(0, split)),
+                    .field = std::string::from(name.slice(split + 1, name.length())),
+                    .text = std::string::from(line.slice(at + 1, line.length()).trim()),
+                };
+                // the types already registered take it now, the others when they are
+                for (GLT::input::action_type& e : list) {
+                    if (e.type_name == o.type_name.as_str()) {
+                        match (this.rebind(e.type_name, o.field.as_str(), o.text.as_str())) {
+                            std::ok(_) => {},
+                            std::error(problem) => std::log::warn(f"input: {problem.as_str()}"),
+                        }
+                    }
+                }
+                if (!this.is_rebound(o.type_name.as_str(), o.field.as_str())) { overrides.push(move o); }
+            }
+        }
+
+
+        std::result<void, std::string> save() {
+
+            std::filesystem::path file = match (bindings_file) {
+                std::some(f) => f.clone(),
+                std::none => return std::ok(),
+            };
+            mut std::string text =
+                std::string::from("# The project's rebound actions (type.field = binding), written by the editor\n");
+            for (GLT::input::binding_override& o : overrides) {
+                text.push_str(std::format(f"{o.type_name.as_str()}.{o.field.as_str()} = {o.text.as_str()}\n").as_str());
+            }
+            match (std::filesystem::create_directories(file.parent())) {
+                std::ok(_) => {},
+                std::error(e) => return std::error(std::format(f"{e}")),
+            }
+            return match (std::filesystem::write_text(file, text.as_str())) {
+                std::ok(_) => std::ok(),
+                std::error(e) => std::error(std::format(f"{e}")),
+            };
         }
 
 
@@ -453,6 +581,9 @@ namespace GLT::input {
 
     private:
         std::darray<GLT::input::action_type>        list = default;
+        // the project's rebindings, and where they are kept (load)
+        std::darray<GLT::input::binding_override>   overrides = default;
+        std::option<std::filesystem::path>          bindings_file = std::none;
     }
 
     // CLASS PUBLIC ====================================================================================================

@@ -1,6 +1,6 @@
 # Materials
 
-What surfaces are made of, for every renderer. Core defines the files, the GLSL contract and the library
+What surfaces are made of, for every renderer. Core defines the asset kinds, the GLSL contract and the library
 (`src/render/material.edh`); a renderer compiles materials into its own passes (Forward+ does); the editor edits them
 (the Material window, the Inspector, Content).
 
@@ -8,18 +8,30 @@ The model is Unreal's, kept small:
 
 | Unreal | Here |
 | --- | --- |
-| Material (graph → HLSL, blend mode, shading model, two-sided, usage) | **Material**: a `.material` file with settings, parameters and GLSL code |
-| Material instance constant (parent, parameter and base-property overrides, static switches) | **Instance**: a `.minst` file naming a parent (a material or another instance) |
+| Material (graph → HLSL, blend mode, shading model, two-sided, usage) | **Material**: a `.gmat` asset with settings, parameters and GLSL code |
+| Material instance constant (parent, parameter and base-property overrides, static switches) | **Instance**: a `.gminst` asset naming a parent (a material or another instance) |
+| Texture | **Texture**: a `.gtex` asset, 8-bit RGBA; mips are made per usage when it is loaded |
 | Material instance dynamic (made at run time) | An entity's **own values**: `GLT::render::material.overrides`, `set_parameter` |
 | Material attributes (base colour, metallic, roughness, normal, ...) | `surface_output`, written by `surface()` |
 | World position offset | `vertex()` changing `vertex_data` |
 | Shader permutations per static switch / base-property override | Shader variants per `shader_key()`, compiled on first use |
 | Default material while compiling / on errors | `engine:error`, a magenta checkerboard |
 
-## A material
+## Files
+
+Materials, instances and textures are binary asset files of the project's content (`<project>/asset`), kept by the
+registry every session shares (`ctx.services.assets`, std::asset): kinds `glt.material`, `glt.material_instance` and
+`glt.texture`. Their ids survive moves and renames, and a file changed on disk is reloaded.
+
+They are written by the editor (the Material window, Content's *New*) and by the factories of the engine_factory
+plugin, which turn sources into them: images (PNG, JPEG, QOI) into textures, and the text form below (`.material`, `.minst`) into materials and
+instances. Importing rewrites the old paths: `asset/leaves.png` becomes `leaves.gtex`, `asset/material/leaves.material`
+becomes `material/leaves.gmat`. The engine's own materials are written in the text form and embedded in the engine.
+
+## The text form
 
 ```glsl
-// leaves.material: the comments before the first block stay with the file
+// leaves.material: the comments before the first block stay with the material
 material {
     blend = masked;               // opaque | masked | translucent | additive
     shading = lit;                // lit | unlit
@@ -30,7 +42,7 @@ material {
 parameters {
     color   tint = (1, 1, 1, 1)               { group = "Look"; description = "Multiplies the texture"; }
     float   sway = 0.2                        { min = 0; max = 1; }
-    texture leaves = "asset/leaves.png"       { usage = color; wrap = repeat; filter = linear; }
+    texture leaves = "texture/leaves.gtex"    { usage = color; wrap = repeat; filter = linear; }
     switch  use_wind = true;
 }
 
@@ -59,7 +71,7 @@ void surface(surface_input i, inout surface_output o) {    // required
 ```glsl
 // red_leaves.minst
 instance {
-    parent = "asset/material/leaves.material";   // a material or another instance
+    parent = "material/leaves.gmat";             // a material or another instance
     two_sided = false;                            // settings it changes (the others come from the parent)
 }
 
@@ -75,7 +87,8 @@ the instance broken.
 
 ## Names
 
-- Project files: paths relative to the project folder, `asset/material/stone.material`.
+- Content files: paths relative to the content folder, `material/stone.gmat`, `material/stone_wet.gminst`,
+  `texture/rock.gtex`.
 - The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:error`; textures
   `engine:white`, `engine:black`, `engine:grey`, `engine:flat_normal`, `engine:checker`.
 - From code: any name with a `:` (`demo:gold`), added with `add_material`, `add_instance`, `add_texture`.
@@ -101,19 +114,20 @@ import engine::render::material;
 
 // an entity drawn with a material, and a value of its own (a dynamic instance)
 ctx.world.spawn(GLT::render::geometry{ .data = mesh }, GLT::render::transform{},
-                GLT::render::material{ .asset = std::string::from("asset/material/stone.minst") });
+                GLT::render::material{ .asset = std::string::from("material/stone.gminst") });
 GLT::render::set_parameter(mut ctx.world, e, "emissive_intensity", GLT::render::parameter_value::number(4.0));
 
 // materials, instances and textures made by code
-mut GLT::render::material_library& library = ctx.world.resource_mut<GLT::render::material_library>();
+mut GLT::render::material_library& library = ctx.services.materials;
 library.add_texture("demo:tiles", image);
 library.add_instance("demo:ground", GLT::render::instance_source{ .parent = std::string::from(GLT::render::standard_material), ... });
 library.add_material("demo:hologram", GLT::render::parse_material(std::embed_text("hologram.material")).expect("it reads"));
 ```
 
-The library is a resource of the world, made by the application with the project folder. It loads files on first
-use, reloads them when they change (`update()`, once per pass), checks a material's code with libshaderc when it is
-loaded, and resolves names into `material_instance`s: the material, every value and setting decided, the textures
+The library is one of the services every session shares, made by the application. A file asked for by name is loaded
+through the registry in the next `update(assets, changes)` (once per pass, after the registry's); until then it is drawn
+with the standard material, a texture with its usage's fallback. It follows the registry's reloads, checks a
+material's code with libshaderc when it is loaded, and resolves names into `material_instance`s: the material, every value and setting decided, the textures
 read (with all their mips), and the parameter block packed (std430, declaration order, switches take no room;
 a texture is two u32, the renderer's table indices). `shader_key()` tells variants apart: the material's code and
 parameter layout (its serial), the switches, blend, shading and two-sided. New defaults and values never compile

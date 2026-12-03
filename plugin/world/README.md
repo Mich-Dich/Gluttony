@@ -67,11 +67,11 @@ grid {                                  // regions made from a grid: cell_<x>_<y
 }
 ```
 
-A project without a world file (or with an empty one) gets the sample dungeon first: five rooms under a `dungeon` region a million meters out (an entrance hall, a corridor, a crypt, a corridor turned 90 degrees and a round well room as a sphere region), joined by links, lit by torches, with the camera in the hall. Its materials are instances of `engine:standard` in `asset/material/dungeon_*.minst`. Files that exist and aren't empty are never overwritten.
+A project without a world file (or with an empty one) gets the sample dungeon first: five rooms under a `dungeon` region a million meters out (an entrance hall, a corridor, a crypt, a corridor turned 90 degrees and a round well room as a sphere region), joined by links, lit by torches, with the camera in the hall. Its materials are instances of `engine:standard` in `asset/material/dungeon_*.gminst`, written through the material library when the plugin is activated. Files that exist and aren't empty are never overwritten.
 
 Entities are named and sorted into folders by two components of the engine (`core/src/world/naming.edh`), saved with them: `GLT::world::name` and `GLT::world::folder` (a path, `Lights/Torches`). The editor's World panel shows folders from them; the `folder` lines only keep folders nothing is in (`GLT::world::world_map::folders`). The sample dungeon names and files everything it makes.
 
-Meshes are saved by name (`GLT::render::mesh`: `engine:cube`, `engine:sphere`, `engine:plane`, or one code added to `GLT::render::mesh_library`); the engine gives each entity the matching `geometry`, which isn't saved.
+Meshes are saved as references to mesh assets (`GLT::render::mesh`: the asset's id and path, `engine:cube`, `engine:sphere`, `engine:plane` or a `.gmesh` file of the content); the engine gives each entity the matching `geometry`, which isn't saved. Region files written before meshes were assets don't read any more (*damaged*): delete them, and an empty world folder gets the sample again.
 
 ## Sessions
 

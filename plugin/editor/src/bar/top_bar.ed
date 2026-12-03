@@ -1,3 +1,4 @@
+
 import std;
 import engine::platform::window_types;
 import engine::platform::window_system;
@@ -212,7 +213,7 @@ namespace GLT::editor {
         }
 
         // Play (or Stop) and Pause in the middle of the bar; the bar's line turns the accent while a copy plays
-        f32 play_w = 2.0 * (34.0 * k).round() + (6.0 * k).round();
+        f32 play_w = 3.0 * (34.0 * k).round() + 2.0 * (6.0 * k).round();
         f32 play_x = ((column + width) * 0.5 - play_w * 0.5).round().max(menus_x + menus_w + 8.0);
         {
             bool playing = st.play.session.is_some();
@@ -239,6 +240,12 @@ namespace GLT::editor {
             if (playing && row.icon_button(if (st.play.paused) { std::ui::icon::play } else { std::ui::icon::pause },
                 pause_hint.as_str())) {
                 GLT::editor::request(mut st, GLT::editor::action::pause);
+            }
+            // how many players Play starts: each a session of its own, the others shown in windows of their own
+            if (!playing) {
+                std::string count = std::format(f"{st.play.players}P");
+                if (row.button(count.as_str())) { st.play.players = st.play.players % 4 + 1; }
+                row.tooltip("Players Play starts: each a copy of the world with a view of its own (click for more)");
             }
         }
 

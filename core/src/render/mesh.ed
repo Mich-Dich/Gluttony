@@ -1,3 +1,4 @@
+
 import std;
 import render::scene;
 import render::shapes;
@@ -14,13 +15,6 @@ namespace GLT::render {
 
     // TYPES ===========================================================================================================
 
-    // A mesh the library knows
-    private struct named_mesh {
-
-        std::string                                 name = default;
-        std::shared_ptr<GLT::render::geometry_data> data;
-    }
-
     // STATIC VARIABLES ================================================================================================
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
@@ -29,55 +23,138 @@ namespace GLT::render {
 
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
+    // The bytes of `items`, as they are in memory
+    private template<type T>
+    std::darray<u8> raw_bytes(std::span<T> items) {
+
+        if (items.is_empty()) { return std::darray<u8>{}; }
+        return std::darray<u8>::from(unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&items[0]),
+            items.length() * std::size_of<T>()) });
+    }
+
+
+    // `count` values of T from `bytes` (which hold at least that many)
+    private template<type T>
+    std::darray<T> values_of(std::span<u8> bytes, usize count) {
+
+        mut std::darray<T> out = std::darray<T>::with_capacity(count);
+        for (usize i : 0..count) {
+            T value = unsafe { std::raw::read(cast::reinterpret<std::raw_ptr<T>>(bytes.as_ptr()).offset(i)) };
+            out.push(value);
+        }
+        return out;
+    }
+
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The geometry of the mesh `m` refers to, loading it when it isn't; none (with the reason) when it can't be
+    private std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> geometry_of(
+        mut std::asset::registry& assets, GLT::render::mesh& m) {
+
+        mut std::asset::ref<GLT::render::mesh_asset> r = m.asset.clone();
+        match (assets.resolve(mut r)) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e.to_text()),
+        }
+        return match (assets.get(r)) {
+            std::some(found) => std::ok(found.data.clone()),
+            std::none => std::error(std::string::from("not loaded")),
+        };
+    }
+
+
+    // What a reference shows in messages: its path, else its id
+    private std::string shown(GLT::render::mesh& m) {
+
+        if (!m.asset.path().is_empty()) { return std::string::from(m.asset.path()); }
+        return m.asset.asset().to_text();
+    }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void sync_meshes(mut std::ecs::world& world, GLT::render::mesh_library& library, bool everything) {
+    void register_meshes(mut std::asset::registry& assets) {
+
+        assets.register_kind_with<GLT::render::mesh_asset, GLT::render::mesh_handler>(GLT::render::mesh_handler{});
+        _ = assets.provide(GLT::render::mesh_asset::of(GLT::render::shapes::box(std::math::vec3::make(0.5, 0.5, 0.5))),
+            GLT::render::cube_mesh, "Cube");
+        _ = assets.provide(GLT::render::mesh_asset::of(GLT::render::shapes::sphere(0.5, 48, 24)),
+            GLT::render::sphere_mesh, "Sphere");
+        _ = assets.provide(GLT::render::mesh_asset::of(GLT::render::shapes::plane(0.5, 1.0)),
+            GLT::render::plane_mesh, "Plane");
+    }
+
+
+    GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data) {
+
+        GLT::render::found_field found = match (data.find_field("position")) {
+            std::some(f) => f,
+            std::none => return GLT::render::mesh_bounds{},
+        };
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(found.field.offset);
+        mut std::darray<std::math::vec3> positions = std::darray<std::math::vec3>::with_capacity(s.count);
+        for (usize i : 0..s.count) {
+            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(
+                i * stride + offset)) };
+            positions.push(unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) });
+        }
+        auto position = [](std::math::vec3& p) { return p; };
+        return GLT::render::mesh_bounds{ .box = std::geometry::bounds(positions.as_span(), position),
+            .sphere = std::geometry::bounding_sphere(positions.as_span(), position) };
+    }
+
+
+    void sync_meshes(mut std::ecs::world& world, mut std::asset::registry& assets, bool everything,
+        std::span<std::asset::change> reloaded) {
 
         mut std::darray<std::ecs::entity> wanting = default;
-        mut std::darray<std::string> names = default;
-        if (everything) {
-            world.each([mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
-                wanting.push(e);
-                names.push(m.asset.clone());
+        mut std::darray<GLT::render::mesh> wanted = default;
+        mut std::darray<std::uuid> changed_meshes = default;
+        for (std::asset::change& c : reloaded) {
+            if (c.kind == std::asset::key_of<GLT::render::mesh_asset>() && c.what == std::asset::change_kind::reloaded) {
+                changed_meshes.push(c.asset);
+            }
+        }
+        if (everything || !changed_meshes.is_empty()) {
+            world.each([mut &wanting, mut &wanted, everything, &changed_meshes](std::ecs::entity e, GLT::render::mesh& m) {
+                if (everything || changed_meshes.contains(m.asset.asset())) {
+                    wanting.push(e);
+                    wanted.push(m.clone());
+                }
             });
         }
         std::ecs::filter added = std::ecs::filter::make().added<GLT::render::mesh>();
-        world.each(added, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
+        world.each(added, [mut &wanting, mut &wanted](std::ecs::entity e, GLT::render::mesh& m) {
             if (!wanting.contains(e)) {
                 wanting.push(e);
-                names.push(m.asset.clone());
+                wanted.push(m.clone());
             }
         });
         std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::mesh>();
-        world.each(changed, [mut &wanting, mut &names](std::ecs::entity e, GLT::render::mesh& m) {
+        world.each(changed, [mut &wanting, mut &wanted](std::ecs::entity e, GLT::render::mesh& m) {
             if (!wanting.contains(e)) {
                 wanting.push(e);
-                names.push(m.asset.clone());
+                wanted.push(m.clone());
             }
         });
         mut std::darray<std::ecs::entity> lost = default;
         for (std::ecs::entity e : world.removed<GLT::render::mesh>()) { lost.push(e); }
         if (wanting.is_empty() && lost.is_empty()) { return; }
 
-        mut std::darray<std::option<std::shared_ptr<GLT::render::geometry_data>>> found = default;
-        for (std::string& n : names) { found.push(library.find(n.as_str())); }
         for (usize i : 0..wanting.length()) {
             std::ecs::entity e = wanting[i];
             if (!world.alive(e)) { continue; }
-            match (std::take(mut found[i])) {
-                std::some(data) => {
-                    if (world.has<GLT::render::geometry>(e)) {
-                        world.get_mut<GLT::render::geometry>(e).data = move data;
-                    }
+            match (GLT::render::geometry_of(mut assets, wanted[i])) {
+                std::ok(data) => {
+                    if (world.has<GLT::render::geometry>(e)) { world.get_mut<GLT::render::geometry>(e).data = move data; }
                     else { world.add(e, GLT::render::geometry{ .data = move data }); }
                 },
-                std::none => {
+                std::error(why) => {
                     if (world.has<GLT::render::geometry>(e)) { world.remove<GLT::render::geometry>(e); }
-                    std::log::warn(f"entity {e} shows the mesh \"{names[i].as_str()}\", which the engine doesn't know");
+                    std::log::warn(f"entity {e} shows the mesh \"{GLT::render::shown(wanted[i]).as_str()}\": {why.as_str()}");
                 },
             }
         }
@@ -88,54 +165,145 @@ namespace GLT::render {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
-    class mesh_library {
-    public:
+    struct mesh_asset {
 
-        static GLT::render::mesh_library make() {
+        static GLT::render::mesh_asset make(GLT::render::topology topology,
+            std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices) {
 
-            mut GLT::render::mesh_library library = GLT::render::mesh_library{};
-            library.add(GLT::render::cube_mesh, GLT::render::shapes::box(std::math::vec3::make(0.5, 0.5, 0.5)));
-            library.add(GLT::render::sphere_mesh, GLT::render::shapes::sphere(0.5, 48, 24));
-            library.add(GLT::render::plane_mesh, GLT::render::shapes::plane(0.5, 1.0));
-            return library;
-        }
-
-
-        std::option<std::shared_ptr<GLT::render::geometry_data>> find(std::str name) {
-
-            for (GLT::render::named_mesh& m : known) {
-                if (m.name.as_str() == name) { return std::some(m.data.clone()); }
+            std::array<GLT::render::material_slot, 1> one = [GLT::render::material_slot{
+                .name = std::string::from("default") }];
+            mut std::darray<GLT::render::submesh> whole = default;
+            if (!indices.is_empty()) {
+                whole.push(GLT::render::submesh{ .index_count = cast::truncate<u32>(indices.length()) });
             }
-            return std::none;
+            return GLT::render::mesh_asset::make_parts(topology, vertices, indices, whole.as_span(), one.as_span());
         }
 
 
-        void add(std::str name, std::shared_ptr<GLT::render::geometry_data> data) mut {
+        static GLT::render::mesh_asset make_parts(GLT::render::topology topology,
+            std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices,
+            std::span<GLT::render::submesh> submeshes, std::span<GLT::render::material_slot> slots) {
 
-            changes += 1;
-            for (mut GLT::render::named_mesh& m : known) {
-                if (m.name.as_str() == name) {
-                    m.data = move data;
-                    return;
+            mut GLT::render::geometry_data built = GLT::render::geometry_data::build(topology);
+            built.add_stream<GLT::render::shapes::vertex>("elements", vertices);
+            if (!indices.is_empty()) { built.set_indices(indices); }
+            built.set_submeshes(submeshes);
+            mut std::darray<GLT::render::material_slot> kept = default;
+            for (GLT::render::material_slot& s : slots) { kept.push(s.clone()); }
+            if (kept.is_empty()) { kept.push(GLT::render::material_slot{ .name = std::string::from("default") }); }
+            auto position = [](GLT::render::shapes::vertex& v) { return v.position; };
+            return GLT::render::mesh_asset{ .data = built.share(), .slots = move kept,
+                .bounds = GLT::render::mesh_bounds{ .box = std::geometry::bounds(vertices, position),
+                    .sphere = std::geometry::bounding_sphere(vertices, position) } };
+        }
+
+
+        static GLT::render::mesh_asset of(std::shared_ptr<GLT::render::geometry_data> data) {
+
+            GLT::render::mesh_bounds bounds = GLT::render::bounds_of(*data);
+            mut std::darray<GLT::render::material_slot> one = default;
+            one.push(GLT::render::material_slot{ .name = std::string::from("default") });
+            return GLT::render::mesh_asset{ .data = move data, .slots = move one, .bounds = bounds };
+        }
+    }
+
+
+    struct mesh_handler {
+
+        std::result<GLT::render::mesh_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut GLT::render::mesh_info info = default;
+            in.read("info", mut info)?;
+            if (cast<usize>(info.vertex_size) != std::size_of<GLT::render::shapes::vertex>()) {
+                return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                    std::format(f"{ctx.path()}: vertices of {info.vertex_size} bytes").as_str()));
+            }
+            std::span<u8> vertex_bytes = match (in.bytes("vertices")) {
+                std::some(b) => b,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+            };
+            std::span<u8> index_bytes = match (in.bytes("indices")) {
+                std::some(b) => b,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+            };
+            usize vertex_count = cast::truncate<usize>(info.vertex_count);
+            usize index_count = cast::truncate<usize>(info.index_count);
+            if (vertex_bytes.length() != vertex_count * std::size_of<GLT::render::shapes::vertex>()
+                || index_bytes.length() != index_count * 4) {
+                return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path()));
+            }
+            std::darray<GLT::render::shapes::vertex> vertices =
+                GLT::render::values_of<GLT::render::shapes::vertex>(vertex_bytes, vertex_count);
+            std::darray<u32> indices = GLT::render::values_of<u32>(index_bytes, index_count);
+            // version 1: one part, one slot
+            if (!in.has("submeshes")) {
+                return std::ok(GLT::render::mesh_asset::make(info.topology, vertices.as_span(), indices.as_span()));
+            }
+            std::span<u8> part_bytes = match (in.bytes("submeshes")) {
+                std::some(b) => b,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+            };
+            usize part_size = std::size_of<GLT::render::submesh>();
+            if (part_bytes.length() % part_size != 0) {
+                return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path()));
+            }
+            std::darray<GLT::render::submesh> parts =
+                GLT::render::values_of<GLT::render::submesh>(part_bytes, part_bytes.length() / part_size);
+            mut std::darray<GLT::render::material_slot> slots = default;
+            in.read("slots", mut slots)?;
+            // every part inside the indices, with a slot that exists
+            for (GLT::render::submesh& p : parts) {
+                if (cast<u64>(p.first_index) + cast<u64>(p.index_count) > cast<u64>(index_count)
+                    || cast<usize>(p.material_slot) >= slots.length().max(1)) {
+                    return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                        std::format(f"{ctx.path()}: a submesh outside the mesh").as_str()));
                 }
             }
-            known.push(GLT::render::named_mesh{ .name = std::string::from(name), .data = move data });
+            return std::ok(GLT::render::mesh_asset::make_parts(info.topology, vertices.as_span(), indices.as_span(),
+                parts.as_span(), slots.as_span()));
         }
 
 
-        std::darray<std::string> names() {
+        std::result<void, std::asset::failure> save(GLT::render::mesh_asset& value, mut std::asset::writer& out) mut {
 
-            mut std::darray<std::string> out = default;
-            for (GLT::render::named_mesh& m : known) { out.push(m.name.clone()); }
-            return out;
+            GLT::render::geometry_data& g = *value.data;
+            std::span<GLT::render::stream> streams = g.get_streams();
+            if (streams.length() != 1 || streams[0].layout.size != std::size_of<GLT::render::shapes::vertex>()) {
+                return std::error(std::asset::failure::of(std::asset::error::handler,
+                    "a mesh asset is one stream of GLT::render::shapes::vertex"));
+            }
+            GLT::render::mesh_info info = GLT::render::mesh_info{
+                .topology = g.get_topology(),
+                .vertex_size = cast::truncate<u32>(std::size_of<GLT::render::shapes::vertex>()),
+                .vertex_count = cast<u64>(streams[0].count),
+                .index_count = cast<u64>(g.get_indices().length()),
+            };
+            out.write("info", info);
+            out.write_bytes("vertices", streams[0].bytes.as_span());
+            std::darray<u8> index_bytes = GLT::render::raw_bytes<u32>(g.get_indices());
+            out.write_bytes("indices", index_bytes.as_span());
+            // the parts as they are, or the whole geometry as one
+            mut std::darray<GLT::render::submesh> parts = std::darray<GLT::render::submesh>::from(g.get_submeshes());
+            if (parts.is_empty() && !g.get_indices().is_empty()) {
+                parts.push(GLT::render::submesh{ .index_count = cast::truncate<u32>(g.get_indices().length()) });
+            }
+            std::darray<u8> part_bytes = GLT::render::raw_bytes<GLT::render::submesh>(parts.as_span());
+            out.write_bytes("submeshes", part_bytes.as_span());
+            out.write("slots", value.slots);
+            out.write("bounds", value.bounds);
+            return std::ok();
         }
+    }
 
 
-        u64 generation() { return changes; }
+    struct mesh {
 
-    private:
-        std::darray<GLT::render::named_mesh>        known = default;
-        u64                                         changes = 0;
+        static GLT::render::mesh at(std::str path) {
+
+            std::uuid id = if (path.contains(":")) { std::asset::resident_id(path) } else { std::uuid{} };
+            return GLT::render::mesh{ .asset = std::asset::ref<GLT::render::mesh_asset>::to(id, path) };
+        }
     }
 
     // CLASS PUBLIC ====================================================================================================

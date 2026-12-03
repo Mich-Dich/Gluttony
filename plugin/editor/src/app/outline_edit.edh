@@ -1,3 +1,4 @@
+
 import std;
 import app::state;
 import app::outline;
@@ -36,6 +37,7 @@ namespace GLT::editor {
 
     // The presets in the order "+ Add" lists them, and their names
     std::array<GLT::editor::entity_preset, 7> all_presets();
+
     std::static_str preset_name(GLT::editor::entity_preset p);
 
     // Files `list` in `path` of region `region` (0: global). Entities from another region move there; their transforms

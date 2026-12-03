@@ -1,0 +1,193 @@
+
+import std;
+import engine::render::scene;
+import engine::render::shapes;
+import engine::render::mesh;
+import factory::mesh;
+
+
+
+// The assimp factory without a window: a registry importing models of several formats, written by the test, into meshes
+// that load again: an OBJ quad naming a .mtl, a glTF triangle whose vertices lie in a .bin beside it and whose node
+// moves it, ASCII PLY and STL triangles, and a broken file. `edaxc test` in plugin/assimp_factory runs it
+
+compile_time std::str quad_obj =
+    "mtllib quad.mtl\nusemtl stone\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1 4/4/1\n";
+
+compile_time std::str quad_mtl = "newmtl stone\nKd 0.5 0.5 0.5\nnewmtl moss\nKd 0.2 0.6 0.2\n";
+
+// two triangles of different materials, the second one far away (the bounds reach it)
+compile_time std::str two_materials_obj =
+    "mtllib quad.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 10 0 0\nv 11 0 0\nv 10 1 0\nusemtl stone\nf 1 2 3\nusemtl moss\nf 4 5 6\n";
+
+// one triangle (36 bytes of positions in triangle.bin), its node moved 2 along x
+compile_time std::str triangle_gltf =
+    "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"translation\":[2,0,0]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}]}";
+
+compile_time std::str triangle_ply =
+    "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+
+compile_time std::str triangle_stl =
+    "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+// The little-endian bytes of `values`
+std::darray<u8> bytes_of(std::span<f32> values) {
+
+    mut std::darray<u8> out = default;
+    for (f32 v : values) {
+        u32 bits = std::bit_cast<u32>(v);
+        for (u32 byte : 0..4) { out.push(cast::truncate<u8>(bits >> (byte * 8))); }
+    }
+    return out;
+}
+
+
+// The vertices of a loaded mesh
+std::darray<GLT::render::shapes::vertex> vertices_of(GLT::render::mesh_asset& mesh) {
+
+    GLT::render::stream& s = (*mesh.data).get_streams()[0];
+    std::span<GLT::render::shapes::vertex> all = unsafe { std::span<GLT::render::shapes::vertex>::from_raw(
+        cast::reinterpret<std::raw_ptr<GLT::render::shapes::vertex>>(s.bytes.as_span().as_ptr()), s.count) };
+    mut std::darray<GLT::render::shapes::vertex> out = default;
+    for (GLT::render::shapes::vertex& v : all) { out.push(v); }
+    return out;
+}
+
+
+bool near(f32 a, f32 b) { return (a - b).abs() < 0.0001; }
+
+
+bool binds(std::span<std::asset::binding> bindings, std::str extension) {
+
+    for (std::asset::binding& b : bindings) {
+        if (b.extension.as_str() == extension && b.kind.as_str() == "glt.mesh") { return true; }
+    }
+    return false;
+}
+
+
+i32 main() {
+
+    // every format assimp reads, as meshes
+    mut assimp_factory::mesh_factory factory = assimp_factory::mesh_factory{};
+    std::darray<std::asset::binding> bindings = factory.bindings();
+    std::array<std::str, 9> wanted = ["obj", "fbx", "gltf", "glb", "dae", "3ds", "ply", "stl", "blend"];
+    for (std::str e : wanted) {
+        run_time check (binds(bindings.as_span(), e)) else std::format(f"{e} is bound to glt.mesh").as_str();
+    }
+    run_time check (!binds(bindings.as_span(), "xml")) else "a name too general for a model isn't bound";
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-assimp-factory-test-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        assets.register_factory(assimp_factory::mesh_factory{});
+
+        std::filesystem::path source = root / "source";
+        _ = std::filesystem::create_directories(source);
+        _ = std::filesystem::write_text(source / "quad.obj", quad_obj);
+        _ = std::filesystem::write_text(source / "quad.mtl", quad_mtl);
+        _ = std::filesystem::write_text(source / "two.obj", two_materials_obj);
+        _ = std::filesystem::write_text(source / "triangle.gltf", triangle_gltf);
+        _ = std::filesystem::write_bytes(source / "triangle.bin",
+            bytes_of([0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).as_span());
+        _ = std::filesystem::write_text(source / "triangle.ply", triangle_ply);
+        _ = std::filesystem::write_text(source / "triangle.stl", triangle_stl);
+        _ = std::filesystem::write_text(source / "broken.gltf", "{ not json");
+        _ = assets.refresh();
+        run_time check (assets.imports_for(source / "quad.obj").length() == 1) else "an OBJ is imported as a mesh";
+
+        // the OBJ quad: two triangles over four corners, v flipped, a tangent along +x
+        _ = assets.import(source / "quad.obj", "glt.mesh", "mesh/quad.gmesh", std::none).expect("the OBJ is imported");
+        std::asset::ref<GLT::render::mesh_asset> quad = assets.load<GLT::render::mesh_asset>("mesh/quad.gmesh")
+            .expect("the quad loads");
+        GLT::render::mesh_asset& q = assets.get(quad).expect("loaded");
+        run_time check ((*q.data).get_element_count() == 4 && (*q.data).get_indices().length() == 6)
+            else "a quad is two triangles";
+        mut bool found_origin = false;
+        for (GLT::render::shapes::vertex& v : vertices_of(q)) {
+            run_time check (near(v.normal.z, 1.0) && near(v.tangent.x, 1.0) && near(v.tangent.w.abs(), 1.0))
+                else "the normal and tangent";
+            if (near(v.position.x, 0.0) && near(v.position.y, 0.0)) {
+                found_origin = true;
+                run_time check (near(v.uv.x, 0.0) && near(v.uv.y, 1.0)) else "v is flipped";
+            }
+        }
+        run_time check (found_origin) else "the corner at the origin";
+
+        // one part per material, each with a slot named after it; the bounds around both parts
+        _ = assets.import(source / "two.obj", "glt.mesh", "mesh/two.gmesh", std::none).expect("the OBJ is imported");
+        std::asset::ref<GLT::render::mesh_asset> two = assets.load<GLT::render::mesh_asset>("mesh/two.gmesh")
+            .expect("it loads");
+        GLT::render::mesh_asset& w = assets.get(two).expect("loaded");
+        std::span<GLT::render::submesh> parts = (*w.data).get_submeshes();
+        run_time check (parts.length() == 2 && parts[0].index_count == 3 && parts[1].first_index == 3
+            && parts[1].material_slot == 1) else "a part per material";
+        run_time check (w.slots.length() == 2 && w.slots[0].name.as_str() == "stone"
+            && w.slots[1].name.as_str() == "moss") else "the slots are named after the materials";
+        run_time check (near(w.bounds.box.max.x, 11.0) && w.bounds.sphere.radius > 5.0) else "the bounds";
+
+        // the glTF triangle: its .bin found beside it, the node's translation applied
+        _ = assets.import(source / "triangle.gltf", "glt.mesh", "mesh/triangle.gmesh", std::none)
+            .expect("the glTF is imported");
+        std::asset::ref<GLT::render::mesh_asset> triangle = assets.load<GLT::render::mesh_asset>("mesh/triangle.gmesh")
+            .expect("the triangle loads");
+        GLT::render::mesh_asset& t = assets.get(triangle).expect("loaded");
+        run_time check ((*t.data).get_indices().length() == 3) else "one triangle";
+        mut f32 smallest_x = 100.0;
+        for (GLT::render::shapes::vertex& v : vertices_of(t)) {
+            if (v.position.x < smallest_x) { smallest_x = v.position.x; }
+            run_time check (near(v.normal.z.abs(), 1.0)) else "a normal is made";
+        }
+        run_time check (near(smallest_x, 2.0)) else "the node's translation is applied";
+
+        // PLY and STL: no texture coordinates, a tangent at a right angle to the normal all the same
+        std::array<std::str, 2> plain = ["triangle.ply", "triangle.stl"];
+        for (std::str name : plain) {
+            std::string to = std::format(f"mesh/{name}.gmesh");
+            _ = assets.import(source / name, "glt.mesh", to.as_str(), std::none)
+                .expect(std::format(f"{name} is imported").as_str());
+            std::asset::ref<GLT::render::mesh_asset> r = assets.load<GLT::render::mesh_asset>(to.as_str())
+                .expect("it loads");
+            GLT::render::mesh_asset& m = assets.get(r).expect("loaded");
+            run_time check ((*m.data).get_indices().length() == 3) else std::format(f"{name}: one triangle").as_str();
+            for (GLT::render::shapes::vertex& v : vertices_of(m)) {
+                std::math::vec3 along = std::math::vec3::make(v.tangent.x, v.tangent.y, v.tangent.z);
+                run_time check (near(std::math::dot(along, v.normal), 0.0) && near(std::math::dot(along, along), 1.0))
+                    else std::format(f"{name}: the tangent").as_str();
+            }
+        }
+
+        // a file assimp can't read: its message in the failure
+        match (assets.import(source / "broken.gltf", "glt.mesh", "mesh/broken.gmesh", std::none)) {
+            std::ok(_) => { run_time check (false) else "a broken file isn't imported"; },
+            std::error(why) => {
+                run_time check (why.detail.as_str().contains("broken.gltf")) else "the failure names the file";
+            },
+        }
+    }
+    remove_tree(root);
+
+    std::println("assimp_factory: every check passed");
+    return 0;
+}

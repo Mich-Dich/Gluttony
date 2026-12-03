@@ -1,0 +1,2 @@
+# Written by edaxc (spec 25): the content hash of each dependency. Keep it in version control.
+package meshoptimizer git|https://github.com/zeux/meshoptimizer@v1.3|9e1f07b159d3cb777f1c67ed31fc11fd117986f4|f7de297df48304cb19b32b45cf966fcaa4096c96|-

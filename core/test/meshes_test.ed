@@ -1,0 +1,111 @@
+
+import std;
+import render::scene;
+import render::shapes;
+import render::mesh;
+import render::material;
+
+
+
+// Mesh assets without a window: a mesh of parts saved and loaded again (parts, slots, bounds), a version 1 file (one
+// part, one slot, bounds computed), the engine's meshes' bounds, and the material of each slot. `edaxc test` in core
+// runs it
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+bool near(f32 a, f32 b) { return (a - b).abs() < 0.0001; }
+
+
+GLT::render::shapes::vertex at(f32 x, f32 y, f32 z) {
+
+    return GLT::render::shapes::vertex{ .position = std::math::vec3::make(x, y, z) };
+}
+
+
+i32 main() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-meshes-test-{stamp}").as_str();
+    // two triangles, the second far away, as two parts of two slots
+    std::array<GLT::render::shapes::vertex, 6> corners = [at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0),
+        at(10.0, 0.0, 0.0), at(11.0, 0.0, 0.0), at(10.0, 1.0, 0.0)];
+    std::array<u32, 6> indices = [0, 1, 2, 3, 4, 5];
+    std::array<GLT::render::submesh, 2> parts = [GLT::render::submesh{ .index_count = 3 },
+        GLT::render::submesh{ .first_index = 3, .index_count = 3, .material_slot = 1 }];
+    std::array<GLT::render::material_slot, 2> slots = [GLT::render::material_slot{ .name = std::string::from("stone") },
+        GLT::render::material_slot{ .name = std::string::from("moss") }];
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::render::mesh_asset made = GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles,
+            corners.as_span(), indices.as_span(), parts.as_span(), slots.as_span());
+        run_time check (near(made.bounds.box.max.x, 11.0) && made.bounds.sphere.radius >= 5.5) else "the bounds";
+        std::asset::ref<GLT::render::mesh_asset> r = assets.add(move made, "mesh/two.gmesh", "").expect("added");
+        assets.save(r.asset()).expect("saved");
+
+        // a version 1 file: vertices, indices and info only
+        mut std::asset::writer old = std::asset::writer::make();
+        old.write("info", GLT::render::mesh_info{ .vertex_size = cast::truncate<u32>(
+            std::size_of<GLT::render::shapes::vertex>()), .vertex_count = 3, .index_count = 3 });
+        old.write_bytes("vertices", unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&corners),
+            3 * std::size_of<GLT::render::shapes::vertex>()) });
+        old.write_bytes("indices", unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&indices),
+            12) });
+        std::darray<u8> bytes = old.finish(std::asset::header{ .id = std::uuid::time_ordered(),
+            .kind = std::asset::key_of<GLT::render::mesh_asset>(), .kind_name = std::string::from("glt.mesh"),
+            .kind_version = 1, .name = std::string::from("old") });
+        _ = std::filesystem::write_bytes(root / "mesh/old.gmesh", bytes.as_span());
+
+        // the engine's meshes have bounds
+        std::asset::ref<GLT::render::mesh_asset> cube = assets.load<GLT::render::mesh_asset>(GLT::render::cube_mesh)
+            .expect("the cube");
+        GLT::render::mesh_asset& c = assets.get(cube).expect("loaded");
+        run_time check (near(c.bounds.box.max.x, 0.5) && near(c.bounds.box.min.y, -0.5) && c.slots.length() == 1)
+            else "the cube's bounds and slot";
+    }
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        std::asset::ref<GLT::render::mesh_asset> two = assets.load<GLT::render::mesh_asset>("mesh/two.gmesh")
+            .expect("loads again");
+        GLT::render::mesh_asset& t = assets.get(two).expect("loaded");
+        std::span<GLT::render::submesh> loaded = (*t.data).get_submeshes();
+        run_time check (loaded.length() == 2 && loaded[1].first_index == 3 && loaded[1].material_slot == 1)
+            else "the parts come back";
+        run_time check (t.slots.length() == 2 && t.slots[1].name.as_str() == "moss") else "the slots come back";
+        run_time check (near(t.bounds.box.max.x, 11.0)) else "the bounds come back";
+
+        std::asset::ref<GLT::render::mesh_asset> old = assets.load<GLT::render::mesh_asset>("mesh/old.gmesh")
+            .expect("a version 1 file loads");
+        GLT::render::mesh_asset& o = assets.get(old).expect("loaded");
+        std::span<GLT::render::submesh> whole = (*o.data).get_submeshes();
+        run_time check (whole.length() == 1 && whole[0].index_count == 3 && o.slots.length() == 1
+            && near(o.bounds.box.max.y, 1.0)) else "one part, one slot, bounds computed";
+    }
+    remove_tree(root);
+
+    // each slot's material: its own where the component names one, else the entity's
+    GLT::render::material m = GLT::render::material{ .asset = std::string::from("material/rock.gmat"),
+        .slots = std::darray<std::string>::from([std::string{}, std::string::from("material/moss.gmat")]) };
+    run_time check (m.for_slot(0) == "material/rock.gmat" && m.for_slot(1) == "material/moss.gmat"
+        && m.for_slot(5) == "material/rock.gmat") else "the material of each slot";
+
+    std::println("meshes: every check passed");
+    return 0;
+}

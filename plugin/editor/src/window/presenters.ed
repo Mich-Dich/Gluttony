@@ -1,3 +1,4 @@
+
 import std;
 import ui::icons;
 import engine::platform::window_types;
@@ -35,10 +36,11 @@ namespace GLT::editor {
     }
 
 
-    // The Vulkan presenter on the main window; the error says why there is none
+    // The Vulkan presenter on `main` (a device of its own, or `shared`); the error says why there is none
     private std::result<std::ui::vulkan::presenter<GLT::platform::vulkan>, std::string> vulkan_presenter(
         GLT::platform::window_system& windows,
-        GLT::platform::window_handle main, bool capture) {
+        GLT::platform::window_handle main, bool capture,
+        std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared) {
 
         std::windowing::native_handle native = match (windows.native(main)) {
             std::some(handle) => handle,
@@ -51,7 +53,14 @@ namespace GLT::editor {
             .capture = capture,
         };
         // the window lives in the engine's window system until after the plugins are deactivated, which drops this
-        return unsafe { std::ui::vulkan::presenter<GLT::platform::vulkan>::make_for_surface(options, native) };
+        return match (shared) {
+            std::some(device) => unsafe {
+                std::ui::vulkan::presenter<GLT::platform::vulkan>::make_on_device(options, device.clone(), native)
+            },
+            std::none => unsafe {
+                std::ui::vulkan::presenter<GLT::platform::vulkan>::make_for_surface(options, native)
+            },
+        };
     }
 
 
@@ -151,12 +160,13 @@ namespace GLT::editor {
     std::result<GLT::editor::gpu_parts, std::string> make_gpu(mut GLT::platform::window_system& windows,
         GLT::platform::window_handle window,
         std::str graphics, bool capture, std::ui::styled::settings& look,
-        GLT::editor::icon_images& pictures) {
+        GLT::editor::icon_images& pictures,
+        std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared) {
 
         mut GLT::editor::gpu_parts g =
             GLT::editor::gpu_parts{ .ui = std::ui::immediate::context::create(look.theme()) };
         if (graphics == "VULKAN") {
-            g.vk = std::some(GLT::editor::vulkan_presenter(windows, window, capture)?);
+            g.vk = std::some(GLT::editor::vulkan_presenter(windows, window, capture, move shared)?);
         } else {
             g.gl = std::some(GLT::editor::opengl_presenter(mut windows, window)?);
         }

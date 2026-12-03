@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -66,6 +67,8 @@ namespace GLT::render {
         std::option<GLT::render::instance_source>   instance = std::none;   // read without problems (instances)
         std::option<std::shared_ptr<GLT::render::material_asset>> asset = std::none;
         std::darray<GLT::render::source_problem>    problems = default;     // reading and checking it
+        // asked for, loaded in the next update (drawn with the standard material until then)
+        bool                                        pending = false;
     }
 
 
@@ -74,6 +77,14 @@ namespace GLT::render {
 
         std::shared_ptr<GLT::render::texture_data>  data;
         std::option<GLT::render::source_problem>    problem = std::none;
+    }
+
+
+    // A texture asked for with a usage, made in the next update
+    private struct texture_request {
+
+        std::string                                 name = default;
+        GLT::render::texture_usage                  usage = GLT::render::texture_usage::color;
     }
 
 
@@ -925,6 +936,28 @@ namespace GLT::render {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    void register_materials(mut std::asset::registry& assets) {
+
+        assets.register_kind<GLT::render::material_source>();
+        assets.register_kind<GLT::render::instance_source>();
+        assets.register_kind_with<GLT::render::texture_asset, GLT::render::texture_handler>(
+            GLT::render::texture_handler{});
+    }
+
+
+    std::string asset_path_of(std::str old_path) {
+
+        if (GLT::render::is_named(old_path)) { return std::string::from(old_path); }
+        std::str ext = GLT::render::extension_of(old_path);
+        std::str new_ext = if (ext == GLT::render::material_text_extension) { GLT::render::material_extension }
+            else if (ext == GLT::render::instance_text_extension) { GLT::render::instance_extension }
+            else if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "qoi") { GLT::render::texture_extension }
+            else { return std::string::from(old_path); };
+        std::str inside = if (old_path.starts_with("asset/")) { old_path.slice(6, old_path.length()) } else { old_path };
+        return std::format(f"{inside.slice(0, inside.length() - ext.length())}{new_ext}");
+    }
+
+
     std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text) {
 
         mut GLT::render::scanner s = GLT::render::scanner{ .text = text };
@@ -1345,6 +1378,44 @@ namespace GLT::render {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
+    struct texture_handler {
+
+        std::result<GLT::render::texture_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut GLT::render::texture_info size = default;
+            in.read("size", mut size)?;
+            std::span<u8> pixels = match (in.bytes("pixels")) {
+                std::some(b) => b,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+            };
+            if (cast<u64>(pixels.length()) != cast<u64>(size.width) * cast<u64>(size.height) * 4) {
+                return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path()));
+            }
+            return std::ok(GLT::render::texture_asset{ .image = std::image::rgba8{ .width = size.width,
+                .height = size.height, .pixels = std::darray<u8>::from(pixels) } });
+        }
+
+
+        std::result<void, std::asset::failure> save(GLT::render::texture_asset& value, mut std::asset::writer& out) mut {
+
+            out.write("size", GLT::render::texture_info{ .width = value.image.width, .height = value.image.height });
+            out.write_bytes("pixels", value.image.pixels.as_span());
+            return std::ok();
+        }
+    }
+
+
+    struct material {
+
+        std::str for_slot(usize slot) {
+
+            if (slot < slots.length() && !slots[slot].is_empty()) { return slots[slot].as_str(); }
+            return asset.as_str();
+        }
+    }
+
+
     class texture_data {
     public:
 
@@ -1663,10 +1734,9 @@ namespace GLT::render {
     class material_library {
     public:
 
-        static GLT::render::material_library make(std::filesystem::path root) {
+        static GLT::render::material_library make() {
 
             mut GLT::render::material_library library = GLT::render::material_library{
-                .folder = move root,
                 .reported = GLT::render::material_reports::make(),
             };
             library.add_builtin(GLT::render::standard_material, std::embed_text("../../material/standard.material"));
@@ -1674,9 +1744,6 @@ namespace GLT::render {
             library.add_builtin(GLT::render::error_material, std::embed_text("../../material/error.material"));
             return library;
         }
-
-
-        std::filesystem::path& root() { return folder; }
 
 
         std::shared_ptr<GLT::render::material_instance> find(std::str name) mut {
@@ -1784,71 +1851,34 @@ namespace GLT::render {
 
         std::darray<GLT::render::material_entry> entries() mut {
 
-            if (listed_at != changes || listed.is_empty()) {
-                mut std::darray<GLT::render::material_entry> found = default;
-                for (std::map_entry<std::string, GLT::render::library_entry> e : entries_by_name.entries()) {
-                    if (!e.value.is_file) {
-                        found.push(GLT::render::material_entry{ .name = e.key.clone(),
-                            .is_instance = e.value.is_instance, .is_file = false });
-                    }
+            mut std::darray<GLT::render::material_entry> found = default;
+            for (std::map_entry<std::string, GLT::render::library_entry> e : entries_by_name.entries()) {
+                if (!e.value.is_file) {
+                    found.push(GLT::render::material_entry{ .name = e.key.clone(), .is_instance = e.value.is_instance,
+                        .is_file = false });
                 }
-                // the project's files: every folder but the build's and hidden ones
-                mut std::darray<std::string> images = default;
-                match (std::filesystem::list(folder)) {
-                    std::ok(top) => {
-                        for (std::filesystem::entry& item : top) {
-                            std::str item_name = item.name.as_str();
-                            if (item_name == "build" || item_name.starts_with(".")) { continue; }
-                            if (item.is_file()) {
-                                listed_file(mut found, mut images, item_name);
-                                continue;
-                            }
-                            std::filesystem::path below = folder / item_name;
-                            match (std::filesystem::walk_all(below,
-                                std::filesystem::walk_options{ .include_directories = false })) {
-                                std::ok(walked) => {
-                                    for (std::filesystem::walk_entry<std::filesystem::path>& w : walked) {
-                                        std::str full = w.path.as_str();
-                                        std::str rel =
-                                            if (full.starts_with(folder.as_str())
-                                            && full.length() > folder.as_str().length() + 1) {
-                                            full.slice(folder.as_str().length() + 1, full.length()) } else { full };
-                                        listed_file(mut found, mut images, rel);
-                                    }
-                                },
-                                std::error(_) => {},
-                            }
-                        }
-                    },
-                    std::error(_) => {},
-                }
-                // the engine's first, then code's, then the files, each by name
-                found.sort_by([](GLT::render::material_entry& a, GLT::render::material_entry& b) {
-                    bool a_engine = a.name.as_str().starts_with("engine:");
-                    bool b_engine = b.name.as_str().starts_with("engine:");
-                    if (a_engine != b_engine) { return a_engine; }
-                    if (a.is_file != b.is_file) { return !a.is_file; }
-                    return a.name.as_str() < b.name.as_str();
-                });
-                images.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
-                listed = move found;
-                listed_images = move images;
-                listed_at = changes;
             }
-            return listed.clone();
+            for (GLT::render::material_entry& f : listed) { found.push(f.clone()); }
+            // the engine's first, then code's, then the files, each by name
+            found.sort_by([](GLT::render::material_entry& a, GLT::render::material_entry& b) {
+                bool a_engine = a.name.as_str().starts_with("engine:");
+                bool b_engine = b.name.as_str().starts_with("engine:");
+                if (a_engine != b_engine) { return a_engine; }
+                if (a.is_file != b.is_file) { return !a.is_file; }
+                return a.name.as_str() < b.name.as_str();
+            });
+            return found;
         }
 
 
         std::darray<std::string> texture_names() mut {
 
-            _ = entries();
             mut std::darray<std::string> out = default;
             std::array<std::str, 5> builtins = [GLT::render::white_texture, GLT::render::black_texture,
-                GLT::render::grey_texture,
-                GLT::render::flat_normal_texture, GLT::render::checker_texture];
+                GLT::render::grey_texture, GLT::render::flat_normal_texture, GLT::render::checker_texture];
             for (std::str b : builtins) { out.push(std::string::from(b)); }
             for (std::string& a : added_textures) { out.push(a.clone()); }
-            for (std::string& i : listed_images) { out.push(i.clone()); }
+            for (std::string& f : listed_textures) { out.push(f.clone()); }
             return out;
         }
 
@@ -1905,28 +1935,47 @@ namespace GLT::render {
         }
 
 
-        std::result<void, std::string> save(std::str name) mut {
+        std::result<void, std::string> save(mut std::asset::registry& assets, std::str name) mut {
 
             if (GLT::render::is_named(name)) {
                 return std::error(std::format(f"{name} isn't a file: it comes from the engine or from code"));
             }
-            load(name);
-            std::shared_ptr<GLT::render::material_instance> saved_as = find(name);
-            std::string text = match (entries_by_name.get(std::string::from(name))) {
-                std::some(e) => {
-                    if (e.material is std::some(m)) { GLT::render::write_material(m) }
-                    else if (e.instance is std::some(i)) {
-                        GLT::render::write_instance(i, (*saved_as).base().parameters())
-                    }
-                    else { return std::error(std::format(f"{name} has problems: fix them in its file")); }
-                },
+            std::string key = std::string::from(name);
+            GLT::render::library_entry entry = match (entries_by_name.get(key)) {
+                std::some(e) => e.clone(),
                 std::none => return std::error(std::format(f"{name} is unknown")),
             };
-            match (std::filesystem::write_text(folder / name, text.as_str())) {
-                std::ok(_) => {},
-                std::error(e) => return std::error(std::format(f"{name} wasn't written: {GLT::render::io_text(e)}")),
+            mut std::uuid id = std::uuid{};
+            if (entry.material is std::some(m)) {
+                match (material_refs.get(key)) {
+                    std::some(r) => {
+                        match (assets.get_mut(r)) {
+                            std::some(value) => { value = m.clone(); },
+                            std::none => return std::error(std::format(f"{name} isn't loaded")),
+                        }
+                        id = r.asset();
+                    },
+                    std::none => return std::error(std::format(f"{name} isn't loaded")),
+                }
+            } else if (entry.instance is std::some(i)) {
+                match (instance_refs.get(key)) {
+                    std::some(r) => {
+                        match (assets.get_mut(r)) {
+                            std::some(value) => { value = i.clone(); },
+                            std::none => return std::error(std::format(f"{name} isn't loaded")),
+                        }
+                        id = r.asset();
+                    },
+                    std::none => return std::error(std::format(f"{name} isn't loaded")),
+                }
+            } else {
+                return std::error(std::format(f"{name} has problems: fix them first"));
             }
-            match (entries_by_name.get_mut(std::string::from(name))) {
+            match (assets.save(id)) {
+                std::ok(_) => {},
+                std::error(e) => return std::error(std::format(f"{name} wasn't written: {e.to_text().as_str()}")),
+            }
+            match (entries_by_name.get_mut(key)) {
                 std::some(e) => { e.edited = false; },
                 std::none => {},
             }
@@ -1951,83 +2000,98 @@ namespace GLT::render {
         }
 
 
-        std::result<void, std::string> create_material(std::str name, GLT::render::material_source source) mut {
+        std::result<void, std::string> create_material(mut std::asset::registry& assets, std::str name,
+            GLT::render::material_source source) mut {
 
-            if (GLT::render::is_named(name)) { return std::error(std::format(f"{name} isn't a path in the project")); }
-            match (std::filesystem::write_text(folder / name, GLT::render::write_material(source).as_str())) {
+            if (GLT::render::is_named(name)) { return std::error(std::format(f"{name} isn't a path of the content")); }
+            std::asset::ref<GLT::render::material_source> made = match (assets.add(source.clone(), name, "")) {
+                std::ok(r) => move r,
+                std::error(e) => return std::error(std::format(f"{name} can't be made: {e.to_text().as_str()}")),
+            };
+            match (assets.save(made.asset())) {
                 std::ok(_) => {},
-                std::error(e) => return std::error(std::format(f"{name} wasn't written: {GLT::render::io_text(e)}")),
+                std::error(e) => return std::error(std::format(f"{name} wasn't written: {e.to_text().as_str()}")),
             }
-            _ = entries_by_name.remove(std::string::from(name));
-            changes += 1;
+            _ = material_refs.insert(std::string::from(name), move made);
+            add_material_entry(name, move source, true);
+            relist(assets);
             return std::ok();
         }
 
 
-        std::result<void, std::string> create_instance(std::str name, GLT::render::instance_source source) mut {
+        std::result<void, std::string> create_instance(mut std::asset::registry& assets, std::str name,
+            GLT::render::instance_source source) mut {
 
-            if (GLT::render::is_named(name)) { return std::error(std::format(f"{name} isn't a path in the project")); }
-            std::shared_ptr<GLT::render::material_instance> parent = find(source.parent.as_str());
-            match (std::filesystem::write_text(folder / name,
-                GLT::render::write_instance(source, (*parent).base().parameters()).as_str())) {
+            if (GLT::render::is_named(name)) { return std::error(std::format(f"{name} isn't a path of the content")); }
+            std::asset::ref<GLT::render::instance_source> made = match (assets.add(source.clone(), name, "")) {
+                std::ok(r) => move r,
+                std::error(e) => return std::error(std::format(f"{name} can't be made: {e.to_text().as_str()}")),
+            };
+            match (assets.save(made.asset())) {
                 std::ok(_) => {},
-                std::error(e) => return std::error(std::format(f"{name} wasn't written: {GLT::render::io_text(e)}")),
+                std::error(e) => return std::error(std::format(f"{name} wasn't written: {e.to_text().as_str()}")),
             }
-            _ = entries_by_name.remove(std::string::from(name));
+            _ = instance_refs.insert(std::string::from(name), move made);
+            _ = entries_by_name.insert(std::string::from(name),
+                GLT::render::library_entry{ .is_instance = true, .is_file = true, .instance = std::some(move source) });
             changes += 1;
+            relist(assets);
             return std::ok();
         }
 
 
-        void update() mut {
+        void update(mut std::asset::registry& assets, std::span<std::asset::change> changed) mut {
 
-            if (!watch_tried) {
-                watch_tried = true;
-                match (std::filesystem::watch(folder)) {
-                    std::ok(w) => { watching = std::some(move w); },
-                    std::error(
-                        e) => { std::log::warn(
-                        f"materials: {folder.as_str()} isn't watched ({GLT::render::io_text(e)}): changed files aren't reloaded"); },
-                }
+            // what was asked for since the last pass
+            for (std::string& name : std::take(mut requested)) {
+                std::string key = name.clone();
+                bool waiting = match (entries_by_name.get(key)) {
+                    std::some(e) => e.pending,
+                    std::none => false,
+                };
+                if (!waiting) { continue; }
+                _ = entries_by_name.remove(key);
+                read_file(mut assets, name.as_str());
             }
-            mut std::darray<std::filesystem::path> changed = default;
-            match (mut watching) {
-                std::some(w) => { changed = w.changes(); },
-                std::none => {},
+            for (GLT::render::texture_request& t : std::take(mut requested_textures)) {
+                make_texture(mut assets, t.name.as_str(), t.usage);
             }
-            std::str prefix = folder.as_str();
-            for (std::filesystem::path& p : changed) {
-                std::str full = p.as_str();
-                std::str rel =
-                    if (full.starts_with(prefix)
-                    && full.length() > prefix.length() + 1) { full.slice(prefix.length() + 1,
-                    full.length()) } else { full };
-                if (rel.starts_with("build/")) { continue; }
-                std::string key = std::string::from(rel);
-                mut bool known = false;
-                match (entries_by_name.get(key)) {
-                    std::some(e) => { known = !e.edited; },
-                    std::none => {},
+            // files changed on disk: what they are now, unless they are being edited here
+            mut bool listing = false;
+            for (std::asset::change& c : changed) {
+                if (c.kind == std::asset::key_of<GLT::render::material_source>()
+                    || c.kind == std::asset::key_of<GLT::render::instance_source>()
+                    || c.kind == std::asset::key_of<GLT::render::texture_asset>()) {
+                    listing = true;
                 }
-                if (known) {
-                    _ = entries_by_name.remove(key);
-                    changes += 1;
+                if (c.what != std::asset::change_kind::reloaded) { continue; }
+                mut std::darray<std::string> names = default;
+                for (std::map_entry<std::string, std::asset::ref<GLT::render::material_source>> r : material_refs.entries()) {
+                    if (r.value.asset() == c.asset) { names.push(r.key.clone()); }
                 }
-                std::array<GLT::render::texture_usage, 3> usages = [GLT::render::texture_usage::color,
-                    GLT::render::texture_usage::linear,
-                    GLT::render::texture_usage::normal];
-                for (GLT::render::texture_usage usage : usages) {
-                    if (textures.remove(GLT::render::material_library::texture_key(rel, usage)).is_some()) {
-                        changes += 1;
+                for (std::map_entry<std::string, std::asset::ref<GLT::render::instance_source>> r : instance_refs.entries()) {
+                    if (r.value.asset() == c.asset) { names.push(r.key.clone()); }
+                }
+                for (std::string& n : names) {
+                    if (is_edited(n.as_str())) { continue; }
+                    _ = entries_by_name.remove(n);
+                    read_file(mut assets, n.as_str());
+                }
+                mut std::darray<std::string> images = default;
+                for (std::map_entry<std::string, std::asset::ref<GLT::render::texture_asset>> r : texture_refs.entries()) {
+                    if (r.value.asset() == c.asset) { images.push(r.key.clone()); }
+                }
+                for (std::string& n : images) {
+                    std::array<GLT::render::texture_usage, 3> usages = [GLT::render::texture_usage::color,
+                        GLT::render::texture_usage::linear, GLT::render::texture_usage::normal];
+                    for (GLT::render::texture_usage usage : usages) {
+                        if (textures.remove(GLT::render::material_library::texture_key(n.as_str(), usage)).is_some()) {
+                            make_texture(mut assets, n.as_str(), usage);
+                        }
                     }
                 }
-                std::str ext = GLT::render::extension_of(rel);
-                if (ext == GLT::render::material_extension || ext == GLT::render::instance_extension || ext == "png"
-                    || ext == "jpg" || ext == "jpeg" || ext == "qoi") {
-                    listed = std::darray<GLT::render::material_entry>{};
-                    changes += 1;
-                }
             }
+            if (listing || assets.catalog().length() != listed_catalog) { relist(assets); }
             u64 version = (*reported).version();
             if (version != seen_reports) {
                 seen_reports = version;
@@ -2040,7 +2104,6 @@ namespace GLT::render {
         std::shared_ptr<GLT::render::material_reports> reports() { return reported.clone(); }
 
     private:
-        std::filesystem::path                       folder;
         std::shared_ptr<GLT::render::material_reports> reported;
         std::hash_map<std::string, GLT::render::library_entry> entries_by_name =
             std::hash_map<std::string, GLT::render::library_entry>::with_capacity(32);
@@ -2050,16 +2113,25 @@ namespace GLT::render {
             std::hash_map<std::string, std::shared_ptr<GLT::render::material_instance>>::with_capacity(32);
         std::hash_map<std::string, std::darray<GLT::render::source_problem>> resolve_problems =
             std::hash_map<std::string, std::darray<GLT::render::source_problem>>::with_capacity(32);
+        // the registry's references to the files the library read: they keep them loaded (and reloaded)
+        std::hash_map<std::string, std::asset::ref<GLT::render::material_source>> material_refs =
+            std::hash_map<std::string, std::asset::ref<GLT::render::material_source>>::with_capacity(32);
+        std::hash_map<std::string, std::asset::ref<GLT::render::instance_source>> instance_refs =
+            std::hash_map<std::string, std::asset::ref<GLT::render::instance_source>>::with_capacity(32);
+        std::hash_map<std::string, std::asset::ref<GLT::render::texture_asset>> texture_refs =
+            std::hash_map<std::string, std::asset::ref<GLT::render::texture_asset>>::with_capacity(32);
+        // what find and texture asked for that update loads
+        std::darray<std::string>                    requested = default;
+        std::darray<GLT::render::texture_request>   requested_textures = default;
+        // the content's materials and instances, and its textures (from the registry's catalog)
         std::darray<GLT::render::material_entry>    listed = default;
-        std::darray<std::string>                    listed_images = default;    // the project's images (texture_names)
+        std::darray<std::string>                    listed_textures = default;
+        usize                                       listed_catalog = 0;     // the catalog's size when listed
         std::darray<std::string>                    added_textures = default;   // the textures code added
-        u64                                         listed_at = 0;
         u64                                         changes = 1;            // generation()
         u64                                         resolved_at = 0;        // the generation `resolved` belongs to
         u64                                         serials = 0;            // of materials and textures made so far
         u64                                         seen_reports = 0;
-        std::option<std::filesystem::watcher>       watching = std::none;
-        bool                                        watch_tried = false;
         std::option<shaders::compiler>              checker = std::none;    // compiles materials to find mistakes early
         bool                                        checker_tried = false;
 
@@ -2087,16 +2159,27 @@ namespace GLT::render {
         }
 
 
-        // A file of the project into `found` when it is a material or an instance, into `images` when it is an image
-        void listed_file(mut std::darray<GLT::render::material_entry>& found, mut std::darray<std::string>& images,
-            std::str rel) {
+        // The content's materials, instances and textures, from the registry's catalog
+        void relist(std::asset::registry& assets) mut {
 
-            std::str ext = GLT::render::extension_of(rel);
-            if (ext == GLT::render::material_extension || ext == GLT::render::instance_extension) {
-                found.push(GLT::render::material_entry{ .name = std::string::from(rel),
-                    .is_instance = ext == GLT::render::instance_extension, .is_file = true });
+            mut std::darray<GLT::render::material_entry> found = default;
+            mut std::darray<std::string> images = default;
+            u64 material_kind = std::asset::key_of<GLT::render::material_source>();
+            u64 instance_kind = std::asset::key_of<GLT::render::instance_source>();
+            u64 texture_kind = std::asset::key_of<GLT::render::texture_asset>();
+            for (std::asset::entry& e : assets.catalog()) {
+                if (e.kind == material_kind || e.kind == instance_kind) {
+                    found.push(GLT::render::material_entry{ .name = e.path.clone(), .is_instance = e.kind == instance_kind,
+                        .is_file = true });
+                } else if (e.kind == texture_kind) {
+                    images.push(e.path.clone());
+                }
             }
-            if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "qoi") { images.push(std::string::from(rel)); }
+            images.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+            listed = move found;
+            listed_textures = move images;
+            listed_catalog = assets.catalog().length();
+            changes += 1;
         }
 
 
@@ -2196,7 +2279,7 @@ namespace GLT::render {
         }
 
 
-        // Reads `name` once (a file of the project): its source and issues become an entry
+        // Asks for `name` (a file of the content) once: it is read in the next update, pending until then
         void load(std::str name) mut {
 
             std::string key = std::string::from(name);
@@ -2208,43 +2291,50 @@ namespace GLT::render {
                 _ = entries_by_name.insert(move key,
                     GLT::render::library_entry{ .is_file = true,
                     .problems = GLT::render::material_library::one_problem(name,
-                    "a material is a .material file, an instance a .minst file") });
+                    "a material is a .gmat file, an instance a .gminst file (import .material and .minst sources)") });
                 return;
             }
-            std::string text = match (std::filesystem::read_text(folder / name)) {
-                std::ok(t) => move t,
-                std::error(e) => {
-                    _ = entries_by_name.insert(move key,
-                        GLT::render::library_entry{ .is_instance = instance, .is_file = true,
-                        .problems = GLT::render::material_library::one_problem(name,
-                        std::format(f"it can't be read: {GLT::render::io_text(e)}").as_str()) });
-                    return;
-                },
-            };
+            _ = entries_by_name.insert(key.clone(), GLT::render::library_entry{ .is_instance = instance, .is_file = true,
+                .pending = true });
+            requested.push(move key);
+        }
+
+
+        // Reads the material or instance file `name` through the registry into an entry (or its problem)
+        void read_file(mut std::asset::registry& assets, std::str name) mut {
+
+            std::string key = std::string::from(name);
+            bool instance = GLT::render::extension_of(name) == GLT::render::instance_extension;
             if (instance) {
-                match (GLT::render::parse_instance(text.as_str())) {
-                    std::ok(source) => {
-                        _ = entries_by_name.insert(move key,
-                            GLT::render::library_entry{ .is_instance = true, .is_file = true,
-                            .instance = std::some(move source) });
+                match (assets.load<GLT::render::instance_source>(name)) {
+                    std::ok(r) => {
+                        std::option<GLT::render::instance_source> source = match (assets.get(r)) {
+                            std::some(v) => std::some(v.clone()),
+                            std::none => std::none,
+                        };
+                        _ = instance_refs.insert(key.clone(), move r);
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_instance = true,
+                            .is_file = true, .instance = move source });
                     },
-                    std::error(p) => {
-                        mut GLT::render::source_problem at = move p;
-                        at.file = std::string::from(name);
-                        _ = entries_by_name.insert(move key,
-                            GLT::render::library_entry{ .is_instance = true, .is_file = true,
-                            .problems = GLT::render::material_library::problem_list(move at) });
+                    std::error(e) => {
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_instance = true,
+                            .is_file = true, .problems = GLT::render::material_library::one_problem(name,
+                            e.to_text().as_str()) });
                     },
                 }
             } else {
-                match (GLT::render::parse_material(text.as_str())) {
-                    std::ok(source) => add_material_entry(name, move source, true),
-                    std::error(p) => {
-                        mut GLT::render::source_problem at = move p;
-                        at.file = std::string::from(name);
-                        _ = entries_by_name.insert(move key,
-                            GLT::render::library_entry{ .is_instance = false, .is_file = true,
-                            .problems = GLT::render::material_library::problem_list(move at) });
+                match (assets.load<GLT::render::material_source>(name)) {
+                    std::ok(r) => {
+                        GLT::render::material_source source = match (assets.get(r)) {
+                            std::some(v) => v.clone(),
+                            std::none => GLT::render::material_source{},
+                        };
+                        _ = material_refs.insert(key.clone(), move r);
+                        add_material_entry(name, move source, true);
+                    },
+                    std::error(e) => {
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_file = true,
+                            .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str()) });
                     },
                 }
             }
@@ -2252,41 +2342,62 @@ namespace GLT::render {
         }
 
 
-        // The texture `name` for `usage`, read once; the usage's fallback (with the reason) when it can't be
+        // The texture `name` for `usage` from the registry (its usage's fallback, with the reason, when it can't be)
+        void make_texture(mut std::asset::registry& assets, std::str name, GLT::render::texture_usage usage) mut {
+
+            std::string key = std::string::from(name);
+            if (!texture_refs.contains(key)) {
+                match (assets.load<GLT::render::texture_asset>(name)) {
+                    std::ok(r) => { _ = texture_refs.insert(key.clone(), move r); },
+                    std::error(_) => {},
+                }
+            }
+            serials += 1;
+            std::option<std::image::rgba8> image = match (texture_refs.get(key)) {
+                std::some(r) => match (assets.get(r)) {
+                    std::some(t) => std::some(t.image.clone()),
+                    std::none => std::none,
+                },
+                std::none => std::none,
+            };
+            GLT::render::texture_entry made = match (move image) {
+                std::some(i) => GLT::render::texture_entry{ .data = GLT::render::texture_data::make(name, move i, usage,
+                    serials) },
+                std::none => GLT::render::texture_entry{
+                    .data = GLT::render::texture_data::make(name,
+                        GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
+                    .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
+                        .message = std::string::from("no such texture in the content (images are imported into .gtex files)") }) },
+            };
+            _ = textures.insert(GLT::render::material_library::texture_key(name, usage), move made);
+            changes += 1;
+        }
+
+
+        // The texture `name` for `usage`: the engine's and code's at once, a file's once update made it (its usage's
+        // fallback until then)
         mut GLT::render::texture_entry& texture(std::str name, GLT::render::texture_usage usage) mut {
 
             std::string key = GLT::render::material_library::texture_key(name, usage);
             if (!textures.contains(key)) {
                 serials += 1;
-                mut GLT::render::texture_entry made = if (name.starts_with("engine:")) {
-                    GLT::render::texture_entry{
-                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(name), usage, serials)
-                    }
+                if (name.starts_with("engine:")) {
+                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
+                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(name), usage, serials) });
                 } else if (GLT::render::is_named(name)) {
-                    GLT::render::texture_entry{
+                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
                         .data = GLT::render::texture_data::make(name,
                             GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
                         .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
-                            .message = std::string::from("no such texture was added") }) }
+                            .message = std::string::from("no such texture was added") }) });
                 } else {
-                    match (std::filesystem::read_bytes(folder / name)) {
-                        std::ok(bytes) => match (std::image::decode(bytes.as_span())) {
-                            std::ok(image) => GLT::render::texture_entry{ .data = GLT::render::texture_data::make(name,
-                                move image, usage, serials) },
-                            std::error(e) => GLT::render::texture_entry{
-                                .data = GLT::render::texture_data::make(name,
-                                    GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
-                                .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
-                                    .message = std::string::from(GLT::render::decode_text(e)) }) },
-                        },
-                        std::error(e) => GLT::render::texture_entry{
-                            .data = GLT::render::texture_data::make(name,
-                                GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
-                            .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
-                                .message = std::format(f"the texture can't be read: {GLT::render::io_text(e)}") }) },
-                    }
-                };
-                _ = textures.insert(key.clone(), move made);
+                    // a file: made by the next update, the usage's fallback until then
+                    requested_textures.push(GLT::render::texture_request{ .name = std::string::from(name),
+                        .usage = usage });
+                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
+                        .data = GLT::render::texture_data::make(name,
+                            GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials) });
+                }
             }
             return textures[key];
         }
@@ -2310,6 +2421,7 @@ namespace GLT::render {
                 return std::none;
             }
             mut GLT::render::library_entry entry = entries_by_name[key].clone();
+            if (entry.pending) { return resolve(GLT::render::standard_material, depth + 1, mut issues); }
             if (!entry.problems.is_empty()) {
                 for (GLT::render::source_problem& p : entry.problems) { issues.push(p.clone()); }
                 return std::none;

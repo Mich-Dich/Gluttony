@@ -1,3 +1,12 @@
 {
     "edax.insights.enabled": false,
+    "cSpell.words": [
+        "glsl",
+        "prepass",
+        "SFLOAT",
+        "tonemap",
+        "tonemapping's",
+        "tonemaps",
+        "UNORM"
+    ],
 }

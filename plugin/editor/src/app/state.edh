@@ -1,3 +1,4 @@
+
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
@@ -85,6 +86,10 @@ namespace GLT::editor {
         std::windowing::size                        wanted = default;
         f32                                         pixel_scale = 1.0;      // framebuffer pixels per UI unit (HiDPI)
         std::string                                 status = default;       // why there is no image
+        // the renderer was detached (another plugin switched renderers): the status pill asks for it again
+        bool                                        detached = false;
+        bool                                        reconnect = false;      // the status pill was clicked
+        f32                                         note_hover = 0.0;
     }
 
 
@@ -232,19 +237,46 @@ namespace GLT::editor {
         // type names opened or closed by hand this session, for every entity: true open
         std::hash_map<std::string, bool>            chosen = default;
         bool                                        settings_open = false;
+        std::string                                 add_filter = default;   // the Add component popup's search
     }
 
 
     // Play: a copy of the edited world, a session of its own, shown in the Scene while it runs
+    // Another player's session while Play runs ("Player 2", ...): the view the renderer draws of it into a target of
+    // its own, shown in a window of its own in the viewport
+    struct player_view {
+
+        u32                                         number = 2;
+        GLT::game::session_id                       session = default;
+        u64                                         view = 0;               // the render system's id of the view
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        // the target's newest image as a texture of the main window, its generation and size
+        std::option<std::ui::texture>               texture = std::none;
+        u64                                         generation = 0;
+        u32                                         width = 0;
+        u32                                         height = 0;
+        // the window's image area this frame, in pixels
+        std::windowing::size                        wanted = default;
+        bool                                        hovered = false;
+    }
+
+
     struct play_view {
 
+        // player 1's session, shown in the Scene
         std::option<GLT::game::session_id>          session = std::none;
-        // the keyboard and mouse go to it (the Scene was clicked; Escape gives them back)
+        // the keyboard and mouse go to the captured session (a view was clicked; Escape gives them back)
         bool                                        captured = false;
+        std::option<GLT::game::session_id>          captured_session = std::none;
         bool                                        paused = false;
         // asked by a key or a button: started or stopped after the frame
         bool                                        toggle = false;
         bool                                        toggle_pause = false;
+        // how many players Play starts, each a session of its own (a copy of the edited world); the others' views
+        u32                                         players = 1;
+        std::darray<GLT::editor::player_view>       others = default;
+        // where a view's id comes from
+        u64                                         last_view = 0;
     }
 
 
@@ -260,6 +292,9 @@ namespace GLT::editor {
         usize                                       settings_filter = 0;
         // the settings rows that match the search this frame
         usize                                       settings_shown = 0;
+        // Settings › Game input: the fields' text as typed (by "type.field") and why a text can't be bound
+        std::hash_map<std::string, std::string>     action_texts = default;
+        std::hash_map<std::string, std::string>     action_problems = default;
         // the theme colour shown cycling through the rainbow (Settings)
         std::option<usize>                          color_preview = std::none;
         std::ui::styled::tokens                     tokens = default;       // the theme's colours this frame
@@ -297,6 +332,8 @@ namespace GLT::editor {
         f64                                         title_clicked_at = -10.0;
         // where Profiler › Export writes `traces/`
         std::filesystem::path                       project_root = default;
+        // the project's content (`<project>/asset`): what the Content window shows, what asset paths are relative to
+        std::filesystem::path                       content_root = default;
         // what the Profiler shows: the newest seconds recorded
         std::trace::capture                         trace = default;
         std::ui::profiler::view_state               trace_view = default;

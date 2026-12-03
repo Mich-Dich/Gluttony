@@ -1,3 +1,4 @@
+
 import std;
 import app::state;
 import ui::search;
@@ -105,7 +106,7 @@ namespace GLT::editor {
             std::ui::color c = GLT::editor::level_color(t, line.level);
             std::string level = std::ui::upper(std::meta::name_of(line.level));
             f32 lw = p.measure(level.as_str(), GLT::editor::ui_strong(10.5, c)).x + 14.0;
-            p.list.fill(std::ui::rect{ .x = x, .y = r.y + 4.0, .width = lw.max(52.0), .height = 18.0 },
+            std::ui::styled::box(mut p, std::ui::rect{ .x = x, .y = r.y + 4.0, .width = lw.max(52.0), .height = 18.0 },
                 c.with_alpha(0.14), 9.0);
             _ = p.text(std::ui::vec2{ .x = x + 7.0, .y = r.y + 6.0 }, level.as_str(), GLT::editor::ui_strong(10.5, c));
             x += lw.max(52.0) + 12.0;

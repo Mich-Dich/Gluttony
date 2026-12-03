@@ -1,16 +1,36 @@
+
 import std;
 import render::material;
 
 
 
-// The material system without a GPU: reading and writing the files, instances and their parents, the parameter
-// block's layout, dynamic values, broken materials and the compiler's messages. `edaxc test` in core runs it
+// The material system without a GPU: reading and writing the text form, instances and their parents, the parameter
+// block's layout, dynamic values, broken materials, the compiler's messages, and materials, instances and textures as
+// asset files of a registry (made, loaded in the next update, saved, reloaded). `edaxc test` in core runs it
 
 namespace shaders = std::graphics::shaders;
 
 // A material with one parameter of every kind that has a place in the block, and a switch
 compile_time std::str sample =
     "// a sample\nmaterial {\n    blend = masked;\n    two_sided = true;\n    alpha_cutoff = 0.25;\n}\n\nparameters {\n    float   a = 0.5     { min = 0; max = 1; group = \"G\"; }\n    vec3    b = (1, 2, 3);\n    vec2    c = (4, 5);\n    texture d = \"engine:black\" { usage = linear; wrap = clamp; }\n    int     e = 7;\n    switch  s = false;\n    color   f = (0.25, 0.5, 0.75);\n}\n\n// the code\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = params.b * params.a;\n}\n";
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
 
 
 f32 float_at(std::span<u8> bytes, usize at) {
@@ -66,7 +86,7 @@ i32 main() {
     }
 
     // the parameter block: std430, declaration order, switches take no room
-    mut GLT::render::material_library library = GLT::render::material_library::make(std::filesystem::path::from("."));
+    mut GLT::render::material_library library = GLT::render::material_library::make();
     library.add_material("test:base", GLT::render::parse_material(sample).expect("the sample reads"));
     std::shared_ptr<GLT::render::material_instance> base = library.find("test:base");
     GLT::render::material_asset& asset = (*base).base();
@@ -163,6 +183,82 @@ i32 main() {
         "asset/x.material:12: error: 'y' : undeclared identifier\nengine:contract:3: warning: z\n");
     run_time check (found.length() == 2 && found[0].file.as_str() == "asset/x.material" && found[0].line == 12
         && found[1].file.as_str() == "engine:contract") else "messages";
+
+    // files of the content, through a registry
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-materials-test-{stamp}").as_str();
+    {
+        std::darray<std::asset::change> no_changes = default;
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_materials(mut assets);
+        mut GLT::render::material_library files = GLT::render::material_library::make();
+        files.create_material(mut assets, "material/sample.gmat", GLT::render::parse_material(sample).expect("reads"))
+            .expect("the material is written");
+        mut GLT::render::instance_source red_source = GLT::render::instance_source{
+            .parent = std::string::from("material/sample.gmat") };
+        red_source.overrides.push(GLT::render::parameter_override{ .name = std::string::from("a"),
+            .value = GLT::render::parameter_value::number(0.75) });
+        files.create_instance(mut assets, "material/sample_red.gminst", move red_source)
+            .expect("the instance is written");
+        run_time check (std::filesystem::exists(root / "material" / "sample.gmat")) else "a .gmat file";
+        std::darray<u8> file_bytes = std::filesystem::read_bytes(root / "material" / "sample.gmat").expect("read");
+        run_time check (file_bytes[0] == 0x45 && file_bytes[1] == 0x44 && file_bytes[2] == 0x41 && file_bytes[3] == 0x53)
+            else "an asset file, not text";
+
+        // another library reads them: pending (the standard material) until its update
+        mut GLT::render::material_library later = GLT::render::material_library::make();
+        std::shared_ptr<GLT::render::material_instance> first = later.find("material/sample_red.gminst");
+        run_time check (!(*first).broken() && (*first).base().name() == GLT::render::standard_material)
+            else "pending: drawn with the standard material";
+        later.update(mut assets, no_changes.as_span());
+        _ = later.find("material/sample_red.gminst");
+        later.update(mut assets, no_changes.as_span());
+        std::shared_ptr<GLT::render::material_instance> red = later.find("material/sample_red.gminst");
+        run_time check (!(*red).broken() && (*red).base().name() == "material/sample.gmat") else "loaded with its parent";
+        run_time check (float_at((*red).packed().bytes.as_span(), 0) == 0.75) else "the instance's value";
+        mut bool listed = false;
+        for (GLT::render::material_entry& e : later.entries()) {
+            if (e.name.as_str() == "material/sample_red.gminst" && e.is_instance && e.is_file) { listed = true; }
+        }
+        run_time check (listed) else "the catalog's instances are listed";
+
+        // edited, saved, and a third library sees the change
+        mut GLT::render::instance_source changed = later.instance_source_of("material/sample_red.gminst").expect("it");
+        changed.overrides[0].value = GLT::render::parameter_value::number(0.25);
+        later.edit_instance("material/sample_red.gminst", move changed);
+        run_time check (later.is_edited("material/sample_red.gminst")) else "edited";
+        later.save(mut assets, "material/sample_red.gminst").expect("saved");
+        run_time check (!later.is_edited("material/sample_red.gminst")) else "saved";
+        mut std::asset::registry fresh = std::asset::registry::make(root.clone(), false).expect("the same root");
+        GLT::render::register_materials(mut fresh);
+        mut GLT::render::material_library third = GLT::render::material_library::make();
+        _ = third.find("material/sample_red.gminst");
+        third.update(mut fresh, no_changes.as_span());
+        _ = third.find("material/sample_red.gminst");
+        third.update(mut fresh, no_changes.as_span());
+        run_time check (float_at((*third.find("material/sample_red.gminst")).packed().bytes.as_span(), 0) == 0.25)
+            else "the saved value";
+
+        // a texture asset: the fallback until the update makes it
+        _ = assets.add(GLT::render::texture_asset{ .image = std::image::rgba8::filled(2, 2, 255, 0, 0, 255) },
+            "texture/red.gtex", "").expect("added");
+        _ = assets.save_edited();
+        std::shared_ptr<GLT::render::texture_data> waiting =
+            later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
+        run_time check ((*waiting).mip(0)[0] == 255 && (*waiting).mip(0)[1] == 255) else "white until loaded";
+        later.update(mut assets, no_changes.as_span());
+        std::shared_ptr<GLT::render::texture_data> red_texture =
+            later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
+        run_time check ((*red_texture).mip(0)[0] == 255 && (*red_texture).mip(0)[1] == 0 && (*red_texture).width() == 2)
+            else "the texture's pixels";
+        run_time check (later.texture_names().contains(std::string::from("texture/red.gtex"))) else "listed";
+
+        // the old text layout's paths as assets
+        run_time check (GLT::render::asset_path_of("asset/material/stone.material").as_str() == "material/stone.gmat"
+            && GLT::render::asset_path_of("asset/rock.png").as_str() == "rock.gtex"
+            && GLT::render::asset_path_of("engine:white").as_str() == "engine:white") else "asset paths";
+    }
+    remove_tree(root);
 
     std::println("materials: every check passed");
     return 0;

@@ -1,0 +1,36 @@
+
+import std;
+import engine::render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace importer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Imports PNG, JPEG and QOI images as textures (glt.texture): the pixels decoded to 8-bit RGBA
+    struct image_factory : std::asset::factory {
+
+        std::darray<std::asset::binding> bindings() override;
+
+        std::darray<u8> default_options(std::str kind) override;
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

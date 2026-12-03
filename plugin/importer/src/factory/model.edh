@@ -1,0 +1,43 @@
+
+import std;
+import engine::render::scene;
+import engine::render::shapes;
+import engine::render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace importer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Imports Wavefront OBJ models as meshes (glt.mesh)
+    struct model_factory : std::asset::factory {
+
+        std::darray<std::asset::binding> bindings() override;
+
+        std::darray<u8> default_options(std::str kind) override;
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The mesh of a Wavefront OBJ file's text: every face as triangles (polygons as fans), one vertex per distinct
+    // position, texture coordinate and normal. Normals the file lacks are the faces' (smoothed where faces share a
+    // vertex); tangents follow the texture coordinates. Materials, groups and lines are left out
+    std::result<GLT::render::mesh_asset, std::string> read_obj(std::str text);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

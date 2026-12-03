@@ -1,0 +1,76 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import factory::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Meshes through assimp: registers a factory that imports models of every format assimp reads (OBJ, FBX, glTF, ...)
+// as the engine's meshes (.gmesh), in the registry every session shares (`ctx.services.assets`). assimp is fetched and
+// built with the plugin (build.ed), so nothing has to be installed. Activated on demand: the editor depends on it, a
+// game doesn't load it
+
+namespace assimp_factory {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name         = "assimp_factory",
+        .display_name = "Assimp factory",
+        .description  = "Turns models of every format assimp reads into the engine's meshes",
+        .category     = "asset",
+        .version      = std::version{ .major = 0, .minor = 1 },
+        .load_phase   = GLT::api::phase::on_demand,
+        .ticks        = false,
+        .dependencies = [],
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class assimp_factory_entry : GLT::api::module {
+    public:
+
+        static assimp_factory_entry make() { return assimp_factory_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            ctx.services.assets.register_factory(assimp_factory::mesh_factory{});
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

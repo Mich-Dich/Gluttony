@@ -1,3 +1,4 @@
+
 import std;
 import app::state;
 import ui::icons;
@@ -18,12 +19,19 @@ namespace GLT::editor {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // The project folder, laid out like the C++ editor's content browser: a folder tree on the left ("FOLDERS",
-    // Collapse; it opens to the open folder), and on the right back, forward and up, the breadcrumbs, a search field,
-    // Refresh and the view settings (the icons' size, in a popup) over the open folder's entries as cells (folders
-    // first, then files, each by name; a file's icon on a tile with its kind's colour as a strip). A click selects, a
-    // double-click opens a folder. The icons are the editor's pictures (`icons`)
-    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons);
+    // The project's content (`<project>/asset`, the asset registry's root), laid out like the C++ editor's content
+    // browser: a folder tree on the left ("FOLDERS", Collapse; it opens to the open folder), and on the right back,
+    // forward and up, the breadcrumbs, a search field, New, Refresh and the view settings (the icons' size, in a popup)
+    // over the open folder's entries as cells (folders first, then files, each by name; a file's icon on a tile with
+    // its kind's colour as a strip). A click selects; a double-click opens a folder, a material, or imports a source
+    // file (an image, a model, a text material) next to it through `assets`. Import opens the desktop's file dialog
+    // (filters: everything the loaded factories import, then each asset kind) and imports the file into the open
+    // folder. The right button opens a menu (new folder, import, rename, delete, import as or again); F2 renames and
+    // Delete deletes the selection (after a confirmation); an item dragged onto a folder (a cell or the tree) moves
+    // into it. Renames, moves and deletes go through `assets`, so assets keep their ids. The icons are the editor's
+    // pictures (`icons`)
+    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
+        mut std::asset::registry& assets);
 
     // TEMPLATE DECLARATION ============================================================================================
 

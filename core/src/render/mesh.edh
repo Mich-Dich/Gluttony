@@ -1,25 +1,28 @@
+
 import std;
 import render::scene;
+import render::shapes;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// Meshes by name: what entities saved in files show. A `mesh` component names a mesh ("engine:cube", or one code
-// added: "dungeon:arch"), and the engine gives the entity the matching `geometry` every pass the name changes, so a
-// region or a scene file stores the name, not the vertices. The GLT::render::mesh_library every session shares
-// (GLT::game::services: `ctx.services.meshes`) knows the engine's shapes and what code adds
+// Meshes as assets: a `mesh` component refers to a mesh asset (a .gmesh file of the project's content, or one of the
+// engine's resident meshes, "engine:cube"), and the engine gives the entity the matching `geometry` every pass the
+// reference changes, so a region or a scene file stores the reference, not the vertices
 //
-//     ctx.world.spawn(GLT::render::mesh{ .asset = std::string::from(GLT::render::cube_mesh) }, GLT::render::transform{});
+//     ctx.world.spawn(GLT::render::mesh::at(GLT::render::cube_mesh), GLT::render::transform{});
 //
-// Meshes read from files (glTF, OBJ) come later: today a mesh is an engine shape or one code made
+// The registry every session shares (GLT::game::services: `ctx.services.assets`) loads the files; models in other
+// formats (OBJ, FBX, glTF, ...) are imported into .gmesh files first (the assimp_factory plugin)
 
 namespace GLT::render {
 
     // CONSTANTS =======================================================================================================
 
-    // The engine's meshes: a cube from -0.5 to 0.5, a sphere of radius 0.5 and a square of side 1 facing up (+y), all
-    // with normals, tangents and texture coordinates (render::shapes). Scale them with the transform
+    // The engine's meshes, resident in the registry: a cube from -0.5 to 0.5, a sphere of radius 0.5 and a square of
+    // side 1 facing up (+y), all with normals, tangents and texture coordinates (render::shapes). Scale them with the
+    // transform
     compile_time std::static_str cube_mesh = "engine:cube";
     compile_time std::static_str sphere_mesh = "engine:sphere";
     compile_time std::static_str plane_mesh = "engine:plane";
@@ -28,47 +31,102 @@ namespace GLT::render {
 
     // TYPES ===========================================================================================================
 
+    // A material slot of a mesh: the name of the material its source gave the triangles ("Stone"). An entity draws
+    // the slot with the material its GLT::render::material component names for it
+    struct material_slot {
+
+        std::string                                 name = default;
+    }
+
+
+    // A mesh's bounds in its own space: the box and a sphere around its vertices (std::geometry)
+    struct mesh_bounds {
+
+        std::math::aabb<f32>                        box = default;
+        std::math::sphere<f32>                      sphere = default;
+    }
+
+
+    // A mesh asset: its geometry (one stream of GLT::render::shapes::vertex, "elements", with optional indices), its
+    // parts (the geometry's submeshes, ranges of the indices with a material slot each), the slots and the bounds.
+    //
+    // A .gmesh file keeps the vertices, indices and submeshes as bytes (chunks "vertices", "indices", "submeshes"),
+    // what they make ("info"), the slots ("slots") and the bounds ("bounds"). Version 1 files (without submeshes,
+    // slots and bounds) load as one part with one slot, their bounds computed
+    @std::asset::kind{ .name = "glt.mesh", .extension = "gmesh", .version = 2 }
+    struct mesh_asset {
+
+        std::shared_ptr<GLT::render::geometry_data> data;
+        std::darray<GLT::render::material_slot>     slots = default;        // at least one
+        GLT::render::mesh_bounds                    bounds = default;
+
+        // A mesh of `vertices` and `indices` (empty: drawn in order): one part, one slot
+        static GLT::render::mesh_asset make(GLT::render::topology topology,
+            std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices);
+
+        // A mesh of parts: `submeshes` are ranges of `indices`, each with one of `slots`
+        static GLT::render::mesh_asset make_parts(GLT::render::topology topology,
+            std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices,
+            std::span<GLT::render::submesh> submeshes, std::span<GLT::render::material_slot> slots);
+
+        // A mesh of a geometry made in code (the engine's shapes): one slot, the bounds of its "position" field
+        static GLT::render::mesh_asset of(std::shared_ptr<GLT::render::geometry_data> data);
+    }
+
+
+    // What a .gmesh file says about its bytes
+    struct mesh_info {
+
+        GLT::render::topology                       topology = GLT::render::topology::triangles;
+        u32                                         vertex_size = 0;        // bytes per vertex, checked when read
+        u64                                         vertex_count = 0;
+        u64                                         index_count = 0;
+    }
+
+
+    // Reads and writes .gmesh files (the registry's handler of glt.mesh)
+    struct mesh_handler {
+
+        std::result<GLT::render::mesh_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::render::mesh_asset& value, mut std::asset::writer& out) mut;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Gives every entity of `world` whose mesh was added or changed since the last call its geometry from `library` (an
-    // unknown name: none, told once), and takes it away from those that lost their mesh. The application calls it once
-    // per pass for every session, after the plugins' updates; `everything` the first time (a session's entities made
+    // Registers glt.mesh in `assets` and provides the engine's meshes (the application does it when it starts)
+    void register_meshes(mut std::asset::registry& assets);
+
+    // The bounds of a geometry's "position" field (zero bounds when it has none)
+    GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data);
+
+    // Gives every entity of `world` whose mesh was added or changed since the last call its geometry from `assets` (a
+    // mesh that can't be loaded: none, told once), and takes it away from those that lost their mesh. Entities showing
+    // a mesh in `reloaded` (changes of the registry this pass) get its new geometry. The application calls it once per
+    // pass for every session, after the plugins' updates; `everything` the first time (a session's entities made
     // before, a copy's)
-    void sync_meshes(mut std::ecs::world& world, GLT::render::mesh_library& library, bool everything);
+    void sync_meshes(mut std::ecs::world& world, mut std::asset::registry& assets, bool everything,
+        std::span<std::asset::change> reloaded);
 
     // TEMPLATE DECLARATION ============================================================================================
 
     // COMPONENTS ======================================================================================================
 
-    // What an entity shows, by name (saved with it); its geometry follows
+    // What an entity shows: a reference to a mesh asset (saved with it as the asset's id and path); its geometry
+    // follows
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.mesh" }
     struct mesh {
 
-        std::string                                 asset = default;
+        std::asset::ref<GLT::render::mesh_asset>    asset = default;
+
+        // The mesh at `path`: a content-relative file ("mesh/rock.gmesh") or a resident mesh ("engine:cube")
+        static GLT::render::mesh at(std::str path);
     }
 
     // CLASS DECLARATION ===============================================================================================
-
-    // The meshes the world knows by name: the engine's shapes, and what code adds. Main thread only, like the world
-    class mesh_library {
-    public:
-
-        static GLT::render::mesh_library make();
-
-        // The geometry of `name`, none when it is unknown
-        std::option<std::shared_ptr<GLT::render::geometry_data>> find(std::str name);
-
-        // `data` under `name` (a name with a ':'); entities showing it get the new geometry at the next sync
-        void add(std::str name, std::shared_ptr<GLT::render::geometry_data> data) mut;
-
-        // Every name it knows, in the order they were added
-        std::darray<std::string> names();
-
-        // Changes whenever a mesh is added
-        u64 generation();
-    }
 
 }

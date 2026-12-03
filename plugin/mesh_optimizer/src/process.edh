@@ -1,0 +1,118 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace mesh_optimizer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How well a triangle list suits the GPU (meshoptimizer's analyzers)
+    struct mesh_statistics {
+
+        // vertices shaded per triangle (cache 16): 0.5 best, 3 worst
+        f32                                         acmr = 0.0;
+        f32                                         atvr = 0.0;             // vertices shaded per vertex: 1 best
+        // vertex bytes read per byte of vertex data: 1 best
+        f32                                         overfetch = 0.0;
+        // pixels shaded per pixel covered (from many directions): 1 best
+        f32                                         overdraw = 0.0;
+    }
+
+
+    // A triangle list simplified from another
+    struct simplified {
+
+        std::darray<u32>                            indices = default;
+        // deviation from the source, relative to the mesh's extent
+        f32                                         error = 0.0;
+    }
+
+
+    // One meshlet: its vertices are `vertices[vertex_offset..+vertex_count]` (indices into the mesh's vertices), its
+    // triangles `triangles[triangle_offset..+3 * triangle_count]` (indices into its own vertices)
+    struct meshlet {
+
+        u32                                         vertex_offset = 0;
+        u32                                         triangle_offset = 0;
+        u32                                         vertex_count = 0;
+        u32                                         triangle_count = 0;
+    }
+
+
+    struct meshlet_set {
+
+        std::darray<mesh_optimizer::meshlet>        meshlets = default;
+        std::darray<u32>                            vertices = default;
+        std::darray<u8>                             triangles = default;
+    }
+
+
+    // A group of the cluster hierarchy: clusters made from it replace the clusters it was made of
+    struct lod_group {
+
+        u32                                         depth = 0;              // level of the hierarchy it was made at
+        std::math::vec4                             sphere = default;       // xyz centre, w radius, in mesh space
+        // its simplification error in mesh units (max: never replaced)
+        f32                                         error = 0.0;
+    }
+
+
+    // A cluster of the hierarchy: `indices[first_index..+index_count]` into the mesh's vertices
+    struct lod_cluster {
+
+        u32                                         first_index = 0;
+        u32                                         index_count = 0;
+        u32                                         vertex_count = 0;
+        i32                                         group = -1;             // the group it belongs to
+        // the finer group it was made from, -1: source triangles
+        i32                                         refined = -1;
+        std::math::vec4                             sphere = default;       // its own bounds (culling)
+    }
+
+
+    // A cluster level-of-detail hierarchy (meshoptimizer's clusterlod): every source triangle in exactly one level 0
+    // cluster, and coarser clusters made from groups of finer ones
+    struct cluster_lod {
+
+        std::darray<mesh_optimizer::lod_group>      groups = default;
+        std::darray<mesh_optimizer::lod_cluster>    clusters = default;
+        std::darray<u32>                            indices = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The statistics of `indices` over `positions`, for vertices of `vertex_size` bytes
+    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize vertex_size);
+
+    // `indices` reordered for the vertex cache (the triangles stay the same)
+    std::darray<u32> optimize_vertex_cache(std::span<u32> indices, usize vertex_count);
+
+    // `indices` simplified towards `target_indices` while the error stays below `target_error` (relative to the
+    // extent); `lock_borders` keeps open borders where they are
+    mesh_optimizer::simplified simplify(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize target_indices, f32 target_error, bool lock_borders);
+
+    // The triangles cut into meshlets of at most `max_vertices` vertices and `max_triangles` triangles
+    mesh_optimizer::meshlet_set build_meshlets(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize max_vertices, usize max_triangles);
+
+    // The cluster hierarchy of a mesh, clusters of at most `cluster_triangles` triangles (meshoptimizer's defaults for
+    // rasterization otherwise)
+    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize cluster_triangles);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

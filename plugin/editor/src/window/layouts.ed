@@ -1,3 +1,4 @@
+
 import std;
 import ui::icons;
 import app::state;
@@ -117,6 +118,24 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::string player_window_name(u32 number) { return std::format(f"Player {number}"); }
+
+
+    void open_player_window(mut std::ui::dock::workspace& ws, u32 number) {
+
+        std::string name = GLT::editor::player_window_name(number);
+        ws.restrict(name.as_str(), GLT::editor::viewport_space);
+        ws.set_icon(name.as_str(), std::ui::icon::camera);
+        ws.reopen(name.as_str());
+    }
+
+
+    void close_player_window(mut std::ui::dock::workspace& ws, u32 number) {
+
+        ws.close(GLT::editor::player_window_name(number).as_str());
+    }
+
+
     std::ui::dock::workspace fresh_workspace() {
 
         mut std::ui::dock::workspace ws = std::ui::dock::workspace::make(GLT::editor::start_layout());
@@ -181,6 +200,13 @@ namespace GLT::editor {
             mut std::ui::immediate::scope d = space.window(GLT::editor::scene_name);
             if (d.open()) { GLT::editor::viewport(mut d, mut st, icons, main); }
         }
+        // the other players' views while Play runs
+        for (usize i : 0..st.play.others.length()) {
+            std::string name = GLT::editor::player_window_name(st.play.others[i].number);
+            mut std::ui::immediate::scope d = space.window(name.as_str());
+            if (d.open()) { GLT::editor::player_panel(mut d, mut st, i, main); }
+            else { st.play.others[i].hovered = false; }
+        }
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_editor_name);
             _ = w.open();                                   // its own dockspace covers it
@@ -203,7 +229,7 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window("Content");
-            if (w.open()) { GLT::editor::content_panel(mut w, mut st, icons); }
+            if (w.open()) { GLT::editor::content_panel(mut w, mut st, icons, mut services.assets); }
         }
         {
             mut std::ui::immediate::scope w = space.window("Console");
@@ -215,11 +241,11 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::material_window_name);
-            if (w.open()) { GLT::editor::material_panel(mut w, mut st, mut world, mut services.materials); }
+            if (w.open()) { GLT::editor::material_panel(mut w, mut st, mut world, mut services.materials, mut services.assets); }
         }
         {
             mut std::ui::immediate::scope w = space.window("Settings");
-            if (w.open()) { GLT::editor::settings_panel(mut w, mut st); }
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services.actions); }
             else { st.color_preview = std::none; }              // a colour's preview ends with the page
         }
     }

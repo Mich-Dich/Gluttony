@@ -1,3 +1,4 @@
+
 import std;
 import world::space;
 
@@ -11,7 +12,9 @@ import world::space;
 // (`GLT::inspect::register_component<my_component>(mut ctx.services.inspectors)`). By default its fields are
 // shown and edited by reflection (std::ui's inspect_fields, with std::ui's field annotations: @std::ui::range,
 // @std::ui::unit, @std::ui::hidden, @std::ui::read_only, ...); a plugin may give a drawing function of its own instead.
-// The functions live in the code of whoever registered them: when a plugin is unloaded, its entries go with it
+// The functions live in the code of whoever registered them: when a plugin is unloaded, its entries go with it.
+// A registered type can also be added to an entity (made with its field defaults) and removed from it, unless it was
+// registered as managed (register_managed_component)
 
 namespace GLT::inspect {
 
@@ -38,6 +41,11 @@ namespace GLT::inspect {
         // draws (and edits) the component of the entity: the std::ui::immediate::scope and the std::ecs::world are
         // passed by address, so the code of any plugin can draw through it
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw;
+        // gives the entity a C made with its field defaults (the std::ecs::world by address); none when code alone
+        // adds and removes C (std::ecs::parent, a region's member: register_managed_component)
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)>> add = std::none;
+        // takes C away from the entity
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> remove;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -51,12 +59,16 @@ namespace GLT::inspect {
     // and scale; an angle in degrees; a quaternion as degrees; an entity and a region as their numbers (not edited)
     @std::ui::field_widget{ .for_type = std::math::mat4x3<f32> }
     std::ui::edit edit_matrix(mut std::ui::immediate::scope& s, std::str label, mut std::math::mat4x3& value);
+
     @std::ui::field_widget{ .for_type = std::math::radians }
     std::ui::edit edit_angle(mut std::ui::immediate::scope& s, std::str label, mut std::math::radians& value);
+
     @std::ui::field_widget{ .for_type = std::math::quat<f32> }
     std::ui::edit edit_rotation(mut std::ui::immediate::scope& s, std::str label, mut std::math::quat& value);
+
     @std::ui::field_widget{ .for_type = std::ecs::entity }
     std::ui::edit show_entity(mut std::ui::immediate::scope& s, std::str label, mut std::ecs::entity& value);
+
     @std::ui::field_widget{ .for_type = GLT::world::region_id }
     std::ui::edit show_region(mut std::ui::immediate::scope& s, std::str label, mut GLT::world::region_id& value);
 
@@ -70,6 +82,16 @@ namespace GLT::inspect {
     // Makes C shown in the Inspector, drawn by `draw`
     template<type C>
     void register_component_with(mut GLT::inspect::registry& registry,
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
+
+    // Makes C shown in the Inspector like register_component, but code alone adds and removes it: the Inspector
+    // offers neither (std::ecs::parent and children follow set_parent, a region's member follows the world plugin)
+    template<type C>
+    void register_managed_component(mut GLT::inspect::registry& registry);
+
+    // Makes C shown in the Inspector, drawn by `draw`, added and removed by code alone
+    template<type C>
+    void register_managed_component_with(mut GLT::inspect::registry& registry,
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
 
     // CLASS DECLARATION ===============================================================================================

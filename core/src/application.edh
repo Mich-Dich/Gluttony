@@ -93,18 +93,29 @@ namespace GLT {
         
         // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
         std::thread_pool& get_workers();
+
         // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
         std::channel_sender<GLT::job> get_main_thread();
+
         GLT::api::project_info& get_project();
+
         mut std::event::router& get_events() mut;           // Application's event router
+
         // every session (each with its world: what plugins add and the renderer draws), and what they share
         mut GLT::game::session_manager& get_sessions() mut;
+
         mut GLT::game::services& get_services() mut;
+
         std::str get_renderer();                            // the active renderer plugin, "" for none
+
         f32 get_delta_time();                               // seconds the last pass took
+
         f64 get_total_time();                               // seconds since run() started
+
         u64 get_frame();                                    // passes since run() started
+
         mut GLT::platform::window_system& get_windows() mut;    // every window of the engine (main thread only)
+
         GLT::platform::window_handle get_main_window();     // invalid when headless; closing it ends the loop
 
         ~application();

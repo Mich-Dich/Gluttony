@@ -1,3 +1,4 @@
+
 import std;
 import render::material;
 
@@ -47,7 +48,6 @@ namespace GLT::render {
         world.register_component<GLT::render::hidden>();
     }
 
-
     // CLASS IMPLEMENTATION ============================================================================================
 
     class geometry_data {
@@ -96,6 +96,12 @@ namespace GLT::render {
         void set_indices(std::span<u32> new_indices) mut { indices = std::darray<u32>::from(new_indices); }
 
 
+        void set_submeshes(std::span<GLT::render::submesh> parts) mut {
+
+            submeshes = std::darray<GLT::render::submesh>::from(parts);
+        }
+
+
         void set_patch_size(u32 size) mut { patch_size = size; }
 
 
@@ -120,6 +126,9 @@ namespace GLT::render {
         std::span<u32> get_indices() { return indices.as_span(); }
 
 
+        std::span<GLT::render::submesh> get_submeshes() { return submeshes.as_span(); }
+
+
         std::option<GLT::render::found_field> find_field(std::str name) {
 
             for (usize s : 0..streams.length()) {
@@ -140,6 +149,7 @@ namespace GLT::render {
         u32                                         patch_size = 3;
         std::darray<GLT::render::stream>            streams = default;
         std::darray<u32>                            indices = default;
+        std::darray<GLT::render::submesh>           submeshes = default;
     }
 
     // CLASS PUBLIC ====================================================================================================

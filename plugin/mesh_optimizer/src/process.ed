@@ -1,0 +1,162 @@
+
+import std;
+import meshoptimizer_c;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace mesh_optimizer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::raw_ptr<f32> floats_of(std::span<std::math::vec3> positions) {
+
+        return unsafe { cast::reinterpret<std::raw_ptr<f32>>(positions.as_ptr()) };
+    }
+
+
+    private std::math::vec4 sphere_of(mo::clodBounds b) {
+
+        return std::math::vec4::make(b.center[0], b.center[1], b.center[2], b.radius);
+    }
+
+
+    // clodBuild's output for one group: the group, then its clusters with their indices copied (`context` is the
+    // cluster_lod being filled). Returns the group's index, which clusters made from it keep as `refined`
+    private i32 take_group(std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group,
+        std::raw_ptr<mo::clodCluster> clusters, usize cluster_count) {
+
+        std::raw_ptr<mut mesh_optimizer::cluster_lod> filled =
+            unsafe { cast::reinterpret<std::raw_ptr<mut mesh_optimizer::cluster_lod>>(context) };
+        mut mesh_optimizer::cluster_lod& out = unsafe { *filled };
+        mo::clodGroup g = unsafe { *group };
+        i32 index = cast::truncate<i32>(out.groups.length());
+        out.groups.push(mesh_optimizer::lod_group{ .depth = cast::truncate<u32>(g.depth),
+            .sphere = mesh_optimizer::sphere_of(g.simplified), .error = g.simplified.error });
+        for (usize c : 0..cluster_count) {
+            mo::clodCluster cluster = unsafe { *clusters.offset(c) };
+            u32 first = cast::truncate<u32>(out.indices.length());
+            for (usize i : 0..cluster.index_count) { out.indices.push(unsafe { *cluster.indices.offset(i) }); }
+            out.clusters.push(mesh_optimizer::lod_cluster{ .first_index = first,
+                .index_count = cast::truncate<u32>(cluster.index_count),
+                .vertex_count = cast::truncate<u32>(cluster.vertex_count), .group = index, .refined = cluster.refined,
+                .sphere = mesh_optimizer::sphere_of(cluster.bounds) });
+        }
+        return index;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize vertex_size) {
+
+        if (indices.is_empty() || positions.is_empty()) { return mesh_optimizer::mesh_statistics{}; }
+        mo::meshopt_VertexCacheStatistics cache = unsafe { mo::meshopt_analyzeVertexCache(indices.as_ptr(),
+            indices.length(), positions.length(), 16, 0, 0) };
+        mo::meshopt_VertexFetchStatistics fetch = unsafe { mo::meshopt_analyzeVertexFetch(indices.as_ptr(),
+            indices.length(), positions.length(), vertex_size) };
+        mo::meshopt_OverdrawStatistics overdraw = unsafe { mo::meshopt_analyzeOverdraw(indices.as_ptr(),
+            indices.length(), mesh_optimizer::floats_of(positions), positions.length(), 12) };
+        return mesh_optimizer::mesh_statistics{ .acmr = cache.acmr, .atvr = cache.atvr, .overfetch = fetch.overfetch,
+            .overdraw = overdraw.overdraw };
+    }
+
+
+    std::darray<u32> optimize_vertex_cache(std::span<u32> indices, usize vertex_count) {
+
+        mut std::darray<u32> out = default;
+        if (indices.is_empty()) { return out; }
+        out.resize(indices.length(), 0);
+        unsafe { mo::meshopt_optimizeVertexCache(mut &out[0], indices.as_ptr(), indices.length(), vertex_count); }
+        return out;
+    }
+
+
+    mesh_optimizer::simplified simplify(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize target_indices, f32 target_error, bool lock_borders) {
+
+        mut mesh_optimizer::simplified out = default;
+        if (indices.is_empty()) { return out; }
+        out.indices.resize(indices.length(), 0);
+        u32 options = if (lock_borders) { cast::truncate<u32>(mo::meshopt_SimplifyLockBorder) } else { 0 };
+        mut f32 error = 0.0;
+        usize kept = unsafe { mo::meshopt_simplify(mut &out.indices[0], indices.as_ptr(), indices.length(),
+            mesh_optimizer::floats_of(positions), positions.length(), 12, target_indices, target_error, options,
+            mut &error) };
+        out.indices.truncate(kept);
+        out.error = error;
+        return out;
+    }
+
+
+    mesh_optimizer::meshlet_set build_meshlets(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize max_vertices, usize max_triangles) {
+
+        mut mesh_optimizer::meshlet_set out = default;
+        if (indices.is_empty()) { return out; }
+        usize bound = unsafe { mo::meshopt_buildMeshletsBound(indices.length(), max_vertices, max_triangles) };
+        mut std::darray<mo::meshopt_Meshlet> made = default;
+        made.resize(bound, mo::meshopt_Meshlet{});
+        out.vertices.resize(bound * max_vertices, 0);
+        out.triangles.resize(bound * max_triangles * 3, 0);
+        usize count = unsafe { mo::meshopt_buildMeshlets(mut &made[0], mut &out.vertices[0], mut &out.triangles[0],
+            indices.as_ptr(), indices.length(), mesh_optimizer::floats_of(positions), positions.length(), 12,
+            max_vertices, max_triangles, 0.0) };
+        for (usize i : 0..count) {
+            out.meshlets.push(mesh_optimizer::meshlet{ .vertex_offset = made[i].vertex_offset,
+                .triangle_offset = made[i].triangle_offset, .vertex_count = made[i].vertex_count,
+                .triangle_count = made[i].triangle_count });
+        }
+        if (count > 0) {
+            mesh_optimizer::meshlet last = out.meshlets[count - 1];
+            out.vertices.truncate(cast<usize>(last.vertex_offset + last.vertex_count));
+            // each meshlet's triangles are padded to a multiple of 4 bytes
+            out.triangles.truncate(cast<usize>(last.triangle_offset + ((last.triangle_count * 3 + 3) & ~3u32)));
+        }
+        return out;
+    }
+
+
+    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions,
+        usize cluster_triangles) {
+
+        mut mesh_optimizer::cluster_lod out = default;
+        if (indices.is_empty()) { return out; }
+        mo::clodConfig config = unsafe { mo::clodDefaultConfig(cluster_triangles) };
+        mo::clodMesh mesh = mo::clodMesh{ .indices = indices.as_ptr(), .index_count = indices.length(),
+            .vertex_count = positions.length(), .vertex_positions = mesh_optimizer::floats_of(positions),
+            .vertex_positions_stride = 12 };
+        mo::glt_clod_output output = [](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group,
+            std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
+            return mesh_optimizer::take_group(context, group, clusters, count);
+        };
+        unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

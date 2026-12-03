@@ -1,3 +1,4 @@
+
 import std;
 import input::action;
 import game::session;
@@ -105,6 +106,23 @@ i32 main() {
     // rebinding
     actions.rebind(std::type_name<walk_actions>(), "jump", "j=pressed").expect("rebinds");
     run_time check (actions.rebind(std::type_name<walk_actions>(), "fly", "j").is_error()) else "no such field";
+    run_time check (actions.is_rebound(std::type_name<walk_actions>(), "jump")) else "remembered as rebound";
+    actions.reset(std::type_name<walk_actions>(), "jump");
+    run_time check (!actions.is_rebound(std::type_name<walk_actions>(), "jump")) else "back to its @bind";
+
+    // the project's bindings file: saved, then read by a registry whose types are registered after it
+    std::filesystem::path folder = std::filesystem::temp_dir() / "gluttony_session_test";
+    std::filesystem::path file = folder / "config" / "input.cfg";
+    _ = std::filesystem::remove(file.clone());
+    actions.load(file.clone());
+    actions.rebind(std::type_name<walk_actions>(), "zoom", "r=+ f=-").expect("rebinds");
+    actions.save().expect("saves");
+    mut GLT::input::action_registry later = GLT::input::action_registry::make();
+    later.load(file.clone());
+    GLT::input::register_actions<walk_actions>(mut later);
+    run_time check (later.is_rebound(std::type_name<walk_actions>(), "zoom")) else "read back from the file";
+    run_time check (later.entries()[0].fields[3].text.as_str() == "r=+ f=-") else "and applied when registered";
+    _ = std::filesystem::remove(file);
 
     // the default spectator: the active camera when player 0 controls nothing
     mut std::ecs::world other = std::ecs::world::make();

@@ -1,0 +1,126 @@
+
+import std;
+import engine::render::scene;
+import engine::render::shapes;
+import engine::render::mesh;
+import engine::render::material;
+import factory::image;
+import factory::model;
+import factory::material_text;
+
+
+
+// The importer's factories without a window: OBJ text read into a mesh, and a registry importing a PNG, an OBJ file and
+// the text form of a material and an instance into assets that load again. `edaxc test` in plugin/importer runs it
+
+compile_time std::str quad_obj =
+    "# a square of two triangles, as one quad\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n";
+
+compile_time std::str material_text =
+    "material {\n    blend = masked;\n}\n\nparameters {\n    texture look = \"asset/texture/rock.png\" { usage = color; }\n}\n\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = sample_texture(params.look, i.uv).rgb;\n}\n";
+
+compile_time std::str instance_text =
+    "instance {\n    parent = \"asset/material/rock.material\";\n}\n\nparameters {\n    look = \"asset/texture/moss.png\";\n}\n";
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+i32 main() {
+
+    // OBJ text
+    GLT::render::mesh_asset quad = importer::read_obj(quad_obj).expect("the quad reads");
+    GLT::render::geometry_data& g = *quad.data;
+    run_time check (g.get_element_count() == 4 && g.get_indices().length() == 6) else "a quad is two triangles";
+    match (importer::read_obj("v 0 0 0\nf 1 2 3\n")) {
+        std::ok(_) => { run_time check (false) else "a corner that points nowhere"; },
+        std::error(why) => { run_time check (why.as_str().contains("points nowhere")) else "the corner is named"; },
+    }
+    run_time check (importer::read_obj("v 0 0 0\n").is_error()) else "no faces";
+    run_time check (importer::read_obj("v 0 0 x\nf 1 1 1\n").is_error()) else "a number that isn't one";
+
+    // through a registry, as the engine does
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-importer-test-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::render::register_materials(mut assets);
+        assets.register_factory(importer::image_factory{});
+        assets.register_factory(importer::model_factory{});
+        assets.register_factory(importer::material_text_factory{});
+
+        _ = std::filesystem::create_directories(root / "source");
+        std::filesystem::path png = root / "source" / "red.png";
+        _ = std::filesystem::write_bytes(png, std::image::encode_png(std::image::rgba8::filled(3, 2, 255, 0, 0, 255))
+            .as_span());
+        std::filesystem::path obj = root / "source" / "quad.obj";
+        _ = std::filesystem::write_text(obj, quad_obj);
+        std::filesystem::path material = root / "source" / "rock.material";
+        _ = std::filesystem::write_text(material, material_text);
+        std::filesystem::path instance = root / "source" / "mossy.minst";
+        _ = std::filesystem::write_text(instance, instance_text);
+        _ = assets.refresh();
+        run_time check (assets.strays().length() == 4) else "the sources are strays";
+        run_time check (assets.imports_for(png).length() == 1 && assets.imports_for(png)[0].kind.as_str() == "glt.texture")
+            else "a PNG is imported as a texture";
+
+        _ = assets.import(png, "glt.texture", "texture/red.gtex", std::none).expect("the image is imported");
+        _ = assets.import(obj, "glt.mesh", "mesh/quad.gmesh", std::none).expect("the model is imported");
+        _ = assets.import(material, "glt.material", "material/rock.gmat", std::none).expect("the material is imported");
+        _ = assets.import(instance, "glt.material_instance", "material/mossy.gminst", std::none)
+            .expect("the instance is imported");
+
+        std::asset::ref<GLT::render::texture_asset> red = assets.load<GLT::render::texture_asset>("texture/red.gtex")
+            .expect("the texture loads");
+        GLT::render::texture_asset& t = assets.get(red).expect("loaded");
+        run_time check (t.image.width == 3 && t.image.height == 2 && t.image.pixels[0] == 255 && t.image.pixels[1] == 0)
+            else "the texture's pixels";
+        std::asset::ref<GLT::render::mesh_asset> mesh = assets.load<GLT::render::mesh_asset>("mesh/quad.gmesh")
+            .expect("the mesh loads");
+        GLT::render::mesh_asset& m = assets.get(mesh).expect("loaded");
+        run_time check ((*m.data).get_element_count() == 4 && (*m.data).get_indices().length() == 6) else "the mesh";
+        std::asset::ref<GLT::render::material_source> rock =
+            assets.load<GLT::render::material_source>("material/rock.gmat").expect("the material loads");
+        GLT::render::material_source& r = assets.get(rock).expect("loaded");
+        run_time check (r.parameters.length() == 1 && r.settings.blend == GLT::render::blend_mode::masked)
+            else "the material's settings and parameters";
+        match (r.parameters[0].value) {
+            GLT::render::parameter_value::texture(p) => {
+                run_time check (p.as_str() == "texture/rock.gtex") else "a texture default names the asset";
+            },
+            _ => { run_time check (false) else "a texture parameter"; },
+        }
+        std::asset::ref<GLT::render::instance_source> mossy =
+            assets.load<GLT::render::instance_source>("material/mossy.gminst").expect("the instance loads");
+        GLT::render::instance_source& i = assets.get(mossy).expect("loaded");
+        run_time check (i.parent.as_str() == "material/rock.gmat") else "the parent names the asset";
+        match (i.overrides[0].value) {
+            GLT::render::parameter_value::texture(p) => {
+                run_time check (p.as_str() == "texture/moss.gtex") else "a texture value names the asset";
+            },
+            _ => { run_time check (false) else "a texture value"; },
+        }
+        run_time check (assets.header_of(rock.asset()).expect("loaded").source.as_str().ends_with("rock.material"))
+            else "the source is kept in the header";
+    }
+    remove_tree(root);
+
+    std::println("importer: every check passed");
+    return 0;
+}

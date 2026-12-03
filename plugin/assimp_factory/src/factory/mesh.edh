@@ -1,0 +1,42 @@
+
+import std;
+import engine::render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace assimp_factory {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Imports models of every format assimp reads (OBJ, FBX, glTF/GLB, COLLADA, 3DS, PLY, STL, Blender, ...) as meshes
+    // (glt.mesh): the file's meshes merged into one, in the space of the model's root (the node tree applied), as
+    // triangles with normals, tangents and texture coordinates, one part (submesh) per material with a slot named
+    // after it. Lines and points are left out
+    struct mesh_factory : std::asset::factory {
+
+        // One binding to glt.mesh per extension assimp reports it can read (aiGetExtensionList)
+        std::darray<std::asset::binding> bindings() override;
+
+        std::darray<u8> default_options(std::str kind) override;
+
+        // Reads a file on disk from its path, so the files it names (an OBJ's .mtl, a glTF's .bin) are found; other
+        // files from their bytes
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+            std::span<u8> options, mut std::asset::writer& out) mut override;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

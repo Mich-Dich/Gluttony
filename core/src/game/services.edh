@@ -1,3 +1,4 @@
+
 import std;
 import render::material;
 import render::mesh;
@@ -20,17 +21,27 @@ namespace GLT::game {
     // (main thread): loaded once, whatever number of sessions use it
     struct services {
 
+        // the project's assets: the files of its content (`<project>/asset`) and the engine's resident ones, loaded,
+        // saved, imported and reloaded when they change on disk. Kinds and factories are registered by the engine
+        // and by plugins
+        std::asset::registry                        assets;
+        // what the registry loaded, reloaded or unloaded this pass (std::asset::registry::take_changes, taken once by
+        // the application before the plugins' updates)
+        std::darray<std::asset::change>             asset_changes = default;
         // the project's materials, instances and textures (renderers resolve entities' materials here)
         GLT::render::material_library               materials;
-        // meshes by name: the engine's shapes and what code adds
-        GLT::render::mesh_library                   meshes;
         // how tools show components (the editor's Inspector)
         GLT::inspect::registry                      inspectors;
         // the action structs sessions fill from their players' input
         GLT::input::action_registry                 actions;
 
-        // The services of the project at `project`, with the engine's own action structs registered
+        // The services of the project at `project`, with the engine's asset kinds, resident meshes and action structs
+        // registered
         static GLT::game::services make(std::filesystem::path project);
+
+        // The registry's update for this pass: files changed on disk reloaded, what nothing keeps unloaded, the changes
+        // taken into asset_changes and passed to the material library. Once per pass, before the plugins
+        void update_assets() mut;
     }
 
     // STATIC VARIABLES ================================================================================================

@@ -1,5 +1,7 @@
+
 import std;
 import app::state;
+import engine::input::action;
 import settings_page::rows;
 import ui::search;
 import ui::skin;
@@ -32,6 +34,7 @@ namespace GLT::editor {
 
         if (section == 1) { return "Appearance"; }
         if (section == 2) { return "Key bindings"; }
+        if (section == 4) { return "Game input"; }
         return "Windows";
     }
 
@@ -44,16 +47,20 @@ namespace GLT::editor {
         if (section == 2) {
             return "Every shortcut of the editor. Press Rebind, then the new keys; Escape cancels. Saved at once to editor.cfg.";
         }
+        if (section == 4) {
+            return "What the game's action structs are bound to, as text: keys by name (w, space, left_shift), mouse_left, mouse_delta, wheel, each with =+x, =-z, =pressed, ... Bound as you type; saved to the project's config/input.cfg, which the game reads too.";
+        }
         return "Where a window goes when it opens for the first time or is reopened. Drag a tab out of the editor's window to give it a window of its own.";
     }
 
 
     // One section: its title and explanation, and the card of its rows that match the search. Every row shows its
     // controls: beside its title when the card is wide enough, under it otherwise
-    private void settings_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, usize section) {
+    private void settings_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::input::action_registry& actions, usize section) {
 
         std::ui::styled::tokens t = st.tokens;
-        std::darray<GLT::editor::setting_entry> all = GLT::editor::section_rows(section);
+        std::darray<GLT::editor::setting_entry> all = GLT::editor::section_rows(section, actions);
         std::string query = GLT::editor::lower(st.settings_search.as_str());
         mut std::darray<GLT::editor::setting_entry> rows = default;
         std::string section_low = GLT::editor::lower(GLT::editor::section_title(section));
@@ -104,7 +111,7 @@ namespace GLT::editor {
         mut f32 y = card_r.y;
         for (usize i : 0..rows.length()) {
             GLT::editor::setting_entry& e = rows[i];
-            u64 id = std::hash(e.title.as_str());
+            u64 id = std::hash_combine(std::hash(e.title.as_str()), std::hash(e.note.as_str()));
             f32 c = GLT::editor::controls_height(e.kind, t.density);
             f32 h =
                 if (beside) { (c + 22.0).max((GLT::editor::setting_row_height * t.density).round()) }
@@ -136,7 +143,7 @@ namespace GLT::editor {
             {
                 mut std::ui::immediate::scope inner = w.region(std::hash_combine(std::hash("settings controls"), id),
                     controls, 0.0);
-                GLT::editor::row_controls(mut inner, mut st, e);
+                GLT::editor::row_controls(mut inner, mut st, mut actions, e);
             }
             y += h;
         }
@@ -147,7 +154,8 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::input::action_registry& actions) {
 
         std::ui::styled::tokens t = st.tokens;
         // the colour fields follow the look when it changed elsewhere
@@ -173,8 +181,8 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 8.0);
         {
             mut std::ui::immediate::scope chips = w.row();
-            std::array<std::str, 4> labels = ["All", "Appearance", "Key bindings", "Windows"];
-            for (usize i : 0..4) {
+            std::array<std::str, 5> labels = ["All", "Appearance", "Key bindings", "Windows", "Game input"];
+            for (usize i : 0..5) {
                 f32 cw = {
                     mut std::ui::painter p = chips.painter();
                     (p.measure(labels[i], GLT::editor::ui_strong(12.0, t.text)).x + 26.0).round()
@@ -195,9 +203,9 @@ namespace GLT::editor {
         // the sections scroll under the title, the search and the chips, which stay in view
         mut std::ui::immediate::scope body = w.scroll((w.available_height() - 4.0).max(80.0));
         std::ui::styled::gap(mut body, 8.0);
-        for (usize section : 1..4) {
+        for (usize section : 1..5) {
             if (st.settings_filter != 0 && st.settings_filter != section) { continue; }
-            GLT::editor::settings_section(mut body, mut st, section);
+            GLT::editor::settings_section(mut body, mut st, mut actions, section);
         }
         if (st.settings_shown == 0) {
             std::string none = std::format(f"No setting matches \"{st.settings_search.as_str()}\".");

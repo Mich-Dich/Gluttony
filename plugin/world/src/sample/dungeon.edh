@@ -1,4 +1,6 @@
+
 import std;
+import engine::render::material;
 import engine::world::space;
 
 
@@ -22,9 +24,13 @@ namespace world_plugin {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Writes the sample into `project`: `world/main.world`, a file per region with entities, and the materials. Files
-    // that exist and aren't empty are left as they are
+    // Writes the sample into `project`: `world/main.world` and a file per region with entities. Files that exist and
+    // aren't empty are left as they are
     std::result<void, std::string> write_sample(std::filesystem::path project);
+
+    // Writes the sample's material instances into the content (`material/dungeon_*.gminst`) through `library`, those
+    // that aren't there
+    void write_sample_materials(mut GLT::render::material_library& library, mut std::asset::registry& assets);
 
     // Whether `file` is missing or holds nothing but blanks
     bool is_blank_file(std::filesystem::path& file);

@@ -1,3 +1,4 @@
+
 import std;
 import engine::render::scene;
 import engine::render::material;
@@ -99,10 +100,10 @@ namespace GLT::editor {
     }
 
 
-    // The project-relative name of a path inside the project, or the path as it is
-    private std::string project_name(GLT::editor::state& st, std::str path) {
+    // The content-relative name of a path inside the content, or the path as it is
+    private std::string content_name(GLT::editor::state& st, std::str path) {
 
-        std::str root = st.project_root.as_str();
+        std::str root = st.content_root.as_str();
         if (path.starts_with(root) && path.length() > root.length() + 1) {
             return std::string::from(path.slice(root.length() + 1, path.length()));
         }
@@ -118,14 +119,14 @@ namespace GLT::editor {
             std::string file = if (n == 0) { std::format(f"{stem}.{ext}") } else { std::format(f"{stem}_{n}.{ext}") };
             std::string name =
                 if (folder.is_empty()) { file.clone() } else { std::format(f"{folder}/{file.as_str()}") };
-            if (!std::filesystem::exists(st.project_root / name.as_str())) { return name; }
+            if (!std::filesystem::exists(st.content_root / name.as_str())) { return name; }
             n += 1;
         }
         return std::format(f"{folder}/{stem}_new.{ext}");
     }
 
 
-    // The last part of a name: "stone.material" of "asset/material/stone.material"
+    // The last part of a name: "stone.gmat" of "material/stone.gmat"
     private std::str file_part(std::str name) {
 
         mut usize i = name.length();
@@ -137,7 +138,7 @@ namespace GLT::editor {
     }
 
 
-    // A file name without its extension: "stone" of "stone.material"
+    // A file name without its extension: "stone" of "stone.gmat"
     private std::str stem_of(std::str file) {
 
         mut usize i = file.length();
@@ -236,7 +237,7 @@ namespace GLT::editor {
         std::ui::styled::tokens t = st.tokens;
         std::darray<GLT::render::material_entry> all = library.entries();
         GLT::editor::panel_heading(mut w, st, "materials", std::format(f"{all.length()}").as_str());
-        w.muted(f"Double-click a .material or .minst file in Content, or pick one here.");
+        w.muted(f"Double-click a .gmat or .gminst file in Content, or pick one here.");
         std::ui::styled::gap(mut w, 6.0);
         mut std::ui::immediate::scope list = w.scroll(w.available_height().max(120.0));
         for (usize i : 0..all.length()) {
@@ -446,7 +447,8 @@ namespace GLT::editor {
     }
 
 
-    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library) {
+    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library,
+        mut std::asset::registry& assets) {
 
         match (std::take(mut st.material.create)) {
             std::some(c) => {
@@ -454,7 +456,7 @@ namespace GLT::editor {
                     std::str stem = GLT::editor::stem_of(GLT::editor::file_part(c.parent.as_str()));
                     std::string name = GLT::editor::free_name(st, c.folder.as_str(),
                         std::format(f"{stem}_instance").as_str(), GLT::render::instance_extension);
-                    match (library.create_instance(name.as_str(),
+                    match (library.create_instance(mut assets, name.as_str(),
                         GLT::render::instance_source{ .parent = c.parent.clone() })) {
                         std::ok(_) => {
                             GLT::editor::notify(mut st, std::format(f"{name.as_str()} made").as_str(), false);
@@ -471,7 +473,7 @@ namespace GLT::editor {
                     source.header =
                         std::string::from(
                         "// A material made from the engine's standard one: change its parameters and its code\n\n");
-                    match (library.create_material(name.as_str(), move source)) {
+                    match (library.create_material(mut assets, name.as_str(), move source)) {
                         std::ok(_) => {
                             GLT::editor::notify(mut st, std::format(f"{name.as_str()} made").as_str(), false);
                             st.material.open_request = std::some(move name);
@@ -585,7 +587,7 @@ namespace GLT::editor {
 
 
     void material_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        mut GLT::render::material_library& library) {
+        mut GLT::render::material_library& library, mut std::asset::registry& assets) {
 
         std::ui::styled::tokens t = st.tokens;
         st.material.shown = true;
@@ -602,7 +604,7 @@ namespace GLT::editor {
             std::darray<GLT::render::source_problem> problems = library.problems(name.as_str());
             std::darray<std::string> textures = library.texture_names();
             bool edited = library.is_edited(name.as_str());
-            bool instance = as_instance.is_some() || name.as_str().ends_with(".minst");
+            bool instance = as_instance.is_some() || name.as_str().ends_with(".gminst");
             GLT::render::material_instance& shown = *resolved;
 
             // the parents, from the material down to this instance
@@ -844,7 +846,7 @@ namespace GLT::editor {
 
             match (action) {
                 GLT::editor::header_action::save => {
-                    match (library.save(name.as_str())) {
+                    match (library.save(mut assets, name.as_str())) {
                         std::ok(_) => GLT::editor::notify(mut st, std::format(f"{name.as_str()} saved").as_str(), false),
                         std::error(e) => GLT::editor::notify(mut st, e.as_str(), true),
                     }
@@ -859,7 +861,7 @@ namespace GLT::editor {
         match (action) {
             GLT::editor::header_action::new_instance => {
                 std::str folder = GLT::editor::folder_part(name.as_str());
-                std::string target = if (folder.is_empty()) { GLT::editor::project_name(st,
+                std::string target = if (folder.is_empty()) { GLT::editor::content_name(st,
                     st.content.current.as_str()) } else { std::string::from(folder) };
                 st.material.create = std::some(GLT::editor::material_create{ .instance = true, .folder = move target,
                     .parent = name.clone() });

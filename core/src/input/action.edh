@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -93,15 +94,6 @@ namespace GLT::input {
     }
 
 
-    // On an entity a local player controls: its action components are written from that player's input. Not saved: who
-    // controls what is decided when a session starts
-    @std::ecs::transient
-    struct possessed {
-
-        u32                                         player = 0;
-    }
-
-
     // What a source of a binding is
     enum source_kind : u8 {
         key,
@@ -137,8 +129,11 @@ namespace GLT::input {
 
         std::static_str                             field = "";
         std::string                                 text = default;         // as written (or rebound)
+        std::string                                 default_text = default; // as @bind wrote it
         std::darray<GLT::input::source>            sources = default;
         f32                                         scale = 1.0;
+        // has @bind (a field without one is left alone, and isn't rebound)
+        bool                                        bindable = false;
     }
 
 
@@ -155,6 +150,15 @@ namespace GLT::input {
         std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>)> evaluate;
     }
 
+
+    // A field bound to something else than its @bind: kept for the bindings file and types registered later
+    struct binding_override {
+
+        std::string                                 type_name = default;
+        std::string                                 field = default;
+        std::string                                 text = default;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -167,7 +171,9 @@ namespace GLT::input {
 
     // What `sources` give player `p` this pass: a bool, a number, and a vector (axes without one given go to `axis`)
     bool read_bool(GLT::input::player& p, std::span<GLT::input::source> sources);
+
     f32 read_number(GLT::input::player& p, std::span<GLT::input::source> sources);
+
     std::math::vec3 read_vector(GLT::input::player& p, std::span<GLT::input::source> sources);
 
     // TEMPLATE DECLARATION ============================================================================================
@@ -176,6 +182,16 @@ namespace GLT::input {
     // plugin in on_activate); the bindings come from T's @bind annotations
     template<type T>
     void register_actions(mut GLT::input::action_registry& registry);
+
+    // COMPONENTS ======================================================================================================
+
+    // On an entity a local player controls: its action components are written from that player's input. Not saved: who
+    // controls what is decided when a session starts
+    @std::ecs::transient
+    struct possessed {
+
+        u32                                         player = 0;
+    }
 
     // CLASS DECLARATION ===============================================================================================
 
@@ -188,12 +204,16 @@ namespace GLT::input {
 
         // Player `index`, made when it isn't there yet
         mut GLT::input::player& ensure(u32 index) mut;
+
         std::option<GLT::input::player&> find(u32 index);
+
         std::span<GLT::input::player> all();
 
         // Player `index`'s input this pass (none given: nothing pressed, no movement)
         void feed(u32 index, GLT::input::frame_input input) mut;
+
         void enable_context(u32 index, std::str context, bool on) mut;
+
         bool has_context(u32 index, std::str context);
 
         // Forgets every player's input and what was consumed: the session's last step of a pass
@@ -212,8 +232,25 @@ namespace GLT::input {
 
         std::span<GLT::input::action_type> entries();
 
-        // Binds field `field` of the action struct `type_name` to `text` (rebinding); what is wrong with it otherwise
+        // Binds field `field` of the action struct `type_name` to `text` (rebinding); what is wrong with it otherwise.
+        // Remembered for the bindings file (save), and for the type when it is registered again (a plugin reloaded)
         std::result<void, std::string> rebind(std::str type_name, std::str field, std::str text) mut;
+
+        // Binds the field to what its @bind says again
+        void reset(std::str type_name, std::str field) mut;
+
+        // Whether the field is bound to something else than its @bind
+        bool is_rebound(std::str type_name, std::str field);
+
+        // PER PROJECT -------------------------------------------------------------------------------------------------
+
+        // Reads the project's rebindings from `file` (lines `type_name.field = binding`, # comments) and applies them
+        // to the types registered now and later. A file that isn't there is no rebinding; a wrong line is logged and
+        // skipped
+        void load(std::filesystem::path file) mut;
+
+        // Writes the rebindings to the file load read (its folder made first); nothing without one
+        std::result<void, std::string> save();
 
         // Writes every possessed entity's action components in `world` from its player's input, highest priority
         // first, each taking what it read from the players that have its context on

@@ -1,3 +1,4 @@
+
 import std;
 import engine::world::space;
 
@@ -31,7 +32,9 @@ namespace world_plugin {
         static world_plugin::cell_layout make(u32 depth);
 
         std::str name() override;
+
         void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override;
+
         GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override;
 
         // The fewest links from an observer to the region at `index` after prepare (none: unreachable)

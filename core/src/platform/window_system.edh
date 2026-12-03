@@ -1,3 +1,4 @@
+
 import std;
 import platform::window_types;
 
@@ -84,6 +85,7 @@ namespace GLT::platform {
 
         // The Vulkan window, for the renderer: none when the window is closed or not made for Vulkan
         std::option<mut std::windowing::vulkan_window&> vulkan_window(GLT::platform::window_handle window) mut;
+
         // The window as the operating system knows it, for a renderer that makes its own surface (a renderer plugin):
         // none when the window is closed. Valid until the window closes
         std::option<std::windowing::native_handle> native(GLT::platform::window_handle window);

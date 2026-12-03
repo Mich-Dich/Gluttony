@@ -1,9 +1,11 @@
+
 import std;
 import plugin_system::i_plugin;
 import platform::window_types;
 import render::scene;
 import render::material;
 import game::services;
+import game::session;
 
 
 
@@ -29,7 +31,13 @@ import game::services;
 // host's device into an image of its own at the size the host asks for, leaves it in SHADER_READ_ONLY_OPTIMAL after
 // every frame and publishes it. The host shows the newest image (std::ui::vulkan add_view) and says which one its
 // frames use, so the renderer frees an old image only once the host has moved on. Both submit to the device's one
-// queue (its submit is thread-safe): queue order and the barriers at both ends keep the image's writes and reads apart
+// queue (its submit is thread-safe): queue order and the barriers at both ends keep the image's writes and reads apart.
+// When the renderer is detached (by anyone's switch), the render system closes the target (is_closed) before the
+// renderer frees its images: the host drops what it made of them and may ask again
+//
+// More views (an editor's other players): GLT::api::view_requested makes another object of the active renderer's
+// plugin, attached offscreen to a target of its own and drawing another session's world; the render thread draws the
+// views after the active renderer. They go with it
 
 namespace GLT::api {
 
@@ -94,6 +102,36 @@ namespace GLT::api {
         std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen = std::none;
     }
 
+
+    // One more view of the active renderer: another object of its plugin (with GPU copies of its own) drawing the world
+    // of `session` into `target`, offscreen, every pass. `id` names the view (the host's choice, unique). Without an
+    // active renderer, or when it can't attach, the target is closed. Views go with the active renderer (switched or
+    // gone): their targets are closed. Claimed by the application
+    @std::event::request
+    struct view_requested {
+
+        u64                                         id = 0;
+        GLT::game::session_id                       session = default;
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+    }
+
+
+    // The view `id` draws session `session` from the next pass on. Claimed by the application
+    @std::event::request
+    struct view_session_changed {
+
+        u64                                         id = 0;
+        GLT::game::session_id                       session = default;
+    }
+
+
+    // Ends the view `id`: its renderer object is detached and its target closed. Claimed by the application
+    @std::event::request
+    struct view_released {
+
+        u64                                         id = 0;
+    }
+
     // CONTEXTS ========================================================================================================
 
     // What a renderer gets once, on the main thread, after on_activate: the window to draw into, or (offscreen) the
@@ -148,25 +186,31 @@ namespace GLT::api {
 
         // Host: the size it shows the image at, in pixels (0 x 0: not shown; the renderer keeps its last size)
         void request(std::windowing::size size);
+
         std::windowing::size requested();
 
 
         // Renderer: the views it can draw ("Lit", "Light complexity", ...), the first being the normal one. Host: which
         // one to draw (an index into views(), 0 when out of range)
         void offer_views(std::span<std::str> names);
+
         std::darray<std::string> views();
+
         void choose_view(usize index);
+
         usize chosen_view();
 
 
         // Renderer: an image whose frame was submitted. Host: the newest one, none before the first
         void publish(GLT::api::offscreen_image image);
+
         std::option<GLT::api::offscreen_image> latest();
 
 
         // Host: its frames use the image of `generation` now and no older one (call it after the frame that switched
         // was submitted). Renderer: images older than seen() can go
         void shown(u64 generation);
+
         u64 seen();
 
         // MATERIAL PREVIEWS -------------------------------------------------------------------------------------------
@@ -174,14 +218,28 @@ namespace GLT::api {
         // Host: wants this preview drawn (every frame it shows one). Renderer: the request since the last call, none
         // when the host asked for none (then it draws no preview)
         void request_preview(GLT::api::preview_request wanted);
+
         std::option<GLT::api::preview_request> take_preview();
 
         // Renderer: a preview image whose frame was submitted, in SHADER_READ_ONLY_OPTIMAL, of its own generations
         // (a new image when the size changes). Host: the newest one; the generation it shows (as shown/seen)
         void publish_preview(GLT::api::offscreen_image image);
+
         std::option<GLT::api::offscreen_image> latest_preview();
+
         void preview_shown(u64 generation);
+
         u64 preview_seen();
+
+        // CLOSING -----------------------------------------------------------------------------------------------------
+
+        // The render system: the renderer drawing into this target is being detached (another renderer was asked for,
+        // or none). Its images are freed once detach waited for the device, so latest() and latest_preview() are none
+        // from now on and the host must drop every texture it made of them before its next frame. A closed target stays
+        // closed: the host asks for the renderer again with a new one
+        void close();
+
+        bool is_closed();
     }
 
     // INTERFACES ======================================================================================================

@@ -1,3 +1,4 @@
+
 import std;
 import game::session;
 
@@ -53,6 +54,7 @@ namespace GLT::game {
         void end(GLT::game::session_id id) mut;
 
         std::option<GLT::game::session&> find(GLT::game::session_id id);
+
         std::option<mut GLT::game::session&> find_mut(GLT::game::session_id id) mut;
 
         // Every session, started or not, oldest first
@@ -60,22 +62,26 @@ namespace GLT::game {
 
         // The session the renderer draws (the primary one at first; back to it when the shown one ends)
         GLT::game::session_id shown();
+
         void show(GLT::game::session_id id) mut;
 
         // The session the main window's keyboard and mouse go to (its player 0), none: no session gets them. Without a
         // tool that decides (an editor), the primary session has them
         std::option<GLT::game::session_id> focused();
+
         void focus(std::option<GLT::game::session_id> id) mut;
 
         // THE APPLICATION'S -------------------------------------------------------------------------------------------
 
         // The sessions to start, and those to end, this pass
         std::darray<GLT::game::session_id> waiting_to_start();
+
         std::darray<GLT::game::session_id> waiting_to_end();
 
         // Takes `id` out of the manager while its plugins' hooks run (they get its world and another session's for a
         // copy), and puts it back
         std::option<std::unique_ptr<GLT::game::session>> take(GLT::game::session_id id) mut;
+
         void put_back(std::unique_ptr<GLT::game::session> s) mut;
 
         // Drops the ended session `id`

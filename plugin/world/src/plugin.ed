@@ -1,3 +1,4 @@
+
 import std;
 import engine::plugin_system::i_plugin;
 import engine::render::scene;
@@ -52,6 +53,13 @@ namespace world_plugin {
 
     // TYPES ===========================================================================================================
 
+    // The tour's way through the sample dungeon: a region and a point in it
+    private struct waypoint {
+
+        std::static_str                             region = "";
+        std::math::vec3                             at = default;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
@@ -61,14 +69,6 @@ namespace world_plugin {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
-
-    // The tour's way through the sample dungeon: a region and a point in it
-    private struct waypoint {
-
-        std::static_str                             region = "";
-        std::math::vec3                             at = default;
-    }
-
 
     private std::array<world_plugin::waypoint, 7> tour_path() {
 
@@ -660,6 +660,10 @@ namespace world_plugin {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,
             };
+            // a project without a world gets the sample dungeon (its regions are written when a session opens it)
+            if (world_plugin::is_blank_file(project / "world" / "main.world")) {
+                world_plugin::write_sample_materials(mut ctx.services.materials, mut ctx.services.assets);
+            }
         }
 
 

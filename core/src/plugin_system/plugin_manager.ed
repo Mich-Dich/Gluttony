@@ -261,13 +261,16 @@ namespace GLT::plugin_manager {
                         std::none => {},
                     }
                 }
-                // and what every session shares that runs its code: how tools showed its components, its action structs
+                // and what every session shares that runs its code: how tools showed its components, its action structs,
+                // its asset kinds and importers (their assets unload; references to them load again with the plugin)
                 _ = ctx.services.inspectors.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                 _ = ctx.services.actions.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                _ = ctx.services.assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
             },
             std::none => {},
         }
         _ = ctx.events.deliver();
+        std::log::write_queued();       // its records point at its texts: written while they are there
         state.objects[i] = std::none;   // destroys the object, then unloads the library
     }
 

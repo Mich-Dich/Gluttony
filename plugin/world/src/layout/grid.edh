@@ -1,3 +1,4 @@
+
 import std;
 import engine::world::space;
 
@@ -30,7 +31,9 @@ namespace world_plugin {
         static world_plugin::grid_layout make(f32 radius);
 
         std::str name() override;
+
         void prepare(GLT::world::world_map& map, std::span<GLT::world::observer_view> observers) mut override;
+
         GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override;
     }
 

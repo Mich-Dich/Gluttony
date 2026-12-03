@@ -1,3 +1,4 @@
+
 import std;
 
 
@@ -31,6 +32,7 @@ namespace GLT::world {
 
     // The last part of a folder path ("Lights/Torches" is "Torches"), and the path without it ("Lights"; "" at the top)
     std::str folder_leaf(std::str path);
+
     std::str folder_parent(std::str path);
 
     // Whether `path` is `folder` or inside it
