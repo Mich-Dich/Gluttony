@@ -1,0 +1,64 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The editor's pictures: the PNGs of the plugin's `asset/image` folder, which the build copies next to editor.so
+    // (`<plugin folder>/editor/image`)
+    enum icon : u8 {
+
+        translate = 0,                      // the viewport's gizmo modes
+        rotate,
+        scale,
+        folder,                             // the content browser's folder tree (small)
+        folder_open,
+        folder_big,                         // the content browser's tiles
+        file_big,
+        world_big,
+        mesh_big,
+        material_big,
+        texture_big,
+        script_big,
+        audio_big,
+        count,
+    }
+
+
+    // The pictures as read from disk, once: each presenter uploads them (GLT::editor::icon_set). A missing or broken
+    // file is none (what uses it draws a std::ui icon instead)
+    struct icon_images {
+
+        std::darray<std::option<std::image::rgba8>> pictures = default;
+    }
+
+
+    // The pictures as textures of one presenter
+    struct icon_set {
+
+        std::darray<std::option<std::ui::texture>>  textures = default;
+
+        // The texture of `which`; none when its file wasn't there
+        std::option<std::ui::texture> of(GLT::editor::icon which);
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Reads the pictures from `folder` (the copied `image` folder); says once in the log which are missing
+    GLT::editor::icon_images load_icons(std::filesystem::path folder);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

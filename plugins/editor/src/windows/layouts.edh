@@ -1,0 +1,48 @@
+import std;
+import ui::icons;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time std::str scene_name = "Scene";
+
+
+    compile_time std::str mesh_editor_name = "Mesh editor";
+
+
+    // The dockspaces: the window's, the viewport's and the mesh editor preview's
+    compile_time std::str main_space = "editor";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A workspace with the start layouts, its nested dockspace, rules and icons
+    std::ui::dock::workspace fresh_workspace();
+
+
+    // The saved workspace, when it is one of this version (older files had a "focus" layout, or the panels in the main
+    // dockspace and no scene window); else a fresh one
+    std::ui::dock::workspace saved_or_fresh();
+
+
+    // Every editor window of a dockspace (the main one, or an outside stack's): each draws where the workspace puts it.
+    // `main`: the main window's frame, whose presenter shows the renderer's image (st.scene.texture)
+    void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world, std::ui::texture image, GLT::editor::icon_set& icons,
+                      bool main);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

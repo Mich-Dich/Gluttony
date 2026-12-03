@@ -1,0 +1,91 @@
+import std;
+import app::state;
+import panels::entity_info;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void inspector_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (!world.alive(st.selected)) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 120.0 });
+            mut std::ui::painter p = w.painter();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x + (r.width - 44.0) * 0.5, .y = r.y + 20.0, .width = 44.0, .height = 44.0 }, std::ui::icon::cursor, false);
+            std::str message = "Select an entity in World";
+            f32 mw = p.measure(message, GLT::editor::ui_text(13.0, t.muted)).x;
+            _ = p.text(std::ui::vec2{ .x = r.x + (r.width - mw) * 0.5, .y = r.y + 76.0 }, message, GLT::editor::ui_text(13.0, t.muted));
+            return;
+        }
+        std::ecs::entity e = st.selected;
+        std::darray<std::string> names = world.component_names(e);
+        std::string summary = GLT::editor::component_summary(names);
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 56.0 });
+            mut std::ui::painter p = w.painter();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 44.0, .height = 44.0 }, GLT::editor::entity_icon(summary.as_str()), true);
+            std::string title = std::format(f"Entity {e.index}");
+            _ = p.text(std::ui::vec2{ .x = r.x + 56.0, .y = r.y + 6.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
+            mut f32 x = r.x + 56.0;
+            std::string ids = std::format(f"#{e.index} · gen {e.generation}");
+            x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, ids.as_str(), t.muted, t.text.with_alpha(0.06)) + 6.0;
+            match (world.find<std::ecs::parent>(e)) {
+                std::some(parent) => {
+                    std::string child_of = std::format(f"child of {parent.value.index}");
+                    _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, child_of.as_str(), t.muted, t.text.with_alpha(0.06));
+                },
+                std::none => {},
+            }
+        }
+        std::ui::styled::gap(mut w, 8.0);
+        GLT::editor::panel_heading(mut w, st, "components", std::format(f"{names.length()}").as_str());
+        for (usize i : 0..names.length()) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 52.0 });
+            mut std::ui::painter p = w.painter();
+            std::ui::rect c = std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = r.width, .height = r.height - 6.0 };
+            GLT::editor::card(mut p, t, c);
+            p.list.draw_icon(std::ui::icon::chevron_right, std::ui::rect{ .x = c.x + 12.0, .y = c.y + 15.0, .width = 14.0, .height = 14.0 }, t.faint);
+            std::str short = GLT::editor::short_name(names[i].as_str());
+            _ = p.text(std::ui::vec2{ .x = c.x + 34.0, .y = c.y + 6.0 }, short, GLT::editor::ui_strong(13.0, t.text));
+            p.list.push_clip(c.shrunk(1.0));
+            _ = p.text(std::ui::vec2{ .x = c.x + 34.0, .y = c.y + 24.0 }, names[i].as_str(), GLT::editor::ui_mono(11.0, t.faint));
+            p.list.pop_clip();
+        }
+        std::ui::styled::gap(mut w, 8.0);
+        w.muted(f"Values show once components can be inspected by reflection.");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,0 +1,214 @@
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // The light culling's grid: square tiles of this many pixels, and depth slices from the near to the far plane
+    compile_time u32 tile_pixels = 64;
+    compile_time u32 depth_slices = 24;
+
+    // The most lights a cluster lists (shaders/common.glsl says the same)
+    compile_time u32 lights_per_cluster = 128;
+
+    // Frames the CPU records ahead of the GPU
+    compile_time u32 frames_in_flight = 2;
+
+    // The formats of the frame's targets
+    compile_time i32 hdr_format = vk::VK_FORMAT_R16G16B16A16_SFLOAT;
+    compile_time i32 depth_format = vk::VK_FORMAT_D32_SFLOAT;
+    compile_time i32 offscreen_format = vk::VK_FORMAT_R8G8B8A8_UNORM;
+
+    // The views the renderer offers (GLT::api::offscreen_target::offer_views), in the order of frame_globals.view_mode
+    compile_time std::array<std::str, 4> view_names = ["Lit", "Light complexity", "Base colour", "Normals"];
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The frame's data as the shaders read it (shaders/common.glsl, frame_data): 368 bytes, laid out as std430
+    struct frame_globals {
+
+        std::math::mat4                             view = default;
+        std::math::mat4                             projection = default;
+        std::math::mat4                             view_projection = default;
+        std::math::mat4                             inverse_projection = default;
+        std::math::vec4                             camera_position = default;
+        u32                                         grid_x = 1;
+        u32                                         grid_y = 1;
+        u32                                         grid_z = 1;
+        u32                                         tile = 64;
+        std::math::vec4                             screen = default;
+        std::math::vec4                             depth_slicing = default;
+        u32                                         light_count = 0;
+        u32                                         directional_count = 0;
+        u32                                         view_mode = 0;
+        f32                                         exposure = 1.0;
+        std::math::vec4                             ambient = default;
+        u64                                         lights = 0;
+        u64                                         pad = 0;
+    }
+
+
+    // A light as the shaders read it (shaders/common.glsl, light): world space
+    struct gpu_light {
+
+        std::math::vec4                             position_range = default;
+        std::math::vec4                             color_intensity = default;
+        std::math::vec4                             direction_kind = default;
+        std::math::vec4                             cone = default;
+    }
+
+
+    // The push constants of every draw (shaders/draw.glsl): 120 bytes
+    struct draw_constants {
+
+        std::math::mat4                             model = default;
+        std::math::vec4                             base_color = default;
+        std::math::vec4                             emissive_roughness = default;
+        f32                                         metallic = 0.0;
+        u32                                         flags = 0;
+        u64                                         frame = 0;
+        u64                                         clusters = 0;
+    }
+
+
+    // The push constants of the light culling (shaders/cull.comp)
+    struct cull_constants {
+
+        u64                                         frame = 0;
+        u64                                         clusters = 0;
+    }
+
+
+    // The push constants of the tonemapping (shaders/tonemap.frag)
+    struct tonemap_constants {
+
+        f32                                         exposure = 1.0;
+        u32                                         view_mode = 0;
+    }
+
+
+    // What makes two geometries need different pipelines: the topology and where their position, normal and colour
+    // are (a missing attribute has format 0)
+    struct mesh_key {
+
+        i32                                         topology = 0;
+        i32                                         position_format = 0;
+        u32                                         position_offset = 0;
+        u32                                         position_stride = 0;
+        i32                                         normal_format = 0;
+        u32                                         normal_offset = 0;
+        u32                                         normal_stride = 0;
+        i32                                         color_format = 0;
+        u32                                         color_offset = 0;
+        u32                                         color_stride = 0;
+        bool operator==(forward_plus::mesh_key& other) = default;
+    }
+
+
+    // The pipelines of one mesh_key: the forward pass's, and the depth prepass's for triangles (lit surfaces)
+    struct mesh_pipelines {
+
+        vk::pipeline<GLT::platform::vulkan>         forward;
+        std::option<vk::pipeline<GLT::platform::vulkan>> depth = std::none;
+    }
+
+
+    // A geometry on the GPU: one vertex buffer per stream, its indices, which streams hold the attributes, and where
+    // and how this frame draws it
+    struct gpu_mesh {
+
+        std::darray<vk::buffer<GLT::platform::vulkan>> streams = default;
+        std::option<vk::buffer<GLT::platform::vulkan>> indices = std::none;
+        u32                                         count = 0;              // indices, or elements without them
+        usize                                       pipelines = 0;          // an index into render_state.pipelines
+        bool                                        lit = true;             // triangles: in the depth prepass, shaded
+        usize                                       position_stream = 0;
+        std::option<usize>                          normal_stream = std::none;
+        std::option<usize>                          color_stream = std::none;
+        std::math::mat4                             model = default;
+        GLT::render::material                       material = default;
+        u64                                         placed = 0;             // the render_state pass that placed it: drawn in that one
+    }
+
+
+    // A geometry extract found new or changed, uploaded by the next render
+    struct upload {
+
+        std::ecs::entity                            entity = default;
+        std::shared_ptr<GLT::render::geometry_data> data;
+    }
+
+
+    // Where an entity is this frame and what it is made of
+    struct placement {
+
+        std::ecs::entity                            entity = default;
+        std::math::mat4                             model = default;
+        GLT::render::material                       material = default;
+    }
+
+
+    // What one frame in flight writes on the CPU: the frame's data, the lights, and the tonemapping's descriptor sets.
+    // A slot is written again only after the GPU finished its last frame
+    struct frame_slot {
+
+        vk::buffer<GLT::platform::vulkan>           globals;
+        vk::buffer<GLT::platform::vulkan>           lights;
+        usize                                       light_capacity = 0;
+        vk::descriptor_arena<GLT::platform::vulkan> sets;
+    }
+
+
+    // The shader modules the pipelines are made from (handles of the plugin's vk::shader objects)
+    struct shader_handles {
+
+        std::array<u64, 4>                          vertex = default;       // by (has normal) + 2 * (has colour)
+        u64                                         depth = 0;
+        u64                                         forward = 0;
+        u64                                         tonemap_vertex = 0;
+        u64                                         tonemap_fragment = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // What the frame's passes use (the render graph's context): layouts, pipelines, meshes, the frame slots and the
+    // camera's frame data
+    class render_state {
+    public:
+        vk::pipeline_layout<GLT::platform::vulkan>  draw_layout;
+        vk::pipeline_layout<GLT::platform::vulkan>  cull_layout;
+        vk::set_layout<GLT::platform::vulkan>       tonemap_set;
+        vk::pipeline_layout<GLT::platform::vulkan>  tonemap_layout;
+        vk::pipeline<GLT::platform::vulkan>         cull;
+        vk::sampler<GLT::platform::vulkan>          linear;
+        forward_plus::shader_handles                shaders = default;
+        std::darray<forward_plus::mesh_key>         keys = default;
+        std::darray<forward_plus::mesh_pipelines>   pipelines = default;
+        std::darray<i32>                            tonemap_formats = default;
+        std::darray<vk::pipeline<GLT::platform::vulkan>> tonemaps = default;
+        std::hash_map<std::ecs::entity, forward_plus::gpu_mesh> meshes = std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
+        std::darray<forward_plus::frame_slot>       slots = default;
+        u32                                         slot = 0;               // the frame being recorded
+        forward_plus::frame_globals                 globals = default;
+        u64                                         globals_address = 0;    // of the slot's globals buffer
+        u32                                         clusters = 1;           // grid_x * grid_y * grid_z
+        u64                                         pass = 0;
+    }
+
+}

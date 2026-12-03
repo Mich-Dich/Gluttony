@@ -1,0 +1,29 @@
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The editor's settings as a searchable list: a search field and a chip per section stay above the sections (which
+    // scroll), each with its title and explanation on the left and its settings as rows on the right, every row with its
+    // controls beside its title (under it in narrow windows)
+    void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

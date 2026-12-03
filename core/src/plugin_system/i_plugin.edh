@@ -65,6 +65,11 @@ namespace GLT::api {
 
         std::string                                 name = default;         // the project folder's name
         std::filesystem::path                       root = default;         // the project folder
+        // the project's renderer: the one on the command line (--renderer), else the renderer plugin with the highest
+        // priority, even when a plugin asks for none (an editor asks for it later, offscreen, and draws its UI with the
+        // same API); "" and none when there is no renderer plugin
+        std::string                                 renderer = default;
+        std::option<std::graphics::api_name>        graphics = std::none;
     }
 
     // EVENTS ==========================================================================================================
@@ -110,6 +115,7 @@ namespace GLT::api {
         mut std::event::router&                     events;
         mut std::ecs::world&                        world;                  // the scene: entities with components (render::scene)
         GLT::platform::window_handle                main_window = default;  // invalid when headless
+        std::filesystem::path                       plugin_folder = default;    // where the plugin's library is: its run-time files are next to it
     }
 
 

@@ -1,0 +1,151 @@
+import std;
+import engine::plugin_system::i_plugin;
+import app::keymap;
+import assets::content;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The console keeps the newest lines only
+    compile_time usize console_capacity = 2000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What the viewport's gizmo does with the selection (the gizmo itself comes with the scene view)
+    enum tool : u8 {
+
+        translate = 0,
+        rotate,
+        scale,
+    }
+
+
+    // Whether the gizmo moves along the world's axes or the selection's own
+    enum gizmo_space : u8 {
+
+        world = 0,
+        local,
+    }
+
+
+    // The gizmo's settings, shown on the viewport (saved in editor.cfg)
+    struct gizmo_settings {
+
+        GLT::editor::gizmo_space                    space = GLT::editor::gizmo_space::world;
+        bool                                        snap = false;
+        std::array<f32, 3>                          snap_translate = [0.5, 0.5, 0.5];   // units per axis
+        f32                                         snap_rotate = 15.0;                 // degrees
+        f32                                         snap_scale = 0.1;
+    }
+
+
+    // Which of the log's lines the console shows
+    enum log_filter : u8 {
+
+        all = 0,
+        info,                               // info and above
+        warnings,                           // warnings and above
+        errors,                             // errors and fatal ones
+    }
+
+
+    // A line of the console: one record of the engine's log
+    struct console_line {
+
+        std::log::level                             level = std::log::level::info;
+        std::string                                 message = default;
+        std::string                                 source = default;       // "file.ed:42"
+        std::string                                 time = default;         // "19:42:07"
+    }
+
+
+    // Everything the editor's panels show and change, apart from the window and its GPU objects
+    // What the Scene window shows of the renderer: the newest image as a texture of the main window's UI, its size, the
+    // views the renderer offers, and what the window asks of it
+    struct scene_view {
+
+        std::string                                 renderer = default;     // the project's renderer ("" for none)
+        std::option<std::ui::texture>               texture = std::none;    // the renderer's newest image (main window only)
+        u32                                         width = 0;
+        u32                                         height = 0;
+        std::darray<std::string>                    views = default;        // "Lit", "Light complexity", ...
+        usize                                       chosen = 0;
+        std::windowing::size                        wanted = default;       // the Scene window's image area this frame, in pixels
+        f32                                         pixel_scale = 1.0;      // framebuffer pixels per UI unit (HiDPI)
+        std::string                                 status = default;       // why there is no image
+    }
+
+
+    struct state {
+
+        std::ui::styled::settings                   look = default;
+        std::ui::styled::settings                   texts_of = default;     // the look the colour fields were filled from
+        std::darray<std::string>                    color_texts = default;  // Settings › Appearance: the accent's and the colours' hex fields
+        std::string                                 settings_search = default;
+        usize                                       settings_filter = 0;    // 0 every section, else the section's number
+        usize                                       settings_shown = 0;     // the settings rows that match the search this frame
+        std::option<usize>                          color_preview = std::none;  // the theme colour shown cycling through the rainbow (Settings)
+        std::ui::styled::tokens                     tokens = default;       // the theme's colours this frame
+        GLT::editor::keymap                         keys = default;
+        std::option<GLT::editor::action>            capturing = std::none;  // Settings › Keys waits for this action's new keys
+        bool                                        open_floating = false;  // windows open floating instead of docked
+        bool                                        renderer_opengl = false;    // the project's renderer draws with OpenGL: the editor does too
+        std::string                                 ui_graphics = default;  // what draws it now: "VULKAN", "OPENGL" (a fallback says why)
+        bool                                        settings_changed = false;   // editor.cfg must be written
+        std::darray<GLT::editor::action>            requested = default;    // what the panels asked for this frame (menus, buttons)
+        GLT::editor::tool                           tool = GLT::editor::tool::translate;
+        GLT::editor::gizmo_settings                 gizmo = default;
+        std::ecs::entity                            selected = std::ecs::entity::null();
+        std::string                                 world_filter = default;
+        GLT::editor::content_browser                content = default;
+        std::darray<GLT::editor::console_line>      console = default;
+        GLT::editor::log_filter                     console_filter = GLT::editor::log_filter::all;
+        std::string                                 console_search = default;
+        u32                                         warnings = 0;
+        u32                                         errors = 0;
+        std::string                                 project = default;      // the project folder's name
+        GLT::editor::scene_view                     scene = default;
+        u64                                         plugins = 0;            // active plugins (application_ready)
+        f32                                         frame_ms = 0.0;         // the last pass, smoothed
+        f64                                         clock = 0.0;            // seconds since the editor started
+        std::string                                 notice = default;       // a short message in the status bar
+        f64                                         notice_until = 0.0;
+        bool                                        notice_is_error = false;
+        f64                                         title_clicked_at = -10.0;   // the last press on the title bar: double-clicks maximize
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Asks for `a` (done after the frame, by the editor)
+    void request(mut GLT::editor::state& st, GLT::editor::action a);
+
+
+    // Shows `text` in the status bar for a few seconds
+    void notify(mut GLT::editor::state& st, std::str text, bool is_error);
+
+
+    // Adds a line of the engine's log to the console
+    void add_log(mut GLT::editor::state& st, GLT::api::log_record& r);
+
+
+    // Whether the console shows lines of `level` with `filter`
+    bool shows(GLT::editor::log_filter filter, std::log::level level);
+
+
+    // The binding's text for menus and hints: "F11", "" when unbound
+    std::string shortcut_of(GLT::editor::state& st, GLT::editor::action a);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

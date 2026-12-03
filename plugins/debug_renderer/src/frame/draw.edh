@@ -1,0 +1,32 @@
+import std;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+
+namespace debug_renderer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // One frame: clear to the camera's colour, draw every visible mesh, present. False while minimized
+    std::result<bool, std::string> draw_frame(mut vk::swapchain<debug_renderer::vk_13>& chain,
+                                              mut rg::vulkan_graph<debug_renderer::vk_13, debug_renderer::draw_state>& frame_graph,
+                                              mut debug_renderer::draw_state& s, std::windowing::size framebuffer, std::math::vec4 clear);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -69,9 +69,10 @@ namespace GLT {
         }
 
 
-        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer) mut {
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer,
+                 std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
 
-            if (current.is_some() && current_name.as_str() == name) { return true; }      // already the one
+            if (current.is_some() && current_name.as_str() == name && offscreen.is_none() && target.is_none()) { return true; }  // already the one
             release(mut ctx);
             if (name.is_empty()) { return true; }
 
@@ -94,7 +95,11 @@ namespace GLT {
                 },
             };
             loaded->on_activate(mut ctx);
-            GLT::api::attach_context attach = GLT::api::attach_context{ .window = window, .framebuffer = framebuffer };
+            std::windowing::size size = match (offscreen) {
+                std::some(t) => (*t).requested(),
+                std::none => framebuffer,
+            };
+            GLT::api::attach_context attach = GLT::api::attach_context{ .window = window, .framebuffer = size, .offscreen = offscreen.clone() };
             match (loaded->attach(attach)) {
                 std::ok(_) => {},
                 std::error(e) => {
@@ -103,7 +108,8 @@ namespace GLT {
                     return false;
                 },
             }
-            std::log::info(f"renderer [{name}] attached");
+            std::log::info(f"renderer [{name}] attached{if (offscreen.is_some()) { " offscreen" } else { "" }}");
+            target = move offscreen;
             current = std::some(move loaded);
             current_name = std::string::from(name);
             first = true;
@@ -119,11 +125,15 @@ namespace GLT {
                 std::some(r) => move r,
                 std::none => return,
             };
+            std::windowing::size size = match (target) {
+                std::some(t) => (*t).requested(),
+                std::none => framebuffer,
+            };
             mut GLT::api::extract_context ctx = GLT::api::extract_context{
                 .world       = world,
                 .frame       = pass,
                 .delta_time  = delta_time,
-                .framebuffer = framebuffer,
+                .framebuffer = size,
                 .first       = first,
             };
             renderer->extract(mut ctx);
@@ -171,6 +181,7 @@ namespace GLT {
         std::option<std::thread::handle<void>>              thread = std::none;
         std::option<std::plugin<GLT::api::renderer>>        current = std::none;    // here while the render thread doesn't have it
         std::string                                         current_name = default;
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;   // the active renderer draws offscreen into it
         bool                                                in_flight = false;  // the render thread has the renderer
         bool                                                first = false;
         u64                                                 frames = 0;
@@ -206,6 +217,7 @@ namespace GLT {
                 std::none => {},
             }
             current_name = std::string{};
+            target = std::none;
         }
     }
 

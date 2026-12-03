@@ -69,7 +69,10 @@ namespace GLT::plugin_manager {
         };
         if (plugin.renderer) {
             match (library.value<GLT::api::renderer_info>("renderer")) {
-                std::ok(about) => { plugin.renderer_priority = about.priority; },
+                std::ok(about) => {
+                    plugin.renderer_priority = about.priority;
+                    plugin.renderer_graphics = about.graphics;
+                },
                 std::error(e) => { std::log::warn(f"renderer [{plugin.name.as_str()}] exports no 'renderer' it can read [{e}]: priority 0"); },
             }
         }
@@ -160,6 +163,7 @@ namespace GLT::plugin_manager {
         std::plugin_library library = std::plugin_library::open(state.known[i].path)?;
         mut std::plugin<GLT::api::module> made = std::plugin<GLT::api::module>::create(move library)?;
         std::log::trace(f"calling on_activate of plugin [{state.known[i].name.as_str()}]");
+        ctx.plugin_folder = state.known[i].path.parent();
         made->on_activate(mut ctx);
         state.objects[i] = std::some(move made);
         return std::ok();
@@ -173,6 +177,7 @@ namespace GLT::plugin_manager {
         match (mut state.objects[i]) {
             std::some(p) => {
                 std::log::trace(f"calling on_deactivate of plugin [{state.known[i].name.as_str()}]");
+                ctx.plugin_folder = state.known[i].path.parent();
                 p->on_deactivate(mut ctx);
                 // what the world holds of the plugin's code goes while that code is still loaded: values of its
                 // component types become stored data (back when it is loaded again), its resources and systems go

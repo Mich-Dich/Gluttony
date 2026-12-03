@@ -1,0 +1,32 @@
+import std;
+import app::state;
+import ui::icons;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The project folder, laid out like the C++ editor's content browser: a folder tree on the left ("FOLDERS",
+    // Collapse; it opens to the open folder), and on the right back, forward and up, the breadcrumbs, a search field,
+    // Refresh and the view settings (the icons' size, in a popup) over the open folder's entries as cells (folders
+    // first, then files, each by name; a file's icon on a tile with its kind's colour as a strip). A click selects, a
+    // double-click opens a folder. The icons are the editor's pictures (`icons`)
+    void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

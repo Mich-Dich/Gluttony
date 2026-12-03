@@ -36,6 +36,16 @@ namespace GLT::render {
     }
 
 
+    // What a light is: a point (light in every direction from its position), a spot (a cone along the entity's -z) or a
+    // directional light (parallel light along the entity's -z, from everywhere: a sun)
+    enum light_kind : u8 {
+
+        point,
+        spot,
+        directional,
+    }
+
+
     // One stream of a geometry: elements of one struct type as bytes, with the struct's GPU description. A renderer
     // reads the fields it knows by name ("position", "normal", "color", "uv", ...) and leaves the others
     struct stream {
@@ -139,6 +149,37 @@ namespace GLT::render {
         std::math::vec4                             clear_color = std::math::vec4::make(0.05, 0.05, 0.08, 1.0);
         i32                                         order = 0;
         bool                                        active = true;
+    }
+
+
+    // A light at the entity's transform. `color` is linear RGB, `intensity` scales it (point and spot: candela-like, the
+    // light falls off with the square of the distance and reaches nothing beyond `range`; directional: the light on a
+    // surface facing it). A spot's cone is full inside `inner_angle` and fades out to `outer_angle` (half angles)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.light" }
+    struct light {
+
+        GLT::render::light_kind                     kind = GLT::render::light_kind::point;
+        std::math::vec3                             color = std::math::vec3::make(1.0, 1.0, 1.0);
+        f32                                         intensity = 10.0;
+        f32                                         range = 10.0;
+        std::math::radians                          inner_angle = std::math::deg(20.0);
+        std::math::radians                          outer_angle = std::math::deg(30.0);
+    }
+
+
+    // How a surface reflects light: metallic-roughness, as glTF has it. `base_color` is linear RGB with alpha (alpha is
+    // kept for later; surfaces are opaque), `emissive` is light the surface gives off itself (linear RGB, may be over 1).
+    // An entity without a material is drawn with the default one (white, rough, not metallic); a geometry's "color"
+    // field multiplies `base_color`
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.material" }
+    struct material {
+
+        std::math::vec4                             base_color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+        f32                                         metallic = 0.0;
+        f32                                         roughness = 0.6;
+        std::math::vec3                             emissive = std::math::vec3::make(0.0, 0.0, 0.0);
     }
 
 }

@@ -1,0 +1,191 @@
+import std;
+import ui::icons;
+import app::state;
+import config::files;
+import panels::console;
+import panels::content;
+import panels::inspector;
+import panels::mesh;
+import panels::viewport;
+import panels::world;
+import settings_page::page;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The window names: the layout file's ids. The viewport, the mesh editor and the settings are the main dockspace's
+    // documents; the scene is what the viewport's renderer image is shown in
+    private compile_time std::str viewport_name = "Viewport";
+
+
+    private compile_time std::str viewport_space = "viewport";
+
+
+    private compile_time std::str mesh_space = "mesh editor";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The main dockspace: the viewport, the mesh editor preview and the settings as tabs that fill the window below the
+    // top bar. The settings are closed until opened
+    private std::ui::dock::layout start_layout() {
+
+        mut std::ui::dock::layout l = std::ui::dock::tabs([GLT::editor::viewport_name, GLT::editor::mesh_editor_name, "Settings"]);
+        l.close("Settings");
+        l.activate(GLT::editor::viewport_name);
+        return l;
+    }
+
+
+    // The viewport's own dockspace: the world left, the inspector right, the scene in the middle above content and console
+    private std::ui::dock::layout viewport_layout() {
+
+        return std::ui::dock::split_x(0.19, std::ui::dock::tabs(["World"]),
+            std::ui::dock::split_x(0.77, std::ui::dock::split_y(0.68, std::ui::dock::tabs([GLT::editor::scene_name]),
+                                                                std::ui::dock::tabs(["Content", "Console"])),
+                                         std::ui::dock::tabs(["Inspector"])));
+    }
+
+
+    // The mesh editor preview's own dockspace: its view and its details
+    private std::ui::dock::layout mesh_layout() {
+
+        return std::ui::dock::split_x(0.68, std::ui::dock::tabs(["Mesh view"]), std::ui::dock::tabs(["Mesh details"]));
+    }
+
+
+    // The nested dockspaces and the rules, which aren't saved with a layout. The scene stays in the viewport and the mesh
+    // editor's panels in the mesh editor; World, Inspector, Content and Console start in the viewport but may go anywhere
+    private void add_rules(mut std::ui::dock::workspace& ws) {
+
+        ws.nest(GLT::editor::viewport_space, GLT::editor::viewport_name, GLT::editor::viewport_layout());
+        ws.restrict(GLT::editor::scene_name, GLT::editor::viewport_space);
+        ws.restrict(GLT::editor::viewport_name, GLT::editor::main_space);
+        ws.restrict(GLT::editor::mesh_editor_name, GLT::editor::main_space);
+        ws.restrict("Settings", GLT::editor::main_space);
+        ws.nest(GLT::editor::mesh_space, GLT::editor::mesh_editor_name, GLT::editor::mesh_layout());
+        ws.restrict("Mesh view", GLT::editor::mesh_space);
+        ws.restrict("Mesh details", GLT::editor::mesh_space);
+    }
+
+
+    // The tabs' icons (not saved with the layout)
+    private void set_icons(mut std::ui::dock::workspace& ws) {
+
+        ws.set_icon(GLT::editor::viewport_name, std::ui::icon::globe);
+        ws.set_icon(GLT::editor::scene_name, std::ui::icon::camera);
+        ws.set_icon(GLT::editor::mesh_editor_name, std::ui::icon::cube);
+        ws.set_icon("Mesh view", std::ui::icon::eye);
+        ws.set_icon("Mesh details", std::ui::icon::list);
+        ws.set_icon("World", std::ui::icon::layers);
+        ws.set_icon("Inspector", std::ui::icon::list);
+        ws.set_icon("Content", std::ui::icon::folder);
+        ws.set_icon("Console", std::ui::icon::terminal);
+        ws.set_icon("Settings", std::ui::icon::settings);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::ui::dock::workspace fresh_workspace() {
+
+        mut std::ui::dock::workspace ws = std::ui::dock::workspace::make(GLT::editor::start_layout());
+        GLT::editor::add_rules(mut ws);
+        GLT::editor::set_icons(mut ws);
+        return ws;
+    }
+
+
+    std::ui::dock::workspace saved_or_fresh() {
+
+        match (GLT::editor::load_layout()) {
+            std::some(loaded) => {
+                mut std::ui::dock::workspace ws = move loaded;
+                // (the main dockspace has no name until it is drawn: the viewport must be in the main layout)
+                bool in_main = ws.current().contains(GLT::editor::viewport_name) || ws.current().is_closed(GLT::editor::viewport_name);
+                bool scene_home = ws.space_of(GLT::editor::scene_name).as_str() == GLT::editor::viewport_space;
+                bool old = ws.names().length() > 0 || !in_main || !scene_home;
+                if (!old) {
+                    GLT::editor::add_rules(mut ws);
+                    GLT::editor::set_icons(mut ws);
+                    return ws;
+                }
+            },
+            std::none => {},
+        }
+        return GLT::editor::fresh_workspace();
+    }
+
+
+    void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world, std::ui::texture image, GLT::editor::icon_set& icons,
+                      bool main) {
+
+        {
+            mut std::ui::immediate::scope w = space.window(GLT::editor::viewport_name);
+            _ = w.open();                                   // its own dockspace covers it
+        }
+        {
+            mut std::ui::immediate::scope d = space.window(GLT::editor::scene_name);
+            if (d.open()) { GLT::editor::viewport(mut d, mut st, icons, main); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_editor_name);
+            _ = w.open();                                   // its own dockspace covers it
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Mesh view");
+            if (w.open()) { GLT::editor::mesh_view(mut w, mut st, image); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Mesh details");
+            if (w.open()) { GLT::editor::mesh_details(mut w, mut st); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("World");
+            if (w.open()) { GLT::editor::world_panel(mut w, mut st, mut world); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Inspector");
+            if (w.open()) { GLT::editor::inspector_panel(mut w, mut st, mut world); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Content");
+            if (w.open()) { GLT::editor::content_panel(mut w, mut st, icons); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Console");
+            if (w.open()) { GLT::editor::console_panel(mut w, mut st); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window("Settings");
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st); }
+            else { st.color_preview = std::none; }              // a colour's preview ends with the page
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

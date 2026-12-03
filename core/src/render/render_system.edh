@@ -35,12 +35,15 @@ namespace GLT {
 
 
         // Makes the renderer plugin `name` (a plugin discovery found whose entry class is a GLT::api::renderer) the
-        // active one and attaches it to `window`; "" leaves the engine without a renderer. The one active before is
-        // detached and unloaded first. False when the new one can't be loaded or attached (then none is active)
-        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer) mut;
+        // active one and attaches it to `window`, or to `offscreen`'s device and images; "" leaves the engine without a
+        // renderer. The one active before is detached and unloaded first (also when the same renderer is asked for with
+        // another target). False when the new one can't be loaded or attached (then none is active)
+        bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window, std::windowing::size framebuffer,
+                 std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
 
 
-        // One pass: waits for the last frame, extracts the next and starts rendering it. Nothing without a renderer
+        // One pass: waits for the last frame, extracts the next and starts rendering it. Nothing without a renderer.
+        // `framebuffer` is the main window's; an offscreen renderer gets the size its host asks for instead
         void frame(mut std::ecs::world& world, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut;
 
 

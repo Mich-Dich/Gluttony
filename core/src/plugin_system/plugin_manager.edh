@@ -27,6 +27,7 @@ namespace GLT::plugin_manager {
         std::filesystem::path       path = default;
         bool                        renderer = false;           // its entry class is a GLT::api::renderer: the render system loads it, not the phases
         i32                         renderer_priority = 0;      // its GLT::api::renderer_info's
+        std::graphics::api_name     renderer_graphics = std::graphics::api_name::vulkan;    // the API it renders with (renderer_info)
 
         // how many acquired it (the phase that activated it counts as one)
         u32                         users = 0;

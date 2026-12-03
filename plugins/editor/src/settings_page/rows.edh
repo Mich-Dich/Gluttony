@@ -1,0 +1,61 @@
+import std;
+import app::keymap;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The colours of a look by role, in the order of the Appearance colour fields (after the accent)
+    compile_time usize role_count = 11;
+
+
+    // A settings row's own height, and the width of the sections' explanation column
+    compile_time f32 setting_row_height = 58.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One row of the settings page
+    struct setting_entry {
+
+        GLT::editor::setting_kind                   kind = GLT::editor::setting_kind::accent;
+        std::string                                 title = default;
+        std::string                                 note = default;
+        std::ui::icon                               symbol = std::ui::icon::none;
+        GLT::editor::action                         action = GLT::editor::action::quit;    // key rows
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    std::ui::color role_color(std::ui::styled::color_set& c, usize i);
+
+
+    // The rows of a section (1 appearance, 2 key bindings, 3 windows)
+    std::darray<GLT::editor::setting_entry> section_rows(usize section);
+
+
+    // The height a row's controls take when it is open, at the theme's `density`
+    f32 controls_height(GLT::editor::setting_kind kind, f32 density);
+
+
+    // A row's controls, in `inner` (a region beside or under the row's title)
+    void row_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st, GLT::editor::setting_entry& e);
+
+
+    // What the UI shows: `st.look`, with the theme colour Settings › Theme colours previews (`st.color_preview`) cycling
+    // through the rainbow, so everything drawn in it stands out
+    std::ui::styled::settings shown_look(GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

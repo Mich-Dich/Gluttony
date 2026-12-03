@@ -1,0 +1,66 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::str short_name(std::str full) {
+
+        mut usize start = 0;
+        for (usize i : 0..full.length()) {
+            if (full.byte(i) == 58) { start = i + 1; }
+        }
+        return full.slice(start, full.length());
+    }
+
+
+    std::string component_summary(std::darray<std::string>& names) {
+
+        mut std::string out = default;
+        for (usize i : 0..names.length()) {
+            if (i > 0) { out.push_str(" · "); }
+            out.push_str(GLT::editor::short_name(names[i].as_str()));
+        }
+        return out;
+    }
+
+
+    std::ui::icon entity_icon(std::str summary) {
+
+        if (summary.contains("camera")) { return std::ui::icon::camera; }
+        if (summary.contains("light")) { return std::ui::icon::light; }
+        if (summary.contains("geometry")) { return std::ui::icon::cube; }
+        return std::ui::icon::layers;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

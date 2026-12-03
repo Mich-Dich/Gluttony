@@ -113,6 +113,16 @@ namespace GLT::platform {
         // itself (undecorated windows), when the left button goes down on it
         void begin_move(GLT::platform::window_handle window) mut;
 
+        // The same for resizing by an edge or corner, when the left button goes down on it
+        void begin_resize(GLT::platform::window_handle window, std::windowing::resize_edge edge) mut;
+
+        // Shows or hides the system's title bar and borders of an open window (a plugin that draws its own title bar
+        // hides them)
+        void set_decorated(GLT::platform::window_handle window, bool decorated) mut;
+
+        // The cursor's image over the window (resize arrows over a drawn window edge)
+        void set_cursor_shape(GLT::platform::window_handle window, std::windowing::cursor_shape shape) mut;
+
         ~window_system();
     }
 

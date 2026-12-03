@@ -41,6 +41,8 @@ namespace GLT::render {
         world.register_component<GLT::render::geometry>();
         world.register_component<GLT::render::transform>();
         world.register_component<GLT::render::camera>();
+        world.register_component<GLT::render::light>();
+        world.register_component<GLT::render::material>();
     }
 
 

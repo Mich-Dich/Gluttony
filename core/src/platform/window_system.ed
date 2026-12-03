@@ -454,6 +454,36 @@ namespace GLT::platform {
         }
 
 
+        void begin_resize(GLT::platform::window_handle window, std::windowing::resize_edge edge) mut {
+
+            match (find(window)) {
+                std::some(w) => w.begin_resize(edge),
+                std::none => std::log::warn(f"begin_resize: window [{window}] is not open"),
+            }
+        }
+
+
+        void set_decorated(GLT::platform::window_handle window, bool decorated) mut {
+
+            match (find(window)) {
+                std::some(w) => {
+                    w.set_decorated(decorated);
+                    slots[cast<usize>(window.index)].attributes.decorated = decorated;
+                },
+                std::none => std::log::warn(f"set_decorated: window [{window}] is not open"),
+            }
+        }
+
+
+        void set_cursor_shape(GLT::platform::window_handle window, std::windowing::cursor_shape shape) mut {
+
+            match (find(window)) {
+                std::some(w) => w.set_cursor(shape),
+                std::none => std::log::warn(f"set_cursor_shape: window [{window}] is not open"),
+            }
+        }
+
+
         ~window_system() {
 
             close_all();

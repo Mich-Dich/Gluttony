@@ -1,0 +1,40 @@
+import std;
+import engine::platform::window_types;
+import engine::platform::window_system;
+import windows::presenters;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A stack of panels dragged out of the main window, shown in a window of its own: its key in the workspace, the
+    // engine window, what draws it, this pass's events and the title shown
+    struct outside_view {
+
+        u64                                         key = 0;
+        GLT::platform::window_handle                window = default;
+        std::option<GLT::editor::gpu_parts>         gpu = std::none;
+        std::darray<std::windowing::event>          events = default;
+        std::string                                 title = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The title of an outside window: the panel it shows
+    std::string outside_title(std::ui::dock::outside_stack& o, std::str project);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

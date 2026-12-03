@@ -1,5 +1,6 @@
 import std;
 import plugin_system::i_plugin;
+import platform::window_types;
 import render::scene;
 
 
@@ -20,6 +21,13 @@ import render::scene;
 // The renderer object moves between the two threads, so it is never used by both at once. Switching renderers
 // (GLT::api::renderer_switch_requested) detaches and unloads the old one and attaches the new one, whose first
 // extract sees every entity again: core keeps the truth, a renderer only GPU copies
+//
+// Offscreen (an editor): the host makes a GLT::api::offscreen_target on its own Vulkan device and asks for the renderer
+// with it (renderer_switch_requested.offscreen). The renderer then makes no device and no swapchain: it draws on the
+// host's device into an image of its own at the size the host asks for, leaves it in SHADER_READ_ONLY_OPTIMAL after
+// every frame and publishes it. The host shows the newest image (std::ui::vulkan add_view) and says which one its
+// frames use, so the renderer frees an old image only once the host has moved on. Both submit to the device's one
+// queue (its submit is thread-safe): queue order and the barriers at both ends keep the image's writes and reads apart
 
 namespace GLT::api {
 
@@ -35,20 +43,39 @@ namespace GLT::api {
     }
 
 
-    // Switches to the renderer plugin `name` (an empty name: no renderer). Claimed by the application
+    // An image an offscreen renderer finished: the frame that drew it was submitted, so the host's later submissions see
+    // it in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. `generation` counts the images the renderer made (a new one when
+    // the size changes)
+    struct offscreen_image {
+
+        u64                                         image = 0;              // VkImage
+        u64                                         view = 0;               // VkImageView of all of it
+        i32                                         format = 0;             // VkFormat
+        u32                                         width = 0;
+        u32                                         height = 0;
+        u64                                         generation = 0;
+        u64                                         frame = 0;              // the renderer's frames drawn into it so far
+    }
+
+
+    // Switches to the renderer plugin `name` (an empty name: no renderer). With `offscreen` the renderer draws into the
+    // target's images on the host's device instead of the main window. Claimed by the application
     @std::event::request
     struct renderer_switch_requested {
 
         std::string                                 name = default;
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen = std::none;
     }
 
     // CONTEXTS ========================================================================================================
 
-    // What a renderer gets once, on the main thread, after on_activate: the window to draw into
+    // What a renderer gets once, on the main thread, after on_activate: the window to draw into, or (offscreen) the
+    // host's device and the target to publish its images to
     view struct attach_context {
 
         std::windowing::native_handle               window;                 // the main window, for the renderer's own surface
         std::windowing::size                        framebuffer = default;  // in pixels
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen = std::none;
     }
 
 
@@ -60,7 +87,7 @@ namespace GLT::api {
         mut std::ecs::world&                        world;
         u64                                         frame = 0;
         f32                                         delta_time = 0.0;
-        std::windowing::size                        framebuffer = default;  // the main window's, in pixels
+        std::windowing::size                        framebuffer = default;  // the main window's (offscreen: the size the host asks for), in pixels
         bool                                        first = false;
     }
 
@@ -69,6 +96,45 @@ namespace GLT::api {
     view struct render_context {
 
         u64                                         frame = 0;
+    }
+
+    // CLASSES =========================================================================================================
+
+    // What an offscreen renderer and its host share: the host's Vulkan device, the size the host shows the image at, the
+    // debug views the renderer offers and the one chosen, and the newest image. Shared (std::shared_ptr) between the
+    // host's thread and the render thread; every method is thread-safe
+    class offscreen_target : unsafe std::sendable, unsafe std::shareable {
+    public:
+
+        static std::shared_ptr<GLT::api::offscreen_target> make(std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size);
+
+
+        // A handle to the host's device (the renderer keeps it: the device lives until both are done with it)
+        std::graphics::vulkan::device<GLT::platform::vulkan> device();
+
+
+        // Host: the size it shows the image at, in pixels (0 x 0: not shown; the renderer keeps its last size)
+        void request(std::windowing::size size);
+        std::windowing::size requested();
+
+
+        // Renderer: the views it can draw ("Lit", "Light complexity", ...), the first being the normal one. Host: which
+        // one to draw (an index into views(), 0 when out of range)
+        void offer_views(std::span<std::str> names);
+        std::darray<std::string> views();
+        void choose_view(usize index);
+        usize chosen_view();
+
+
+        // Renderer: an image whose frame was submitted. Host: the newest one, none before the first
+        void publish(GLT::api::offscreen_image image);
+        std::option<GLT::api::offscreen_image> latest();
+
+
+        // Host: its frames use the image of `generation` now and no older one (call it after the frame that switched was
+        // submitted). Renderer: images older than seen() can go
+        void shown(u64 generation);
+        u64 seen();
     }
 
     // INTERFACES ======================================================================================================

@@ -1,6 +1,6 @@
 
 import std;
-import util::util;
+import util::logging;
 import util::dedicated_thread;
 import plugin_system::i_plugin;
 import plugin_system::plugin_manager;
@@ -73,8 +73,10 @@ namespace GLT {
             mut std::ecs::world world = std::ecs::world::make();
             GLT::render::register_components(mut world);       // core's component types with core's code, before any plugin
             GLT::api::project_info info = GLT::api::project_info{
-                .name = std::string::from(project.file_name()),
-                .root = project.clone(),
+                .name     = std::string::from(project.file_name()),
+                .root     = project.clone(),
+                .renderer = GLT::application::project_renderer(opts.renderer),
+                .graphics = GLT::application::project_graphics(GLT::application::project_renderer(opts.renderer).as_str()),
             };
             GLT::application::enter_phase_with(GLT::api::phase::earliest_possible, info, mut events, mut world, GLT::platform::window_handle{});
 
@@ -140,7 +142,7 @@ namespace GLT {
                         std::none => GLT::application::preferred_renderer(),
                     },
                 };
-                if (!wanted.is_empty()) { _ = app.switch_renderer(wanted.as_str()); }
+                if (!wanted.is_empty()) { _ = app.switch_renderer(wanted.as_str(), std::none); }
             }
 
             app.enter_plugin_phase(GLT::api::phase::post_application_init);
@@ -232,7 +234,7 @@ namespace GLT {
         std::str get_renderer() { return renders.get_active(); }
 
 
-        bool switch_renderer(std::str name) mut {
+        bool switch_renderer(std::str name, std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
 
             if (settings.headless) {
                 std::log::warn(f"no renderer without a window: [{name}] isn't used");
@@ -246,7 +248,7 @@ namespace GLT {
                 },
             };
             mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{ .project = info, .events = router, .world = world, .main_window = main_window };
-            return renders.use(name, mut ctx, native, windows.framebuffer_size(main_window));
+            return renders.use(name, mut ctx, native, windows.framebuffer_size(main_window), move offscreen);
         }
 
 
@@ -333,6 +335,26 @@ namespace GLT {
         }
 
 
+        // The renderer `--renderer` names ("" for "none"), else the preferred one
+        static std::string project_renderer(std::option<std::string>& chosen) {
+
+            return match (chosen) {
+                std::some(given) => if (given.as_str() == "none") { std::string{} } else { given.clone() },
+                std::none => GLT::application::preferred_renderer(),
+            };
+        }
+
+
+        // The graphics API of the renderer plugin `name`; none when there is no such renderer
+        static std::option<std::graphics::api_name> project_graphics(std::str name) {
+
+            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                if (plugin.renderer && plugin.name.as_str() == name) { return std::some(plugin.renderer_graphics); }
+            }
+            return std::none;
+        }
+
+
         // The requests addressed to the application that the last delivery brought
         void handle_requests() mut {
 
@@ -343,7 +365,7 @@ namespace GLT {
             while (switches.next() is std::some(request)) {
                 std::string name = request.name.clone();
                 std::log::info(f"renderer switch requested [{name.as_str()}]");
-                _ = switch_renderer(name.as_str());
+                _ = switch_renderer(name.as_str(), request.offscreen.clone());
             }
         }
 

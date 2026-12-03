@@ -1,0 +1,60 @@
+import std;
+import app::keymap;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // $XDG_CONFIG_HOME/gluttony, else ~/.config/gluttony: the folder the launcher uses too
+    std::filesystem::absolute_path config_dir();
+
+
+    // The UI style shared with the launcher (style.cfg, written by the launcher's Settings › Appearance)
+    std::ui::styled::settings load_style();
+
+
+    // Writes style.cfg (shared with the launcher)
+    std::result<void, std::io_error> save_style(std::ui::styled::settings& look);
+
+
+    // The key bindings (editor.cfg); the defaults when there is no file yet
+    GLT::editor::keymap load_keys();
+
+
+    // Whether windows open floating (editor.cfg: `windows = floating`); docked by default
+    bool load_open_floating();
+
+
+    // The viewport gizmo's space and snapping (editor.cfg: `gizmo.*`); the defaults for what isn't there
+    GLT::editor::gizmo_settings load_gizmo();
+
+
+    // Writes editor.cfg: the key bindings, how windows open and the gizmo's settings
+    std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating, GLT::editor::gizmo_settings& gizmo);
+
+
+    // Where every window is, in the main dockspace and the ones inside windows (editor.layout); none when there is no
+    // file or it can't be read
+    std::option<std::ui::dock::workspace> load_layout();
+
+
+    std::result<void, std::io_error> save_layout(std::ui::dock::workspace& ws);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

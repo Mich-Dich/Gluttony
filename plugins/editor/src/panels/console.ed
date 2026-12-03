@@ -1,0 +1,122 @@
+import std;
+import app::state;
+import ui::search;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The console lists at most this many of the newest matching lines
+    private compile_time usize console_rows_shown = 300;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::ui::color level_color(std::ui::styled::tokens& t, std::log::level level) {
+
+        return match (level) {
+            std::log::level::trace => t.faint,
+            std::log::level::debug => t.muted,
+            std::log::level::info => t.accent,
+            std::log::level::warn => t.warn,
+            _ => t.danger,
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void console_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::array<std::str, 4> labels = ["All", "Info", "Warnings", "Errors"];
+            std::array<GLT::editor::log_filter, 4> filters = [GLT::editor::log_filter::all, GLT::editor::log_filter::info, GLT::editor::log_filter::warnings, GLT::editor::log_filter::errors];
+            for (usize i : 0..4) {
+                std::string label = if (i == 2 && st.warnings > 0) { std::format(f"{labels[i]} {st.warnings}") }
+                    else if (i == 3 && st.errors > 0) { std::format(f"{labels[i]} {st.errors}") }
+                    else { std::string::from(labels[i]) };
+                f32 cw = {
+                    mut std::ui::painter p = bar.painter();
+                    (p.measure(label.as_str(), GLT::editor::ui_strong(12.0, t.text)).x + 24.0).round()
+                };
+                std::ui::rect r = bar.allocate(std::ui::vec2{ .x = cw, .y = 30.0 });
+                if (GLT::editor::chip(mut bar, t, std::ui::rect{ .x = r.x, .y = r.y + 2.0, .width = r.width, .height = 26.0 }, label.as_str(), st.console_filter == filters[i],
+                                      std::hash_combine(std::hash("console filter"), cast<u64>(i)))) {
+                    st.console_filter = filters[i];
+                }
+                _ = bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+            }
+            _ = bar.allocate(std::ui::vec2{ .x = 8.0, .y = 30.0 });
+            bar.placeholder("Search the log");
+            _ = bar.width(std::ui::px(220.0)).input_text("", mut st.console_search);
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::trash, "Clear", false, std::hash("console clear"))) {
+                st.console.clear();
+                st.warnings = 0;
+                st.errors = 0;
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        f32 line_h = 26.0;
+        mut usize drawn = 0;
+        mut std::ui::immediate::scope list = w.scroll(w.available_height().max(line_h));
+        mut usize i = st.console.length();
+        std::string q = GLT::editor::lower(st.console_search.as_str());
+        while (i > 0 && drawn < GLT::editor::console_rows_shown) {
+            i -= 1;
+            GLT::editor::console_line& line = st.console[i];
+            if (!GLT::editor::shows(st.console_filter, line.level)) { continue; }
+            if (!q.is_empty()) {
+                std::string message_low = GLT::editor::lower(line.message.as_str());
+                if (!message_low.as_str().contains(q.as_str())) { continue; }
+            }
+            drawn += 1;
+            std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = line_h });
+            mut std::ui::painter p = list.painter();
+            if (drawn % 2 == 0) { std::ui::styled::box(mut p, r, t.text.with_alpha(0.02), 5.0); }
+            p.list.push_clip(r);
+            mut f32 x = r.x + 8.0;
+            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 6.0 }, line.time.as_str(), GLT::editor::ui_mono(11.5, t.faint)) + 12.0;
+            std::ui::color c = GLT::editor::level_color(t, line.level);
+            std::string level = std::ui::upper(std::meta::name_of(line.level));
+            f32 lw = p.measure(level.as_str(), GLT::editor::ui_strong(10.5, c)).x + 14.0;
+            p.list.fill(std::ui::rect{ .x = x, .y = r.y + 4.0, .width = lw.max(52.0), .height = 18.0 }, c.with_alpha(0.14), 9.0);
+            _ = p.text(std::ui::vec2{ .x = x + 7.0, .y = r.y + 6.0 }, level.as_str(), GLT::editor::ui_strong(10.5, c));
+            x += lw.max(52.0) + 12.0;
+            std::ui::color msg = if (cast<u8>(line.level) >= cast<u8>(std::log::level::warn)) { c.mix(t.text, 0.45) } else { t.text.mix(t.muted, 0.1) };
+            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 5.5 }, line.message.as_str(), GLT::editor::ui_mono(12.0, msg)) + 14.0;
+            _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 6.5 }, line.source.as_str(), GLT::editor::ui_text(11.5, t.faint));
+            p.list.pop_clip();
+        }
+        if (drawn == 0) { list.muted(f"No lines match."); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

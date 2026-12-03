@@ -1,0 +1,114 @@
+import std;
+import app::state;
+import panels::entity_info;
+import ui::search;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The world panel stops listing after this many rows (a virtual list comes with large worlds)
+    private compile_time usize world_rows_shown = 400;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A row of the world panel: an entity and how deep it is below a root
+    private struct world_row {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        u32                                         depth = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `e` and its descendants, depth first
+    private void add_tree(mut std::darray<GLT::editor::world_row>& rows, mut std::ecs::world& world, std::ecs::entity e, u32 depth) {
+
+        rows.push(GLT::editor::world_row{ .entity = e, .depth = depth });
+        mut std::darray<std::ecs::entity> kids = default;
+        match (world.find<std::ecs::children>(e)) {
+            std::some(c) => { for (std::ecs::entity k : c.list) { kids.push(k); } },
+            std::none => {},
+        }
+        for (std::ecs::entity k : kids) { GLT::editor::add_tree(mut rows, mut world, k, depth + 1); }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void world_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        std::ui::styled::tokens t = st.tokens;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            bar.placeholder("Search entities");
+            _ = bar.width(std::ui::fill(1.0)).input_text("", mut st.world_filter);
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        mut std::darray<std::ecs::entity> all = default;
+        world.each([mut &all](std::ecs::entity e) { all.push(e); });
+        mut std::darray<GLT::editor::world_row> rows = default;
+        for (std::ecs::entity e : all) {
+            if (!world.has<std::ecs::parent>(e)) { GLT::editor::add_tree(mut rows, mut world, e, 0); }
+        }
+        GLT::editor::panel_heading(mut w, st, "entities", std::format(f"{world.count()}").as_str());
+
+        mut usize shown = 0;
+        for (usize i : 0..rows.length()) {
+            if (shown >= GLT::editor::world_rows_shown) { break; }
+            std::ecs::entity e = rows[i].entity;
+            std::darray<std::string> names = world.component_names(e);
+            std::string summary = GLT::editor::component_summary(names);
+            std::string label = std::format(f"Entity {e.index}");
+            if (!st.world_filter.is_empty()) {
+                std::string q = GLT::editor::lower(st.world_filter.as_str());
+                std::string label_low = GLT::editor::lower(label.as_str());
+                bool in_label = label_low.as_str().contains(q.as_str());
+                bool in_summary = summary.as_str().contains(q.as_str());
+                if (!in_label && !in_summary) { continue; }
+            }
+            shown += 1;
+            bool selected = st.selected == e;
+            std::ui::rect row = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 30.0 });
+            std::ui::immediate::response resp = GLT::editor::selectable_row(mut w, st, std::hash_combine(std::hash("world row"), (cast<u64>(e.index) << 32) | cast<u64>(e.generation)), row, selected);
+            if (resp.clicked) { st.selected = e; }
+            mut std::ui::painter p = w.painter();
+            f32 left = row.x + 6.0 + 16.0 * cast::round<f32>(rows[i].depth);
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = left, .y = row.y + 4.0, .width = 22.0, .height = 22.0 }, GLT::editor::entity_icon(summary.as_str()), selected);
+            p.list.push_clip(std::ui::rect{ .x = row.x, .y = row.y, .width = row.width - 6.0, .height = row.height });
+            f32 nw = p.text(std::ui::vec2{ .x = left + 30.0, .y = row.y + 7.0 }, label.as_str(), if (selected) { GLT::editor::ui_strong(13.0, t.text) } else { GLT::editor::ui_text(13.0, t.text) });
+            _ = p.text(std::ui::vec2{ .x = left + 40.0 + nw, .y = row.y + 8.5 }, summary.as_str(), GLT::editor::ui_text(11.5, t.faint));
+            p.list.pop_clip();
+        }
+        if (rows.length() > GLT::editor::world_rows_shown) {
+            w.muted(f"{rows.length() - GLT::editor::world_rows_shown} more entities are not listed");
+        }
+        if (rows.is_empty()) { w.muted(f"The world has no entities yet."); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

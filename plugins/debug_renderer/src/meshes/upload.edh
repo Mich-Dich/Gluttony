@@ -1,0 +1,31 @@
+import std;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+
+namespace debug_renderer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The GPU copy of one geometry: its streams as vertex buffers, its indices, its pipeline
+    std::result<debug_renderer::gpu_mesh, std::string> make_mesh(vk::device<debug_renderer::vk_13>& g, mut debug_renderer::draw_state& s,
+                                                                 debug_renderer::upload& u, debug_renderer::pipeline_inputs inputs);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

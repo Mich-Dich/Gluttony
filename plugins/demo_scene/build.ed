@@ -7,7 +7,7 @@ namespace build {
 
         // the engine's modules (its plugin API and the scene components) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target demo_scene = graph.add_plugin(std::build::edax_target{ .name = "demo_scene", .root = "demo_scene.ed" });
+        std::build::target demo_scene = graph.add_plugin(std::build::edax_target{ .name = "demo_scene", .root = "src/plugin.ed", .modules = "src" });
         graph.import_modules(demo_scene, core, "engine");
 
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)

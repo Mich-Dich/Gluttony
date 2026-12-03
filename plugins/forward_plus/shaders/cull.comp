@@ -1,0 +1,66 @@
+// Light culling: one invocation per cluster. The cluster is a tile of the screen between two depth slices (slices
+// grow exponentially with the distance); its bounding box in view space is tested against every local light's sphere.
+// Directional lights reach every cluster and aren't listed.
+
+layout(local_size_x = 64) in;
+
+layout(push_constant, std430) uniform cull_constants {
+    frame_data frame;
+    cluster_data clusters;
+} pc;
+
+// The view-space point on the ray through `ndc` (x, y) at depth `z` (a positive distance in front of the camera)
+vec3 on_ray(vec2 ndc, float z) {
+    vec4 far_point = pc.frame.inverse_projection * vec4(ndc, 1.0, 1.0);
+    vec3 dir = far_point.xyz / far_point.w;
+    return dir * (z / -dir.z);
+}
+
+void main() {
+    frame_data f = pc.frame;
+    uint index = gl_GlobalInvocationID.x;
+    uint total = cluster_total(f);
+    if (index >= total) {
+        return;
+    }
+    uint x = index % f.grid.x;
+    uint y = (index / f.grid.x) % f.grid.y;
+    uint z = index / (f.grid.x * f.grid.y);
+
+    // the tile's corners in NDC (y down, as the projection flips it) and the slice's depths
+    vec2 low_px = vec2(x, y) * float(f.grid.w);
+    vec2 high_px = min(vec2(x + 1u, y + 1u) * float(f.grid.w), f.screen.xy);
+    vec2 ndc_low = low_px * f.screen.zw * 2.0 - 1.0;
+    vec2 ndc_high = high_px * f.screen.zw * 2.0 - 1.0;
+    float near = f.depth_slicing.x;
+    float far = f.depth_slicing.y;
+    float z_near = near * pow(far / near, float(z) / float(f.grid.z));
+    float z_far = near * pow(far / near, float(z + 1u) / float(f.grid.z));
+
+    vec3 box_min = vec3(1e30);
+    vec3 box_max = vec3(-1e30);
+    vec2 corners[4] = vec2[4](ndc_low, vec2(ndc_high.x, ndc_low.y), vec2(ndc_low.x, ndc_high.y), ndc_high);
+    for (int c = 0; c < 4; c++) {
+        vec3 a = on_ray(corners[c], z_near);
+        vec3 b = on_ray(corners[c], z_far);
+        box_min = min(box_min, min(a, b));
+        box_max = max(box_max, max(a, b));
+    }
+
+    uint found = 0u;
+    uint first = total + index * MAX_LIGHTS_PER_CLUSTER;
+    for (uint i = f.directional_count; i < f.light_count; i++) {
+        light l = f.lights.items[i];
+        vec3 center = (f.view * vec4(l.position_range.xyz, 1.0)).xyz;
+        float radius = l.position_range.w;
+        vec3 nearest = clamp(center, box_min, box_max);
+        vec3 d = center - nearest;
+        if (dot(d, d) <= radius * radius) {
+            if (found < MAX_LIGHTS_PER_CLUSTER) {
+                pc.clusters.values[first + found] = i;
+            }
+            found += 1u;
+        }
+    }
+    pc.clusters.values[index] = found;
+}
