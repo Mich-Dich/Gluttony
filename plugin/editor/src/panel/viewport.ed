@@ -4,6 +4,7 @@ import app::keymap;
 import app::state;
 import ui::icons;
 import ui::skin;
+import engine::platform::window_types;
 
 
 
@@ -46,12 +47,18 @@ namespace GLT::editor {
         if (!label.is_empty()) {
             std::ui::text_style style = GLT::editor::ui_text((12.5 * t.density).round(), ink);
             f32 w = p.measure(label, style).x;
-            _ = p.text(std::ui::vec2{ .x = (r.x + (r.width - w) * 0.5).round(),
-                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, label, style);
+            _ = p.text(std::ui::vec2{
+                .x = (r.x + (r.width - w) * 0.5).round(),
+                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
+            }, label, style);
         } else {
             f32 size = (15.0 * t.density).round();
-            std::ui::rect icon_at = std::ui::rect{ .x = (r.x + (r.width - size) * 0.5).round(),
-                .y = (r.y + (r.height - size) * 0.5).round(), .width = size, .height = size };
+            std::ui::rect icon_at = std::ui::rect{
+                .x = (r.x + (r.width - size) * 0.5).round(),
+                .y = (r.y + (r.height - size) * 0.5).round(),
+                .width = size,
+                .height = size
+            };
             match (picture) {
                 std::some(texture) => p.list.image(texture, icon_at, std::ui::rect{ .width = 1.0, .height = 1.0 }, ink, 0.0),
                 std::none => p.list.draw_icon(fallback, icon_at, ink),
@@ -104,24 +111,33 @@ namespace GLT::editor {
         {
             mut std::ui::painter p = d.painter();
             GLT::editor::gizmo_card(mut p, st, std::ui::rect{ .x = ops_x, .y = top, .width = ops_w, .height = card_h });
-            GLT::editor::gizmo_card(mut p, st,
-                std::ui::rect{ .x = space_x, .y = top, .width = space_w, .height = card_h });
-            GLT::editor::gizmo_card(mut p, st,
-                std::ui::rect{ .x = snap_x, .y = top, .width = snap_card_w, .height = card_h });
+            GLT::editor::gizmo_card(mut p, st, std::ui::rect{
+                .x = space_x,
+                .y = top,
+                .width = space_w,
+                .height = card_h
+            });
+            GLT::editor::gizmo_card(mut p, st, std::ui::rect{
+                .x = snap_x,
+                .y = top,
+                .width = snap_card_w,
+                .height = card_h
+            });
         }
 
         // move, rotate, scale
-        std::array<GLT::editor::tool, 3> tools = [GLT::editor::tool::translate, GLT::editor::tool::rotate,
-            GLT::editor::tool::scale];
-        std::array<GLT::editor::icon, 3> pictures = [GLT::editor::icon::translate, GLT::editor::icon::rotate,
-            GLT::editor::icon::scale];
-        std::array<std::ui::icon, 3> fallbacks = [std::ui::icon::translate, std::ui::icon::rotate,
-            std::ui::icon::scale];
+        std::array<GLT::editor::tool, 3> tools = [GLT::editor::tool::translate, GLT::editor::tool::rotate, GLT::editor::tool::scale];
+        std::array<GLT::editor::icon, 3> pictures = [GLT::editor::icon::translate, GLT::editor::icon::rotate, GLT::editor::icon::scale];
+        std::array<std::ui::icon, 3> fallbacks = [std::ui::icon::translate, std::ui::icon::rotate, std::ui::icon::scale];
         std::array<GLT::editor::action, 3> actions = [GLT::editor::action::move_tool, GLT::editor::action::rotate_tool,
             GLT::editor::action::scale_tool];
         for (usize i : 0..3) {
-            std::ui::rect r = std::ui::rect{ .x = ops_x + pad_x + cast::round<f32>(i) * (button + inner),
-                .y = top + pad_y, .width = button, .height = button };
+            std::ui::rect r = std::ui::rect{
+                .x = ops_x + pad_x + cast::round<f32>(i) * (button + inner),
+                .y = top + pad_y,
+                .width = button,
+                .height = button
+            };
             std::string keys = GLT::editor::shortcut_of(st, actions[i]);
             std::string hint = if (keys.is_empty()) { std::string::from(GLT::editor::title_of(actions[i])) }
                 else { std::format(f"{GLT::editor::title_of(actions[i])} ({keys.as_str()})") };
@@ -134,10 +150,18 @@ namespace GLT::editor {
 
         // world or local axes
         {
-            std::ui::rect g = std::ui::rect{ .x = space_x + pad_x, .y = top + pad_y, .width = global_w,
-                .height = button };
-            std::ui::rect l = std::ui::rect{ .x = g.right() + inner, .y = top + pad_y, .width = local_w,
-                .height = button };
+            std::ui::rect g = std::ui::rect{
+                .x = space_x + pad_x,
+                .y = top + pad_y,
+                .width = global_w,
+                .height = button
+            };
+            std::ui::rect l = std::ui::rect{
+                .x = g.right() + inner,
+                .y = top + pad_y,
+                .width = local_w,
+                .height = button
+            };
             if (GLT::editor::gizmo_toggle(mut d, st, g, std::hash("gizmo world"),
                 st.gizmo.space == GLT::editor::gizmo_space::world,
                 std::none, std::ui::icon::none, "Global", "Along the world's axes")) {
@@ -170,24 +194,33 @@ namespace GLT::editor {
             GLT::editor::tool::rotate => "Rotate snap",
             GLT::editor::tool::scale => "Scale snap",
         };
-        f32 fields_w =
-            if (st.tool == GLT::editor::tool::translate) { (200.0 * k).round() } else { (120.0 * k).round() };
+        f32 fields_w = if (st.tool == GLT::editor::tool::translate) { (200.0 * k).round() } else { (120.0 * k).round() };
         f32 title_w = {
             mut std::ui::painter p = d.painter();
             p.measure(title, label_style).x.round()
         };
         f32 row_w = title_w + inner * 2.0 + fields_w + 2.0 * pad_x;
         f32 field_h = (34.0 * k).round();
-        std::ui::rect card = std::ui::rect{ .x = right - row_w, .y = top + card_h + (3.0 * k).round(), .width = row_w,
-            .height = field_h + 2.0 * pad_y };
+        std::ui::rect card = std::ui::rect{
+            .x = right - row_w,
+            .y = top + card_h + (3.0 * k).round(),
+            .width = row_w,
+            .height = field_h + 2.0 * pad_y
+        };
         {
             mut std::ui::painter p = d.painter();
             GLT::editor::gizmo_card(mut p, st, card);
-            _ = p.text(std::ui::vec2{ .x = card.x + pad_x,
-                .y = (card.y + (card.height - label_style.size * 1.25) * 0.5).round() }, title, label_style);
+            _ = p.text(std::ui::vec2{
+                .x = card.x + pad_x,
+                .y = (card.y + (card.height - label_style.size * 1.25) * 0.5).round()
+            }, title, label_style);
         }
-        std::ui::rect fields = std::ui::rect{ .x = card.right() - pad_x - fields_w, .y = card.y + pad_y,
-            .width = fields_w, .height = field_h };
+        std::ui::rect fields = std::ui::rect{
+            .x = card.right() - pad_x - fields_w,
+            .y = card.y + pad_y,
+            .width = fields_w,
+            .height = field_h
+        };
         mut std::ui::immediate::scope area = d.region(std::hash("gizmo snap steps"), fields, 0.0);
         mut std::ui::immediate::scope row = area.row();
         bool changed = match (st.tool) {
@@ -224,24 +257,96 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
-        bool main) {
+    // The statistics in the View's bottom left corner: the GPU's and the pass's milliseconds of the recent frames as a
+    // plot, their newest values, and what was drawn
+    private void statistics_overlay(mut std::ui::painter& p, GLT::editor::state& st, std::ui::rect r, f32 pad,
+        std::ui::color glass, std::ui::color on_glass) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
-        std::ui::rect r = d.allocate(std::ui::vec2{ .x = d.available_width(), .y = d.available_height().max(120.0) });
+        f32 w = (300.0 * k).round().min(r.width - 2.0 * pad);
+        f32 h = (118.0 * k).round();
+        std::ui::rect card = std::ui::rect{ .x = r.x + pad, .y = r.bottom() - pad - h, .width = w, .height = h };
+        p.list.fill(card, glass, (6.0 * k).round());
+        std::ui::text_style small = GLT::editor::ui_text((11.0 * k).round(), on_glass);
+        std::ui::rect plot = std::ui::rect{
+            .x = card.x + (8.0 * k).round(),
+            .y = card.y + (26.0 * k).round(),
+            .width = card.width - (16.0 * k).round(),
+            .height = card.height - (52.0 * k).round()
+        };
+        // the scale: the larger of the two, at least 4 ms, with a line at 16.7 ms (60 frames per second) when it fits
+        mut f32 top = 4.0;
+        for (f32 v : st.scene.gpu_history) { top = top.max(v); }
+        for (f32 v : st.scene.pass_history) { top = top.max(v); }
+        top = top * 1.15;
+        p.list.fill(std::ui::rect{ .x = plot.x, .y = plot.bottom(), .width = plot.width, .height = 1.0 }, on_glass.with_alpha(0.25), 0.0);
+        if (16.7 < top) {
+            f32 y = plot.bottom() - plot.height * (16.7 / top);
+            p.list.fill(std::ui::rect{ .x = plot.x, .y = y, .width = plot.width, .height = 1.0 }, t.warn.with_alpha(0.35), 0.0);
+        }
+        for (u32 series : 0..2) {
+            std::span<f32> values = if (series == 0) { st.scene.pass_history.as_span() } else { st.scene.gpu_history.as_span() };
+            std::ui::color c = if (series == 0) { on_glass.with_alpha(0.55) } else { t.accent };
+            usize n = values.length();
+            if (n < 2) { continue; }
+            f32 step = plot.width / 179.0;
+            f32 start = plot.right() - step * cast::round<f32>(n - 1);
+            for (usize i : 1..n) {
+                std::ui::vec2 a = std::ui::vec2{ .x = start + step * cast::round<f32>(i - 1), .y = plot.bottom() - plot.height * (values[i - 1] / top).min(1.0) };
+                std::ui::vec2 b = std::ui::vec2{ .x = start + step * cast::round<f32>(i), .y = plot.bottom() - plot.height * (values[i] / top).min(1.0) };
+                p.list.line(a, b, 1.5, c);
+            }
+        }
+        f32 gpu = if (st.scene.gpu_history.is_empty()) { 0.0 } else { st.scene.gpu_history[st.scene.gpu_history.length() - 1] };
+        f32 pass = if (st.scene.pass_history.is_empty()) { 0.0 } else { st.scene.pass_history[st.scene.pass_history.length() - 1] };
+        std::string head = std::format(f"GPU {gpu:.2} ms");
+        f32 hw = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.y + (6.0 * k).round() }, head.as_str(),
+            GLT::editor::ui_strong((11.5 * k).round(), t.accent));
+        std::string pass_text = std::format(f"pass {pass:.1} ms · {st.scene.width} × {st.scene.height}");
+        _ = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round() + hw + (10.0 * k).round(), .y = card.y + (6.0 * k).round() },
+            pass_text.as_str(), small);
+        std::string drawn = match (st.scene.statistics) {
+            std::some(s) => {
+                f64 tri = cast::round<f64>(s.triangles);
+                std::string triangles = if (tri >= 1000000.0) { std::format(f"{tri / 1000000.0:.2} M") }
+                    else if (tri >= 1000.0) { std::format(f"{tri / 1000.0:.1} k") } else { std::format(f"{s.triangles}") };
+                std::format(f"{s.drawn} draws · {triangles.as_str()} triangles · {s.occluded} occluded")
+            },
+            std::none => std::string{},
+        };
+        _ = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.bottom() - (20.0 * k).round() }, drawn.as_str(),
+            GLT::editor::ui_text((11.0 * k).round(), on_glass.with_alpha(0.7)));
+    }
+
+
+    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons, bool main) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        // the image fills the window: the padding goes, a pixel stays for the window's outline (and below the tabs)
+        f32 inset = d.theme().controls.window.padding * k;
+        std::ui::rect inner = d.allocate(std::ui::vec2{ .x = d.available_width(), .y = d.available_height().max(120.0) });
+        std::ui::rect r = std::ui::rect{
+            .x = inner.x - inset + 1.0,
+            .y = inner.y - inset,
+            .width = inner.width + 2.0 * inset - 2.0,
+            .height = inner.height + 2.0 * inset - 1.0
+        };
         // the renderer draws at the size the image takes on the screen (in a window of its own too, when that window
         // can show the image: on the main window's device)
         std::option<std::ui::texture> shown = st.scene.texture;
         if (main || shown.is_some()) {
-            st.scene.wanted =
-                std::windowing::size{ .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
-                .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0)) };
+            st.scene.wanted = std::windowing::size{
+                    .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
+                    .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0))
+                };
         }
         if (main) {
             // the fly camera starts when the right button goes down over the image
             std::ui::immediate::response over = d.interact(std::hash("scene image"), r);
             st.world.scene_hovered = over.state.hovered;
+            st.scene.drop_area = std::some(r);
         }
         f32 radius = (6.0 * k).round();
         std::ui::color glass = t.base.with_alpha(0.55);
@@ -251,13 +356,28 @@ namespace GLT::editor {
         mut std::option<std::ui::rect> note_at = std::none;  // the status pill, drawn below
         {
             mut std::ui::painter p = d.painter();
+            f32 corner = GLT::editor::surface_cut;
             match (shown) {
                 std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 },
-                    std::ui::color::white(), radius),
+                    std::ui::color::white(), if (st.look.corners == std::ui::corner_style::rounded) { (corner * 0.75).max(4.0) } else { 0.0 }),
                 std::none => {
-                    std::ui::styled::box(mut p, r, t.sunken, radius);
+                    p.list.fill(r, t.sunken, 0.0);
                     std::ui::styled::backdrop(mut p, r);
                 },
+            }
+            // the window's cut corner (bottom right), as the window's own shape has it
+            if (st.look.corners == std::ui::corner_style::cut) {
+                f32 c = corner + 1.0;
+                f32 right = r.right() + 1.0;
+                f32 bottom = r.bottom() + 1.0;
+                std::array<std::ui::vec2, 3> outside = [
+                    std::ui::vec2{ .x = right - c, .y = bottom },
+                    std::ui::vec2{ .x = right, .y = bottom },
+                    std::ui::vec2{ .x = right, .y = bottom - c },
+                ];
+                p.list.fill_polygon(outside.as_span(), t.base);
+                p.list.line(std::ui::vec2{ .x = right - c, .y = bottom - 0.5 }, std::ui::vec2{ .x = right - 0.5, .y = bottom - c },
+                    1.0, t.line);
             }
             // the world's regions and links, seen from the scene's camera
             if (shown.is_some() && !st.world.overlay.is_empty()) {
@@ -275,19 +395,21 @@ namespace GLT::editor {
                 }
                 p.list.pop_clip();
             }
-            // what the renderer draws, its size, and why there is no image
-            std::string size_text =
-                if (shown.is_some()) { std::format(f"{st.scene.width} × {st.scene.height}") }
-                else { std::string::from("no image") };
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.bottom() - pad - pill_h },
-                size_text.as_str(), on_glass.with_alpha(0.6), glass);
+            // the statistics, when the right-click menu turned them on: a plot of the recent frames
+            if (st.scene.show_stats && shown.is_some()) {
+                GLT::editor::statistics_overlay(mut p, st, r, pad, glass, on_glass);
+            }
             std::str note =
                 if (!main && shown.is_none()) { "The scene shows in the editor's main window" }
                 else { st.scene.status.as_str() };
             if (!note.is_empty()) {
                 f32 nw = GLT::editor::pill_width(mut p, note);
-                std::ui::rect at = std::ui::rect{ .x = r.right() - pad - nw, .y = r.bottom() - pad - pill_h,
-                    .width = nw, .height = pill_h };
+                std::ui::rect at = std::ui::rect{
+                    .x = r.right() - pad - nw,
+                    .y = r.bottom() - pad - pill_h,
+                    .width = nw,
+                    .height = pill_h
+                };
                 std::ui::color fill = if (main && st.scene.detached) { glass.mix(t.accent.with_alpha(0.55),
                     st.scene.note_hover) } else { glass };
                 _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = at.x, .y = at.y }, note, t.warn, fill);
@@ -315,8 +437,7 @@ namespace GLT::editor {
             std::ui::rect pill_at = {
                 mut std::ui::painter p = d.painter();
                 f32 w = p.measure(label,
-                    GLT::editor::ui_text((11.5 * k).round(),
-                    on_glass)).x + (16.0 * k).round() + arrow + (6.0 * k).round();
+                    GLT::editor::ui_text((11.5 * k).round(), on_glass)).x + (16.0 * k).round() + arrow + (6.0 * k).round();
                 std::ui::rect{ .x = r.x + pad, .y = r.y + pad, .width = w, .height = pill_h }
             };
             std::ui::immediate::response resp = d.interact(std::hash("scene view pill"), pill_at);
@@ -326,24 +447,35 @@ namespace GLT::editor {
                 std::ui::color behind = glass.mix(t.accent.with_alpha(0.55), resp.state.hover);
                 p.list.fill(pill_at, behind, pill_at.height * 0.5);
                 std::ui::text_style style = GLT::editor::ui_text((11.5 * k).round(), on_glass);
-                _ = p.text(std::ui::vec2{ .x = pill_at.x + (8.0 * k).round(),
-                    .y = (pill_at.y + (pill_at.height - style.size * 1.25) * 0.5).round() }, label, style);
+                _ = p.text(std::ui::vec2{
+                    .x = pill_at.x + (8.0 * k).round(),
+                    .y = (pill_at.y + (pill_at.height - style.size * 1.25) * 0.5).round()
+                }, label, style);
                 p.list.draw_icon(std::ui::icon::chevron_down,
-                    std::ui::rect{ .x = pill_at.right() - arrow - (8.0 * k).round(),
-                    .y = pill_at.y + ((pill_at.height - arrow) * 0.5).round(), .width = arrow, .height = arrow },
+                    std::ui::rect{
+                        .x = pill_at.right() - arrow - (8.0 * k).round(),
+                        .y = pill_at.y + ((pill_at.height - arrow) * 0.5).round(),
+                        .width = arrow,
+                        .height = arrow
+                    },
                     on_glass);
             }
             f32 menu_w = (190.0 * k).round();
-            std::ui::rect under = std::ui::rect{ .x = pill_at.x, .y = pill_at.y, .width = menu_w,
-                .height = pill_at.height };
+            std::ui::rect under = std::ui::rect{
+                .x = pill_at.x,
+                .y = pill_at.y,
+                .width = menu_w,
+                .height = pill_at.height
+            };
             mut std::ui::immediate::scope menu = d.popup_at("scene views", under, menu_w, resp.clicked);
             mut std::option<usize> picked = std::none;
             usize rows = if (menu.visible) { st.scene.views.length() } else { 0 };
             for (usize i : 0..rows) {
-                std::ui::rect row = menu.allocate(std::ui::vec2{ .x = menu.available_width(),
-                    .y = (26.0 * k).round() });
-                std::ui::immediate::response hit = menu.interact(std::hash_combine(std::hash("scene view"),
-                    cast<u64>(i)), row);
+                std::ui::rect row = menu.allocate(std::ui::vec2{
+                    .x = menu.available_width(),
+                    .y = (26.0 * k).round()
+                });
+                std::ui::immediate::response hit = menu.interact(std::hash_combine(std::hash("scene view"), cast<u64>(i)), row);
                 mut std::ui::painter p = menu.painter();
                 bool on = i == chosen;
                 if (on) { std::ui::styled::box(mut p, row, t.accent.with_alpha(0.18), (4.0 * k).round()); }
@@ -352,8 +484,10 @@ namespace GLT::editor {
                 }
                 std::ui::text_style style = if (on) { GLT::editor::ui_strong((12.5 * k).round(),
                     t.text) } else { GLT::editor::ui_text((12.5 * k).round(), t.muted.mix(t.text, hit.state.hover)) };
-                _ = p.text(std::ui::vec2{ .x = row.x + (8.0 * k).round(),
-                    .y = (row.y + (row.height - style.size * 1.25) * 0.5).round() }, st.scene.views[i].as_str(), style);
+                _ = p.text(std::ui::vec2{
+                    .x = row.x + (8.0 * k).round(),
+                    .y = (row.y + (row.height - style.size * 1.25) * 0.5).round()
+                }, st.scene.views[i].as_str(), style);
                 if (hit.clicked) { picked = std::some(i); }
             }
             match (picked) {
@@ -370,8 +504,7 @@ namespace GLT::editor {
             if (!st.scene.views.is_empty()) {
                 mut std::ui::painter p = d.painter();
                 std::str label = st.scene.views[st.scene.chosen.min(st.scene.views.length() - 1)].as_str();
-                x += p.measure(label,
-                    GLT::editor::ui_text((11.5 * k).round(), on_glass)).x + (38.0 * k).round() + (6.0 * k).round();
+                x += p.measure(label, GLT::editor::ui_text((11.5 * k).round(), on_glass)).x + (38.0 * k).round() + (6.0 * k).round();
             }
             f32 w = {
                 mut std::ui::painter p = d.painter();
@@ -380,11 +513,53 @@ namespace GLT::editor {
             std::ui::rect toggle = std::ui::rect{ .x = x, .y = r.y + pad, .width = w, .height = pill_h };
             if (GLT::editor::gizmo_toggle(mut d, st, toggle, std::hash("scene regions"), st.world.show_bounds,
                 std::none, std::ui::icon::none, "Regions",
-                "The world's regions and links over the scene (right button: fly; W A S D, Q E, Shift, wheel)")) {
+                "The world's regions and links over the view (right button: fly; W A S D, Q E, Shift, wheel; a right click: the View's menu)")) {
                 st.world.show_bounds = !st.world.show_bounds;
             }
         }
         GLT::editor::gizmo_overlay(mut d, mut st, icons, r.right() - pad, r.y + pad);
+
+        // a right click on the image (a short press that flew nowhere) opens the View's menu
+        if (main) {
+            if (d.ctx.in.right_pressed && r.contains(d.ctx.in.cursor)) {
+                st.scene.right_at = st.clock;
+                st.scene.right_from = d.ctx.in.cursor;
+            }
+            if (d.ctx.in.right_released && st.clock - st.scene.right_at < 0.3) {
+                f32 dx = d.ctx.in.cursor.x - st.scene.right_from.x;
+                f32 dy = d.ctx.in.cursor.y - st.scene.right_from.y;
+                if (dx * dx + dy * dy < 25.0) {
+                    st.scene.menu_asked = true;
+                    st.scene.menu_at = d.ctx.in.cursor;
+                }
+            }
+            bool flip = std::take(mut st.scene.menu_asked);
+            std::ui::rect anchor = std::ui::rect{ .x = st.scene.menu_at.x, .y = st.scene.menu_at.y, .width = 1.0, .height = 1.0 };
+            mut std::ui::immediate::scope menu = d.popup_at("view menu", anchor, (220.0 * k).round(), flip);
+            if (menu.visible) {
+                _ = menu.menu_check("Statistics", mut st.scene.show_stats);
+                _ = menu.menu_check("Regions", mut st.world.show_bounds);
+            }
+        }
+
+        // a world file dragged from the Content browser: dropped on the image, it opens
+        if (main && st.content.dragging && st.content.dragged.as_str().ends_with(".world") && r.contains(d.ctx.in.cursor)) {
+            mut std::ui::painter p = d.painter();
+            std::ui::styled::box(mut p, r, t.accent.with_alpha(0.08), radius);
+            std::ui::styled::outline(mut p, r.shrunk(1.0), t.accent, radius, 2.0);
+            std::string label = std::format(f"Open {std::filesystem::path::from(st.content.dragged.as_str()).stem()}");
+            std::ui::text_style style = GLT::editor::ui_text((14.0 * k).round(), t.text);
+            f32 tw = p.measure(label.as_str(), style).x;
+            std::ui::rect card = std::ui::rect{
+                .x = (r.x + (r.width - tw) * 0.5 - 14.0 * k).round(),
+                .y = (r.y + r.height * 0.5 - 18.0 * k).round(),
+                .width = (tw + 28.0 * k).round(),
+                .height = (36.0 * k).round()
+            };
+            std::ui::styled::box(mut p, card, glass, radius);
+            _ = p.text(std::ui::vec2{ .x = card.x + (14.0 * k).round(), .y = (card.y + (card.height - style.size * 1.25) * 0.5).round() },
+                label.as_str(), style);
+        }
     }
 
     void player_panel(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, usize index, bool main) {
@@ -392,15 +567,21 @@ namespace GLT::editor {
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
         std::ui::rect r = d.allocate(std::ui::vec2{ .x = d.available_width(), .y = d.available_height().max(120.0) });
+        std::option<GLT::platform::window_handle> drawn_in = st.drawing_window;
         mut GLT::editor::player_view& v = st.play.others[index];
-        if (main) {
+        // drawn in the main window or in a simulation window, at the size it takes there (where its image shows)
+        if (main || v.texture.is_some()) {
             v.wanted = std::windowing::size{
                 .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
-                .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0)) };
+                .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0))
+            };
         }
-        std::ui::immediate::response over = d.interact(std::hash_combine(std::hash("player view"), cast<u64>(v.number)),
-            r);
+        std::ui::immediate::response over = d.interact(std::hash_combine(std::hash("player view"), cast<u64>(v.number)), r);
         v.hovered = main && over.state.hovered;
+        if (over.clicked) {
+            v.clicked = true;
+            v.window = if (main) { std::none } else { drawn_in };
+        }
         bool captured = st.play.captured && match (st.play.captured_session) {
             std::some(c) => c == v.session,
             std::none => false,
@@ -409,9 +590,8 @@ namespace GLT::editor {
         f32 pad = (8.0 * k).round();
         std::ui::color glass = t.base.with_alpha(0.55);
         mut std::ui::painter p = d.painter();
-        match (if (main) { v.texture } else { std::none }) {
-            std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 },
-                std::ui::color::white(), radius),
+        match (v.texture) {
+            std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 }, std::ui::color::white(), radius),
             std::none => {
                 std::ui::styled::box(mut p, r, t.sunken, radius);
                 std::ui::styled::backdrop(mut p, r);
@@ -419,10 +599,9 @@ namespace GLT::editor {
         }
         if (captured) { std::ui::styled::outline(mut p, r, t.accent, radius, 2.0); }
         std::string label = std::format(f"Player {v.number} · session {v.session.index}");
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(),
-            t.text.with_alpha(0.9), glass);
+        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(), t.text.with_alpha(0.9), glass);
         std::str note =
-            if (!main) { "The view shows in the editor's main window" }
+            if (v.texture.is_none() && !main) { "The view shows where the editor's device draws" }
             else if (v.texture.is_none()) { "Starting the view…" }
             else if (captured) { "Escape gives the mouse back" }
             else { "Click to play this player" };

@@ -3,6 +3,7 @@ import std;
 import engine::platform::window_types;
 import engine::render::scene;
 import frame::state;
+import material::variants;
 
 
 
@@ -25,6 +26,9 @@ namespace forward_plus {
         depth,                                                      // the prepass: opaque and masked triangles
         surfaces,                                                   // the forward pass's opaque and masked draws
         blended,                                                    // the forward pass's translucent and additive draws
+        wire,                                                       // the Wireframe view's edges of opaque draws
+        shadow,                                                     // a sun's cascade: opaque and masked triangles, depth clamped
+        shadow_clipped,                                             // a spot or point light's view: the same, clipped
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -37,23 +41,293 @@ namespace forward_plus {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // Draws the items of `items` that `which` takes, with the frame data at `frame` and the clusters at `clusters`
-    private void draw_items(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
-        std::span<forward_plus::draw_item> items,
-        forward_plus::draw_pass which, u64 frame, u64 clusters) {
+    // The pipeline of `p` a pass draws with; none: the pass doesn't draw it
+    private bool bind_pipeline(forward_plus::mesh_pipelines& p, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, forward_plus::draw_pass which) {
 
-        st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
-        for (forward_plus::draw_item& item : items) {
-            bool take = match (which) {
-                forward_plus::draw_pass::depth      => item.order == forward_plus::draw_order::surface,
-                forward_plus::draw_pass::surfaces   => item.order == forward_plus::draw_order::surface,
-                forward_plus::draw_pass::blended    => item.order == forward_plus::draw_order::blended,
-            };
-            if (!take) { continue; }
-            if (forward_plus::mesh_of(st, item.mesh) is std::some(mesh)) {
-                forward_plus::draw_one(st, mut ctx, mesh, item, which, frame, clusters);
+        match (which) {
+            forward_plus::draw_pass::depth => match (p.depth) {
+                std::some(d) => d.bind(ctx.commands()),
+                std::none => return false,
+            },
+            forward_plus::draw_pass::wire => match (p.wire) {
+                std::some(w) => w.bind(ctx.commands()),
+                std::none => return false,
+            },
+            forward_plus::draw_pass::shadow => match (p.shadow) {
+                std::some(sh) => sh.bind(ctx.commands()),
+                std::none => return false,
+            },
+            forward_plus::draw_pass::shadow_clipped => match (p.shadow_clipped) {
+                std::some(sh) => sh.bind(ctx.commands()),
+                std::none => return false,
+            },
+            _ => p.forward.bind(ctx.commands()),
+        }
+        return true;
+    }
+
+
+    // The draw constants of a pass: the frame, the clusters, this slot's instances and infos
+    private void push_constants(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, u64 frame, u64 clusters) {
+
+        usize at = cast<usize>(st.slot);
+        forward_plus::draw_constants c = forward_plus::draw_constants{
+            .frame = frame,
+            .clusters = clusters,
+            .instances = st.slots[at].instances.buffer.address(),
+            .infos = st.slots[at].infos.buffer.address()
+        };
+        st.draw_layout.push(ctx.commands(), c);
+    }
+
+
+    // Binds a pool chunk's buffers: binding n holds attribute n (mesh/upload): position, normal, colour, uv, tangent;
+    // missing ones repeat the positions (their bindings aren't read)
+    private void bind_chunk(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, usize pool, usize chunk) {
+
+        forward_plus::mesh_pool& mp = st.pools[pool];
+        forward_plus::pool_chunk& c = mp.chunks[chunk];
+        u64 positions = c.streams[cast::saturate<usize>(mp.stream_of[0])].handle();
+        mut std::array<u64, 5> buffers = [positions, positions, positions, positions, positions];
+        for (usize i : 1..5) {
+            if (mp.stream_of[i] >= 0) { buffers[i] = c.streams[cast::saturate<usize>(mp.stream_of[i])].handle(); }
+        }
+        std::array<u64, 5> offsets = [0, 0, 0, 0, 0];
+        unsafe {
+            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 5, &buffers[0], &offsets[0]);
+            ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), c.indices.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
+        }
+    }
+
+
+    // One group's commands with one indirect call (its count from the GPU when the device reads counts)
+    private void draw_indirect(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, usize index, forward_plus::draw_pass which,
+        u32 phase) {
+
+        forward_plus::draw_group& group = st.groups[index];
+        if (group.capacity == 0) { return; }
+        if (!forward_plus::bind_pipeline(st.pipelines[group.pipelines], mut ctx, which)) { return; }
+        forward_plus::bind_chunk(st, mut ctx, group.pool, group.chunk);
+        usize at = cast<usize>(st.slot);
+        u64 commands = st.slots[at].commands.buffer.handle();
+        u64 offset = cast<u64>(group.base + phase * group.capacity) * vk::indexed_command_size;
+        u64 count_at = (cast<u64>(phase) * cast<u64>(st.groups.length()) + cast<u64>(index)) * 4;
+        unsafe {
+            if (st.indirect_count) {
+                ctx.vk().vkCmdDrawIndexedIndirectCount(ctx.commands(), commands, offset, st.slots[at].counts.buffer.handle(), count_at,
+                    group.capacity, cast::truncate<u32>(vk::indexed_command_size));
+            } else if (st.multi_draw) {
+                ctx.vk().vkCmdDrawIndexedIndirect(ctx.commands(), commands, offset, group.capacity, cast::truncate<u32>(vk::indexed_command_size));
+            } else {
+                for (u32 k : 0..group.capacity) {
+                    ctx.vk().vkCmdDrawIndexedIndirect(ctx.commands(), commands, offset + cast<u64>(k) * vk::indexed_command_size, 1,
+                        cast::truncate<u32>(vk::indexed_command_size));
+                }
             }
         }
+    }
+
+
+    // A group's commands of the phases in `phases` (1: phase 0, 2: phase 1; phase 1's range exists with occlusion culling)
+    private void draw_phases(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, usize index, forward_plus::draw_pass which,
+        u32 phases) {
+
+        if ((phases & 1) != 0) { forward_plus::draw_indirect(st, mut ctx, index, which, 0); }
+        if ((phases & 2) != 0 && st.occlusion) { forward_plus::draw_indirect(st, mut ctx, index, which, 1); }
+    }
+
+
+    // One draw without culling (preview shapes, points and lines): its instance through its info
+    private void draw_direct(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, forward_plus::draw_item& item, forward_plus::draw_pass which) {
+
+        if (!forward_plus::bind_pipeline(st.pipelines[item.pipelines], mut ctx, which)) { return; }
+        if (forward_plus::mesh_of(st, item.mesh) is std::some(mesh)) {
+            forward_plus::bind_chunk(st, mut ctx, mesh.pool, mesh.chunk);
+            unsafe {
+                if (mesh.index_range.count > 0) {
+                    u32 count = if (item.index_count > 0) { item.index_count } else { mesh.count };
+                    ctx.vk().vkCmdDrawIndexed(ctx.commands(), count, 1, mesh.index_range.start + item.first_index, cast::truncate<i32>(mesh.vertices.start), item.info);
+                } else {
+                    ctx.vk().vkCmdDraw(ctx.commands(), mesh.count, 1, mesh.vertices.start, item.info);
+                }
+            }
+        }
+    }
+
+
+    // The frame's draws that `which` takes: the surfaces' groups and direct surface draws, or the blended ones in
+    // their order (back to front)
+    private void draw_frame_items(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, forward_plus::draw_pass which, u64 frame, u64 clusters,
+        u32 phases) {
+
+        st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
+        forward_plus::push_constants(st, mut ctx, frame, clusters);
+        if (which == forward_plus::draw_pass::blended) {
+            for (forward_plus::draw_item& item : st.draws) {
+                if (item.order != forward_plus::draw_order::blended) { continue; }
+                if (item.group != u32::max) { forward_plus::draw_phases(st, mut ctx, cast<usize>(item.group), which, phases); }
+                else if ((phases & 1) != 0) { forward_plus::draw_direct(st, mut ctx, item, which); }
+            }
+            return;
+        }
+        for (usize g : 0..st.groups.length()) {
+            if (st.groups[g].order == forward_plus::draw_order::surface) { forward_plus::draw_phases(st, mut ctx, g, which, phases); }
+        }
+        if ((phases & 1) == 0) { return; }
+        for (forward_plus::draw_item& item : st.draws) {
+            if (item.order == forward_plus::draw_order::surface && item.group == u32::max) { forward_plus::draw_direct(st, mut ctx, item, which); }
+        }
+    }
+
+
+    // The preview's draws (direct)
+    private void draw_preview_items(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, std::span<forward_plus::draw_item> items,
+        forward_plus::draw_pass which, u64 frame) {
+
+        st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
+        forward_plus::push_constants(st, mut ctx, frame, 0);
+        for (forward_plus::draw_item& item : items) {
+            bool take = match (which) {
+                forward_plus::draw_pass::blended => item.order == forward_plus::draw_order::blended,
+                _ => item.order == forward_plus::draw_order::surface,
+            };
+            if (take) { forward_plus::draw_direct(st, mut ctx, item, which); }
+        }
+    }
+
+
+    // What the culling passes of one phase need of the occlusion culling: the depth image's size (width 0: none),
+    // the pyramid's levels and how many groups there are
+    private struct occlusion_setup {
+
+        u32                                                         width = 0;
+        u32                                                         height = 0;
+        u32                                                         levels = 0;
+        u32                                                         groups = 0;
+    }
+
+
+    // The occlusion culling's fields of the push constants: the pyramid, the visibility, the phase and `level`
+    private void with_occlusion(mut forward_plus::instance_constants& c, forward_plus::render_state& st,
+        mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, forward_plus::occlusion_setup o, rg::buffer pyramid, u32 level, u32 phase) {
+
+        if (phase == 1) { c.hzb = ctx.buffer_address(pyramid); }
+        c.visibility = st.slots[cast<usize>(st.slot)].visibility.buffer.address();
+        c.hzb_width = o.width;
+        c.hzb_height = o.height;
+        c.hzb_levels = o.levels;
+        c.group_count = o.groups;
+        c.depth = level;
+        c.phase = phase;
+    }
+
+
+    // One phase of the culling: the instances, then (phase 0) down the cluster hierarchies, then the clusters
+    private void cull_phase(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, forward_plus::occlusion_setup o,
+        rg::buffer commands, rg::buffer counts, rg::buffer infos, rg::buffer visibility, rg::buffer hierarchy, rg::buffer work,
+        rg::buffer pyramid, u32 records, u32 work_items, u32 depths, u32 compact, u32 phase) {
+
+        if (records > 0) {
+            mut auto pass = graph.compute_pass("instance culling");
+            pass.use_buffer(commands, rg::access_kind::storage_write);
+            pass.use_buffer(counts, rg::access_kind::storage_read_write);
+            pass.use_buffer(infos, rg::access_kind::storage_write);
+            pass.use_buffer(visibility, rg::access_kind::storage_read_write);
+            if (phase == 1) { pass.use_buffer(pyramid, rg::access_kind::storage_read); }
+            pass.run([commands, counts, infos, pyramid, records, compact, phase, o](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.instances.bind(ctx.commands());
+                mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, commands, counts, infos, records, compact);
+                forward_plus::with_occlusion(mut c, st, mut ctx, o, pyramid, 0, phase);
+                st.instance_layout.push(ctx.commands(), c);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (records + 63) / 64, 1, 1); }
+            });
+        }
+        if (work_items == 0) { return; }
+        // down the parts' cluster hierarchies, a pass per depth (each queues the next and adds work items), then the
+        // clusters of the flat parts and of the leaves reached; both dispatched by what the GPU counted
+        for (u32 level : 0..depths) {
+            mut auto pass = graph.compute_pass("cluster hierarchy");
+            pass.use_buffer(hierarchy, rg::access_kind::storage_read_write);
+            pass.use_buffer(hierarchy, rg::access_kind::indirect);
+            pass.use_buffer(work, rg::access_kind::storage_read_write);
+            pass.run([commands, counts, infos, pyramid, compact, level, o](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.node_cull.bind(ctx.commands());
+                mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, commands, counts, infos, 0, compact);
+                forward_plus::with_occlusion(mut c, st, mut ctx, o, pyramid, level, 0);
+                st.instance_layout.push(ctx.commands(), c);
+                u64 args = st.slots[cast<usize>(st.slot)].hierarchy.buffer.handle();
+                unsafe { ctx.vk().vkCmdDispatchIndirect(ctx.commands(), args, cast<u64>(level) * 16); }
+            });
+        }
+        mut auto pass = graph.compute_pass("cluster culling");
+        pass.use_buffer(commands, rg::access_kind::storage_write);
+        pass.use_buffer(counts, rg::access_kind::storage_read_write);
+        pass.use_buffer(infos, rg::access_kind::storage_write);
+        pass.use_buffer(hierarchy, rg::access_kind::storage_read);
+        pass.use_buffer(hierarchy, rg::access_kind::indirect);
+        pass.use_buffer(work, rg::access_kind::storage_read);
+        pass.use_buffer(visibility, rg::access_kind::storage_read_write);
+        if (phase == 1) { pass.use_buffer(pyramid, rg::access_kind::storage_read); }
+        pass.run([commands, counts, infos, pyramid, compact, phase, o](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            st.cluster_cull.bind(ctx.commands());
+            mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, commands, counts, infos, 0, compact);
+            forward_plus::with_occlusion(mut c, st, mut ctx, o, pyramid, 0, phase);
+            st.instance_layout.push(ctx.commands(), c);
+            u64 args = st.slots[cast<usize>(st.slot)].hierarchy.buffer.handle();
+            unsafe { ctx.vk().vkCmdDispatchIndirect(ctx.commands(), args, 256); }
+        });
+    }
+
+
+    // The depth prepass of the phases in `phases` (1: phase 0, 2: phase 1); phase 0's also draws what isn't culled
+    private void depth_pass(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture depth,
+        rg::buffer commands, rg::buffer counts, rg::buffer infos, rg::load_op load, u32 phases) {
+
+        mut auto pass = graph.pass(if (phases == 1) { "depth prepass" } else { "depth prepass, phase 1" });
+        pass.depth(depth, load, rg::clear_value::depth_of(1.0));
+        pass.use_buffer(commands, rg::access_kind::indirect);
+        pass.use_buffer(counts, rg::access_kind::indirect);
+        pass.use_buffer(infos, rg::access_kind::storage_read);
+        pass.run([phases](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            ctx.begin_rendering();
+            forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::depth, st.globals_address, 0, phases);
+            ctx.end_rendering();
+        });
+    }
+
+
+    // The depth prepass when nothing is drawn indirectly
+    private void depth_pass_direct(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture depth) {
+
+        mut auto pass = graph.pass("depth prepass");
+        pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+        pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            ctx.begin_rendering();
+            forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::depth, st.globals_address, 0, 1);
+            ctx.end_rendering();
+        });
+    }
+
+
+    // The culling's push constants for this slot, `count` records or work items
+    private forward_plus::instance_constants cull_constants_of(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
+        rg::buffer commands, rg::buffer counts, rg::buffer infos, u32 count, u32 compact) {
+
+        usize at = cast<usize>(st.slot);
+        return forward_plus::instance_constants{
+            .frame = st.globals_address,
+            .records = st.slots[at].records.buffer.address(),
+            .instances = st.slots[at].instances.buffer.address(),
+            .groups = st.slots[at].groups.buffer.address(),
+            .counts = ctx.buffer_address(counts),
+            .commands = ctx.buffer_address(commands),
+            .infos = ctx.buffer_address(infos),
+            .counters = st.slots[at].counters.address(),
+            .work = st.slots[at].work.buffer.address(),
+            .hierarchy = st.slots[at].hierarchy.buffer.address(),
+            .count = count,
+            .compact = compact
+        };
     }
 
 
@@ -67,64 +341,31 @@ namespace forward_plus {
     }
 
 
-    // One draw of `mesh` with the item's pipelines (the prepass's for `depth`) and constants
-    private void draw_one(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
-        forward_plus::gpu_mesh& mesh, forward_plus::draw_item& item,
-        forward_plus::draw_pass which, u64 frame, u64 clusters) {
-
-        forward_plus::mesh_pipelines& p = st.pipelines[item.pipelines];
-        if (which == forward_plus::draw_pass::depth) {
-            match (p.depth) {
-                std::some(d) => d.bind(ctx.commands()),
-                std::none => return,
-            }
-        } else {
-            p.forward.bind(ctx.commands());
-        }
-        forward_plus::draw_constants c = forward_plus::draw_constants{
-            .model = item.model,
-            .frame = frame,
-            .clusters = clusters,
-            .material = item.material,
-            .flags = item.flags,
-            .alpha_cutoff = item.alpha_cutoff,
-        };
-        st.draw_layout.push(ctx.commands(), c);
-        // binding n holds attribute n (mesh/upload): position, normal, colour, uv, tangent; missing ones repeat
-        // the positions (their bindings aren't read)
-        u64 positions = mesh.streams[mesh.position_stream].handle();
-        mut std::array<u64, 5> buffers = [positions, positions, positions, positions, positions];
-        if (mesh.normal_stream is std::some(i))     { buffers[1] = mesh.streams[i].handle(); }
-        if (mesh.color_stream is std::some(i))      { buffers[2] = mesh.streams[i].handle(); }
-        if (mesh.uv_stream is std::some(i))         { buffers[3] = mesh.streams[i].handle(); }
-        if (mesh.tangent_stream is std::some(i))    { buffers[4] = mesh.streams[i].handle(); }
-        std::array<u64, 5> offsets = [0, 0, 0, 0, 0];
-        unsafe {
-            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 5, &buffers[0], &offsets[0]);
-            match (mesh.indices) {
-                std::some(ib) => {
-                    ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), ib.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
-                    u32 count = if (item.index_count > 0) { item.index_count } else { mesh.count };
-                    ctx.vk().vkCmdDrawIndexed(ctx.commands(), count, 1, item.first_index, 0, 0);
-                },
-                std::none => { ctx.vk().vkCmdDraw(ctx.commands(), mesh.count, 1, 0, 0); },
-            }
-        }
-    }
-
-
-    // The tonemapping of `hdr` into the pass's colour target
+    // The tonemapping of `hdr` into the pass's colour target: with the bloom chain's level 0 (`bloom`) and the metered
+    // exposure when `finished`, else at exposure 1 with neither (the material preview)
     private void tonemap_into(mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
-        rg::texture hdr, usize tonemap, u32 view_mode) {
+        rg::texture hdr, std::option<rg::texture_range> bloom, usize tonemap, u32 view_mode) {
 
         u64 set = st.slots[cast<usize>(st.slot)].sets.allocate(st.tonemap_set.handle());
         st.slots[cast<usize>(st.slot)].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             ctx.view(hdr), st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        u64 bloom_view = match (bloom) {
+            std::some(b) => ctx.view_of(b),
+            std::none => ctx.view(hdr),
+        };
+        st.slots[cast<usize>(st.slot)].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            bloom_view, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         ctx.begin_rendering();
         st.tonemaps[tonemap].bind(ctx.commands());
+        bool finished = bloom.is_some();
         forward_plus::tonemap_constants c = forward_plus::tonemap_constants{
-            .exposure = st.globals.exposure,
-            .view_mode = view_mode
+            .data = st.exposure.address(),
+            .exposure = 1.0,
+            .bloom = if (finished) { st.post.bloom.clamp(0.0, 1.0) } else { 0.0 },
+            .view_mode = view_mode,
+            .tonemapper = if (finished) { cast<u32>(st.post.tonemapper) } else { 0 },
+            .vignette = if (finished) { st.post.vignette.clamp(0.0, 1.0) } else { 0.0 },
+            .metered = if (finished) { 1 } else { 0 }
         };
         st.tonemap_layout.push(ctx.commands(), c);
         unsafe {
@@ -135,38 +376,404 @@ namespace forward_plus {
         ctx.end_rendering();
     }
 
+    // The forward pass's set 1: the shadow atlas (read with the comparison sampler), the ambient occlusion and the sky
+    private void bind_lighting(mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, forward_plus::lighting_inputs inputs) {
+
+        usize at = cast<usize>(st.slot);
+        u64 set = st.slots[at].sets.allocate(st.lighting_set.handle());
+        st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(inputs.atlas),
+            st.shadow_sampler.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(inputs.occlusion),
+            st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.sky_cube.view(),
+            st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        unsafe {
+            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, &set, 0, nullptr);
+        }
+    }
+
+
+    // The shadow views: each culled into its own range of the groups' commands, then all drawn into the atlas, each
+    // into its rectangle. Without shadow views the atlas is only cleared
+    private void shadow_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, forward_plus::render_state& s,
+        rg::texture atlas, std::option<rg::buffer> commands, std::option<rg::buffer> counts, std::option<rg::buffer> infos) {
+
+        u32 views = s.shadow_count;
+        u32 records = s.slots[cast<usize>(s.slot)].record_count;
+        if (views > 0 && records > 0) {
+            if (commands is std::some(made_commands)) {
+                rg::buffer made_counts = counts.expect("counts with commands");
+                rg::buffer made_infos = infos.expect("infos with commands");
+                for (u32 v : 0..views) {
+                    mut auto pass = graph.compute_pass("shadow culling");
+                    pass.use_buffer(made_commands, rg::access_kind::storage_write);
+                    pass.use_buffer(made_counts, rg::access_kind::storage_read_write);
+                    pass.use_buffer(made_infos, rg::access_kind::storage_write);
+                    pass.run([made_commands, made_counts, made_infos, records, v](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                        st.instances.bind(ctx.commands());
+                        mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, made_commands, made_counts, made_infos, records, 1);
+                        c.frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
+                        c.phase = forward_plus::main_phases(st) + v;
+                        c.depth = forward_plus::shadow_culling;
+                        c.group_count = cast::truncate<u32>(st.groups.length());
+                        st.instance_layout.push(ctx.commands(), c);
+                        unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (records + 63) / 64, 1, 1); }
+                    });
+                }
+            }
+        }
+        mut auto pass = graph.pass("shadows");
+        pass.depth(atlas, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+        if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+        if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+        if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
+        bool drawn = commands.is_some() && records > 0;
+        pass.run([drawn](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            ctx.begin_rendering();
+            if (drawn) {
+                st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
+                f32 size = cast::round<f32>(forward_plus::shadow_atlas_size);
+                for (u32 v : 0..st.shadow_count) {
+                    std::math::vec4 rect = st.shadows[cast<usize>(v)].rect;
+                    vk::VkViewport viewport = vk::VkViewport{
+                        .x = rect.x * size, .y = rect.y * size, .width = rect.z * size, .height = rect.w * size,
+                        .minDepth = 0.0, .maxDepth = 1.0 };
+                    vk::VkRect2D scissor = vk::VkRect2D{
+                        .offset = vk::VkOffset2D{ .x = cast::truncate<i32>((rect.x * size).round()), .y = cast::truncate<i32>((rect.y * size).round()) },
+                        .extent = vk::VkExtent2D{ .width = cast::truncate<u32>((rect.z * size).round()), .height = cast::truncate<u32>((rect.w * size).round()) } };
+                    unsafe {
+                        ctx.vk().vkCmdSetViewport(ctx.commands(), 0, 1, &viewport);
+                        ctx.vk().vkCmdSetScissor(ctx.commands(), 0, 1, &scissor);
+                    }
+                    u64 frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
+                    forward_plus::push_constants(st, mut ctx, frame, 0);
+                    u32 phase = forward_plus::main_phases(st) + v;
+                    forward_plus::draw_pass which = if (st.shadows[cast<usize>(v)].position.w > 0.5) { forward_plus::draw_pass::shadow_clipped }
+                        else { forward_plus::draw_pass::shadow };
+                    for (usize g : 0..st.groups.length()) {
+                        if (st.groups[g].order == forward_plus::draw_order::surface) {
+                            forward_plus::draw_indirect(st, mut ctx, g, which, phase);
+                        }
+                    }
+                }
+            }
+            ctx.end_rendering();
+        });
+    }
+
+
+    // The ambient occlusion of the camera's view at half its size, from `depth`, then blurred into `occlusion` (with a
+    // strength of 0 both passes write 1)
+    private void occlusion_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture depth,
+        rg::texture raw, rg::texture occlusion, u32 width, u32 height) {
+
+        u32 w = (width / 2).max(1);
+        u32 h = (height / 2).max(1);
+        {
+            mut auto pass = graph.compute_pass("ambient occlusion");
+            pass.use_texture(depth.all(), rg::access_kind::sampled);
+            pass.use_texture(raw.all(), rg::access_kind::storage_write);
+            pass.run([depth, raw, w, h](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.ssao.bind(ctx.commands());
+                usize at = cast<usize>(st.slot);
+                u64 set = st.slots[at].sets.allocate(st.filter_set.handle());
+                st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(depth), st.nearest.handle(),
+                    vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(raw), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+                }
+                forward_plus::occlusion_constants c = forward_plus::occlusion_constants{
+                    .frame = st.globals_address,
+                    .radius = st.post.occlusion_radius.max(0.01),
+                    .strength = if (st.globals.use_occlusion == 1) { st.post.ambient_occlusion.clamp(0.0, 1.0) } else { 0.0 }
+                };
+                st.post_layout.push(ctx.commands(), c);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (w + 7) / 8, (h + 7) / 8, 1); }
+            });
+        }
+        mut auto pass = graph.compute_pass("ambient occlusion blur");
+        pass.use_texture(raw.all(), rg::access_kind::sampled);
+        pass.use_texture(depth.all(), rg::access_kind::sampled);
+        pass.use_texture(occlusion.all(), rg::access_kind::storage_write);
+        pass.run([depth, raw, occlusion, w, h](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            st.ssao_blur.bind(ctx.commands());
+            usize at = cast<usize>(st.slot);
+            u64 set = st.slots[at].sets.allocate(st.filter_set.handle());
+            st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(raw), st.nearest.handle(),
+                vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(occlusion), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(depth), st.nearest.handle(),
+                vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+            }
+            forward_plus::occlusion_constants c = forward_plus::occlusion_constants{ .frame = st.globals_address };
+            st.post_layout.push(ctx.commands(), c);
+            unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (w + 7) / 8, (h + 7) / 8, 1); }
+        });
+    }
+
+
+    // How many levels the bloom chain of a `width` x `height` image has: its first is half the size, the last at least
+    // 8 pixels high
+    private u32 bloom_level_count(u32 width, u32 height) {
+
+        mut u32 levels = 1;
+        mut u32 h = (height / 2).max(1);
+        mut u32 w = (width / 2).max(1);
+        while (levels < forward_plus::bloom_levels && h >= 16 && w >= 16) {
+            h /= 2;
+            w /= 2;
+            levels += 1;
+        }
+        return levels;
+    }
+
+
+    // A filter pass's set: `source` sampled (linear, clamped) and `target` as a storage image
+    private u64 filter_set_of(mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, u64 source, u64 target) {
+
+        usize at = cast<usize>(st.slot);
+        u64 set = st.slots[at].sets.allocate(st.filter_set.handle());
+        st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, source, st.linear.handle(),
+            vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (target != 0) {
+            st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, target, 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+        }
+        unsafe {
+            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+        }
+        return set;
+    }
+
+
+    // The bloom chain: `levels` mips of `bloom`, each made from the one above (the first from `hdr`), then from the
+    // smallest up each mixed with the coarser one, so level 0 holds the glow of every level
+    private void bloom_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture hdr,
+        rg::texture bloom, u32 levels, u32 width, u32 height) {
+
+        mut u32 w = (width / 2).max(1);
+        mut u32 h = (height / 2).max(1);
+        mut u32 source_w = width;
+        mut u32 source_h = height;
+        for (u32 level : 0..levels) {
+            mut auto pass = graph.compute_pass("bloom down");
+            if (level == 0) { pass.use_texture(hdr.all(), rg::access_kind::sampled); }
+            else { pass.use_texture(bloom.mip(level - 1), rg::access_kind::sampled); }
+            pass.use_texture(bloom.mip(level), rg::access_kind::storage_write);
+            pass.run([hdr, bloom, level, w, h, source_w, source_h](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.bloom_down.bind(ctx.commands());
+                u64 source = if (level == 0) { ctx.view(hdr) } else { ctx.view_of(bloom.mip(level - 1)) };
+                _ = forward_plus::filter_set_of(mut st, mut ctx, source, ctx.view_of(bloom.mip(level)));
+                forward_plus::bloom_constants c = forward_plus::bloom_constants{
+                    .source_texel_x = 1.0 / cast::round<f32>(source_w),
+                    .source_texel_y = 1.0 / cast::round<f32>(source_h),
+                    .first = if (level == 0) { 1 } else { 0 }
+                };
+                st.post_layout.push(ctx.commands(), c);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (w + 7) / 8, (h + 7) / 8, 1); }
+            });
+            source_w = w;
+            source_h = h;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        mut u32 level = levels;
+        while (level > 1) {
+            level -= 1;
+            // level - 1 takes level's glow; level's size is the source's
+            u32 sw = ((width / 2) >> level).max(1);
+            u32 sh = ((height / 2) >> level).max(1);
+            u32 tw = ((width / 2) >> (level - 1)).max(1);
+            u32 th = ((height / 2) >> (level - 1)).max(1);
+            mut auto pass = graph.compute_pass("bloom up");
+            pass.use_texture(bloom.mip(level), rg::access_kind::sampled);
+            pass.use_texture(bloom.mip(level - 1), rg::access_kind::storage_read_write);
+            pass.run([bloom, level, sw, sh, tw, th](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.bloom_up.bind(ctx.commands());
+                _ = forward_plus::filter_set_of(mut st, mut ctx, ctx.view_of(bloom.mip(level)), ctx.view_of(bloom.mip(level - 1)));
+                forward_plus::bloom_constants c = forward_plus::bloom_constants{
+                    .source_texel_x = 1.0 / cast::round<f32>(sw),
+                    .source_texel_y = 1.0 / cast::round<f32>(sh),
+                    .radius = st.post.bloom_radius.clamp(0.0, 1.0)
+                };
+                st.post_layout.push(ctx.commands(), c);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (tw + 7) / 8, (th + 7) / 8, 1); }
+            });
+        }
+    }
+
+
+    // The exposure: the luminance histogram of `hdr` (every second pixel), then the adaptation, which also clears it
+    private void exposure_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture hdr,
+        rg::buffer exposure, u32 width, u32 height) {
+
+        {
+            mut auto pass = graph.compute_pass("exposure histogram");
+            pass.use_texture(hdr.all(), rg::access_kind::sampled);
+            pass.use_buffer(exposure, rg::access_kind::storage_read_write);
+            pass.run([hdr, width, height](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.histogram.bind(ctx.commands());
+                _ = forward_plus::filter_set_of(mut st, mut ctx, ctx.view(hdr), 0);
+                forward_plus::adapt_constants c = forward_plus::adapt_constants{ .data = st.exposure.address() };
+                st.post_layout.push(ctx.commands(), c);
+                u32 half_w = (width + 1) / 2;
+                u32 half_h = (height + 1) / 2;
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (half_w + 15) / 16, (half_h + 15) / 16, 1); }
+            });
+        }
+        mut auto pass = graph.compute_pass("exposure");
+        pass.use_buffer(exposure, rg::access_kind::storage_read_write);
+        pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            st.adapt.bind(ctx.commands());
+            GLT::render::post_process p = st.post;
+            forward_plus::adapt_constants c = forward_plus::adapt_constants{
+                .data = st.exposure.address(),
+                .min_ev = p.min_ev,
+                .max_ev = p.max_ev.max(p.min_ev),
+                .delta_time = st.frame_seconds,
+                .compensation = p.compensation,
+                .adapt_brighter = p.adapt_brighter,
+                .adapt_darker = p.adapt_darker,
+                .manual_ev = p.manual_ev,
+                .mode = if (p.exposure == GLT::render::exposure_mode::manual) { 1 } else { 0 }
+            };
+            st.post_layout.push(ctx.commands(), c);
+            unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), 1, 1, 1); }
+        });
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+    forward_plus::lighting_inputs add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
         usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep) {
 
-        rg::texture depth = graph.create_texture(rg::texture_desc{ .name = "depth",
-            .format = rg::pixel_format::d32_float, .width = width, .height = height });
-        rg::texture hdr = graph.create_texture(rg::texture_desc{ .name = "hdr",
-            .format = rg::pixel_format::rgba16_float, .width = width, .height = height });
+        rg::texture depth = graph.create_texture(rg::texture_desc{
+            .name = "depth",
+            .format = rg::pixel_format::d32_float,
+            .width = width,
+            .height = height
+        });
+        rg::texture hdr = graph.create_texture(rg::texture_desc{
+            .name = "hdr",
+            .format = rg::pixel_format::rgba16_float,
+            .width = width,
+            .height = height
+        });
         u64 cluster_bytes = cast<u64>(s.clusters) * cast<u64>(1 + forward_plus::lights_per_cluster) * 4;
         rg::buffer clusters = graph.create_buffer(rg::buffer_desc{ .name = "clusters", .size = cluster_bytes });
 
+        // the culling: an indirect command per drawn level of an instance, then per drawn cluster, packed into the
+        // groups' ranges. With occlusion culling in two phases: what was seen last frame is culled and drawn into the
+        // depth first, a depth pyramid is made of that depth, then the rest is tested against it and drawn too
+        usize slot_at = cast<usize>(s.slot);
+        u32 records = s.slots[slot_at].record_count;
+        u32 work_items = s.slots[slot_at].work_count;
+        bool occlusion = s.occlusion && s.slots[slot_at].command_count > 0;
+        mut u32 pyramid_levels = 1;
+        mut u64 pyramid_floats = cast<u64>(width.max(1)) * cast<u64>(height.max(1));
         {
-            mut auto pass = graph.pass("depth prepass");
-            pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
-            pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
-                ctx.begin_rendering();
-                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::depth,
-                st.globals_address, 0);
-                ctx.end_rendering();
-            });
+            mut u32 w = width.max(1);
+            mut u32 h = height.max(1);
+            while (w > 1 || h > 1) {
+                w = (w + 1) / 2;
+                h = (h + 1) / 2;
+                pyramid_floats += cast<u64>(w) * cast<u64>(h);
+                pyramid_levels += 1;
+            }
         }
+        forward_plus::occlusion_setup o = forward_plus::occlusion_setup{
+            .width = if (occlusion) { width } else { 0 },
+            .height = height,
+            .levels = pyramid_levels,
+            .groups = cast::truncate<u32>(s.groups.length())
+        };
+        mut std::option<rg::buffer> commands = std::none;
+        mut std::option<rg::buffer> counts = std::none;
+        mut std::option<rg::buffer> infos = std::none;
+        if (s.slots[slot_at].command_count > 0) {
+            rg::buffer made_commands = graph.import_buffer(s.slots[slot_at].commands.buffer);
+            rg::buffer made_counts = graph.import_buffer(s.slots[slot_at].counts.buffer);
+            rg::buffer made_infos = graph.import_buffer(s.slots[slot_at].infos.buffer);
+            rg::buffer visibility = graph.import_buffer(s.slots[slot_at].visibility.buffer);
+            rg::buffer hierarchy = graph.import_buffer(s.slots[slot_at].hierarchy.buffer);
+            rg::buffer work = graph.import_buffer(s.slots[slot_at].work.buffer);
+            // the pyramid only with occlusion culling (phase 0 never reads it: commands stand in)
+            rg::buffer made_pyramid = if (occlusion) { graph.create_buffer(rg::buffer_desc{ .name = "depth pyramid", .size = pyramid_floats * 4 }) } else { made_commands };
+            u32 compact = if (s.indirect_count) { 1 } else { 0 };
+            u32 depths = s.slots[slot_at].hierarchy_depths;
+            commands = std::some(made_commands);
+            counts = std::some(made_counts);
+            infos = std::some(made_infos);
+            forward_plus::cull_phase(mut graph, o, made_commands, made_counts, made_infos, visibility, hierarchy, work, made_pyramid,
+                records, work_items, depths, compact, 0);
+            forward_plus::depth_pass(mut graph, depth, made_commands, made_counts, made_infos, rg::load_op::clear, 1);
+            if (occlusion) {
+                {
+                    mut auto pass = graph.pass("depth pyramid level 0");
+                    pass.use_texture(depth.all(), rg::access_kind::transfer_src);
+                    pass.use_buffer(made_pyramid, rg::access_kind::transfer_dst);
+                    pass.run([depth, made_pyramid, width, height](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                        vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+                            .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_DEPTH_BIT, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1 },
+                            .imageExtent = vk::VkExtent3D{ .width = width, .height = height, .depth = 1 } };
+                        unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(depth), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            ctx.buffer_handle(made_pyramid), 1, &region); }
+                    });
+                }
+                mut u32 lw = width;
+                mut u32 lh = height;
+                for (u32 level : 1..pyramid_levels) {
+                    lw = (lw + 1) / 2;
+                    lh = (lh + 1) / 2;
+                    u32 texels = lw.max(1) * lh.max(1);
+                    mut auto pass = graph.compute_pass("depth pyramid");
+                    pass.use_buffer(made_pyramid, rg::access_kind::storage_read_write);
+                    pass.run([made_commands, made_counts, made_infos, made_pyramid, compact, level, texels, o](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                        st.pyramid.bind(ctx.commands());
+                        mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, made_commands, made_counts, made_infos, 0, compact);
+                        forward_plus::with_occlusion(mut c, st, mut ctx, o, made_pyramid, level, 1);
+                        st.instance_layout.push(ctx.commands(), c);
+                        unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (texels + 63) / 64, 1, 1); }
+                    });
+                }
+                forward_plus::cull_phase(mut graph, o, made_commands, made_counts, made_infos, visibility, hierarchy, work, made_pyramid,
+                    records, work_items, 0, compact, 1);
+                forward_plus::depth_pass(mut graph, depth, made_commands, made_counts, made_infos, rg::load_op::load, 2);
+            }
+        } else {
+            forward_plus::depth_pass_direct(mut graph, depth);
+        }
+        // the shadow atlas (a texel when no light casts a shadow, so the forward pass always has one to read)
+        u32 atlas_size = if (s.shadow_count > 0) { forward_plus::shadow_atlas_size } else { 1 };
+        rg::texture atlas = graph.create_texture(rg::texture_desc{
+            .name = "shadow atlas",
+            .format = rg::pixel_format::d32_float,
+            .width = atlas_size,
+            .height = atlas_size
+        });
+        forward_plus::shadow_passes(mut graph, s, atlas, commands, counts, infos);
+        // the ambient occlusion from the depth (a texel of 1 when it is off)
+        bool occluding = s.globals.use_occlusion == 1;
+        u32 ao_w = if (occluding) { (width / 2).max(1) } else { 1 };
+        u32 ao_h = if (occluding) { (height / 2).max(1) } else { 1 };
+        rg::texture raw_occlusion = graph.create_texture(rg::texture_desc{ .name = "ambient occlusion", .format = rg::pixel_format::r32_float, .width = ao_w, .height = ao_h });
+        rg::texture ambient = graph.create_texture(rg::texture_desc{ .name = "ambient occlusion, blurred", .format = rg::pixel_format::r32_float, .width = ao_w, .height = ao_h });
+        forward_plus::occlusion_passes(mut graph, depth, raw_occlusion, ambient, if (occluding) { width } else { 2 }, if (occluding) { height } else { 2 });
+        forward_plus::lighting_inputs inputs = forward_plus::lighting_inputs{ .atlas = atlas, .occlusion = ambient };
         {
             mut auto pass = graph.compute_pass("light culling");
             pass.use_buffer(clusters, rg::access_kind::storage_write);
             pass.run([clusters](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 st.cull.bind(ctx.commands());
-                forward_plus::cull_constants c = forward_plus::cull_constants{ .frame = st.globals_address,
-                .clusters = ctx.buffer_address(clusters) };
+                forward_plus::cull_constants c = forward_plus::cull_constants{
+                    .frame = st.globals_address,
+                    .clusters = ctx.buffer_address(clusters)
+                };
                 st.cull_layout.push(ctx.commands(), c);
                 u32 groups = (st.clusters + 63) / 64;
                 unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups, 1, 1); }
@@ -177,50 +784,87 @@ namespace forward_plus {
             pass.color(hdr, rg::load_op::clear, rg::clear_value::rgba(clear.x, clear.y, clear.z, clear.w));
             pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
             pass.use_buffer(clusters, rg::access_kind::storage_read);
-            pass.run([clusters](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            pass.use_texture(atlas.all(), rg::access_kind::sampled);
+            pass.use_texture(ambient.all(), rg::access_kind::sampled);
+            if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
+            pass.run([clusters, inputs](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 ctx.begin_rendering();
+                forward_plus::bind_lighting(mut st, mut ctx, inputs);
                 u64 cluster_address = ctx.buffer_address(clusters);
-                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::surfaces,
-                st.globals_address, cluster_address);
-                forward_plus::draw_items(st, mut ctx, st.draws.as_span(), forward_plus::draw_pass::blended,
-                st.globals_address, cluster_address);
+                forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::surfaces, st.globals_address, cluster_address, 3);
+                // the sky where no surface is, before what is blended over it
+                if (st.globals.sky.x > 0.5 && st.globals.view_mode == 0) {
+                    if (st.sky is std::some(sky)) {
+                        sky.bind(ctx.commands());
+                        forward_plus::push_constants(st, mut ctx, st.globals_address, cluster_address);
+                        unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
+                    }
+                }
+                forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::blended, st.globals_address, cluster_address, 3);
+                if (st.globals.view_mode == forward_plus::wireframe_view) {
+                    forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::wire, st.globals_address, cluster_address, 3);
+                }
                 ctx.end_rendering();
             });
         }
+        // the image's finish: bloom, metering, tonemapping
+        rg::buffer exposure = graph.import_buffer(s.exposure);
+        u32 levels = forward_plus::bloom_level_count(width, height);
+        rg::texture bloom = graph.create_texture(rg::texture_desc{
+            .name = "bloom",
+            .format = rg::pixel_format::rgba16_float,
+            .width = (width / 2).max(1),
+            .height = (height / 2).max(1),
+            .mips = levels
+        });
+        forward_plus::bloom_passes(mut graph, hdr, bloom, levels, width, height);
+        forward_plus::exposure_passes(mut graph, hdr, exposure, width, height);
         {
             mut auto pass = graph.pass("tonemap");
             pass.sample(hdr);
+            pass.use_texture(bloom.mip(0), rg::access_kind::sampled);
+            pass.use_buffer(exposure, rg::access_kind::storage_read);
             pass.color(target, rg::load_op::dont_care, rg::clear_value{});
             if (keep) { pass.side_effects(); }
-            pass.run([hdr, tonemap](mut forward_plus::render_state& st,
+            pass.run([hdr, bloom, tonemap](mut forward_plus::render_state& st,
                 mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 u32 mode = st.globals.view_mode;
-                forward_plus::tonemap_into(mut st, mut ctx, hdr, tonemap, mode);
+                forward_plus::tonemap_into(mut st, mut ctx, hdr, std::some(bloom.mip(0)), tonemap, mode);
             });
         }
+        return inputs;
     }
 
 
     void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
-        usize tonemap) {
+        usize tonemap, forward_plus::lighting_inputs inputs) {
 
         u32 size = match (s.preview) {
             std::some(p) => p.size,
             std::none => return,
         };
-        rg::texture depth = graph.create_texture(rg::texture_desc{ .name = "preview depth",
-            .format = rg::pixel_format::d32_float, .width = size, .height = size });
-        rg::texture hdr = graph.create_texture(rg::texture_desc{ .name = "preview hdr",
-            .format = rg::pixel_format::rgba16_float, .width = size, .height = size });
+        rg::texture depth = graph.create_texture(rg::texture_desc{
+            .name = "preview depth",
+            .format = rg::pixel_format::d32_float,
+            .width = size,
+            .height = size
+        });
+        rg::texture hdr = graph.create_texture(rg::texture_desc{
+            .name = "preview hdr",
+            .format = rg::pixel_format::rgba16_float,
+            .width = size,
+            .height = size
+        });
         {
             mut auto pass = graph.pass("preview depth");
             pass.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
             pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 ctx.begin_rendering();
                 match (st.preview) {
-                    std::some(p) => forward_plus::draw_items(st, mut ctx, p.draws.as_span(),
-                    forward_plus::draw_pass::depth, p.globals_address, 0),
+                    std::some(p) => forward_plus::draw_preview_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::depth, p.globals_address),
                     std::none => {},
                 }
                 ctx.end_rendering();
@@ -230,14 +874,15 @@ namespace forward_plus {
             mut auto pass = graph.pass("preview forward");
             pass.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.018, 0.02, 0.024, 1.0));
             pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
-            pass.run([](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            pass.use_texture(inputs.atlas.all(), rg::access_kind::sampled);
+            pass.use_texture(inputs.occlusion.all(), rg::access_kind::sampled);
+            pass.run([inputs](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 ctx.begin_rendering();
+                forward_plus::bind_lighting(mut st, mut ctx, inputs);
                 match (st.preview) {
                     std::some(p) => {
-                        forward_plus::draw_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::surfaces,
-                        p.globals_address, 0);
-                        forward_plus::draw_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::blended,
-                        p.globals_address, 0);
+                        forward_plus::draw_preview_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::surfaces, p.globals_address);
+                        forward_plus::draw_preview_items(st, mut ctx, p.draws.as_span(), forward_plus::draw_pass::blended, p.globals_address);
                     },
                     std::none => {},
                 }
@@ -251,7 +896,7 @@ namespace forward_plus {
             pass.side_effects();
             pass.run([hdr, tonemap](mut forward_plus::render_state& st,
                 mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
-                forward_plus::tonemap_into(mut st, mut ctx, hdr, tonemap, 0);
+                forward_plus::tonemap_into(mut st, mut ctx, hdr, std::none, tonemap, 0);
             });
         }
     }

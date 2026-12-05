@@ -1,6 +1,7 @@
 
 import std;
 import game::session;
+import platform::window_types;
 
 
 
@@ -19,7 +20,7 @@ namespace GLT::game {
     // FUNCTION DECLARATION ============================================================================================
 
     // Registers the engine's component types in `world` and gives it the resources every session's world has: an empty
-    // world map, the clock (simulating unless `role` is editor) and the players
+    // world map, the clock (simulating unless `role` is editor or preview) and the players
     void prepare_world(mut std::ecs::world& world, GLT::game::session_role role);
 
     // Copies every entity of `from` into `to` with the components that can be saved (std::ecs::world::save_entities:
@@ -47,8 +48,7 @@ namespace GLT::game {
         GLT::game::session_id primary();
 
         // A new session called `name` (a copy of `copy_of`'s entities when given); its id
-        GLT::game::session_id create(std::str name, GLT::game::session_role role,
-            std::option<GLT::game::session_id> copy_of) mut;
+        GLT::game::session_id create(std::str name, GLT::game::session_role role, std::option<GLT::game::session_id> copy_of) mut;
 
         // Ends `id` at the start of the next pass (not the primary session)
         void end(GLT::game::session_id id) mut;
@@ -70,6 +70,12 @@ namespace GLT::game {
         std::option<GLT::game::session_id> focused();
 
         void focus(std::option<GLT::game::session_id> id) mut;
+
+        // The window whose keyboard and mouse the focused session gets: none, the main window (the default); another
+        // when a tool shows the session in a window of its own (an editor's simulation windows)
+        std::option<GLT::platform::window_handle> input_window();
+
+        void set_input_window(std::option<GLT::platform::window_handle> window) mut;
 
         // THE APPLICATION'S -------------------------------------------------------------------------------------------
 

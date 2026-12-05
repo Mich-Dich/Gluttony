@@ -28,11 +28,70 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The play options' popup under `anchor` (Play and its arrow), opened and closed by `flip`: where Play runs the
+    // game (in the editor, in simulation windows, standalone: coming) and how many players it starts. Changed only
+    // while nothing plays
+    private void play_options(mut std::ui::immediate::scope& bar, mut GLT::editor::state& st, std::ui::rect anchor, bool flip,
+        bool playing) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        f32 wide = (300.0 * k).round();
+        mut std::ui::immediate::scope menu = bar.popup_at("editor play options", std::ui::rect{
+            .x = anchor.x,
+            .y = anchor.y,
+            .width = wide,
+            .height = anchor.height
+        }, wide, flip);
+        if (!menu.visible) { return; }
+        bool was = menu.set_inert(playing);
+        menu.muted(f"PLAY IN");
+        std::array<GLT::editor::play_mode, 3> modes = [GLT::editor::play_mode::in_editor,
+            GLT::editor::play_mode::simulation_window, GLT::editor::play_mode::standalone];
+        std::array<std::str, 3> titles = ["In the editor", "Simulation windows", "Standalone"];
+        std::array<std::str, 3> notes = ["Player 1 in the View, more players beside it", "Each player in a window of its own",
+            "The game built and started on its own"];
+        for (usize i : 0..3) {
+            bool coming = modes[i] == GLT::editor::play_mode::standalone;
+            std::ui::rect row = menu.allocate(std::ui::vec2{ .x = menu.available_width(), .y = (44.0 * k).round() });
+            std::ui::immediate::response hit = menu.interact(std::hash_combine(std::hash("editor play mode"), cast<u64>(i)), row);
+            bool on = st.play.mode == modes[i];
+            mut std::ui::painter p = menu.painter();
+            if (on) { std::ui::styled::box(mut p, row, t.accent.with_alpha(0.16), (5.0 * k).round()); }
+            else if (hit.state.hover > 0.0 && !coming) {
+                std::ui::styled::box(mut p, row, t.text.with_alpha(0.06 * hit.state.hover), (5.0 * k).round());
+            }
+            f32 dot = (8.0 * k).round();
+            std::ui::vec2 centre = std::ui::vec2{ .x = row.x + (14.0 * k).round(), .y = row.y + (16.0 * k).round() };
+            p.list.circle_stroke(centre, dot * 0.5 + 1.0, if (on) { t.accent } else { t.muted }, 1.5);
+            if (on) { p.list.circle(centre, dot * 0.25 + 1.0, t.accent); }
+            std::ui::color fg = if (coming) { t.faint } else { t.text };
+            f32 tw = p.text(std::ui::vec2{ .x = row.x + (28.0 * k).round(), .y = row.y + (6.0 * k).round() }, titles[i],
+                GLT::editor::ui_strong((12.5 * k).round(), fg));
+            if (coming) {
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = row.x + (36.0 * k).round() + tw, .y = row.y + (5.0 * k).round() },
+                    "COMING", t.warn, t.warn.with_alpha(0.14));
+            }
+            _ = p.text(std::ui::vec2{ .x = row.x + (28.0 * k).round(), .y = row.y + (24.0 * k).round() }, notes[i],
+                GLT::editor::ui_text((11.0 * k).round(), t.faint));
+            if (hit.clicked && !coming) { st.play.mode = modes[i]; }
+        }
+        std::ui::styled::gap(mut menu, (6.0 * k).round());
+        menu.muted(f"PLAYERS");
+        std::array<std::str, 4> counts = ["1", "2", "3", "4"];
+        mut usize players = cast<usize>(st.play.players.clamp(1, 4) - 1);
+        if (GLT::editor::segmented(mut menu, t, counts.as_span(), mut players, std::hash("editor play players"))) {
+            st.play.players = cast::truncate<u32>(players) + 1;
+        }
+        if (playing) { menu.muted(f"Stop to change them"); }
+        _ = menu.set_inert(was);
+    }
+
+
     // The width of a menu's button with `label` (as std::ui's menu bar draws it, with some room to spare)
     private f32 menu_width(mut std::ui::painter& p, std::ui::styled::tokens& t, std::str label) {
 
-        return (p.measure(label,
-            GLT::editor::ui_text((13.5 * t.density).round(), t.text)).x + 24.0 * t.density).round();
+        return (p.measure(label, GLT::editor::ui_text((13.5 * t.density).round(), t.text)).x + 24.0 * t.density).round();
     }
 
 
@@ -91,8 +150,12 @@ namespace GLT::editor {
                 p.list.fill(std::ui::rect{ .x = column - 1.0, .y = h, .width = 1.0, .height = tab_row }, t.line, 0.0);
                 p.list.fill(std::ui::rect{ .y = logo_area.bottom() - 1.0, .width = column, .height = 1.0 }, t.line, 0.0);
                 f32 size = logo_area.height - 2.0 * margin;
-                std::ui::rect mark_at = std::ui::rect{ .x = ((column - size) * 0.5).round(), .y = margin, .width = size,
-                    .height = size };
+                std::ui::rect mark_at = std::ui::rect{
+                    .x = ((column - size) * 0.5).round(),
+                    .y = margin,
+                    .width = size,
+                    .height = size
+                };
                 p.list.image(mark, mark_at, std::ui::rect{ .width = 1.0, .height = 1.0 }, t.accent, 0.0);
             }
             GLT::editor::drag_area(mut logo, mut st, logo_area, std::hash("editor drag logo"), mut windows, window);
@@ -107,8 +170,10 @@ namespace GLT::editor {
             p.list.fill(std::ui::rect{ .x = column, .width = width - column, .height = h }, t.chrome, 0.0);
             p.list.fill(std::ui::rect{ .x = column, .y = h - 1.0, .width = width - column, .height = 1.0 }, t.line, 0.0);
             f32 name = p.text(std::ui::vec2{ .x = column + (12.0 * k).round(), .y = text_y }, "Gluttony", name_style);
-            name + (8.0 * k).round() + p.text(std::ui::vec2{ .x = column + (20.0 * k).round() + name,
-                .y = text_y + 0.5 }, st.project.as_str(),
+            name + (8.0 * k).round() + p.text(std::ui::vec2{
+                .x = column + (20.0 * k).round() + name,
+                .y = text_y + 0.5
+            }, st.project.as_str(),
                 GLT::editor::ui_text((13.5 * k).round(), t.faint))
         };
 
@@ -134,13 +199,28 @@ namespace GLT::editor {
                 }
                 file.separator();
                 std::string settings_keys = GLT::editor::shortcut_of(st, GLT::editor::action::open_settings);
-                if (file.menu_item(std::ui::icon::settings, "Settings", settings_keys.as_str())) {
+                if (file.menu_item(std::ui::icon::settings, "Editor settings", settings_keys.as_str())) {
                     GLT::editor::request(mut st, GLT::editor::action::open_settings);
+                }
+                std::string game_keys = GLT::editor::shortcut_of(st, GLT::editor::action::open_game_settings);
+                if (file.menu_item(std::ui::icon::play, "Game settings", game_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::open_game_settings);
                 }
                 file.separator();
                 std::string quit_keys = GLT::editor::shortcut_of(st, GLT::editor::action::quit);
                 if (file.menu_item(std::ui::icon::close, "Quit", quit_keys.as_str())) {
                     GLT::editor::request(mut st, GLT::editor::action::quit);
+                }
+            }
+            {
+                mut std::ui::immediate::scope edit = row.menu("Edit");
+                std::string undo_keys = GLT::editor::shortcut_of(st, GLT::editor::action::undo);
+                if (edit.menu_item(std::ui::icon::undo, "Undo", undo_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::undo);
+                }
+                std::string redo_keys = GLT::editor::shortcut_of(st, GLT::editor::action::redo);
+                if (edit.menu_item(std::ui::icon::redo, "Redo", redo_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::redo);
                 }
             }
             {
@@ -161,6 +241,10 @@ namespace GLT::editor {
                 std::string material_keys = GLT::editor::shortcut_of(st, GLT::editor::action::open_material_editor);
                 if (view.menu_item(std::ui::icon::layers, "Material editor", material_keys.as_str())) {
                     GLT::editor::request(mut st, GLT::editor::action::open_material_editor);
+                }
+                std::string mesh_keys = GLT::editor::shortcut_of(st, GLT::editor::action::open_mesh_editor);
+                if (view.menu_item(std::ui::icon::cube, "Mesh editor", mesh_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::open_mesh_editor);
                 }
                 std::string record_keys = GLT::editor::shortcut_of(st, GLT::editor::action::toggle_recording);
                 std::str record_label = if (std::trace::enabled()) { "Stop recording" } else { "Record trace" };
@@ -195,8 +279,7 @@ namespace GLT::editor {
             std::str mode = if (st.open_floating) { "Windows float" } else { "Windows dock" };
             f32 mw = GLT::editor::pill_width(mut p, mode);
             f32 x = gear_x - (8.0 * k).round() - mw;
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = ((h - 20.0) * 0.5).round() }, mode, t.muted,
-                t.text.with_alpha(0.06));
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = ((h - 20.0) * 0.5).round() }, mode, t.muted, t.text.with_alpha(0.06));
             x
         };
         {
@@ -204,48 +287,87 @@ namespace GLT::editor {
             mut std::ui::immediate::scope gear = bar.region(std::hash("editor settings button"),
                 std::ui::rect{ .x = gear_x, .y = 0.0, .width = gear_w, .height = h }, gear_pad);
             std::string keys = GLT::editor::shortcut_of(st, GLT::editor::action::open_settings);
-            std::string hint =
-                if (keys.is_empty()) { std::string::from("Settings") }
-                else { std::format(f"Settings ({keys.as_str()})") };
+            std::string hint = if (keys.is_empty()) { std::string::from("Settings") } else { std::format(f"Settings ({keys.as_str()})") };
             if (gear.icon_button(std::ui::icon::settings, hint.as_str())) {
                 GLT::editor::request(mut st, GLT::editor::action::open_settings);
             }
         }
 
-        // Play (or Stop) and Pause in the middle of the bar; the bar's line turns the accent while a copy plays
-        f32 play_w = 3.0 * (34.0 * k).round() + 2.0 * (6.0 * k).round();
+        // Play (or Stop) in the accent and its options (where it plays, how many players) beside it in grey, Pause while
+        // a copy plays, in the middle of the bar; the bar's line turns the accent while a copy plays
+        bool playing = st.play.session.is_some();
+        f32 button_h = menu_h;
+        f32 main_w = (86.0 * k).round();
+        f32 more_w = (28.0 * k).round();
+        f32 gap = (4.0 * k).round();
+        f32 play_w = main_w + gap + more_w + if (playing) { gap + more_w } else { 0.0 };
         f32 play_x = ((column + width) * 0.5 - play_w * 0.5).round().max(menus_x + menus_w + 8.0);
+        f32 by = ((h - button_h) * 0.5).round();
         {
-            bool playing = st.play.session.is_some();
             if (playing) {
                 mut std::ui::painter p = bar.painter();
-                p.list.fill(std::ui::rect{ .x = column, .y = h - 2.0, .width = width - column, .height = 2.0 },
-                    t.accent,
-                    0.0);
+                p.list.fill(std::ui::rect{ .x = column, .y = h - 2.0, .width = width - column, .height = 2.0 }, t.accent, 0.0);
             }
-            f32 pad = ((h - menu_h) * 0.5).floor();
-            mut std::ui::immediate::scope controls = bar.region(std::hash("editor play controls"),
-                std::ui::rect{ .x = play_x, .y = 0.0, .width = play_w + 2.0 * pad, .height = h }, pad);
-            mut std::ui::immediate::scope row = controls.row();
+            // the play button
+            std::ui::rect play_r = std::ui::rect{ .x = play_x, .y = by, .width = main_w, .height = button_h };
+            std::ui::immediate::response play_resp = bar.interact(std::hash("editor play"), play_r);
             std::string play_keys = GLT::editor::shortcut_of(st, GLT::editor::action::play);
             std::string play_hint = if (playing) { std::format(f"Stop ({play_keys.as_str()})") }
                 else { std::format(f"Play a copy of the world ({play_keys.as_str()})") };
-            if (row.icon_button(if (playing) { std::ui::icon::stop } else { std::ui::icon::play },
-                play_hint.as_str())) {
-                GLT::editor::request(mut st, GLT::editor::action::play);
+            bar.tooltip(play_hint.as_str());
+            {
+                mut std::ui::painter p = bar.painter();
+                std::ui::styled::glow(mut p, play_r, t.accent, 0.5 * play_resp.state.hover);
+                std::ui::styled::box(mut p, play_r, if (playing) { t.danger } else { t.accent.mix(t.accent_hover, play_resp.state.hover) },
+                    (6.0 * k).round());
+                f32 is = (12.0 * k).round();
+                std::str label = if (playing) { "Stop" } else { "Play" };
+                std::ui::text_style style = GLT::editor::ui_strong((13.0 * k).round(), t.on_accent);
+                f32 lw = p.measure(label, style).x;
+                f32 x = (play_r.x + (play_r.width - is - (6.0 * k).round() - lw) * 0.5).round();
+                p.list.draw_icon(if (playing) { std::ui::icon::stop } else { std::ui::icon::play },
+                    std::ui::rect{ .x = x, .y = (play_r.y + (button_h - is) * 0.5).round(), .width = is, .height = is }, t.on_accent);
+                _ = p.text(std::ui::vec2{ .x = x + is + (6.0 * k).round(), .y = (play_r.y + (button_h - style.size * 1.25) * 0.5).round() },
+                    label, style);
             }
-            std::string pause_keys = GLT::editor::shortcut_of(st, GLT::editor::action::pause);
-            std::string pause_hint = if (st.play.paused) { std::format(f"Go on ({pause_keys.as_str()})") }
-                else { std::format(f"Pause ({pause_keys.as_str()})") };
-            if (playing && row.icon_button(if (st.play.paused) { std::ui::icon::play } else { std::ui::icon::pause },
-                pause_hint.as_str())) {
-                GLT::editor::request(mut st, GLT::editor::action::pause);
+            if (play_resp.clicked) { GLT::editor::request(mut st, GLT::editor::action::play); }
+
+            // its options, grey, opening downwards
+            std::ui::rect more_r = std::ui::rect{ .x = play_r.right() + gap, .y = by, .width = more_w, .height = button_h };
+            std::ui::immediate::response more_resp = bar.interact(std::hash("editor play options"), more_r);
+            bar.tooltip("Where Play runs the game and how many players it starts");
+            {
+                mut std::ui::painter p = bar.painter();
+                std::ui::styled::box(mut p, more_r, t.text.with_alpha(0.08 + 0.06 * more_resp.state.hover), (6.0 * k).round());
+                f32 is = (10.0 * k).round();
+                p.list.draw_icon(std::ui::icon::chevron_down, std::ui::rect{
+                    .x = (more_r.x + (more_w - is) * 0.5).round(),
+                    .y = (more_r.y + (button_h - is) * 0.5).round(),
+                    .width = is,
+                    .height = is
+                }, t.muted.mix(t.text, more_resp.state.hover));
             }
-            // how many players Play starts: each a session of its own, the others shown in windows of their own
-            if (!playing) {
-                std::string count = std::format(f"{st.play.players}P");
-                if (row.button(count.as_str())) { st.play.players = st.play.players % 4 + 1; }
-                row.tooltip("Players Play starts: each a copy of the world with a view of its own (click for more)");
+            GLT::editor::play_options(mut bar, mut st, std::ui::rect{ .x = play_r.x, .y = by, .width = main_w + gap + more_w, .height = button_h },
+                more_resp.clicked, playing);
+
+            // pause while a copy plays
+            if (playing) {
+                std::ui::rect pause_r = std::ui::rect{ .x = more_r.right() + gap, .y = by, .width = more_w, .height = button_h };
+                std::ui::immediate::response pause_resp = bar.interact(std::hash("editor pause"), pause_r);
+                std::string pause_keys = GLT::editor::shortcut_of(st, GLT::editor::action::pause);
+                std::string pause_hint = if (st.play.paused) { std::format(f"Go on ({pause_keys.as_str()})") }
+                    else { std::format(f"Pause ({pause_keys.as_str()})") };
+                bar.tooltip(pause_hint.as_str());
+                mut std::ui::painter p = bar.painter();
+                std::ui::styled::box(mut p, pause_r, t.text.with_alpha(0.08 + 0.06 * pause_resp.state.hover), (6.0 * k).round());
+                f32 is = (12.0 * k).round();
+                p.list.draw_icon(if (st.play.paused) { std::ui::icon::play } else { std::ui::icon::pause }, std::ui::rect{
+                    .x = (pause_r.x + (more_w - is) * 0.5).round(),
+                    .y = (pause_r.y + (button_h - is) * 0.5).round(),
+                    .width = is,
+                    .height = is
+                }, t.text);
+                if (pause_resp.clicked) { GLT::editor::request(mut st, GLT::editor::action::pause); }
             }
         }
 
@@ -266,10 +388,12 @@ namespace GLT::editor {
         std::array<std::ui::icon, 3> icons = [std::ui::icon::minus, std::ui::icon::maximize, std::ui::icon::close];
         std::array<std::str, 3> hints = ["Minimize", if (maximized) { "Restore" } else { "Maximize" }, "Close"];
         for (usize i : 0..3) {
-            std::ui::rect b = std::ui::rect{ .x = width - buttons_w + cast::round<f32>(i) * button_w, .width = button_w,
-                .height = h - 1.0 };
-            std::ui::immediate::response resp = bar.interact(std::hash_combine(std::hash("editor window button"),
-                cast<u64>(i)), b);
+            std::ui::rect b = std::ui::rect{
+                .x = width - buttons_w + cast::round<f32>(i) * button_w,
+                .width = button_w,
+                .height = h - 1.0
+            };
+            std::ui::immediate::response resp = bar.interact(std::hash_combine(std::hash("editor window button"), cast<u64>(i)), b);
             bar.tooltip(hints[i]);
             mut std::ui::painter p = bar.painter();
             if (resp.state.hover > 0.0) {
@@ -279,8 +403,12 @@ namespace GLT::editor {
             }
             f32 icon = (12.0 * k).round();
             p.list.draw_icon(icons[i],
-                std::ui::rect{ .x = (b.x + (b.width - icon) * 0.5).round(),
-                .y = (b.y + (b.height - icon) * 0.5).round(), .width = icon, .height = icon },
+                std::ui::rect{
+                    .x = (b.x + (b.width - icon) * 0.5).round(),
+                    .y = (b.y + (b.height - icon) * 0.5).round(),
+                    .width = icon,
+                    .height = icon
+                },
                 t.muted.mix(t.text, resp.state.hover));
             if (resp.clicked) {
                 if (i == 0) { windows.set_state(window, GLT::platform::window_state::minimized); }

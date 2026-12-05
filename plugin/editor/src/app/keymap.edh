@@ -24,11 +24,15 @@ namespace GLT::editor {
         reset_layout,                       // the layout of the current mode back to its default
         open_profiler,                      // shows the Profiler window
         open_material_editor,               // shows the Material window
+        open_mesh_editor,                   // shows the Mesh editor window
+        undo,                               // takes back the focused editor's last edit (the Mesh editor's)
+        redo,                               // does an undone edit again
         toggle_recording,                   // std::trace starts or stops recording (the Profiler window shows it)
         save_world,                         // the world plugin writes the world file and the regions that changed
         play,                               // plays a copy of the edited world in the Scene, or stops playing
         pause,                              // pauses the played world, or lets it go on
         quit,
+        open_game_settings,                 // shows the Game settings window
     }
 
 

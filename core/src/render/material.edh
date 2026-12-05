@@ -87,6 +87,14 @@ namespace GLT::render {
 
     // TYPES ===========================================================================================================
 
+    // On an alternative of an enum the material files name: the word they use when it isn't the alternative's name
+    annotation(std::meta::target::alternative)
+    struct file_word {
+
+        std::static_str                             text = "";
+    }
+
+
     // How a surface is combined with what is behind it
     enum blend_mode : u8 {
 
@@ -111,15 +119,22 @@ namespace GLT::render {
     // shader variant of its own); everything else is read from the parameter block at run time
     enum parameter_kind : u8 {
 
-        scalar,                                                     // f32 ("float" in the files)
-        vector2,                                                    // "vec2"
-        vector3,                                                    // "vec3"
-        vector4,                                                    // "vec4"
+        @GLT::render::file_word{ .text = "float" }
+        scalar,                                                     // f32
+        @GLT::render::file_word{ .text = "vec2" }
+        vector2,
+        @GLT::render::file_word{ .text = "vec3" }
+        vector3,
+        @GLT::render::file_word{ .text = "vec4" }
+        vector4,
         color,                                                      // linear RGBA, edited as a colour
-        integer,                                                    // i32 ("int")
-        boolean,                                                    // "bool"
+        @GLT::render::file_word{ .text = "int" }
+        integer,                                                    // i32
+        @GLT::render::file_word{ .text = "bool" }
+        boolean,
         texture,                                                    // a texture's name
-        static_switch,                                              // "switch": a bool constant of the shader
+        @GLT::render::file_word{ .text = "switch" }
+        static_switch,                                              // a bool constant of the shader
     }
 
 
@@ -220,8 +235,7 @@ namespace GLT::render {
     @std::asset::kind{ .name = "glt.material", .extension = "gmat", .version = 1 }
     struct material_source {
 
-        // the comments before the first block, kept as they are
-        std::string                                 header = default;
+        std::string                                 header = default;    // comments before the first block, as they are
         GLT::render::material_settings              settings = default;
         std::darray<GLT::render::parameter>         parameters = default;
         std::string                                 code = default;
@@ -264,11 +278,9 @@ namespace GLT::render {
     // What the editor lists: a material or instance the library knows, and where it is from
     struct material_entry {
 
-        // "material/stone.gmat", "engine:standard"
-        std::string                                 name = default;
+        std::string                                 name = default;     // "material/stone.gmat", "engine:standard"
         bool                                        is_instance = false;
-        // a file of the project (else the engine's or made by code)
-        bool                                        is_file = false;
+        bool                                        is_file = false;    // a project file (else engine's or code's)
     }
 
     // A texture asset (.gtex): 8-bit RGBA pixels; renderers get them with mips for a usage (material_library)
@@ -322,22 +334,6 @@ namespace GLT::render {
     // with all four components when a name isn't among them
     std::string write_instance(GLT::render::instance_source& source, std::span<GLT::render::parameter> declared);
 
-    // A kind's name in the files ("float", "vec3", "switch", ...), and the kind of a name
-    std::static_str kind_name(GLT::render::parameter_kind kind);
-
-    std::option<GLT::render::parameter_kind> kind_of_name(std::str name);
-
-    // The names of the settings' values in the files ("opaque", "unlit", ...)
-    std::static_str blend_name(GLT::render::blend_mode mode);
-
-    std::static_str shading_name(GLT::render::shading_model model);
-
-    std::static_str usage_name(GLT::render::texture_usage usage);
-
-    std::static_str wrap_name(GLT::render::texture_wrap wrap);
-
-    std::static_str filter_name(GLT::render::texture_filter filter);
-
     // Whether `value` can be a value of a `kind` parameter
     bool value_fits(GLT::render::parameter_kind kind, GLT::render::parameter_value& value);
 
@@ -348,8 +344,7 @@ namespace GLT::render {
     GLT::render::parameter_value default_value(GLT::render::parameter_kind kind);
 
     // The settings after `changes`
-    GLT::render::material_settings apply_settings(GLT::render::material_settings settings,
-        GLT::render::settings_override& changes);
+    GLT::render::material_settings apply_settings(GLT::render::material_settings settings, GLT::render::settings_override& changes);
 
     // The contract's GLSL (material/contract.glsl): the structs and functions a material's code uses. A renderer
     // puts it after its own declarations, then a material's glsl_of, then its pass's main()
@@ -360,12 +355,23 @@ namespace GLT::render {
 
     // Gives `e`'s material its own value of `name` (a dynamic instance), adding a material (the standard one) when it
     // has none; clear_parameter takes it away again
-    void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name,
-        GLT::render::parameter_value value);
+    void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name, GLT::render::parameter_value value);
 
     void clear_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name);
 
     // TEMPLATE DECLARATION ============================================================================================
+
+    // The word the material files use for `value`, by reflection: its file_word, else its name ("opaque", "float")
+    template<type E>
+    std::static_str word_of(E value);
+
+    // The alternative of `E` the files call `word`
+    template<type E>
+    std::option<E> from_word(std::str word);
+
+    // Every word of `E` for messages: "a, b or c"
+    template<type E>
+    std::string words_of();
 
     // COMPONENTS ======================================================================================================
 
@@ -426,8 +432,7 @@ namespace GLT::render {
     class material_asset : unsafe std::sendable, unsafe std::shareable {
     public:
 
-        static std::shared_ptr<GLT::render::material_asset> make(std::str name, GLT::render::material_source source,
-            u64 serial);
+        static std::shared_ptr<GLT::render::material_asset> make(std::str name, GLT::render::material_source source, u64 serial);
 
         // GETTERS -----------------------------------------------------------------------------------------------------
 
@@ -543,8 +548,7 @@ namespace GLT::render {
 
         // `name` resolved with an entity's own values on top: a new instance when there are overrides (cached by
         // nothing: call it when they change)
-        std::shared_ptr<GLT::render::material_instance> find_with(std::str name,
-            std::span<GLT::render::parameter_override> overrides) mut;
+        std::shared_ptr<GLT::render::material_instance> find_with(std::str name, std::span<GLT::render::parameter_override> overrides) mut;
 
         // The texture `name` read for `usage`; the usage's fallback (white, flat normal) when it can't be read
         std::shared_ptr<GLT::render::texture_data> find_texture(std::str name, GLT::render::texture_usage usage) mut;

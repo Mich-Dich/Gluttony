@@ -1,0 +1,32 @@
+// Bloom, up: a mip level of the bloom chain becomes a mix of itself and the coarser level below it, read with a 3 x 3
+// tent filter: `radius` of the coarser (wide) glow, the rest its own. From the smallest level up, so level 0 ends with
+// every level's glow, weighted towards the wide ones by the radius.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba16f) uniform image2D target;
+
+layout(push_constant, std430) uniform bloom_constants {
+    vec2 source_texel;
+    uint first;
+    float radius;
+} pc;
+
+void main() {
+    ivec2 size = imageSize(target);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= size.x || p.y >= size.y) {
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec2 t = pc.source_texel;
+    vec3 sum = textureLod(source, uv, 0.0).rgb * 4.0;
+    sum += (textureLod(source, uv + vec2(-t.x, 0.0), 0.0).rgb + textureLod(source, uv + vec2(t.x, 0.0), 0.0).rgb
+          + textureLod(source, uv + vec2(0.0, -t.y), 0.0).rgb + textureLod(source, uv + vec2(0.0, t.y), 0.0).rgb) * 2.0;
+    sum += textureLod(source, uv + vec2(-t.x, -t.y), 0.0).rgb + textureLod(source, uv + vec2(t.x, -t.y), 0.0).rgb
+         + textureLod(source, uv + vec2(-t.x, t.y), 0.0).rgb + textureLod(source, uv + vec2(t.x, t.y), 0.0).rgb;
+    vec3 wide = sum / 16.0;
+    vec3 own = imageLoad(target, p).rgb;
+    imageStore(target, p, vec4(mix(own, wide, pc.radius), 1.0));
+}

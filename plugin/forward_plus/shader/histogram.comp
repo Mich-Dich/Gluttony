@@ -1,0 +1,32 @@
+// The luminance histogram of the HDR image: every second pixel in both directions, into 256 bins of log2 luminance
+// (bin 0: black), counted in shared memory and added to the exposure's bins.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D hdr;
+
+layout(push_constant, std430) uniform histogram_constants {
+    exposure_data data;
+} pc;
+
+shared uint local_bins[256];
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    local_bins[i] = 0u;
+    barrier();
+    ivec2 size = textureSize(hdr, 0);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * 2;
+    if (p.x < size.x && p.y < size.y) {
+        float l = luminance(texelFetch(hdr, p, 0).rgb);
+        uint bin = 0u;
+        if (l > 1e-7 && !isinf(l) && !isnan(l)) {
+            bin = uint(clamp((log2(l) - HISTOGRAM_MIN) / HISTOGRAM_RANGE, 0.0, 1.0) * 254.0) + 1u;
+        }
+        atomicAdd(local_bins[bin], 1u);
+    }
+    barrier();
+    if (local_bins[i] > 0u) {
+        atomicAdd(pc.data.bins[i], local_bins[i]);
+    }
+}

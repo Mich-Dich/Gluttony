@@ -46,16 +46,23 @@ namespace mesh_optimizer {
         mut mesh_optimizer::cluster_lod& out = unsafe { *filled };
         mo::clodGroup g = unsafe { *group };
         i32 index = cast::truncate<i32>(out.groups.length());
-        out.groups.push(mesh_optimizer::lod_group{ .depth = cast::truncate<u32>(g.depth),
-            .sphere = mesh_optimizer::sphere_of(g.simplified), .error = g.simplified.error });
+        out.groups.push(mesh_optimizer::lod_group{
+            .depth = cast::truncate<u32>(g.depth),
+            .sphere = mesh_optimizer::sphere_of(g.simplified),
+            .error = g.simplified.error
+        });
         for (usize c : 0..cluster_count) {
             mo::clodCluster cluster = unsafe { *clusters.offset(c) };
             u32 first = cast::truncate<u32>(out.indices.length());
             for (usize i : 0..cluster.index_count) { out.indices.push(unsafe { *cluster.indices.offset(i) }); }
-            out.clusters.push(mesh_optimizer::lod_cluster{ .first_index = first,
+            out.clusters.push(mesh_optimizer::lod_cluster{
+                .first_index = first,
                 .index_count = cast::truncate<u32>(cluster.index_count),
-                .vertex_count = cast::truncate<u32>(cluster.vertex_count), .group = index, .refined = cluster.refined,
-                .sphere = mesh_optimizer::sphere_of(cluster.bounds) });
+                .vertex_count = cast::truncate<u32>(cluster.vertex_count),
+                .group = index,
+                .refined = cluster.refined,
+                .sphere = mesh_optimizer::sphere_of(cluster.bounds)
+            });
         }
         return index;
     }
@@ -64,8 +71,7 @@ namespace mesh_optimizer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions,
-        usize vertex_size) {
+    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions, usize vertex_size) {
 
         if (indices.is_empty() || positions.is_empty()) { return mesh_optimizer::mesh_statistics{}; }
         mo::meshopt_VertexCacheStatistics cache = unsafe { mo::meshopt_analyzeVertexCache(indices.as_ptr(),
@@ -74,8 +80,12 @@ namespace mesh_optimizer {
             indices.length(), positions.length(), vertex_size) };
         mo::meshopt_OverdrawStatistics overdraw = unsafe { mo::meshopt_analyzeOverdraw(indices.as_ptr(),
             indices.length(), mesh_optimizer::floats_of(positions), positions.length(), 12) };
-        return mesh_optimizer::mesh_statistics{ .acmr = cache.acmr, .atvr = cache.atvr, .overfetch = fetch.overfetch,
-            .overdraw = overdraw.overdraw };
+        return mesh_optimizer::mesh_statistics{
+            .acmr = cache.acmr,
+            .atvr = cache.atvr,
+            .overfetch = fetch.overfetch,
+            .overdraw = overdraw.overdraw
+        };
     }
 
 
@@ -120,9 +130,12 @@ namespace mesh_optimizer {
             indices.as_ptr(), indices.length(), mesh_optimizer::floats_of(positions), positions.length(), 12,
             max_vertices, max_triangles, 0.0) };
         for (usize i : 0..count) {
-            out.meshlets.push(mesh_optimizer::meshlet{ .vertex_offset = made[i].vertex_offset,
-                .triangle_offset = made[i].triangle_offset, .vertex_count = made[i].vertex_count,
-                .triangle_count = made[i].triangle_count });
+            out.meshlets.push(mesh_optimizer::meshlet{
+                .vertex_offset = made[i].vertex_offset,
+                .triangle_offset = made[i].triangle_offset,
+                .vertex_count = made[i].vertex_count,
+                .triangle_count = made[i].triangle_count
+            });
         }
         if (count > 0) {
             mesh_optimizer::meshlet last = out.meshlets[count - 1];
@@ -134,19 +147,81 @@ namespace mesh_optimizer {
     }
 
 
-    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions,
-        usize cluster_triangles) {
+    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions, usize cluster_triangles) {
 
         mut mesh_optimizer::cluster_lod out = default;
         if (indices.is_empty()) { return out; }
         mo::clodConfig config = unsafe { mo::clodDefaultConfig(cluster_triangles) };
-        mo::clodMesh mesh = mo::clodMesh{ .indices = indices.as_ptr(), .index_count = indices.length(),
-            .vertex_count = positions.length(), .vertex_positions = mesh_optimizer::floats_of(positions),
-            .vertex_positions_stride = 12 };
-        mo::glt_clod_output output = [](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group,
-            std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
-            return mesh_optimizer::take_group(context, group, clusters, count);
+        mo::clodMesh mesh = mo::clodMesh{
+            .indices = indices.as_ptr(),
+            .index_count = indices.length(),
+            .vertex_count = positions.length(),
+            .vertex_positions = mesh_optimizer::floats_of(positions),
+            .vertex_positions_stride = 12
         };
+        mo::glt_clod_output output = std::some([](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group, std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
+            return mesh_optimizer::take_group(context, group, clusters, count);
+        });
+        unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
+        return out;
+    }
+
+    std::darray<mesh_optimizer::lod_node> build_hierarchy(std::span<mesh_optimizer::lod_group> groups, usize level_count, usize width) {
+
+        mut std::darray<mesh_optimizer::lod_node> out = default;
+        if (groups.is_empty() || level_count == 0) { return out; }
+        mut std::darray<mo::clodGroup> given = std::darray<mo::clodGroup>::with_capacity(groups.length());
+        for (mesh_optimizer::lod_group& g : groups) {
+            given.push(mo::clodGroup{
+                .depth = cast::truncate<i32>(g.depth),
+                .simplified = mo::clodBounds{
+                    .center = [g.sphere.x, g.sphere.y, g.sphere.z],
+                    .radius = g.sphere.w,
+                    .error = g.error
+                }
+            });
+        }
+        usize bound = unsafe { mo::clodBuildHierarchyBound(groups.length(), width, level_count) };
+        mut std::darray<mo::clodNode> nodes = default;
+        nodes.resize(bound, mo::clodNode{});
+        usize made = unsafe { mo::clodBuildHierarchy(mut &nodes[0], given.as_span().as_ptr(), groups.length(), width, level_count) };
+        for (usize i : 0..made) {
+            mo::clodNode n = nodes[i];
+            out.push(mesh_optimizer::lod_node{
+                .sphere = std::math::vec4::make(n.bounds.center[0], n.bounds.center[1], n.bounds.center[2], n.bounds.radius),
+                .error = n.bounds.error,
+                .group = n.group,
+                .child_offset = n.child_offset,
+                .child_count = n.child_count
+            });
+        }
+        return out;
+    }
+
+
+    mesh_optimizer::cluster_lod build_cluster_lod_raw(std::span<u32> indices, std::raw_ptr<f32> positions, usize vertex_count,
+        usize position_stride, std::span<f32> attributes, std::span<f32> weights, std::span<u8> locked, usize cluster_triangles) {
+
+        mut mesh_optimizer::cluster_lod out = default;
+        if (indices.is_empty()) { return out; }
+        mo::clodConfig config = unsafe { mo::clodDefaultConfig(cluster_triangles) };
+        usize attribute_count = weights.length();
+        bool has_attributes = attribute_count > 0 && attributes.length() >= vertex_count * attribute_count;
+        mo::clodMesh mesh = mo::clodMesh{
+            .indices = indices.as_ptr(),
+            .index_count = indices.length(),
+            .vertex_count = vertex_count,
+            .vertex_positions = positions,
+            .vertex_positions_stride = position_stride,
+            .vertex_attributes = if (has_attributes) { attributes.as_ptr() } else { nullptr },
+            .vertex_attributes_stride = if (has_attributes) { attribute_count * 4 } else { 0 },
+            .vertex_lock = if (locked.length() >= vertex_count) { locked.as_ptr() } else { nullptr },
+            .attribute_weights = if (has_attributes) { weights.as_ptr() } else { nullptr },
+            .attribute_count = if (has_attributes) { attribute_count } else { 0 }
+        };
+        mo::glt_clod_output output = std::some([](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group, std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
+            return mesh_optimizer::take_group(context, group, clusters, count);
+        });
         unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
         return out;
     }

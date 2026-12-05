@@ -28,7 +28,8 @@ namespace GLT::launcher {
         std::log::level                         log_level = std::log::level::info;
 
         @std::args::option{
-            .value_name = "file", .help = "Draw a few frames, save the last one as a PNG and quit (docs and tests)"
+            .value_name = "file",
+            .help = "Draw a few frames, save the last one as a PNG and quit (docs and tests)"
         }
         std::string                             screenshot = default;
 

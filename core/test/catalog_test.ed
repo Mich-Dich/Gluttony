@@ -1,0 +1,134 @@
+import std;
+import plugin_system::catalog;
+
+
+
+// Choosing a project's plugins without plugin files: one per target (named, else picked automatically), extensions,
+// dependencies pulled in, and what is left out. `edaxc test` in core runs it
+
+// A component a plugin would bring
+@std::ecs::persist{ .name = "test_plugin.glow" }
+struct glow {
+
+    f32 amount = 1.0;
+}
+
+
+// A plugin as discovery would have read it
+GLT::catalog::plugin_entry plugin(std::str name, std::str target, i32 priority, std::span<std::str> needs) {
+
+    mut GLT::catalog::plugin_entry p = GLT::catalog::plugin_entry{
+        .name = std::string::from(name),
+        .display_name = std::string::from(name),
+        .target = std::string::from(target),
+        .renderer = target == "renderer",
+        .renderer_priority = priority,
+    };
+    for (std::str n : needs) { p.dependencies.push(std::string::from(n)); }
+    return p;
+}
+
+
+bool has(std::span<std::string> names, std::str name) {
+
+    for (std::string& n : names) {
+        if (n.as_str() == name) { return true; }
+    }
+    return false;
+}
+
+
+i32 main() {
+
+    std::array<std::str, 0> none = [];
+    std::array<std::str, 2> tool_needs = ["factory", "optimizer"];
+    std::array<std::str, 1> broken_needs = ["missing"];
+    std::array<std::str, 1> wants_physics = ["jolt"];
+    mut std::darray<GLT::catalog::plugin_entry> found = default;
+    found.push(plugin("forward", "renderer", 20, none.as_span()));
+    found.push(plugin("tracer", "renderer", 5, none.as_span()));
+    found.push(plugin("world", "world", 0, none.as_span()));
+    found.push(plugin("jolt", "physics", 0, none.as_span()));
+    found.push(plugin("bullet", "physics", 0, none.as_span()));
+    found.push(plugin("editor", "", 0, tool_needs.as_span()));
+    found.push(plugin("factory", "", 0, none.as_span()));
+    found.push(plugin("optimizer", "", 0, none.as_span()));
+    found.push(plugin("broken", "", 0, broken_needs.as_span()));
+    found.push(plugin("ragdolls", "", 0, wants_physics.as_span()));
+
+    // nothing named: one per target, automatically (the renderer by priority, else the first)
+    std::darray<std::string> nothing = default;
+    GLT::catalog::selection empty = GLT::catalog::resolve(found.as_span(), nothing.as_span());
+    run_time check (empty.picked.length() == 3) else "a pick per target";
+    run_time check (empty.picked[0].as_str() == "forward") else "the renderer with the highest priority";
+    run_time check (empty.picked[1].as_str() == "world" && empty.picked[2].as_str() == "jolt") else "the first of the others";
+    run_time check (empty.plugins.length() == 3) else "no extensions";
+
+    // named: the named target plugin wins, a second one of a target is left out, dependencies come along
+    std::darray<std::string> named = GLT::catalog::split_names(" tracer, editor ,bullet, forward,, nowhere ");
+    run_time check (named.length() == 5) else "split and trimmed";
+    GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
+    run_time check (chosen.picked[0].as_str() == "tracer") else "the renderer named first";
+    run_time check (chosen.picked[2].as_str() == "bullet") else "the physics named";
+    run_time check (!has(chosen.plugins.as_span(), "forward")) else "a second renderer is left out";
+    run_time check (has(chosen.plugins.as_span(), "factory") && has(chosen.plugins.as_span(), "optimizer"))
+        else "the editor's dependencies";
+    run_time check (chosen.plugins.length() == 6) else "tracer, world, bullet, editor and its two";
+
+    // left out: a missing dependency, a dependency on another target plugin than the one chosen
+    std::array<std::string, 3> odd = [std::string::from("broken"), std::string::from("ragdolls"), std::string::from("bullet")];
+    GLT::catalog::selection partial = GLT::catalog::resolve(found.as_span(), odd.as_span());
+    run_time check (!has(partial.plugins.as_span(), "broken")) else "its dependency isn't there";
+    run_time check (!has(partial.plugins.as_span(), "ragdolls")) else "it needs jolt, bullet runs";
+    run_time check (partial.notes.length() >= 2) else "both told";
+
+    // project.edp
+    std::str text = "name = Beacon\nplugins = editor, world\n  world =  world/main.world \nnamed = no\n";
+    run_time check (GLT::catalog::project_value(text, "name").expect("there").as_str() == "Beacon") else "name";
+    run_time check (GLT::catalog::project_value(text, "world").expect("there").as_str() == "world/main.world") else "trimmed";
+    run_time check (GLT::catalog::project_value(text, "thumbnail").is_none()) else "absent";
+
+    // what plugins bring, recorded, and the content that uses it: a region file with a value of its component, a file
+    // of its extension
+    std::filesystem::path root = std::filesystem::temp_dir() / "glt_catalog_test";
+    std::filesystem::path cache = root / "cache";
+    std::filesystem::path content = root / "content";
+    _ = std::filesystem::create_directories(content / "world");
+    std::array<GLT::catalog::plugin_feature, 2> brought = [
+        GLT::catalog::plugin_feature{ .plugin = std::string::from("glower"), .name = std::string::from("test_plugin.glow") },
+        GLT::catalog::plugin_feature{ .plugin = std::string::from("glower"), .kind = GLT::catalog::feature_kind::extension,
+            .name = std::string::from("glim") },
+    ];
+    GLT::catalog::record_features(cache, "glower", brought.as_span()).expect("recorded");
+    std::array<GLT::catalog::plugin_feature, 0> no_features = [];
+    GLT::catalog::record_features(cache, "plain", no_features.as_span()).expect("recorded");
+    std::darray<GLT::catalog::plugin_feature> read = GLT::catalog::read_features(cache);
+    run_time check (GLT::catalog::features_known(read.as_span(), "glower") && GLT::catalog::features_known(read.as_span(), "plain"))
+        else "both recorded";
+    run_time check (!GLT::catalog::features_known(read.as_span(), "never")) else "a plugin that never ran is unknown";
+    {
+        mut std::ecs::world w = std::ecs::world::make();
+        std::ecs::entity e = w.spawn(glow{});
+        std::ecs::entity other = w.spawn(std::ecs::parent{});
+        std::array<std::ecs::entity, 1> with = [e];
+        std::array<std::ecs::entity, 1> without = [other];
+        mut std::archive::writer a = std::archive::writer::make();
+        _ = w.save_entities(with.as_span(), mut a);
+        _ = std::filesystem::write_bytes(content / "world" / "lit.region", a.finish().as_span());
+        mut std::archive::writer b = std::archive::writer::make();
+        _ = w.save_entities(without.as_span(), mut b);
+        _ = std::filesystem::write_bytes(content / "world" / "plain.region", b.finish().as_span());
+    }
+    _ = std::filesystem::write_text(content / "shine.glim", "x");
+    std::darray<std::string> users = GLT::catalog::content_using(read.as_span(), "glower", content);
+    run_time check (users.length() == 2 && users[0].as_str() == "shine.glim" && users[1].as_str() == "world/lit.region")
+        else "the region with its component and the file of its extension";
+    run_time check (GLT::catalog::content_using(read.as_span(), "plain", content).is_empty()) else "nothing uses plain";
+    _ = std::filesystem::remove(content / "shine.glim");
+    _ = std::filesystem::remove(content / "world" / "lit.region");
+    _ = std::filesystem::remove(content / "world" / "plain.region");
+    _ = std::filesystem::remove(cache / "plugin_features.cfg");
+
+    std::println("catalog: all checks passed");
+    return 0;
+}

@@ -50,8 +50,7 @@ namespace GLT::launcher {
             } else {
                 match (text.as_str().parse<ft>()) {
                     std::some(v) => { f.get(mut out) = v; },
-                    std::none => std::log::warn(
-                        f"setting [{f.name}]: [{text}] doesn't read as a {std::type_name<ft>()}"),
+                    std::none => std::log::warn(f"setting [{f.name}]: [{text}] doesn't read as a {std::type_name<ft>()}"),
                 }
             }
             std::log::trace(f"setting [{f.name}] = [{text}]");

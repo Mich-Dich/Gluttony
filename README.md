@@ -2,31 +2,31 @@
 
 Gluttony is a game engine written in [Edax](https://github.com/Mich-Dich/edax), a language close to C++. It is the successor of the C++ engine now kept as *Gluttony_cpp_old*.
 
-The engine is a small core that runs plugins. The renderer, the editor and the world streaming are plugins like any other, so each can be swapped, rebuilt and reloaded on its own. Games are projects: a folder of assets, worlds and settings that the engine opens.
+The engine is a small core that runs plugins. The renderer, the editor and the world streaming are plugins like any other, so each can be swapped, rebuilt and reloaded on its own. Games are projects: a folder with a `project.edp` that the engine opens.
 
 This page is the introduction. The full explanation of every part lives in the wiki.
 
 ## Highlights
 
-- **Plugin core:** the engine finds the plugins next to it, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors).
+- **Plugin core:** the engine runs the plugins the project chose, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors). Some plugins fill a *target*, a part of the engine exactly one plugin provides (renderer, world, physics); the rest are extensions, any number of them.
 - **Assets:** meshes, textures, materials and instances are binary files of the project's content, kept by the Edax standard library's asset registry: ids that survive moves, references that keep assets loaded, hot reload. Images, models of every format assimp reads and text materials are imported into them.
 - **Sessions:** every playable instance has its own ECS world, events, clock and players. The editor edits one session and plays copies of it, several at once for multiplayer tests.
-- **Forward+ renderer:** clustered light culling, metallic-roughness shading, a material system with GLSL surface functions, textures, instances and hot reload. It draws into a window or offscreen into the editor.
+- **Forward+ renderer:** clustered light culling, metallic-roughness shading, shadows (sun cascades, spot and point lights in one atlas), a space sky, automatic exposure, bloom and AgX tonemapping, a material system with GLSL surface functions, textures, instances and hot reload. It draws into a window or offscreen into the editor.
 - **Editor:** a docked UI with Scene, World, Inspector, Content, Console, Profiler, Material and Settings windows. Panels can leave the main window and live in windows of their own.
 - **Large worlds:** worlds are split into regions with their own frames, streamed in and out around the camera and drawn relative to it.
-- **Launcher:** picks the engine and the project, and shows the wiki.
+- **Launcher:** picks the engine and the project, chooses the project's plugins and start world, and shows the wiki.
 
 ## Repository layout
 
 | Folder | Content |
 |---|---|
 | `core/` | The engine: application loop, plugin system, sessions, input actions, render system, materials, world spaces |
-| `plugin/editor/` | The editor |
+| `plugin/editor/` | The editor, with the mesh editor (preview, checks, GPU statistics, optimizing) |
 | `plugin/forward_plus/` | The Forward+ renderer |
 | `plugin/world/` | Regions, world files and streaming |
 | `plugin/engine_factory/` | The engine's own asset factories: images and text materials |
 | `plugin/assimp_factory/` | Imports models of every format assimp reads as meshes |
-| `plugin/mesh_optimizer/` | Mesh statistics, simplification, meshlets and cluster hierarchies (meshoptimizer) |
+| `plugin/mesh_optimizer/` | Mesh statistics, optimizing, simplification, meshlets and cluster hierarchies (meshoptimizer); the engine's mesh processing service |
 | `launcher/` | The launcher |
 
 Each plugin folder has a README with the details of that plugin.
@@ -38,14 +38,35 @@ The engine needs Linux with X11, a GPU with Vulkan 1.3, libshaderc and the Edax 
 ```sh
 cd core
 edaxc build                                   # the engine and every plugin, into build/engine/debug
-../build/engine/debug/engine path/to/project  # a project folder; an empty one gets a sample world
+../build/engine/debug/engine /abs/path/to/my_game/project.edp   # the launcher passes it the same way
 ```
+
+The engine must be given the absolute path to a project's `project.edp`; without it, it stops with an error. A project folder looks like this:
+
+```
+my_game/
+  project.edp     name, version, plugins, start world, ... (the launcher writes it)
+  content/        everything the project's people make: assets, materials, meshes, content/world/ (main.world and
+                  its .region files), content/config/input.cfg. The editor's Content browser shows this folder
+  log/            what the engine writes: engine.log, log/traces/ (Profiler › Export)
+  cache/          what the engine can work out again (mesh analyses): safe to delete
+  docs/, ...      anything else is the project's own and the engine leaves it alone
+```
+
+`project.edp` says which plugins run and which world opens first:
+
+```
+plugins = forward_plus, world, physics, editor   # one per target, any extensions
+world = world/main.world                         # relative to content/; empty: the session starts without a world
+```
+
+The engine reads the plugins in its `plugin` folder (`core/src/plugin_system/catalog`: the same code the launcher's plugin screen uses) and runs, for each target, the plugin the project names, else one it picks itself (the renderer with the highest priority, else the first by name), then every extension named and whatever they depend on. Plugins it doesn't run stay unloaded. A plugin says what it fills with `target` in its `GLT::api::plugin_info` (`""` for an extension). In the editor, a `.world` from Content dropped on the Scene (or double-clicked) opens in place of the open one.
 
 The launcher is built the same way from `launcher/`. `edaxc test` in `core/`, `plugin/world/`, `plugin/engine_factory/`, `plugin/assimp_factory/` and `plugin/mesh_optimizer/` runs the tests that need no window.
 
 ## Documentation
 
-The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Plans for work that hasn't started yet are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`).
+The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Plans and their progress are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`; lighting, shadows, sky and post-processing: `docs/roadmap/renderer.md`).
 
 
 

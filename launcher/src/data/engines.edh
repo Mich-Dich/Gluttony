@@ -1,6 +1,7 @@
 
 import std;
 import data::config;
+import engine::plugin_system::catalog;
 
 
 
@@ -34,6 +35,7 @@ namespace GLT::launcher {
         std::option<std::filesystem::absolute_path>             repository = std::none;
         bool                                                    found = false;
         std::darray<GLT::launcher::plugin_file>                 plugins = default;
+        std::darray<GLT::catalog::plugin_entry>                 catalog = default;  // what the plugins say about themselves
     }
 
     // STATIC VARIABLES ================================================================================================

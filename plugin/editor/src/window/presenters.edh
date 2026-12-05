@@ -24,8 +24,7 @@ namespace GLT::editor {
         std::option<std::ui::display::presenter>    gl = std::none;
         std::ui::immediate::context                 ui;
         std::ui::texture                            mark = default;         // the logo, white, tinted with the accent
-        // what the viewport shows until a renderer draws into it
-        std::ui::texture                            image = default;
+        std::ui::texture                            image = default;        // shown until a renderer draws into it
         GLT::editor::icon_set                       icons = default;        // the editor's pictures (GLT::editor::icon)
     }
 

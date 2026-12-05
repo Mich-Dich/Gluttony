@@ -32,8 +32,7 @@ namespace GLT::editor {
         std::text::font code =
             std::text::font::parse(std::embed("../../../../launcher/asset/font/JetBrainsMono_500Medium.ttf"))
             .expect("JetBrains Mono");
-        return std::ui::fonts::from_faces(std::text::font::default_sans(), std::text::font::default_sans_semibold(),
-            move code);
+        return std::ui::fonts::from_faces(std::text::font::default_sans(), std::text::font::default_sans_semibold(), move code);
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

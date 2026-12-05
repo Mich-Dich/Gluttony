@@ -25,8 +25,7 @@ namespace GLT::world {
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // A rotation and a move (f64) applied to `local`, made f32 at the end
-    private std::math::mat4x3 placed(std::math::quat<f64> rotation, std::math::vec3<f64> offset,
-        std::math::mat4x3 local) {
+    private std::math::mat4x3 placed(std::math::quat<f64> rotation, std::math::vec3<f64> offset, std::math::mat4x3 local) {
 
         mut std::math::mat4x3<f64> outer = std::math::mat4x3<f64>::from_quat(rotation);
         outer.c3 = offset;
@@ -50,6 +49,7 @@ namespace GLT::world {
 
         world.register_component<GLT::world::member>();
         world.register_component<GLT::world::observer>();
+        world.register_component<GLT::world::world_entity>();
     }
 
 
@@ -144,14 +144,19 @@ namespace GLT::world {
 
         static GLT::world::frame make(GLT::world::world_point origin, std::math::quat<f64> rotation) {
 
-            return GLT::world::frame{ .origin = origin, .rotation = rotation };
+            return GLT::world::frame{
+                .origin = origin,
+                .rotation = rotation
+            };
         }
 
 
         GLT::world::frame child(std::math::vec3<f64> offset, std::math::quat<f64> turn) {
 
-            return GLT::world::frame{ .origin = origin + rotation * offset,
-                .rotation = std::math::normalize(rotation * turn) };
+            return GLT::world::frame{
+                .origin = origin + rotation * offset,
+                .rotation = std::math::normalize(rotation * turn)
+            };    
         }
 
 
@@ -235,8 +240,7 @@ namespace GLT::world {
         }
 
 
-        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep,
-            f32 margin) {
+        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep, f32 margin) {
 
             if (find(keep) is std::some(kept)) {
                 if (GLT::world::outside_by(kept.shape, kept.place.to_local(point)) <= margin) {
@@ -297,8 +301,7 @@ namespace GLT::world {
                     // parents in a circle: placed in the world's frame
                     for (usize i : 0..regions.length()) {
                         if (!placed[i]) {
-                            regions[i].place = GLT::world::frame::identity().child(regions[i].offset,
-                                GLT::world::turned(regions[i].turn));
+                            regions[i].place = GLT::world::frame::identity().child(regions[i].offset, GLT::world::turned(regions[i].turn));
                             placed[i] = true;
                         }
                     }

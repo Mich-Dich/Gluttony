@@ -132,8 +132,7 @@ namespace importer {
                 if (words.length() < 4) { return std::error(std::format(f"line {line_number}: a face of fewer than 3 corners")); }
                 mut std::darray<u32> face = default;
                 for (usize i : 1..words.length()) {
-                    importer::corner c = match (importer::corner_of(words[i], positions.length(), uvs.length(),
-                        normals.length())) {
+                    importer::corner c = match (importer::corner_of(words[i], positions.length(), uvs.length(), normals.length())) {
                         std::some(found) => found,
                         std::none => return std::error(std::format(f"line {line_number}: the corner {words[i]} points nowhere")),
                     };
@@ -205,13 +204,11 @@ namespace importer {
                 v.normal = std::math::normalize_or_zero(face_normals[i]);
             }
             // the tangent made orthogonal to the normal; the sign says which way the bitangent goes
-            std::math::vec3 along = std::math::normalize_or_zero(tangents[i] - v.normal * std::math::dot(v.normal,
-                tangents[i]));
+            std::math::vec3 along = std::math::normalize_or_zero(tangents[i] - v.normal * std::math::dot(v.normal, tangents[i]));
             f32 w = if (std::math::dot(std::math::cross(v.normal, along), bitangents[i]) < 0.0) { -1.0 } else { 1.0 };
             v.tangent = std::math::vec4::make(along.x, along.y, along.z, w);
         }
-        return std::ok(GLT::render::mesh_asset::make(GLT::render::topology::triangles, vertices.as_span(),
-            indices.as_span()));
+        return std::ok(GLT::render::mesh_asset::make(GLT::render::topology::triangles, vertices.as_span(), indices.as_span()));
     }
 
     // CLASS IMPLEMENTATION ============================================================================================
@@ -221,7 +218,10 @@ namespace importer {
         std::darray<std::asset::binding> bindings() override {
 
             mut std::darray<std::asset::binding> out = default;
-            out.push(std::asset::binding{ .extension = std::string::from("obj"), .kind = std::string::from("glt.mesh") });
+            out.push(std::asset::binding{
+                .extension = std::string::from("obj"),
+                .kind = std::string::from("glt.mesh")
+            });
             return out;
         }
 

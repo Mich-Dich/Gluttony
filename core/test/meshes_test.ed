@@ -8,7 +8,8 @@ import render::material;
 
 
 // Mesh assets without a window: a mesh of parts saved and loaded again (parts, slots, bounds), a version 1 file (one
-// part, one slot, bounds computed), the engine's meshes' bounds, and the material of each slot. `edaxc test` in core
+// part, one slot, bounds computed), a mesh with levels of detail and clusters (and a detail that doesn't fit, refused),
+// the engine's meshes' bounds, and the material of each slot. `edaxc test` in core
 // runs it
 
 // Removes `dir` and everything below it
@@ -59,17 +60,48 @@ i32 main() {
         std::asset::ref<GLT::render::mesh_asset> r = assets.add(move made, "mesh/two.gmesh", "").expect("added");
         assets.save(r.asset()).expect("saved");
 
+        // the same mesh with detail: a level per part and two clusters, in virtual geometry mode
+        mut GLT::render::mesh_detail detail = GLT::render::mesh_detail{
+            .mode = GLT::render::detail_mode::virtual_geometry,
+            .lod = GLT::render::lod_settings{ .level_count = 2, .pixel_error = 2.0 },
+            .clustering = GLT::render::cluster_settings{ .cluster_size = 64, .error_scale = 1.5 },
+        };
+        detail.levels.push(GLT::render::lod_level{ .screen_size = 0.25, .error = 0.01, .triangles = 2, .first_range = 0 });
+        detail.lod_ranges.push(GLT::render::submesh{ .first_index = 0, .index_count = 3 });
+        detail.lod_ranges.push(GLT::render::submesh{ .first_index = 3, .index_count = 3, .material_slot = 1 });
+        detail.lod_indices = std::darray<u32>::from(indices.as_span());
+        detail.clusters.push(GLT::render::cluster{ .first_index = 0, .packed = 3, .parent_error = f32::max });
+        detail.clusters.push(GLT::render::cluster{ .first_index = 3, .packed = 3 | (1 << 16), .own_error = 0.5, .parent_error = f32::max });
+        detail.cluster_parts.push(GLT::render::cluster_part{ .first_cluster = 0, .cluster_count = 1 });
+        detail.cluster_parts.push(GLT::render::cluster_part{ .first_cluster = 1, .cluster_count = 1, .material_slot = 1 });
+        detail.cluster_indices = std::darray<u32>::from(indices.as_span());
+        detail.cluster_levels = 2;
+        run_time check (GLT::render::validate_detail(detail, 6, 2).is_none()) else "the detail fits the mesh";
+        mut GLT::render::mesh_detail broken = detail.clone();
+        broken.lod_indices.push(99);
+        run_time check (GLT::render::validate_detail(broken, 6, 2).is_some()) else "a level using a vertex the mesh hasn't is refused";
+        GLT::render::mesh_asset detailed = GLT::render::mesh_asset::make_detailed(GLT::render::topology::triangles,
+            corners.as_span(), indices.as_span(), parts.as_span(), slots.as_span(), move detail);
+        std::asset::ref<GLT::render::mesh_asset> d = assets.add(move detailed, "mesh/detailed.gmesh", "").expect("added");
+        assets.save(d.asset()).expect("saved");
+
         // a version 1 file: vertices, indices and info only
         mut std::asset::writer old = std::asset::writer::make();
-        old.write("info", GLT::render::mesh_info{ .vertex_size = cast::truncate<u32>(
-            std::size_of<GLT::render::shapes::vertex>()), .vertex_count = 3, .index_count = 3 });
+        old.write("info", GLT::render::mesh_info{
+            .vertex_size = cast::truncate<u32>(std::size_of<GLT::render::shapes::vertex>()),
+            .vertex_count = 3,
+            .index_count = 3
+        });
         old.write_bytes("vertices", unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&corners),
             3 * std::size_of<GLT::render::shapes::vertex>()) });
-        old.write_bytes("indices", unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&indices),
-            12) });
-        std::darray<u8> bytes = old.finish(std::asset::header{ .id = std::uuid::time_ordered(),
-            .kind = std::asset::key_of<GLT::render::mesh_asset>(), .kind_name = std::string::from("glt.mesh"),
-            .kind_version = 1, .name = std::string::from("old") });
+        old.write_bytes("indices", unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&indices), 12) });
+        std::darray<u8> bytes = old.finish(std::asset::header{
+            .id = std::uuid::time_ordered(),
+            .kind = std::asset::key_of<GLT::render::mesh_asset>(),
+            .kind_name = std::string::from("glt.mesh"),
+            .kind_version = 1,
+            .name = std::string::from("old")
+        });
         _ = std::filesystem::write_bytes(root / "mesh/old.gmesh", bytes.as_span());
 
         // the engine's meshes have bounds
@@ -90,6 +122,17 @@ i32 main() {
             else "the parts come back";
         run_time check (t.slots.length() == 2 && t.slots[1].name.as_str() == "moss") else "the slots come back";
         run_time check (near(t.bounds.box.max.x, 11.0)) else "the bounds come back";
+        run_time check (!(*t.data).get_detail().has_lods() && !(*t.data).get_detail().has_clusters()) else "no detail: nothing built";
+
+        std::asset::ref<GLT::render::mesh_asset> detailed = assets.load<GLT::render::mesh_asset>("mesh/detailed.gmesh")
+            .expect("the detailed mesh loads");
+        GLT::render::mesh_detail& dd = (*assets.get(detailed).expect("loaded").data).get_detail();
+        run_time check (dd.mode == GLT::render::detail_mode::virtual_geometry && dd.lod.level_count == 2 && near(dd.lod.pixel_error, 2.0)
+            && dd.clustering.cluster_size == 64 && near(dd.clustering.error_scale, 1.5)) else "the detail settings come back";
+        run_time check (dd.levels.length() == 1 && dd.lod_ranges.length() == 2 && dd.lod_indices.length() == 6 && near(dd.levels[0].screen_size, 0.25))
+            else "the levels come back";
+        run_time check (dd.clusters.length() == 2 && dd.clusters[1].packed >> 16 == 1 && near(dd.clusters[1].own_error, 0.5)
+            && dd.clusters[0].parent_error == f32::max && dd.cluster_parts.length() == 2 && dd.cluster_levels == 2) else "the clusters come back";
 
         std::asset::ref<GLT::render::mesh_asset> old = assets.load<GLT::render::mesh_asset>("mesh/old.gmesh")
             .expect("a version 1 file loads");
@@ -101,8 +144,10 @@ i32 main() {
     remove_tree(root);
 
     // each slot's material: its own where the component names one, else the entity's
-    GLT::render::material m = GLT::render::material{ .asset = std::string::from("material/rock.gmat"),
-        .slots = std::darray<std::string>::from([std::string{}, std::string::from("material/moss.gmat")]) };
+    GLT::render::material m = GLT::render::material{
+        .asset = std::string::from("material/rock.gmat"),
+        .slots = std::darray<std::string>::from([std::string{}, std::string::from("material/moss.gmat")])
+    };
     run_time check (m.for_slot(0) == "material/rock.gmat" && m.for_slot(1) == "material/moss.gmat"
         && m.for_slot(5) == "material/rock.gmat") else "the material of each slot";
 

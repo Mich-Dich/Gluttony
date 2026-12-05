@@ -38,8 +38,7 @@ namespace GLT::editor {
         _ = p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 5.0 }, caps.as_str(), GLT::editor::ui_label(t.faint));
         if (!count.is_empty()) {
             f32 cw = GLT::editor::pill_width(mut p, count);
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - cw, .y = r.y + 2.0 }, count, t.muted,
-                t.text.with_alpha(0.06));
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - cw, .y = r.y + 2.0 }, count, t.muted, t.text.with_alpha(0.06));
         }
     }
 
@@ -59,8 +58,7 @@ namespace GLT::editor {
     }
 
 
-    bool button(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::icon symbol, std::str label,
-        bool primary, u64 id) {
+    bool button(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::icon symbol, std::str label, bool primary, u64 id) {
 
         f32 text_w = {
             mut std::ui::painter p = s.painter();

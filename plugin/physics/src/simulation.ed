@@ -1,0 +1,705 @@
+
+import std;
+import engine::render::scene;
+import engine::world::space;
+import engine::physics::body;
+import jolt::shape;
+import jolt::world;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace physics_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far an entity may be from where its body was put before it counts as moved by something else (m, and the
+    // rotation's 1 - |dot|)
+    private compile_time f64 moved_distance = 0.0001;
+    private compile_time f64 moved_turn = 0.000001;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private jolt::rvec3 to_jolt(std::math::vec3<f64> p) {
+
+        return jolt::rvec3::make(cast<jolt::real>(p.x), cast<jolt::real>(p.y), cast<jolt::real>(p.z));
+    }
+
+
+    private std::math::vec3<f64> from_jolt(jolt::rvec3 p) {
+
+        return std::math::vec3<f64>::make(cast<f64>(p.x), cast<f64>(p.y), cast<f64>(p.z));
+    }
+
+
+    // An entity as a body's user data, and back
+    private u64 packed(std::ecs::entity e) {
+
+        return cast<u64>(e.generation) << 32 | cast<u64>(e.index);
+    }
+
+
+    private std::ecs::entity unpacked(u64 data) {
+
+        return std::ecs::entity{
+            .index = cast::truncate<u32>(data & 0xffffffff),
+            .generation = cast::truncate<u32>(data >> 32)
+        };
+    }
+
+
+    // A pair of bodies, the same whichever comes first
+    private u64 pair_key(jolt::body_id a, jolt::body_id b) {
+
+        u64 low = cast<u64>(a.value.min(b.value));
+        u64 high = cast<u64>(a.value.max(b.value));
+        return low << 32 | high;
+    }
+
+
+    private jolt::placement placement_of(physics_plugin::entity_place& at) {
+
+        return jolt::placement{
+            .position = physics_plugin::to_jolt(at.position),
+            .rotation = std::math::normalize(at.rotation.to<f32>())
+        };
+    }
+
+
+    // Whether the entity is somewhere else than its body was put
+    private bool moved(jolt::placement& was, jolt::placement& now) {
+
+        std::math::vec3<f64> d = physics_plugin::from_jolt(now.position) - physics_plugin::from_jolt(was.position);
+        f64 turn = 1.0 - cast<f64>(std::math::dot(was.rotation, now.rotation)).abs();
+        return std::math::length(d) > physics_plugin::moved_distance || turn > physics_plugin::moved_turn;
+    }
+
+
+    // The positions of a geometry's "position" field, moved by `offset` and scaled
+    private std::darray<std::math::vec3> positions_of(GLT::render::geometry_data& data, std::math::vec3 offset, std::math::vec3 scale) {
+
+        mut std::darray<std::math::vec3> out = default;
+        GLT::render::found_field found = match (data.find_field("position")) {
+            std::some(f) => f,
+            std::none => return out,
+        };
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset_in = cast<usize>(found.field.offset);
+        out.reserve(s.count);
+        for (usize i : 0..s.count) {
+            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(
+                i * stride + offset_in)) };
+            std::math::vec3 p = unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) };
+            out.push((p + offset) * scale);
+        }
+        return out;
+    }
+
+
+    // The triangles of `data` as a mesh shape
+    private std::result<jolt::shape, jolt::error> mesh_shape(GLT::render::geometry_data& data, std::math::vec3 offset,
+        std::math::vec3 scale) {
+
+        std::darray<std::math::vec3> vertices = physics_plugin::positions_of(data, offset, scale);
+        mut std::darray<u32> indices = std::darray<u32>::from(data.get_indices());
+        if (indices.is_empty()) {
+            for (usize i : 0..vertices.length()) { indices.push(cast::truncate<u32>(i)); }
+        }
+        return jolt::shape::make(jolt::mesh{ .vertices = vertices.as_span(), .indices = indices.as_span() });
+    }
+
+
+    // A geometry told apart from another: its address
+    private u64 key_of(GLT::render::geometry_data& data) {
+
+        return unsafe { cast::reinterpret<u64>(&data) };
+    }
+
+
+    private jolt::motion motion_of(std::option<GLT::physics::rigid_body>& rigid) {
+
+        match (rigid) {
+            std::some(r) => match (r.motion) {
+                GLT::physics::motion::still => return jolt::motion::still,
+                GLT::physics::motion::kinematic => return jolt::motion::kinematic,
+                GLT::physics::motion::dynamic => return jolt::motion::dynamic,
+            },
+            std::none => return jolt::motion::still,
+        }
+    }
+
+
+    private bool same_rigid(std::option<GLT::physics::rigid_body>& a, std::option<GLT::physics::rigid_body>& b) {
+
+        match (a) {
+            std::some(x) => match (b) {
+                std::some(y) => return x == y,
+                std::none => return false,
+            },
+            std::none => return b.is_none(),
+        }
+    }
+
+
+    // The geometry `e` shows, none without one
+    private std::option<GLT::render::geometry_data&> geometry_of(std::ecs::world& world, std::ecs::entity e) {
+
+        match (world.find<GLT::render::geometry>(e)) {
+            std::some(g) => return std::some(*g.data),
+            std::none => return std::none,
+        }
+    }
+
+
+    private GLT::physics::hit hit_of(jolt::hit& h, std::ecs::entity e) {
+
+        return GLT::physics::hit{
+            .entity = e,
+            .fraction = h.fraction,
+            .point = physics_plugin::from_jolt(h.point),
+            .normal = h.normal
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    physics_plugin::entity_place place_of(std::ecs::world& world, std::ecs::entity e) {
+
+        std::math::mat4x3 t = world.get<GLT::render::transform>(e).world;
+        std::math::vec3 scale = std::math::vec3::make(std::math::length(t.c0), std::math::length(t.c1), std::math::length(t.c2));
+        std::math::mat3 turned = std::math::mat3::from_columns(t.c0 / scale.x.max(1.0e-12), t.c1 / scale.y.max(1.0e-12),
+            t.c2 / scale.z.max(1.0e-12));
+        GLT::world::frame frame = GLT::world::frame_of(world, e);
+        return physics_plugin::entity_place{
+            .position = frame.to_world(t.c3).at,
+            .rotation = std::math::normalize(frame.rotation * std::math::quat::from_mat3(turned).to<f64>()),
+            .scale = scale,
+        };
+    }
+
+
+    std::result<jolt::shape, jolt::error> shape_of(GLT::physics::collider& c, std::math::vec3 scale,
+        std::option<GLT::render::geometry_data&> geometry) {
+
+        f32 across = scale.x.max(scale.z);
+        f32 most = across.max(scale.y);
+        if (c.shape == GLT::physics::shape_kind::mesh) {
+            match (geometry) {
+                std::some(g) => return physics_plugin::mesh_shape(g, c.offset, scale),
+                std::none => return std::error(jolt::error{
+                    .message = std::string::from("the entity has no geometry")
+                }),
+            }
+        }
+        jolt::shape base = match (c.shape) {
+            GLT::physics::shape_kind::box => {
+                std::math::vec3 half = c.half_extent * scale;
+                f32 smallest = half.x.min(half.y).min(half.z);
+                jolt::shape::make(jolt::box{ .half_extent = half, .convex_radius = (smallest * 0.5).min(0.05) })?
+            },
+            GLT::physics::shape_kind::sphere => jolt::shape::make(jolt::sphere{ .radius = c.radius * most })?,
+            GLT::physics::shape_kind::capsule => jolt::shape::make(jolt::capsule{
+                .half_height = c.half_height * scale.y,
+                .radius = c.radius * across
+            })?,
+            GLT::physics::shape_kind::cylinder => {
+                f32 half_height = c.half_height * scale.y;
+                f32 radius = c.radius * across;
+                jolt::shape::make(jolt::cylinder{
+                    .half_height = half_height,
+                    .radius = radius,
+                    .convex_radius = (half_height.min(radius) * 0.5).min(0.05)
+                })?
+            },
+            GLT::physics::shape_kind::mesh => return std::error(jolt::error{ .message = std::string::from("a mesh") }),
+        };
+        if (std::math::length(c.offset) == 0.0) { return std::ok(move base); }
+        return base.moved(c.offset * scale, std::math::quat::identity());
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class jolt_simulation {
+    public:
+
+        static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world) {
+
+            GLT::physics::settings settings = if (world.has_resource<GLT::physics::settings>()) {
+                world.resource<GLT::physics::settings>()
+            } else {
+                GLT::physics::settings{}
+            };
+            jolt::layers layers = jolt::layers::all(cast<u32>(GLT::physics::layer_count));
+            jolt::world simulated = jolt::world::make(jolt::world_settings{
+                .layers = layers,
+                .gravity = settings.gravity
+            })?;
+            return std::ok(physics_plugin::jolt_simulation{ .table = move layers, .physics = move simulated });
+        }
+
+
+        void update(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override {
+
+            std::trace::zone traced = std::trace::begin("physics");
+            GLT::physics::settings settings = if (world.has_resource<GLT::physics::settings>()) {
+                world.resource<GLT::physics::settings>()
+            } else {
+                GLT::physics::settings{}
+            };
+            if (physics.gravity() != settings.gravity) { physics.set_gravity(settings.gravity); }
+
+            remove_gone(mut world, mut events);
+            match_components(mut world, if (running) { settings.fixed_step } else { 0.0 });
+            if (!running) {
+                banked = 0.0;
+                return;
+            }
+            banked += seconds;
+            mut u32 taken = 0;
+            while (banked >= settings.fixed_step && taken < settings.max_steps) {
+                physics.step(settings.fixed_step);
+                post_contacts(mut events);
+                banked -= settings.fixed_step;
+                taken += 1;
+                stepped += 1;
+            }
+            if (taken == settings.max_steps) { banked = banked.min(settings.fixed_step); }
+            if (taken > 0) { write_back(mut world); }
+        }
+
+
+        void stop(mut std::ecs::world& world) mut override {
+
+            mut std::darray<std::ecs::entity> all = default;
+            for (std::map_entry<std::ecs::entity, physics_plugin::body_record> entry : bodies.entries()) {
+                all.push(entry.key);
+            }
+            for (std::ecs::entity e : all) { remove_body(e); }
+            touches.clear();
+        }
+
+
+        std::option<GLT::physics::hit> cast_ray(GLT::physics::ray r) override {
+
+            std::option<jolt::body_id> ignored = match (bodies.get(r.ignore)) {
+                std::some(record) => std::some(record.body),
+                std::none => std::none,
+            };
+            jolt::ray along = jolt::ray{
+                .origin = physics_plugin::to_jolt(r.origin),
+                .direction = r.direction,
+                .layers = r.layers,
+                .ignore = ignored.value_or(jolt::body_id::none())
+            };
+            match (physics.cast_ray(along)) {
+                std::some(h) => return std::some(physics_plugin::hit_of(h, entity_of(h.body))),
+                std::none => return std::none,
+            }
+        }
+
+
+        void cast_ray_all(GLT::physics::ray r, mut std::darray<GLT::physics::hit>& out) override {
+
+            std::option<jolt::body_id> ignored = match (bodies.get(r.ignore)) {
+                std::some(record) => std::some(record.body),
+                std::none => std::none,
+            };
+            jolt::ray along = jolt::ray{
+                .origin = physics_plugin::to_jolt(r.origin),
+                .direction = r.direction,
+                .layers = r.layers,
+                .ignore = ignored.value_or(jolt::body_id::none())
+            };
+            mut std::darray<jolt::hit> hits = default;
+            physics.cast_ray_all(along, mut hits);
+            for (jolt::hit& h : hits) { out.push(physics_plugin::hit_of(h, entity_of(h.body))); }
+        }
+
+
+        void overlap_sphere(std::math::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out) override {
+
+            jolt::shape ball = match (jolt::shape::make(jolt::sphere{ .radius = radius })) {
+                std::ok(s) => move s,
+                std::error(_) => return,
+            };
+            mut std::darray<jolt::body_id> found = default;
+            physics.overlap(ball, jolt::placement{ .position = physics_plugin::to_jolt(center) }, layers, jolt::body_id::none(), mut found);
+            for (jolt::body_id b : found) { out.push(entity_of(b)); }
+        }
+
+
+        bool has_body(std::ecs::entity e) override { return bodies.contains(e); }
+
+
+        u32 body_count() override { return physics.body_count(); }
+
+
+        u32 active_body_count() override { return physics.active_body_count(); }
+
+
+        std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e) override {
+
+            match (bodies.get(e)) {
+                std::some(record) => return std::some(GLT::physics::velocity{
+                    .linear = physics.linear_velocity(record.body),
+                    .angular = physics.angular_velocity(record.body)
+                }),
+                std::none => return std::none,
+            }
+        }
+
+
+        void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut override {
+
+            if (bodies.get(e) is std::some(record)) { physics.set_velocity(record.body, v.linear, v.angular); }
+        }
+
+
+        void add_impulse(std::ecs::entity e, std::math::vec3 impulse) mut override {
+
+            if (bodies.get(e) is std::some(record)) { physics.add_impulse(record.body, impulse); }
+        }
+
+
+        void add_force(std::ecs::entity e, std::math::vec3 force) mut override {
+
+            if (bodies.get(e) is std::some(record)) { physics.add_force(record.body, force); }
+        }
+
+
+        void wake_up(std::ecs::entity e) mut override {
+
+            if (bodies.get(e) is std::some(record)) { physics.wake_up(record.body); }
+        }
+
+
+        void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut override {
+
+            mut std::darray<jolt::debug_line> lines = default;
+            mut std::darray<jolt::debug_triangle> triangles = default;
+            physics.debug_draw(jolt::debug_draw_settings{}, mut lines, mut triangles);
+            for (jolt::debug_line& l : lines) {
+                out.push(GLT::physics::debug_line{
+                    .from = physics_plugin::from_jolt(l.from),
+                    .to = physics_plugin::from_jolt(l.to),
+                    .color = l.color
+                });
+            }
+        }
+
+
+        u64 steps() { return stepped; }
+
+    private:
+
+        // Bodies of entities that are gone or lost their collider removed; contact_ended posted for their contacts
+        void remove_gone(mut std::ecs::world& world, mut std::event::router& events) mut {
+
+            mut std::darray<std::ecs::entity> gone = default;
+            for (std::map_entry<std::ecs::entity, physics_plugin::body_record> entry : bodies.entries()) {
+                std::ecs::entity e = entry.key;
+                if (!world.alive(e) || !world.has<GLT::physics::collider>(e) || !world.has<GLT::render::transform>(e)) {
+                    gone.push(e);
+                }
+            }
+            for (std::ecs::entity e : gone) {
+                if (bodies.get(e) is std::some(record)) { end_contacts_of(record.body, mut events); }
+                remove_body(e);
+            }
+        }
+
+
+        // Bodies made, rebuilt and moved to match the components
+        void match_components(mut std::ecs::world& world, f32 seconds) mut {
+
+            mut std::darray<std::ecs::entity> colliding = default;
+            world.each([mut &colliding](std::ecs::entity e, GLT::physics::collider& c, GLT::render::transform& t) {
+                colliding.push(e);
+            });
+            mut bool added = false;
+            for (std::ecs::entity e : colliding) {
+                GLT::physics::collider& c = world.get<GLT::physics::collider>(e);
+                std::option<GLT::physics::rigid_body> rigid = match (world.find<GLT::physics::rigid_body>(e)) {
+                    std::some(r) => std::some(r),
+                    std::none => std::none,
+                };
+                u64 geometry = match (world.find<GLT::render::geometry>(e)) {
+                    std::some(g) => physics_plugin::key_of(*g.data),
+                    std::none => 0,
+                };
+                physics_plugin::entity_place at = physics_plugin::place_of(world, e);
+                jolt::placement now = physics_plugin::placement_of(at);
+                match (bodies.get(e)) {
+                    std::none => {
+                        build(mut world, e, std::none);
+                        added = true;
+                        continue;
+                    },
+                    std::some(record) => {
+                        bool rebuilt = record.collider != c || !physics_plugin::same_rigid(record.rigid, rigid) ||
+                            std::math::length(record.scale - at.scale) > 0.0001 ||
+                            (c.shape == GLT::physics::shape_kind::mesh && record.geometry != geometry);
+                        if (rebuilt) {
+                            GLT::physics::velocity kept = GLT::physics::velocity{
+                                .linear = physics.linear_velocity(record.body),
+                                .angular = physics.angular_velocity(record.body)
+                            };
+                            build(mut world, e, std::some(kept));
+                            continue;
+                        }
+                    },
+                }
+                // moved by something else: a kinematic body moves there over the next step, others are put there
+                mut physics_plugin::body_record& record = bodies.get_mut(e).expect("a body");
+                if (!physics_plugin::moved(record.placed, now)) { continue; }
+                if (physics_plugin::motion_of(record.rigid) == jolt::motion::kinematic && seconds > 0.0) {
+                    physics.move_kinematic(record.body, now, seconds);
+                } else {
+                    physics.set_placement(record.body, now, true);
+                }
+                record.placed = now;
+            }
+            if (added) { physics.optimize(); }
+        }
+
+
+        // The body of `e` made again from its components (none: it has no body, e.g. a mesh without geometry yet)
+        void build(mut std::ecs::world& world, std::ecs::entity e, std::option<GLT::physics::velocity> velocity_from) mut {
+
+            remove_body(e);
+            GLT::physics::collider c = world.get<GLT::physics::collider>(e);
+            std::option<GLT::physics::rigid_body> rigid = match (world.find<GLT::physics::rigid_body>(e)) {
+                std::some(r) => std::some(r),
+                std::none => std::none,
+            };
+            physics_plugin::entity_place at = physics_plugin::place_of(world, e);
+            std::option<GLT::render::geometry_data&> geometry = physics_plugin::geometry_of(world, e);
+            u64 key = match (geometry) {
+                std::some(g) => physics_plugin::key_of(g),
+                std::none => 0,
+            };
+            jolt::shape shape = match (physics_plugin::shape_of(c, at.scale, geometry)) {
+                std::ok(s) => move s,
+                std::error(_) => return,                            // a mesh whose geometry isn't there yet
+            };
+            jolt::motion motion = physics_plugin::motion_of(rigid);
+            // a mesh is only for still bodies in Jolt
+            jolt::motion made = if (c.shape == GLT::physics::shape_kind::mesh) { jolt::motion::still } else { motion };
+            GLT::physics::rigid_body r = rigid.clone().value_or(GLT::physics::rigid_body{});
+            GLT::physics::velocity v = velocity_from.value_or(GLT::physics::velocity{});
+            jolt::placement placed = physics_plugin::placement_of(at);
+            jolt::body_desc desc = jolt::body_desc{
+                .shape = shape,
+                .position = placed.position,
+                .rotation = placed.rotation,
+                .motion = made,
+                .layer = c.layer.min(GLT::physics::layer_count - 1),
+                .linear_velocity = v.linear,
+                .angular_velocity = v.angular,
+                .friction = c.friction,
+                .restitution = c.restitution,
+                .linear_damping = r.linear_damping,
+                .angular_damping = r.angular_damping,
+                .gravity_factor = r.gravity_factor,
+                .mass = r.mass,
+                .quality = if (r.continuous) { jolt::quality::continuous } else { jolt::quality::discrete },
+                .sensor = c.sensor,
+                .allow_sleeping = r.allow_sleeping,
+            };
+            jolt::body_id body = match (physics.add(desc)) {
+                std::ok(b) => b,
+                std::error(err) => {
+                    std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
+                    return;
+                },
+            };
+            physics.set_user_data(body, physics_plugin::packed(e));
+            _ = bodies.insert(e, physics_plugin::body_record{
+                .body = body,
+                .collider = c,
+                .rigid = rigid,
+                .scale = at.scale,
+                .placed = placed,
+                .geometry = key
+            });
+        }
+
+
+        // The dynamic entities' transforms written from their bodies
+        void write_back(mut std::ecs::world& world) mut {
+
+            mut std::darray<std::ecs::entity> moving = default;
+            mut std::darray<jolt::body_id> ids = default;
+            for (std::map_entry<std::ecs::entity, physics_plugin::body_record> entry : bodies.entries()) {
+                if (physics.motion(entry.value.body) != jolt::motion::dynamic) { continue; }
+                if (!physics.is_active(entry.value.body)) { continue; }
+                moving.push(entry.key);
+                ids.push(entry.value.body);
+            }
+            mut std::darray<jolt::placement> placements = default;
+            _ = physics.placements(ids.as_span(), mut placements);
+            for (usize i : 0..moving.length()) {
+                std::ecs::entity e = moving[i];
+                jolt::placement& p = placements[i];
+                mut physics_plugin::body_record& record = bodies.get_mut(e).expect("a body");
+                record.placed = p;
+                GLT::world::frame frame = GLT::world::frame_of(world, e);
+                std::math::vec3 local = frame.to_local(GLT::world::world_point{ .at = physics_plugin::from_jolt(p.position) });
+                std::math::quat turn = std::math::normalize((std::math::conjugate(frame.rotation) * p.rotation.to<f64>()).to<f32>());
+                world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::trs(local, turn, record.scale);
+            }
+        }
+
+
+        // The contacts of the last step as contact_began / contact_ended
+        void post_contacts(mut std::event::router& events) mut {
+
+            mut std::darray<u64> keys = default;
+            for (std::map_entry<u64, physics_plugin::touching> entry : touches.entries()) { keys.push(entry.key); }
+            for (u64 key : keys) {
+                if (touches.get_mut(key) is std::some(t)) { t.seen = false; }
+            }
+            for (jolt::contact& c : physics.contacts()) {
+                u64 key = physics_plugin::pair_key(c.a, c.b);
+                match (c.kind) {
+                    jolt::contact_kind::added => match (touches.get_mut(key)) {
+                        std::some(t) => {                                   // another part, or found again on waking
+                            t.dormant = false;
+                            t.seen = true;
+                            t.misses = 0;
+                        },
+                        std::none => {
+                            std::ecs::entity a = entity_of(c.a);
+                            std::ecs::entity b = entity_of(c.b);
+                            _ = touches.insert(key, physics_plugin::touching{
+                                .a = c.a,
+                                .b = c.b,
+                                .entity_a = a,
+                                .entity_b = b,
+                                .seen = true
+                            });
+                            events.post(GLT::physics::contact_began{
+                                .a = a,
+                                .b = b,
+                                .point = physics_plugin::from_jolt(c.point),
+                                .normal = c.normal,
+                                .sensor = c.sensor
+                            });
+                        },
+                    },
+                    jolt::contact_kind::removed => {
+                        if (asleep(c.a) || asleep(c.b)) {
+                            if (touches.get_mut(key) is std::some(t)) { t.dormant = true; }
+                            continue;
+                        }
+                        match (touches.remove(key)) {
+                            std::some(t) => events.post(GLT::physics::contact_ended{
+                                .a = t.entity_a,
+                                .b = t.entity_b
+                            }),
+                            std::none => {},
+                        }
+                    },
+                    jolt::contact_kind::persisted => {},
+                }
+            }
+            // dormant pairs whose bodies woke up without touching again
+            mut std::darray<u64> parted = default;
+            keys.clear();
+            for (std::map_entry<u64, physics_plugin::touching> entry : touches.entries()) {
+                physics_plugin::touching& t = entry.value;
+                if (t.dormant && !t.seen && (awake(t.a) || awake(t.b))) { keys.push(entry.key); }
+            }
+            for (u64 key : keys) {
+                mut physics_plugin::touching& t = touches.get_mut(key).expect("a pair");
+                t.misses += 1;
+                if (t.misses >= 2) { parted.push(key); }
+            }
+            for (u64 key : parted) {
+                match (touches.remove(key)) {
+                    std::some(t) => events.post(GLT::physics::contact_ended{ .a = t.entity_a, .b = t.entity_b }),
+                    std::none => {},
+                }
+            }
+        }
+
+
+        // A body that moves but sleeps now
+        bool asleep(jolt::body_id body) {
+
+            return physics.contains(body) && physics.motion(body) != jolt::motion::still && !physics.is_active(body);
+        }
+
+
+        bool awake(jolt::body_id body) { return physics.contains(body) && physics.is_active(body); }
+
+
+        // contact_ended for every pair `body` touches, and the other bodies woken (it is being removed: Jolt
+        // reports nothing for it)
+        void end_contacts_of(jolt::body_id body, mut std::event::router& events) mut {
+
+            mut std::darray<u64> ended = default;
+            for (std::map_entry<u64, physics_plugin::touching> entry : touches.entries()) {
+                if (entry.value.a == body || entry.value.b == body) { ended.push(entry.key); }
+            }
+            for (u64 key : ended) {
+                match (touches.remove(key)) {
+                    std::some(t) => {
+                        // what rested on it falls (Jolt wakes nothing when a body is removed)
+                        jolt::body_id other = if (t.a == body) { t.b } else { t.a };
+                        if (physics.contains(other)) { physics.wake_up(other); }
+                        events.post(GLT::physics::contact_ended{ .a = t.entity_a, .b = t.entity_b });
+                    },
+                    std::none => {},
+                }
+            }
+        }
+
+
+        void remove_body(std::ecs::entity e) mut {
+
+            match (bodies.remove(e)) {
+                std::some(record) => { if (physics.contains(record.body)) { physics.remove(record.body); } },
+                std::none => {},
+            }
+        }
+
+
+        std::ecs::entity entity_of(jolt::body_id body) {
+
+            if (!physics.contains(body)) { return std::ecs::entity::null(); }
+            return physics_plugin::unpacked(physics.user_data(body));
+        }
+
+
+        jolt::layers                                                    table;
+        jolt::world                                                     physics;
+        std::hash_map<std::ecs::entity, physics_plugin::body_record>    bodies = default;
+        f32                                                             banked = 0.0;         // seconds not stepped yet (< a fixed step)
+        std::hash_map<u64, physics_plugin::touching>                    touches = default;    // by their bodies, with their entities
+        u64                                                             stepped = 0;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

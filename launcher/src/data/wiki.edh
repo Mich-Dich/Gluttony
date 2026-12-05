@@ -33,12 +33,9 @@ namespace GLT::launcher {
     // One line of a wiki page, with its Markdown marks removed
     struct block {
         GLT::launcher::block_kind               kind = GLT::launcher::block_kind::paragraph;
-        // The text; for an image its alt text
-        std::string                             text = default;
-        // An image's source as written: a path in the wiki, or an http(s) URL
-        std::string                             source = default;
-        // An image's width in pixels when the page gives one (`<img width="600">`); 0: its own
-        f32                                     width = 0.0;
+        std::string                             text = default;      // for an image: its alt text
+        std::string                             source = default;    // a path in the wiki or an http(s) URL
+        f32                                     width = 0.0;         // pixels from `<img width>`; 0: its own
     }
 
     // A picture of a page being downloaded (curl) into the wiki's cache
@@ -61,19 +58,14 @@ namespace GLT::launcher {
     struct wiki {
         std::string                             dir = default;
         std::string                             url = default;
-        // The folder is a clone
-        bool                                    cloned = false;
-        // The commit checked out, short
-        std::string                             head = default;
-        // Unix seconds of the commit checked out (when the wiki last changed)
-        i64                                     synced_at = 0;
-        // Page names (file names without `.md`), sorted
-        std::darray<std::string>                pages = default;
+        bool                                    cloned = false;       // the folder is a clone
+        std::string                             head = default;       // the commit checked out, short
+        i64                                     synced_at = 0;        // unix seconds of that commit
+        std::darray<std::string>                pages = default;      // file names without `.md`, sorted
         GLT::launcher::wiki_job                 job = GLT::launcher::wiki_job::idle;
         std::option<std::process::child>        running = std::none;
-        // What the last job said: empty when it worked
-        std::string                             problem = default;
-        // Pictures being downloaded, and URLs that couldn't be (not tried again)
+        std::string                             problem = default;    // of the last job; empty when it worked
+        // Pictures being downloaded, and URLs that failed (not tried again)
         std::darray<GLT::launcher::download>    downloads = default;
         std::darray<std::string>                failed = default;
 

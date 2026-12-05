@@ -2,8 +2,11 @@
 import std;
 import render::material;
 import render::mesh;
+import render::mesh_processing;
 import inspect::registry;
 import input::action;
+import asset::templates;
+import settings::registry;
 
 
 
@@ -21,23 +24,19 @@ namespace GLT::game {
     // (main thread): loaded once, whatever number of sessions use it
     struct services {
 
-        // the project's assets: the files of its content (`<project>/asset`) and the engine's resident ones, loaded,
-        // saved, imported and reloaded when they change on disk. Kinds and factories are registered by the engine
-        // and by plugins
-        std::asset::registry                        assets;
-        // what the registry loaded, reloaded or unloaded this pass (std::asset::registry::take_changes, taken once by
-        // the application before the plugins' updates)
-        std::darray<std::asset::change>             asset_changes = default;
-        // the project's materials, instances and textures (renderers resolve entities' materials here)
-        GLT::render::material_library               materials;
-        // how tools show components (the editor's Inspector)
-        GLT::inspect::registry                      inspectors;
-        // the action structs sessions fill from their players' input
-        GLT::input::action_registry                 actions;
+        std::asset::registry                        assets;                     // the project's content and the engine's resident assets
+        std::darray<std::asset::change>             asset_changes = default;    // loaded, reloaded or unloaded this pass
+        GLT::render::material_library               materials;                  // materials, instances and textures
+        GLT::inspect::registry                      inspectors;                 // how tools show components
+        GLT::input::action_registry                 actions;                    // what sessions fill from their players' input
+        GLT::asset::template_registry               templates;                  // the assets the Content browser makes
+        GLT::settings::settings_registry            settings;                   // what plugins show in the tools' settings windows
+        // statistics and optimization of meshes, while a plugin provides them (mesh_optimizer: none without it)
+        std::option<std::shared_ptr<GLT::render::mesh_processor>> mesh_processing = std::none;
 
-        // The services of the project at `project`, with the engine's asset kinds, resident meshes and action structs
-        // registered
-        static GLT::game::services make(std::filesystem::path project);
+        // The services of the project whose content folder is `content` (assets from it, input bindings from
+        // content/config/input.cfg), with the engine's asset kinds, resident meshes and action structs registered
+        static GLT::game::services make(std::filesystem::path content);
 
         // The registry's update for this pass: files changed on disk reloaded, what nothing keeps unloaded, the changes
         // taken into asset_changes and passed to the material library. Once per pass, before the plugins

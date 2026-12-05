@@ -62,13 +62,12 @@ namespace GLT::render {
 
         bool                                        is_instance = false;
         bool                                        is_file = false;
-        bool                                        edited = false;         // changed in memory, not saved
-        std::option<GLT::render::material_source>   material = std::none;   // read without problems (materials)
-        std::option<GLT::render::instance_source>   instance = std::none;   // read without problems (instances)
+        bool                                        edited = false;          // changed in memory, not saved
+        std::option<GLT::render::material_source>   material = std::none;    // read without problems (materials)
+        std::option<GLT::render::instance_source>   instance = std::none;    // read without problems (instances)
         std::option<std::shared_ptr<GLT::render::material_asset>> asset = std::none;
-        std::darray<GLT::render::source_problem>    problems = default;     // reading and checking it
-        // asked for, loaded in the next update (drawn with the standard material until then)
-        bool                                        pending = false;
+        std::darray<GLT::render::source_problem>    problems = default;      // reading and checking it
+        bool                                        pending = false;         // loaded next update (standard material until then)
     }
 
 
@@ -126,7 +125,10 @@ namespace GLT::render {
     // A problem at the scanner's line
     private GLT::render::source_problem problem_at(GLT::render::scanner& s, std::str message) {
 
-        return GLT::render::source_problem{ .line = s.line, .message = std::string::from(message) };
+        return GLT::render::source_problem{
+            .line = s.line,
+            .message = std::string::from(message)
+        };
     }
 
 
@@ -144,8 +146,7 @@ namespace GLT::render {
 
     private bool is_number_start(u8 b) {
 
-        return (b >= 48
-            && b <= 57) || b == GLT::render::byte_minus || b == GLT::render::byte_plus || b == GLT::render::byte_dot;
+        return (b >= 48 && b <= 57) || b == GLT::render::byte_minus || b == GLT::render::byte_plus || b == GLT::render::byte_dot;
     }
 
 
@@ -160,12 +161,10 @@ namespace GLT::render {
             } else if (b == GLT::render::byte_space || b == GLT::render::byte_tab || b == GLT::render::byte_return) {
                 s.at += 1;
             }
-                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length()
-                && s.text.byte(s.at + 1) == GLT::render::byte_slash) {
+                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_slash) {
                 while (s.at < s.text.length() && s.text.byte(s.at) != GLT::render::byte_newline) { s.at += 1; }
             }
-                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length()
-                && s.text.byte(s.at + 1) == GLT::render::byte_star) {
+                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_star) {
                 s.at += 2;
                 while (s.at < s.text.length() && !(s.text.byte(s.at) == GLT::render::byte_star
                     && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_slash)) {
@@ -222,8 +221,7 @@ namespace GLT::render {
     }
 
 
-    private std::result<std::str, GLT::render::source_problem> expect_word(mut GLT::render::scanner& s,
-        std::static_str what) {
+    private std::result<std::str, GLT::render::source_problem> expect_word(mut GLT::render::scanner& s, std::static_str what) {
 
         match (GLT::render::word(mut s)) {
             std::some(w) => return std::ok(w),
@@ -250,8 +248,7 @@ namespace GLT::render {
         std::str digits = s.text.slice(from, s.at);
         match (digits.parse<f32>()) {
             std::some(v) => return std::ok(v),
-            std::none => return std::error(GLT::render::problem_at(s,
-                std::format(f"\"{digits}\" isn't a number").as_str())),
+            std::none => return std::error(GLT::render::problem_at(s, std::format(f"\"{digits}\" isn't a number").as_str())),
         }
     }
 
@@ -326,14 +323,12 @@ namespace GLT::render {
 
 
     // The value of a `kind` parameter written as `v`
-    private std::option<GLT::render::parameter_value> value_for(GLT::render::parameter_kind kind,
-        GLT::render::raw_value& v) {
+    private std::option<GLT::render::parameter_value> value_for(GLT::render::parameter_kind kind, GLT::render::raw_value& v) {
 
         usize wanted = GLT::render::components_of(kind);
         if (wanted > 0) {
             if (v is GLT::render::raw_value::tuple(items)) {
-                bool fits =
-                    items.length() == wanted || (kind == GLT::render::parameter_kind::color && items.length() == 3);
+                bool fits = items.length() == wanted || (kind == GLT::render::parameter_kind::color && items.length() == 3);
                 if (fits) {
                     return std::some(GLT::render::parameter_value::vector(GLT::render::tuple_vector(items.as_span())));
                 }
@@ -370,8 +365,7 @@ namespace GLT::render {
 
         return match (v) {
             GLT::render::raw_value::number(n) => GLT::render::parameter_value::number(n),
-            GLT::render::raw_value::tuple(items) => GLT::render::parameter_value::vector(
-                GLT::render::tuple_vector(items.as_span())),
+            GLT::render::raw_value::tuple(items) => GLT::render::parameter_value::vector(GLT::render::tuple_vector(items.as_span())),
             GLT::render::raw_value::word(w) => GLT::render::parameter_value::boolean(w.as_str() == "true"),
             GLT::render::raw_value::text(t) => GLT::render::parameter_value::texture(t.clone()),
         };
@@ -402,8 +396,7 @@ namespace GLT::render {
 
 
     // `value` made to fit `kind` when it can: an instance's numbers become integers, a vector's extra components go
-    private std::option<GLT::render::parameter_value> coerce(GLT::render::parameter_kind kind,
-        GLT::render::parameter_value& value) {
+    private std::option<GLT::render::parameter_value> coerce(GLT::render::parameter_kind kind, GLT::render::parameter_value& value) {
 
         if (GLT::render::value_fits(kind, value)) { return std::some(value.clone()); }
         if (kind == GLT::render::parameter_kind::integer) {
@@ -422,26 +415,19 @@ namespace GLT::render {
     }
 
 
-    private std::result<GLT::render::blend_mode, GLT::render::source_problem> blend_of(mut GLT::render::scanner& s) {
+    // A word of `s` as an alternative of `E` (`what` names it in the problem: "a blend mode")
+    private template<type E>
+    std::result<E, GLT::render::source_problem> enum_of(mut GLT::render::scanner& s, std::str what) {
 
-        std::str w = GLT::render::expect_word(mut s, "opaque, masked, translucent or additive")?;
-        if (w == "opaque") { return std::ok(GLT::render::blend_mode::opaque); }
-        if (w == "masked") { return std::ok(GLT::render::blend_mode::masked); }
-        if (w == "translucent") { return std::ok(GLT::render::blend_mode::translucent); }
-        if (w == "additive") { return std::ok(GLT::render::blend_mode::additive); }
-        return std::error(GLT::render::problem_at(s,
-            std::format(f"\"{w}\" isn't a blend mode: opaque, masked, translucent or additive").as_str()));
-    }
-
-
-    private std::result<GLT::render::shading_model, GLT::render::source_problem> shading_of(
-        mut GLT::render::scanner& s) {
-
-        std::str w = GLT::render::expect_word(mut s, "lit or unlit")?;
-        if (w == "lit") { return std::ok(GLT::render::shading_model::lit); }
-        if (w == "unlit") { return std::ok(GLT::render::shading_model::unlit); }
-        return std::error(GLT::render::problem_at(s,
-            std::format(f"\"{w}\" isn't a shading model: lit or unlit").as_str()));
+        std::string words = GLT::render::words_of<E>();
+        std::str w = match (GLT::render::word(mut s)) {
+            std::some(found) => found,
+            std::none => return std::error(GLT::render::problem_at(s, std::format(f"expected {words.as_str()}").as_str())),
+        };
+        match (GLT::render::from_word<E>(w)) {
+            std::some(value) => return std::ok(value),
+            std::none => return std::error(GLT::render::problem_at(s, std::format(f"\"{w}\" isn't {what}: {words.as_str()}").as_str())),
+        }
     }
 
 
@@ -458,8 +444,8 @@ namespace GLT::render {
     private std::result<bool, GLT::render::source_problem> setting(mut GLT::render::scanner& s, std::str key,
         mut GLT::render::settings_override& into) {
 
-        if (key == "blend") { into.blend = std::some(GLT::render::blend_of(mut s)?); }
-        else if (key == "shading") { into.shading = std::some(GLT::render::shading_of(mut s)?); }
+        if (key == "blend") { into.blend = std::some(GLT::render::enum_of<GLT::render::blend_mode>(mut s, "a blend mode")?); }
+        else if (key == "shading") { into.shading = std::some(GLT::render::enum_of<GLT::render::shading_model>(mut s, "a shading model")?); }
         else if (key == "two_sided") { into.two_sided = std::some(GLT::render::bool_of(mut s)?); }
         else if (key == "alpha_cutoff") {
             f32 cut = GLT::render::read_number(mut s)?;
@@ -474,40 +460,18 @@ namespace GLT::render {
 
 
     // The attributes of a parameter: `{ group = "..."; min = 0; ... }` (the '{' is taken)
-    private std::result<void, GLT::render::source_problem> attributes(mut GLT::render::scanner& s,
-        mut GLT::render::parameter& p) {
+    private std::result<void, GLT::render::source_problem> attributes(mut GLT::render::scanner& s, mut GLT::render::parameter& p) {
 
         while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-            std::str key = GLT::render::expect_word(mut s,
-                "an attribute (group, description, min, max, usage, wrap, filter) or '}'")?;
+            std::str key = GLT::render::expect_word(mut s, "an attribute (group, description, min, max, usage, wrap, filter) or '}'")?;
             GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
             if (key == "group") { p.group = GLT::render::quoted(mut s)?; }
             else if (key == "description") { p.description = GLT::render::quoted(mut s)?; }
             else if (key == "min") { p.min = GLT::render::read_number(mut s)?; }
             else if (key == "max") { p.max = GLT::render::read_number(mut s)?; }
-            else if (key == "usage") {
-                std::str w = GLT::render::expect_word(mut s, "color, linear or normal")?;
-                p.usage = if (w == "color") { GLT::render::texture_usage::color }
-                    else if (w == "linear") { GLT::render::texture_usage::linear }
-                    else if (w == "normal") { GLT::render::texture_usage::normal }
-                    else { return std::error(GLT::render::problem_at(s,
-                        std::format(f"\"{w}\" isn't a usage: color, linear or normal").as_str())); };
-            }
-            else if (key == "wrap") {
-                std::str w = GLT::render::expect_word(mut s, "repeat, clamp or mirror")?;
-                p.wrap = if (w == "repeat") { GLT::render::texture_wrap::repeat }
-                    else if (w == "clamp") { GLT::render::texture_wrap::clamp }
-                    else if (w == "mirror") { GLT::render::texture_wrap::mirror }
-                    else { return std::error(GLT::render::problem_at(s,
-                        std::format(f"\"{w}\" isn't a wrap: repeat, clamp or mirror").as_str())); };
-            }
-            else if (key == "filter") {
-                std::str w = GLT::render::expect_word(mut s, "linear or nearest")?;
-                p.filter = if (w == "linear") { GLT::render::texture_filter::linear }
-                    else if (w == "nearest") { GLT::render::texture_filter::nearest }
-                    else { return std::error(GLT::render::problem_at(s,
-                        std::format(f"\"{w}\" isn't a filter: linear or nearest").as_str())); };
-            }
+            else if (key == "usage") { p.usage = GLT::render::enum_of<GLT::render::texture_usage>(mut s, "a usage")?; }
+            else if (key == "wrap") { p.wrap = GLT::render::enum_of<GLT::render::texture_wrap>(mut s, "a wrap")?; }
+            else if (key == "filter") { p.filter = GLT::render::enum_of<GLT::render::texture_filter>(mut s, "a filter")?; }
             else {
                 return std::error(GLT::render::problem_at(s,
                     std::format(f"\"{key}\" isn't an attribute: group, description, min, max, usage, wrap or filter")
@@ -524,20 +488,21 @@ namespace GLT::render {
         mut std::darray<GLT::render::parameter>& into) {
 
         while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-            std::str kind_word = GLT::render::expect_word(mut s,
-                "a kind (float, int, bool, vec2, vec3, vec4, color, texture, switch) or '}'")?;
-            GLT::render::parameter_kind kind = match (GLT::render::kind_of_name(kind_word)) {
+            std::string kinds = GLT::render::words_of<GLT::render::parameter_kind>();
+            std::str kind_word = match (GLT::render::word(mut s)) {
+                std::some(found) => found,
+                std::none => return std::error(GLT::render::problem_at(s,
+                    std::format(f"expected a kind ({kinds.as_str()}) or '}}'").as_str())),
+            };
+            GLT::render::parameter_kind kind = match (GLT::render::from_word<GLT::render::parameter_kind>(kind_word)) {
                 std::some(k) => k,
                 std::none => return std::error(GLT::render::problem_at(s,
-                    std::format(
-                    f"\"{kind_word}\" isn't a kind: float, int, bool, vec2, vec3, vec4, color, texture or switch")
-                    .as_str())),
+                    std::format(f"\"{kind_word}\" isn't a kind: {kinds.as_str()}").as_str())),
             };
             std::str name = GLT::render::expect_word(mut s, "the parameter's name")?;
             for (GLT::render::parameter& other : into) {
                 if (other.name.as_str() == name) {
-                    return std::error(GLT::render::problem_at(s,
-                        std::format(f"\"{name}\" is declared twice").as_str()));
+                    return std::error(GLT::render::problem_at(s, std::format(f"\"{name}\" is declared twice").as_str()));
                 }
             }
             GLT::render::expect(mut s, GLT::render::byte_equals, "'=' and the default value")?;
@@ -545,10 +510,13 @@ namespace GLT::render {
             GLT::render::parameter_value value = match (GLT::render::value_for(kind, v)) {
                 std::some(x) => move x,
                 std::none => return std::error(GLT::render::problem_at(s,
-                    std::format(f"the default of \"{name}\" isn't a {GLT::render::kind_name(kind)}").as_str())),
+                    std::format(f"the default of \"{name}\" isn't a {GLT::render::word_of<GLT::render::parameter_kind>(kind)}").as_str())),
             };
-            mut GLT::render::parameter p = GLT::render::parameter{ .name = std::string::from(name), .kind = kind,
-                .value = move value };
+            mut GLT::render::parameter p = GLT::render::parameter{
+                .name = std::string::from(name),
+                .kind = kind,
+                .value = move value
+            };
             if (kind == GLT::render::parameter_kind::texture && name.ends_with("normal_map")) {
                 p.usage = GLT::render::texture_usage::normal;
             }
@@ -581,8 +549,10 @@ namespace GLT::render {
                 }
             }
             if (!replaced) {
-                into.push(GLT::render::parameter_override{ .name = std::string::from(name),
-                    .value = GLT::render::value_of_raw(v) });
+                into.push(GLT::render::parameter_override{
+                    .name = std::string::from(name),
+                    .value = GLT::render::value_of_raw(v)
+                });
             }
         }
         return std::ok();
@@ -809,11 +779,9 @@ namespace GLT::render {
                 }
                 for (usize c : 0..4) { sum[c] /= count; }
                 if (usage == GLT::render::texture_usage::normal) {
-                    std::math::vec3 n = std::math::vec3::make(sum[0] * 2.0 - 1.0, sum[1] * 2.0 - 1.0,
-                        sum[2] * 2.0 - 1.0);
+                    std::math::vec3 n = std::math::vec3::make(sum[0] * 2.0 - 1.0, sum[1] * 2.0 - 1.0, sum[2] * 2.0 - 1.0);
                     f32 length = std::math::length(n);
-                    std::math::vec3 unit = if (length > 1e-5) { n * (1.0 / length) } else { std::math::vec3::make(0.0,
-                        0.0, 1.0) };
+                    std::math::vec3 unit = if (length > 1e-5) { n * (1.0 / length) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
                     sum[0] = unit.x * 0.5 + 0.5;
                     sum[1] = unit.y * 0.5 + 0.5;
                     sum[2] = unit.z * 0.5 + 0.5;
@@ -915,8 +883,7 @@ namespace GLT::render {
         source.push_str("vec4 sample_texture_level(texture_slot t, vec2 uv, float level) { return vec4(1.0); }\n");
         source.push_str("vec2 texture_size(texture_slot t) { return vec2(1.0); }\n");
         source.push_str(m.glsl().as_str());
-        source.push_str(
-            "\n#line 1 \"engine:check\"\nlayout(push_constant) uniform check_constants { material_parameters block; } pc;\n");
+        source.push_str("\n#line 1 \"engine:check\"\nlayout(push_constant) uniform check_constants { material_parameters block; } pc;\n");
         if (vertex) {
             source.push_str(
                 "void main() {\n    params = pc.block;\n    vertex_data v = vertex_data(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), 0.0);\n");
@@ -925,8 +892,7 @@ namespace GLT::render {
             source.push_str("layout(location = 0) out vec4 out_color;\nvoid main() {\n    params = pc.block;\n");
             source.push_str(
                 "    surface_input i = surface_input(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), vec3(0.0, 0.0, 1.0), vec2(0.0), 0.0, true);\n");
-            source.push_str(
-                "    surface_output o = surface_output(vec3(1.0), 0.0, 0.5, 0.5, vec3(0.0), 1.0, vec3(0.0, 0.0, 1.0), 1.0);\n");
+            source.push_str("    surface_output o = surface_output(vec3(1.0), 0.0, 0.5, 0.5, vec3(0.0), 1.0, vec3(0.0, 0.0, 1.0), 1.0);\n");
             source.push_str("    surface(i, o);\n    out_color = vec4(o.base_color + o.emissive, o.opacity);\n}\n");
         }
         return source;
@@ -934,14 +900,57 @@ namespace GLT::render {
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
+    template<type E>
+    std::static_str word_of(E value) {
+
+        for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+            if (a.name == std::meta::name_of(value)) {
+                match (a.annotation<GLT::render::file_word>()) {
+                    std::some(w) => return w.text,
+                    std::none => return a.name,
+                }
+            }
+        }
+        return std::meta::name_of(value);
+    }
+
+
+    template<type E>
+    std::option<E> from_word(std::str word) {
+
+        for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+            std::static_str named = match (a.annotation<GLT::render::file_word>()) {
+                std::some(w) => w.text,
+                std::none => a.name,
+            };
+            if (word == named) { return std::meta::from_name<E>(a.name); }
+        }
+        return std::none;
+    }
+
+
+    template<type E>
+    std::string words_of() {
+
+        mut std::string out = default;
+        usize count = std::meta::alternatives<E>().length();
+        for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+            if (a.index > 0) { out.push_str(if (a.index + 1 == count) { " or " } else { ", " }); }
+            match (a.annotation<GLT::render::file_word>()) {
+                std::some(w) => out.push_str(w.text),
+                std::none => out.push_str(a.name),
+            }
+        }
+        return out;
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     void register_materials(mut std::asset::registry& assets) {
 
         assets.register_kind<GLT::render::material_source>();
         assets.register_kind<GLT::render::instance_source>();
-        assets.register_kind_with<GLT::render::texture_asset, GLT::render::texture_handler>(
-            GLT::render::texture_handler{});
+        assets.register_kind_with<GLT::render::texture_asset, GLT::render::texture_handler>(GLT::render::texture_handler{});
     }
 
 
@@ -972,8 +981,7 @@ namespace GLT::render {
                 saw_settings = true;
                 mut GLT::render::settings_override set = default;
                 while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-                    std::str key = GLT::render::expect_word(mut s,
-                        "a setting (blend, shading, two_sided, alpha_cutoff) or '}'")?;
+                    std::str key = GLT::render::expect_word(mut s, "a setting (blend, shading, two_sided, alpha_cutoff) or '}'")?;
                     GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
                     if (!GLT::render::setting(mut s, key, mut set)?) {
                         return std::error(GLT::render::problem_at(s,
@@ -1001,9 +1009,10 @@ namespace GLT::render {
         out.code = std::string::from(text.slice(code_from, text.length()));
         out.code_line = code_line;
         if (!out.code.as_str().contains("surface(")) {
-            return std::error(GLT::render::source_problem{ .line = code_line,
-                .message =
-                std::string::from("the code must define void surface(surface_input i, inout surface_output o)") });
+            return std::error(GLT::render::source_problem{
+                .line = code_line,
+                .message = std::string::from("the code must define void surface(surface_input i, inout surface_output o)")
+            });
         }
         return std::ok(move out);
     }
@@ -1029,9 +1038,7 @@ namespace GLT::render {
                         out.parent = GLT::render::quoted(mut s)?;
                     } else if (!GLT::render::setting(mut s, key, mut out.settings)?) {
                         return std::error(GLT::render::problem_at(s,
-                            std::format(
-                            f"\"{key}\" isn't parent or a setting (blend, shading, two_sided, alpha_cutoff)")
-                            .as_str()));
+                            std::format(f"\"{key}\" isn't parent or a setting (blend, shading, two_sided, alpha_cutoff)").as_str()));
                     }
                     GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
                 }
@@ -1039,14 +1046,15 @@ namespace GLT::render {
                 saw_parameters = true;
                 GLT::render::instance_parameters(mut s, mut out.overrides)?;
             } else {
-                return std::error(GLT::render::problem_at(s,
-                    "expected an instance { } or parameters { } block (instances have no code)"));
+                return std::error(GLT::render::problem_at(s, "expected an instance { } or parameters { } block (instances have no code)"));
             }
             _ = GLT::render::take(mut s, GLT::render::byte_semicolon);
         }
         if (out.parent.is_empty()) {
-            return std::error(GLT::render::source_problem{ .line = 1,
-                .message = std::string::from("the instance names no parent: instance { parent = \"...\"; }") });
+            return std::error(GLT::render::source_problem{
+                .line = 1,
+                .message = std::string::from("the instance names no parent: instance { parent = \"...\"; }")
+            });
         }
         return std::ok(move out);
     }
@@ -1057,8 +1065,8 @@ namespace GLT::render {
         mut std::string out = source.header.clone();
         GLT::render::material_settings set = source.settings;
         out.push_str("material {\n");
-        GLT::render::write_setting(mut out, "blend", GLT::render::blend_name(set.blend));
-        GLT::render::write_setting(mut out, "shading", GLT::render::shading_name(set.shading));
+        GLT::render::write_setting(mut out, "blend", GLT::render::word_of<GLT::render::blend_mode>(set.blend));
+        GLT::render::write_setting(mut out, "shading", GLT::render::word_of<GLT::render::shading_model>(set.shading));
         GLT::render::write_setting(mut out, "two_sided", if (set.two_sided) { "true" } else { "false" });
         GLT::render::write_setting(mut out, "alpha_cutoff", GLT::render::number_text(set.alpha_cutoff).as_str());
         out.push_str("}\n");
@@ -1066,38 +1074,33 @@ namespace GLT::render {
             // columns: kind, then name and value, then the attributes
             mut usize declared = 0;
             for (GLT::render::parameter& p : source.parameters) {
-                std::string head =
-                    std::format(f"{p.name.as_str()} = {GLT::render::value_text(p.kind, p.value).as_str()}");
+                std::string head = std::format(f"{p.name.as_str()} = {GLT::render::value_text(p.kind, p.value).as_str()}");
                 declared = declared.max(head.length());
             }
             out.push_str("\nparameters {\n");
             for (GLT::render::parameter& p : source.parameters) {
                 out.push_str("    ");
-                out.push_str(GLT::render::padded(GLT::render::kind_name(p.kind), 8).as_str());
-                std::string head =
-                    std::format(f"{p.name.as_str()} = {GLT::render::value_text(p.kind, p.value).as_str()}");
+                out.push_str(GLT::render::padded(GLT::render::word_of<GLT::render::parameter_kind>(p.kind), 8).as_str());
+                std::string head = std::format(f"{p.name.as_str()} = {GLT::render::value_text(p.kind, p.value).as_str()}");
                 mut std::string attributes = default;
                 if (!p.group.is_empty()) {
-                    attributes.push_str(std::format(f" group = {GLT::render::quote(p.group.as_str()).as_str()};")
-                        .as_str());
+                    attributes.push_str(std::format(f" group = {GLT::render::quote(p.group.as_str()).as_str()};").as_str());
                 }
                 if (p.min < p.max) {
                     attributes.push_str(
-                        std::format(
-                        f" min = {GLT::render::number_text(p.min).as_str()}; max = {GLT::render::number_text(p.max).as_str()};").as_str());
+                        std::format(f" min = {GLT::render::number_text(p.min).as_str()}; max = {GLT::render::number_text(p.max).as_str()};").as_str());
                 }
                 if (p.kind == GLT::render::parameter_kind::texture) {
-                    attributes.push_str(std::format(f" usage = {GLT::render::usage_name(p.usage)};").as_str());
+                    attributes.push_str(std::format(f" usage = {GLT::render::word_of<GLT::render::texture_usage>(p.usage)};").as_str());
                     if (p.wrap != GLT::render::texture_wrap::repeat) {
-                        attributes.push_str(std::format(f" wrap = {GLT::render::wrap_name(p.wrap)};").as_str());
+                        attributes.push_str(std::format(f" wrap = {GLT::render::word_of<GLT::render::texture_wrap>(p.wrap)};").as_str());
                     }
                     if (p.filter != GLT::render::texture_filter::linear) {
-                        attributes.push_str(std::format(f" filter = {GLT::render::filter_name(p.filter)};").as_str());
+                        attributes.push_str(std::format(f" filter = {GLT::render::word_of<GLT::render::texture_filter>(p.filter)};").as_str());
                     }
                 }
                 if (!p.description.is_empty()) {
-                    attributes.push_str(
-                        std::format(f" description = {GLT::render::quote(p.description.as_str()).as_str()};").as_str());
+                    attributes.push_str(std::format(f" description = {GLT::render::quote(p.description.as_str()).as_str()};").as_str());
                 }
                 if (attributes.is_empty()) {
                     out.push_str(head.as_str());
@@ -1123,10 +1126,10 @@ namespace GLT::render {
         out.push_str("instance {\n");
         GLT::render::write_setting(mut out, "parent", GLT::render::quote(source.parent.as_str()).as_str());
         if (source.settings.blend is std::some(b)) {
-            GLT::render::write_setting(mut out, "blend", GLT::render::blend_name(b));
+            GLT::render::write_setting(mut out, "blend", GLT::render::word_of<GLT::render::blend_mode>(b));
         }
         if (source.settings.shading is std::some(m)) {
-            GLT::render::write_setting(mut out, "shading", GLT::render::shading_name(m));
+            GLT::render::write_setting(mut out, "shading", GLT::render::word_of<GLT::render::shading_model>(m));
         }
         if (source.settings.two_sided is std::some(t)) {
             GLT::render::write_setting(mut out, "two_sided", if (t) { "true" } else { "false" });
@@ -1152,86 +1155,6 @@ namespace GLT::render {
             out.push_str("}\n");
         }
         return out;
-    }
-
-
-    std::static_str kind_name(GLT::render::parameter_kind kind) {
-
-        return match (kind) {
-            GLT::render::parameter_kind::scalar => "float",
-            GLT::render::parameter_kind::vector2 => "vec2",
-            GLT::render::parameter_kind::vector3 => "vec3",
-            GLT::render::parameter_kind::vector4 => "vec4",
-            GLT::render::parameter_kind::color => "color",
-            GLT::render::parameter_kind::integer => "int",
-            GLT::render::parameter_kind::boolean => "bool",
-            GLT::render::parameter_kind::texture => "texture",
-            GLT::render::parameter_kind::static_switch => "switch",
-        };
-    }
-
-
-    std::option<GLT::render::parameter_kind> kind_of_name(std::str name) {
-
-        if (name == "float") { return std::some(GLT::render::parameter_kind::scalar); }
-        if (name == "vec2") { return std::some(GLT::render::parameter_kind::vector2); }
-        if (name == "vec3") { return std::some(GLT::render::parameter_kind::vector3); }
-        if (name == "vec4") { return std::some(GLT::render::parameter_kind::vector4); }
-        if (name == "color") { return std::some(GLT::render::parameter_kind::color); }
-        if (name == "int") { return std::some(GLT::render::parameter_kind::integer); }
-        if (name == "bool") { return std::some(GLT::render::parameter_kind::boolean); }
-        if (name == "texture") { return std::some(GLT::render::parameter_kind::texture); }
-        if (name == "switch") { return std::some(GLT::render::parameter_kind::static_switch); }
-        return std::none;
-    }
-
-
-    std::static_str blend_name(GLT::render::blend_mode mode) {
-
-        return match (mode) {
-            GLT::render::blend_mode::opaque => "opaque",
-            GLT::render::blend_mode::masked => "masked",
-            GLT::render::blend_mode::translucent => "translucent",
-            GLT::render::blend_mode::additive => "additive",
-        };
-    }
-
-
-    std::static_str shading_name(GLT::render::shading_model model) {
-
-        return match (model) {
-            GLT::render::shading_model::lit => "lit",
-            GLT::render::shading_model::unlit => "unlit",
-        };
-    }
-
-
-    std::static_str usage_name(GLT::render::texture_usage usage) {
-
-        return match (usage) {
-            GLT::render::texture_usage::color => "color",
-            GLT::render::texture_usage::linear => "linear",
-            GLT::render::texture_usage::normal => "normal",
-        };
-    }
-
-
-    std::static_str wrap_name(GLT::render::texture_wrap wrap) {
-
-        return match (wrap) {
-            GLT::render::texture_wrap::repeat => "repeat",
-            GLT::render::texture_wrap::clamp => "clamp",
-            GLT::render::texture_wrap::mirror => "mirror",
-        };
-    }
-
-
-    std::static_str filter_name(GLT::render::texture_filter filter) {
-
-        return match (filter) {
-            GLT::render::texture_filter::linear => "linear",
-            GLT::render::texture_filter::nearest => "nearest",
-        };
     }
 
 
@@ -1282,15 +1205,13 @@ namespace GLT::render {
             GLT::render::parameter_kind::integer => GLT::render::parameter_value::integer(0),
             GLT::render::parameter_kind::boolean => GLT::render::parameter_value::boolean(false),
             GLT::render::parameter_kind::static_switch => GLT::render::parameter_value::boolean(false),
-            GLT::render::parameter_kind::texture => GLT::render::parameter_value::texture(
-                std::string::from(GLT::render::white_texture)),
+            GLT::render::parameter_kind::texture => GLT::render::parameter_value::texture(std::string::from(GLT::render::white_texture)),
             _ => GLT::render::parameter_value::number(0.0),
         };
     }
 
 
-    GLT::render::material_settings apply_settings(GLT::render::material_settings settings,
-        GLT::render::settings_override& changes) {
+    GLT::render::material_settings apply_settings(GLT::render::material_settings settings, GLT::render::settings_override& changes) {
 
         mut GLT::render::material_settings out = settings;
         if (changes.blend is std::some(b)) { out.blend = b; }
@@ -1334,8 +1255,11 @@ namespace GLT::render {
                     while (line.byte(end) != GLT::render::byte_colon) { end += 1; }
                     u32 number = line.slice(at + 1, end).parse<u32>().value_or(0);
                     std::str rest = line.slice(end + 1, line.length()).trim();
-                    out.push(GLT::render::source_problem{ .file = std::string::from(line.slice(0, at)), .line = number,
-                        .message = std::string::from(rest) });
+                    out.push(GLT::render::source_problem{
+                        .file = std::string::from(line.slice(0, at)),
+                        .line = number,
+                        .message = std::string::from(rest)
+                    });
                 },
                 std::none => {
                     if (line.contains("error") || line.contains("ERROR")) {
@@ -1348,8 +1272,7 @@ namespace GLT::render {
     }
 
 
-    void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name,
-        GLT::render::parameter_value value) {
+    void set_parameter(mut std::ecs::world& world, std::ecs::entity e, std::str name, GLT::render::parameter_value value) {
 
         if (!world.alive(e)) { return; }
         if (!world.has<GLT::render::material>(e)) { world.add(e, GLT::render::material{}); }
@@ -1360,7 +1283,10 @@ namespace GLT::render {
                 return;
             }
         }
-        m.overrides.push(GLT::render::parameter_override{ .name = std::string::from(name), .value = move value });
+        m.overrides.push(GLT::render::parameter_override{
+            .name = std::string::from(name),
+            .value = move value
+        });
     }
 
 
@@ -1392,14 +1318,22 @@ namespace GLT::render {
             if (cast<u64>(pixels.length()) != cast<u64>(size.width) * cast<u64>(size.height) * 4) {
                 return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path()));
             }
-            return std::ok(GLT::render::texture_asset{ .image = std::image::rgba8{ .width = size.width,
-                .height = size.height, .pixels = std::darray<u8>::from(pixels) } });
+            return std::ok(GLT::render::texture_asset{
+                .image = std::image::rgba8{
+                    .width = size.width,
+                    .height = size.height,
+                    .pixels = std::darray<u8>::from(pixels)
+                }
+            });
         }
 
 
         std::result<void, std::asset::failure> save(GLT::render::texture_asset& value, mut std::asset::writer& out) mut {
 
-            out.write("size", GLT::render::texture_info{ .width = value.image.width, .height = value.image.height });
+            out.write("size", GLT::render::texture_info{
+                .width = value.image.width,
+                .height = value.image.height
+            });
             out.write_bytes("pixels", value.image.pixels.as_span());
             return std::ok();
         }
@@ -1440,8 +1374,13 @@ namespace GLT::render {
                 heights.push(h);
             }
             return std::shared_ptr<GLT::render::texture_data>::make(GLT::render::texture_data{
-                .label = std::string::from(called), .number = serial, .kind = usage, .levels = move levels,
-                .widths = move widths, .heights = move heights });
+                .label = std::string::from(called),
+                .number = serial,
+                .kind = usage,
+                .levels = move levels,
+                .widths = move widths,
+                .heights = move heights
+            });
         }
 
 
@@ -1468,8 +1407,7 @@ namespace GLT::render {
     class material_asset {
     public:
 
-        static std::shared_ptr<GLT::render::material_asset> make(std::str called, GLT::render::material_source source,
-            u64 serial) {
+        static std::shared_ptr<GLT::render::material_asset> make(std::str called, GLT::render::material_source source, u64 serial) {
 
             mut std::darray<u32> offsets = default;
             mut u32 cursor = 0;
@@ -1482,8 +1420,13 @@ namespace GLT::render {
             u32 size = ((cursor + 15) / 16 * 16).max(16);
             bool vertex = source.code.as_str().contains("vertex(inout vertex_data");
             return std::shared_ptr<GLT::render::material_asset>::make(GLT::render::material_asset{
-                .label = std::string::from(called), .number = serial, .text = move source, .offsets = move offsets,
-                .size = size, .vertex = vertex });
+                .label = std::string::from(called),
+                .number = serial,
+                .text = move source,
+                .offsets = move offsets,
+                .size = size,
+                .vertex = vertex
+            });
         }
 
 
@@ -1564,8 +1507,7 @@ namespace GLT::render {
                 u32 at = m.offset_of(i);
                 match (values[i]) {
                     GLT::render::parameter_value::number(n) => GLT::render::put_f32(mut block.bytes, at, n),
-                    GLT::render::parameter_value::integer(n) => GLT::render::put_u32(mut block.bytes, at,
-                        cast::truncate<u32>(n)),
+                    GLT::render::parameter_value::integer(n) => GLT::render::put_u32(mut block.bytes, at, cast::truncate<u32>(n)),
                     GLT::render::parameter_value::boolean(b) => {
                         if (p.kind == GLT::render::parameter_kind::boolean) {
                             GLT::render::put_u32(mut block.bytes, at, if (b) { 1 } else { 0 });
@@ -1580,16 +1522,27 @@ namespace GLT::render {
                     },
                     GLT::render::parameter_value::texture(_) => {
                         if (textures[i] is std::some(t)) {
-                            block.textures.push(GLT::render::texture_binding{ .offset = at, .texture = t.clone(),
-                                .wrap = p.wrap, .filter = p.filter });
+                            block.textures.push(GLT::render::texture_binding{
+                                .offset = at,
+                                .texture = t.clone(),
+                                .wrap = p.wrap,
+                                .filter = p.filter
+                            });
                         }
                     },
                 }
             }
             return std::shared_ptr<GLT::render::material_instance>::make(GLT::render::material_instance{
-                .label = std::string::from(called), .asset = move base, .chosen = move values, .images = move textures,
+                .label = std::string::from(called),
+                .asset = move base,
+                .chosen = move values,
+                .images = move textures,
                 .decided = settings,
-                .failed = broken, .bits = bits, .key = key, .block = move block });
+                .failed = broken,
+                .bits = bits,
+                .key = key,
+                .block = move block
+            });
         }
 
 
@@ -1609,16 +1562,13 @@ namespace GLT::render {
 
             GLT::render::material_asset& m = *asset;
             mut std::string out =
-                std::string::from(
-                "layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer material_parameters {\n");
+                std::string::from("layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer material_parameters {\n");
             mut bool any = false;
             for (usize i : 0..m.parameters().length()) {
                 GLT::render::parameter& p = m.parameters()[i];
                 if (p.kind == GLT::render::parameter_kind::static_switch) { continue; }
                 out.push_str(
-                    std::format(
-                    f"    layout(offset = {m.offset_of(i)}) {GLT::render::glsl_type(p.kind)} {p.name.as_str()};\n")
-                    .as_str());
+                    std::format(f"    layout(offset = {m.offset_of(i)}) {GLT::render::glsl_type(p.kind)} {p.name.as_str()};\n").as_str());
                 any = true;
             }
             if (!any) { out.push_str("    uint unused;\n"); }
@@ -1630,11 +1580,9 @@ namespace GLT::render {
                     GLT::render::parameter_value::boolean(b) => b,
                     _ => false,
                 };
-                out.push_str(std::format(f"const bool {p.name.as_str()} = {if (on) { "true" } else { "false" }};\n")
-                    .as_str());
+                out.push_str(std::format(f"const bool {p.name.as_str()} = {if (on) { "true" } else { "false" }};\n").as_str());
             }
-            out.push_str(std::format(f"#line {m.source().code_line} {GLT::render::quote(m.name()).as_str()}\n")
-                .as_str());
+            out.push_str(std::format(f"#line {m.source().code_line} {GLT::render::quote(m.name()).as_str()}\n").as_str());
             out.push_str(m.source().code.as_str());
             out.push_str("\n");
             return out;
@@ -1657,15 +1605,15 @@ namespace GLT::render {
         }
 
     private:
-        std::string                                 label = default;
-        std::shared_ptr<GLT::render::material_asset> asset;
-        std::darray<GLT::render::parameter_value>   chosen = default;       // per parameter of the asset
-        std::darray<std::option<std::shared_ptr<GLT::render::texture_data>>> images = default;
-        GLT::render::material_settings              decided = default;
-        bool                                        failed = false;
-        u64                                         bits = 0;
-        u64                                         key = 0;
-        GLT::render::packed_parameters              block = default;
+        std::string                                                                 label = default;
+        std::shared_ptr<GLT::render::material_asset>                                asset;
+        std::darray<GLT::render::parameter_value>                                   chosen = default;       // per parameter of the asset
+        std::darray<std::option<std::shared_ptr<GLT::render::texture_data>>>        images = default;
+        GLT::render::material_settings                                              decided = default;
+        bool                                                                        failed = false;
+        u64                                                                         bits = 0;
+        u64                                                                         key = 0;
+        GLT::render::packed_parameters                                              block = default;
     }
 
 
@@ -1675,7 +1623,8 @@ namespace GLT::render {
         static std::shared_ptr<GLT::render::material_reports> make() {
 
             return std::shared_ptr<GLT::render::material_reports>::make(GLT::render::material_reports{
-                .shared = std::mutex<GLT::render::report_list>::make(GLT::render::report_list{}) });
+                .shared = std::mutex<GLT::render::report_list>::make(GLT::render::report_list{})
+            });
         }
 
 
@@ -1693,9 +1642,12 @@ namespace GLT::render {
                 }
             }
             if (message.is_empty()) { return; }
-            (*list).items.push(GLT::render::report_entry{ .material = std::string::from(material), .serial = serial,
+            (*list).items.push(GLT::render::report_entry{
+                .material = std::string::from(material),
+                .serial = serial,
                 .renderer = std::string::from(renderer),
-                .message = std::string::from(message) });
+                .message = std::string::from(message)
+            });
             (*list).version += 1;
         }
 
@@ -1708,12 +1660,17 @@ namespace GLT::render {
                 if (r.material.as_str() != material || r.serial != serial) { continue; }
                 std::darray<GLT::render::source_problem> found = GLT::render::problems_of_compiler(r.message.as_str());
                 if (found.is_empty()) {
-                    out.push(GLT::render::source_problem{ .file = std::string::from(material),
-                        .message = std::format(f"{r.renderer.as_str()}: {r.message.as_str()}") });
+                    out.push(GLT::render::source_problem{
+                        .file = std::string::from(material),
+                        .message = std::format(f"{r.renderer.as_str()}: {r.message.as_str()}")
+                    });
                 }
                 for (GLT::render::source_problem& p : found) {
-                    out.push(GLT::render::source_problem{ .file = p.file.clone(), .line = p.line,
-                        .message = std::format(f"{r.renderer.as_str()}: {p.message.as_str()}") });
+                    out.push(GLT::render::source_problem{
+                        .file = p.file.clone(),
+                        .line = p.line,
+                        .message = std::format(f"{r.renderer.as_str()}: {p.message.as_str()}")
+                    });
                 }
             }
             return out;
@@ -1750,18 +1707,15 @@ namespace GLT::render {
 
             std::str wanted = if (name.is_empty()) { GLT::render::standard_material } else { name };
             if (resolved_at != changes) {
-                resolved =
-                    std::hash_map<std::string, std::shared_ptr<GLT::render::material_instance>>::with_capacity(32);
-                resolve_problems =
-                    std::hash_map<std::string, std::darray<GLT::render::source_problem>>::with_capacity(32);
+                resolved = std::hash_map<std::string, std::shared_ptr<GLT::render::material_instance>>::with_capacity(32);
+                resolve_problems = std::hash_map<std::string, std::darray<GLT::render::source_problem>>::with_capacity(32);
                 resolved_at = changes;
             }
             std::string key = std::string::from(wanted);
             if (resolved.get(key) is std::some(found)) { return found.clone(); }
             mut std::darray<GLT::render::source_problem> issues = default;
             std::shared_ptr<GLT::render::material_instance> made = match (resolve(wanted, 0, mut issues)) {
-                std::some(parts) => make_instance(wanted, parts.asset.clone(), parts.values.clone(), parts.settings,
-                    false, mut issues),
+                std::some(parts) => make_instance(wanted, parts.asset.clone(), parts.values.clone(), parts.settings, false, mut issues),
                 std::none => broken_instance(wanted),
             };
             _ = resolved.insert(key.clone(), made.clone());
@@ -1770,15 +1724,13 @@ namespace GLT::render {
         }
 
 
-        std::shared_ptr<GLT::render::material_instance> find_with(std::str name,
-            std::span<GLT::render::parameter_override> overrides) mut {
+        std::shared_ptr<GLT::render::material_instance> find_with(std::str name, std::span<GLT::render::parameter_override> overrides) mut {
 
             std::shared_ptr<GLT::render::material_instance> base = find(name);
             if (overrides.is_empty() || (*base).broken()) { return base; }
             GLT::render::material_instance& b = *base;
             GLT::render::material_asset& m = b.base();
-            mut std::darray<GLT::render::parameter_value> values =
-                std::darray<GLT::render::parameter_value>::from(b.values());
+            mut std::darray<GLT::render::parameter_value> values = std::darray<GLT::render::parameter_value>::from(b.values());
             mut bool changed = false;
             for (GLT::render::parameter_override& o : overrides) {
                 if (m.index_of(o.name.as_str()) is std::some(i)) {
@@ -1854,8 +1806,11 @@ namespace GLT::render {
             mut std::darray<GLT::render::material_entry> found = default;
             for (std::map_entry<std::string, GLT::render::library_entry> e : entries_by_name.entries()) {
                 if (!e.value.is_file) {
-                    found.push(GLT::render::material_entry{ .name = e.key.clone(), .is_instance = e.value.is_instance,
-                        .is_file = false });
+                    found.push(GLT::render::material_entry{
+                        .name = e.key.clone(),
+                        .is_instance = e.value.is_instance,
+                        .is_file = false
+                    });
                 }
             }
             for (GLT::render::material_entry& f : listed) { found.push(f.clone()); }
@@ -1892,7 +1847,10 @@ namespace GLT::render {
         void add_instance(std::str name, GLT::render::instance_source source) mut {
 
             _ = entries_by_name.insert(std::string::from(name),
-                GLT::render::library_entry{ .is_instance = true, .instance = std::some(move source) });
+                GLT::render::library_entry{
+                    .is_instance = true,
+                    .instance = std::some(move source)
+                });
             changes += 1;
         }
 
@@ -1908,7 +1866,8 @@ namespace GLT::render {
             for (GLT::render::texture_usage usage : usages) {
                 serials += 1;
                 _ = textures.insert(GLT::render::material_library::texture_key(name, usage), GLT::render::texture_entry{
-                    .data = GLT::render::texture_data::make(name, image.clone(), usage, serials) });
+                    .data = GLT::render::texture_data::make(name, image.clone(), usage, serials) 
+                });
             }
             changes += 1;
         }
@@ -1928,9 +1887,12 @@ namespace GLT::render {
         void edit_instance(std::str name, GLT::render::instance_source source) mut {
 
             bool file = !GLT::render::is_named(name);
-            _ = entries_by_name.insert(std::string::from(name),
-                GLT::render::library_entry{ .is_instance = true, .is_file = file, .edited = file,
-                .instance = std::some(move source) });
+            _ = entries_by_name.insert(std::string::from(name), GLT::render::library_entry{
+                .is_instance = true,
+                .is_file = file,
+                .edited = file,
+                .instance = std::some(move source)
+            });
             changes += 1;
         }
 
@@ -2033,7 +1995,11 @@ namespace GLT::render {
             }
             _ = instance_refs.insert(std::string::from(name), move made);
             _ = entries_by_name.insert(std::string::from(name),
-                GLT::render::library_entry{ .is_instance = true, .is_file = true, .instance = std::some(move source) });
+                GLT::render::library_entry{
+                    .is_instance = true,
+                    .is_file = true,
+                    .instance = std::some(move source)
+                });
             changes += 1;
             relist(assets);
             return std::ok();
@@ -2105,42 +2071,50 @@ namespace GLT::render {
 
     private:
         std::shared_ptr<GLT::render::material_reports> reported;
+
         std::hash_map<std::string, GLT::render::library_entry> entries_by_name =
             std::hash_map<std::string, GLT::render::library_entry>::with_capacity(32);
+
         std::hash_map<std::string, GLT::render::texture_entry> textures =
             std::hash_map<std::string, GLT::render::texture_entry>::with_capacity(32);
+
         std::hash_map<std::string, std::shared_ptr<GLT::render::material_instance>> resolved =
             std::hash_map<std::string, std::shared_ptr<GLT::render::material_instance>>::with_capacity(32);
+
         std::hash_map<std::string, std::darray<GLT::render::source_problem>> resolve_problems =
             std::hash_map<std::string, std::darray<GLT::render::source_problem>>::with_capacity(32);
         // the registry's references to the files the library read: they keep them loaded (and reloaded)
+
         std::hash_map<std::string, std::asset::ref<GLT::render::material_source>> material_refs =
             std::hash_map<std::string, std::asset::ref<GLT::render::material_source>>::with_capacity(32);
+
         std::hash_map<std::string, std::asset::ref<GLT::render::instance_source>> instance_refs =
             std::hash_map<std::string, std::asset::ref<GLT::render::instance_source>>::with_capacity(32);
+
         std::hash_map<std::string, std::asset::ref<GLT::render::texture_asset>> texture_refs =
             std::hash_map<std::string, std::asset::ref<GLT::render::texture_asset>>::with_capacity(32);
-        // what find and texture asked for that update loads
-        std::darray<std::string>                    requested = default;
+
+        std::darray<std::string>                    requested = default;         // what the next update loads
         std::darray<GLT::render::texture_request>   requested_textures = default;
-        // the content's materials and instances, and its textures (from the registry's catalog)
-        std::darray<GLT::render::material_entry>    listed = default;
+        std::darray<GLT::render::material_entry>    listed = default;            // from the registry's catalog
         std::darray<std::string>                    listed_textures = default;
-        usize                                       listed_catalog = 0;     // the catalog's size when listed
-        std::darray<std::string>                    added_textures = default;   // the textures code added
-        u64                                         changes = 1;            // generation()
-        u64                                         resolved_at = 0;        // the generation `resolved` belongs to
-        u64                                         serials = 0;            // of materials and textures made so far
+        usize                                       listed_catalog = 0;          // the catalog's size when listed
+        std::darray<std::string>                    added_textures = default;    // the textures code added
+        u64                                         changes = 1;                 // generation()
+        u64                                         resolved_at = 0;             // the generation `resolved` belongs to
+        u64                                         serials = 0;                 // of materials and textures made so far
         u64                                         seen_reports = 0;
-        std::option<shaders::compiler>              checker = std::none;    // compiles materials to find mistakes early
+        std::option<shaders::compiler>              checker = std::none;         // compiles materials to find mistakes early
         bool                                        checker_tried = false;
 
 
         // A list of one problem
         static std::darray<GLT::render::source_problem> one_problem(std::str file, std::str message) {
 
-            return GLT::render::material_library::problem_list(
-                GLT::render::source_problem{ .file = std::string::from(file), .message = std::string::from(message) });
+            return GLT::render::material_library::problem_list(GLT::render::source_problem{
+                .file = std::string::from(file),
+                .message = std::string::from(message)
+            });
         }
 
 
@@ -2155,7 +2129,7 @@ namespace GLT::render {
         // The key of a texture read for a usage
         static std::string texture_key(std::str name, GLT::render::texture_usage usage) {
 
-            return std::format(f"{name}#{GLT::render::usage_name(usage)}");
+            return std::format(f"{name}#{GLT::render::word_of<GLT::render::texture_usage>(usage)}");
         }
 
 
@@ -2169,11 +2143,12 @@ namespace GLT::render {
             u64 texture_kind = std::asset::key_of<GLT::render::texture_asset>();
             for (std::asset::entry& e : assets.catalog()) {
                 if (e.kind == material_kind || e.kind == instance_kind) {
-                    found.push(GLT::render::material_entry{ .name = e.path.clone(), .is_instance = e.kind == instance_kind,
-                        .is_file = true });
-                } else if (e.kind == texture_kind) {
-                    images.push(e.path.clone());
-                }
+                    found.push(GLT::render::material_entry{
+                        .name = e.path.clone(),
+                        .is_instance = e.kind == instance_kind,
+                        .is_file = true
+                    });
+                } else if (e.kind == texture_kind) { images.push(e.path.clone()); }
             }
             images.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
             listed = move found;
@@ -2212,12 +2187,16 @@ namespace GLT::render {
                 serials += 1;
                 serial = serials;
             }
-            std::shared_ptr<GLT::render::material_asset> asset = GLT::render::material_asset::make(name, source.clone(),
-                serial);
+            std::shared_ptr<GLT::render::material_asset> asset = GLT::render::material_asset::make(name, source.clone(), serial);
             std::darray<GLT::render::source_problem> issues = check(asset.clone());
             _ = entries_by_name.insert(move key,
-                GLT::render::library_entry{ .is_instance = false, .is_file = file, .material = std::some(move source),
-                .asset = std::some(move asset), .problems = move issues });
+                GLT::render::library_entry{
+                    .is_instance = false,
+                    .is_file = file,
+                    .material = std::some(move source),
+                    .asset = std::some(move asset),
+                    .problems = move issues
+                });
             changes += 1;
         }
 
@@ -2246,8 +2225,7 @@ namespace GLT::render {
             match (mut checker) {
                 std::some(c) => {
                     std::string fragment = GLT::render::check_source(*probe, false);
-                    match (c.compile(fragment.as_str(), m.name(),
-                        shaders::options{ .stage = shaders::stage::fragment })) {
+                    match (c.compile(fragment.as_str(), m.name(), shaders::options{ .stage = shaders::stage::fragment })) {
                         std::ok(_) => {},
                         std::error(
                             e) => { for (
@@ -2256,13 +2234,11 @@ namespace GLT::render {
                     }
                     if (m.has_vertex() && out.is_empty()) {
                         std::string vertex = GLT::render::check_source(*probe, true);
-                        match (c.compile(vertex.as_str(), m.name(),
-                            shaders::options{ .stage = shaders::stage::vertex })) {
+                        match (c.compile(vertex.as_str(), m.name(), shaders::options{ .stage = shaders::stage::vertex })) {
                             std::ok(_) => {},
                             std::error(
                                 e) => { for (
-                                GLT::render::source_problem& p : GLT::render::problems_of_compiler(
-                                e.as_str())) { out.push(p.clone()); } },
+                                GLT::render::source_problem& p : GLT::render::problems_of_compiler(e.as_str())) { out.push(p.clone()); } },
                         }
                     }
                 },
@@ -2289,13 +2265,17 @@ namespace GLT::render {
             bool instance = ext == GLT::render::instance_extension;
             if (!instance && ext != GLT::render::material_extension) {
                 _ = entries_by_name.insert(move key,
-                    GLT::render::library_entry{ .is_file = true,
-                    .problems = GLT::render::material_library::one_problem(name,
-                    "a material is a .gmat file, an instance a .gminst file (import .material and .minst sources)") });
+                    GLT::render::library_entry{
+                        .is_file = true,
+                        .problems = GLT::render::material_library::one_problem(name, "a material is a .gmat file, an instance a .gminst file (import .material and .minst sources)")
+                    });
                 return;
             }
-            _ = entries_by_name.insert(key.clone(), GLT::render::library_entry{ .is_instance = instance, .is_file = true,
-                .pending = true });
+            _ = entries_by_name.insert(key.clone(), GLT::render::library_entry{
+                .is_instance = instance,
+                .is_file = true,
+                .pending = true
+            });
             requested.push(move key);
         }
 
@@ -2313,13 +2293,18 @@ namespace GLT::render {
                             std::none => std::none,
                         };
                         _ = instance_refs.insert(key.clone(), move r);
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_instance = true,
-                            .is_file = true, .instance = move source });
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                            .is_instance = true,
+                            .is_file = true,
+                            .instance = move source
+                        });
                     },
                     std::error(e) => {
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_instance = true,
-                            .is_file = true, .problems = GLT::render::material_library::one_problem(name,
-                            e.to_text().as_str()) });
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                            .is_instance = true,
+                            .is_file = true,
+                            .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str())
+                        });
                     },
                 }
             } else {
@@ -2333,8 +2318,10 @@ namespace GLT::render {
                         add_material_entry(name, move source, true);
                     },
                     std::error(e) => {
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{ .is_file = true,
-                            .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str()) });
+                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                            .is_file = true,
+                            .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str())
+                        });
                     },
                 }
             }
@@ -2361,13 +2348,16 @@ namespace GLT::render {
                 std::none => std::none,
             };
             GLT::render::texture_entry made = match (move image) {
-                std::some(i) => GLT::render::texture_entry{ .data = GLT::render::texture_data::make(name, move i, usage,
-                    serials) },
+                std::some(i) => GLT::render::texture_entry{
+                    .data = GLT::render::texture_data::make(name, move i, usage, serials)
+                },
                 std::none => GLT::render::texture_entry{
-                    .data = GLT::render::texture_data::make(name,
-                        GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
-                    .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
-                        .message = std::string::from("no such texture in the content (images are imported into .gtex files)") }) },
+                    .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
+                    .problem = std::some(GLT::render::source_problem{
+                        .file = std::string::from(name),
+                        .message = std::string::from("no such texture in the content (images are imported into .gtex files)")
+                    })
+                },
             };
             _ = textures.insert(GLT::render::material_library::texture_key(name, usage), move made);
             changes += 1;
@@ -2383,20 +2373,25 @@ namespace GLT::render {
                 serials += 1;
                 if (name.starts_with("engine:")) {
                     _ = textures.insert(key.clone(), GLT::render::texture_entry{
-                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(name), usage, serials) });
+                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(name), usage, serials)
+                    });
                 } else if (GLT::render::is_named(name)) {
                     _ = textures.insert(key.clone(), GLT::render::texture_entry{
-                        .data = GLT::render::texture_data::make(name,
-                            GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
-                        .problem = std::some(GLT::render::source_problem{ .file = std::string::from(name),
-                            .message = std::string::from("no such texture was added") }) });
+                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
+                        .problem = std::some(GLT::render::source_problem{
+                            .file = std::string::from(name),
+                            .message = std::string::from("no such texture was added")
+                        })
+                    });
                 } else {
                     // a file: made by the next update, the usage's fallback until then
-                    requested_textures.push(GLT::render::texture_request{ .name = std::string::from(name),
-                        .usage = usage });
+                    requested_textures.push(GLT::render::texture_request{
+                        .name = std::string::from(name),
+                        .usage = usage
+                    });
                     _ = textures.insert(key.clone(), GLT::render::texture_entry{
-                        .data = GLT::render::texture_data::make(name,
-                            GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials) });
+                        .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials)
+                    });
                 }
             }
             return textures[key];
@@ -2409,15 +2404,19 @@ namespace GLT::render {
             mut std::darray<GLT::render::source_problem>& issues) mut {
 
             if (depth > GLT::render::max_instance_depth) {
-                issues.push(GLT::render::source_problem{ .file = std::string::from(name),
-                    .message = std::string::from("its parents go too deep, or loop") });
+                issues.push(GLT::render::source_problem{
+                    .file = std::string::from(name),
+                    .message = std::string::from("its parents go too deep, or loop")
+                });
                 return std::none;
             }
             load(name);
             std::string key = std::string::from(name);
             if (!entries_by_name.contains(key)) {
-                issues.push(GLT::render::source_problem{ .file = std::string::from(name),
-                    .message = std::string::from("there is no such material") });
+                issues.push(GLT::render::source_problem{
+                    .file = std::string::from(name),
+                    .message = std::string::from("there is no such material")
+                });
                 return std::none;
             }
             mut GLT::render::library_entry entry = entries_by_name[key].clone();
@@ -2429,8 +2428,11 @@ namespace GLT::render {
             if (entry.asset is std::some(asset)) {
                 mut std::darray<GLT::render::parameter_value> values = default;
                 for (GLT::render::parameter& p : (*asset).parameters()) { values.push(p.value.clone()); }
-                return std::some(GLT::render::resolved_parts{ .asset = asset.clone(), .values = move values,
-                    .settings = (*asset).settings() });
+                return std::some(GLT::render::resolved_parts{
+                    .asset = asset.clone(),
+                    .values = move values,
+                    .settings = (*asset).settings()
+                });
             }
             GLT::render::instance_source own = match (std::take(mut entry.instance)) {
                 std::some(i) => move i,
@@ -2439,8 +2441,11 @@ namespace GLT::render {
             mut GLT::render::resolved_parts parts = match (resolve(own.parent.as_str(), depth + 1, mut issues)) {
                 std::some(p) => move p,
                 std::none => {
-                    issues.push(GLT::render::source_problem{ .file = std::string::from(name), .line = 0,
-                        .message = std::format(f"its parent {own.parent.as_str()} can't be used") });
+                    issues.push(GLT::render::source_problem{
+                        .file = std::string::from(name),
+                        .line = 0,
+                        .message = std::format(f"its parent {own.parent.as_str()} can't be used")
+                    });
                     return std::none;
                 },
             };
@@ -2452,16 +2457,18 @@ namespace GLT::render {
                         match (GLT::render::coerce(m.parameters()[i].kind, o.value)) {
                             std::some(v) => { parts.values[i] = v; },
                             std::none => {
-                                issues.push(GLT::render::source_problem{ .file = std::string::from(name),
-                                    .message =
-                                    std::format(
-                                    f"{o.name.as_str()} is a {GLT::render::kind_name(m.parameters()[i].kind)}: this value is ignored") });
+                                issues.push(GLT::render::source_problem{
+                                    .file = std::string::from(name),
+                                    .message = std::format(f"{o.name.as_str()} is a {GLT::render::word_of<GLT::render::parameter_kind>(m.parameters()[i].kind)}: this value is ignored")
+                                });
                             },
                         }
                     },
                     std::none => {
-                        issues.push(GLT::render::source_problem{ .file = std::string::from(name),
-                            .message = std::format(f"{m.name()} has no parameter {o.name.as_str()}: it is ignored") });
+                        issues.push(GLT::render::source_problem{
+                            .file = std::string::from(name),
+                            .message = std::format(f"{m.name()} has no parameter {o.name.as_str()}: it is ignored")
+                        });
                     },
                 }
             }
@@ -2480,8 +2487,7 @@ namespace GLT::render {
             for (usize i : 0..declared.length()) {
                 mut std::option<std::shared_ptr<GLT::render::texture_data>> image = std::none;
                 if (values[i] is GLT::render::parameter_value::texture(t)) {
-                    std::str texture_name =
-                        if (t.is_empty()) { GLT::render::fallback_texture(declared[i].usage) } else { t.as_str() };
+                    std::str texture_name = if (t.is_empty()) { GLT::render::fallback_texture(declared[i].usage) } else { t.as_str() };
                     GLT::render::texture_entry& found = texture(texture_name, declared[i].usage);
                     if (found.problem is std::some(p)) { issues.push(p.clone()); }
                     image = std::some(found.data.clone());
@@ -2499,11 +2505,9 @@ namespace GLT::render {
             std::shared_ptr<GLT::render::material_asset> asset = match (entries_by_name.get(key)) {
                 std::some(e) => match (e.asset) {
                     std::some(a) => a.clone(),
-                    std::none => GLT::render::material_asset::make(GLT::render::error_material,
-                        GLT::render::material_source{}, 0),
+                    std::none => GLT::render::material_asset::make(GLT::render::error_material, GLT::render::material_source{}, 0),
                 },
-                std::none => GLT::render::material_asset::make(GLT::render::error_material,
-                    GLT::render::material_source{}, 0),
+                std::none => GLT::render::material_asset::make(GLT::render::error_material, GLT::render::material_source{}, 0),
             };
             mut std::darray<GLT::render::parameter_value> values = default;
             for (GLT::render::parameter& p : (*asset).parameters()) { values.push(p.value.clone()); }

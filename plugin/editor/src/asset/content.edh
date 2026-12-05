@@ -17,7 +17,8 @@ namespace GLT::editor {
     enum asset_kind : u8 {
 
         folder = 0,
-        world,                              // .world, .region
+        world,                              // .world
+        region,                             // .region: a region's entities, next to its world file
         mesh,                               // .gmesh, and the models assimp reads (.obj, .gltf, .fbx, ...)
         material,                           // .gmat, and the source .material
         material_instance,                  // .gminst, and the source .minst
@@ -38,6 +39,86 @@ namespace GLT::editor {
     }
 
 
+    // Where a file of the import window is: waiting (not imported yet), being imported, imported or failed
+    enum import_status : u8 {
+
+        waiting = 0,
+        running,
+        done,
+        failed,
+    }
+
+
+    // A file in the import window: where it is, the kinds it can become and the one chosen, whether it is imported,
+    // and its own options (used instead of the options for all files of its kind while `own` is on); what its factory
+    // found in it (none while it is still being read) and how its import went
+    struct import_item {
+
+        std::string                                 source = default;       // absolute
+        std::darray<std::string>                    kinds = default;
+        usize                                       kind = 0;
+        bool                                        included = true;
+        bool                                        own = false;
+        std::asset::option_set                      options = default;
+        std::option<std::darray<std::asset::source_fact>> facts = std::none;
+        u64                                         bytes = 0;              // the file's size
+        GLT::editor::import_status                  status = GLT::editor::import_status::waiting;
+        std::string                                 problem = default;      // why it failed
+        f64                                         took = 0.0;             // seconds its import took
+    }
+
+
+    // What the inspecting thread found in the file `item` of the batch
+    struct import_facts {
+
+        usize                                       item = 0;
+        std::darray<std::asset::source_fact>        facts = default;
+    }
+
+
+    // A running import: the files in order (indices into the items), the one at `next`, its job on a worker thread
+    // (the job comes back through `results` when run() is done) and how far it is; what is done so far
+    struct import_run {
+
+        std::darray<usize>                          order = default;
+        usize                                       next = 0;
+        usize                                       done = 0;
+        usize                                       failed = 0;
+        f64                                         started = 0.0;          // st.clock
+        f64                                         file_started = 0.0;
+        bool                                        stop = false;           // cancel after the file running
+        std::option<std::shared_ptr<std::mutex<std::asset::import_progress>>> progress = std::none;
+        std::option<std::channel<std::asset::import_job>> channel = std::none;
+        std::option<std::channel_receiver<std::asset::import_job>> results = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+
+    // The options for all files of one kind in the import window, and the factory's defaults they started from
+    struct import_defaults {
+
+        std::string                                 kind = default;
+        std::asset::option_set                      options = default;
+        std::asset::option_set                      factory = default;
+    }
+
+
+    // The import window: the files it imports into `folder` (absolute, inside the content), the options for all of
+    // each kind, and what the right side shows (none: the options for all; else a file's)
+    struct import_batch {
+
+        std::string                                 folder = default;
+        std::darray<GLT::editor::import_item>       items = default;
+        std::darray<GLT::editor::import_defaults>   defaults = default;
+        std::option<usize>                          shown = std::none;
+        std::option<GLT::editor::import_run>        running = std::none;
+        // the thread reading the files' facts (one after the other), and what it sends
+        std::option<std::channel<GLT::editor::import_facts>> facts_channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::import_facts>> facts = std::none;
+        std::option<std::thread::handle<void>>      facts_thread = std::none;
+    }
+
+
     // A file or folder the content browser shows
     struct asset_entry {
 
@@ -53,54 +134,47 @@ namespace GLT::editor {
     // called, not every frame
     struct content_browser {
 
-        std::filesystem::path                       root = default;         // the project's content folder
-        std::filesystem::path                       current = default;      // the open folder
-        // the folders below root, depth first, by name
-        std::darray<GLT::editor::asset_entry>       tree = default;
-        // the open folder's folders, then its files, by name
-        std::darray<GLT::editor::asset_entry>       items = default;
-        std::string                                 filter = default;       // shows items whose name contains it
-        // the path of the selected item, "" for none
-        std::string                                 selected = default;
-        std::darray<std::filesystem::path>          history = default;      // the folders opened, oldest first
-        usize                                       history_at = 0;         // the one shown
-        std::darray<std::string>                    expanded = default;     // the tree's open folders
-        // the tiles' icons (the view settings' slider)
-        f32                                         icon_size = 56.0;
-        // the last item clicked and when: double-clicks
-        std::string                                 clicked = default;
+        std::filesystem::path                       root = default;            // the project's content folder
+        std::filesystem::path                       current = default;         // the open folder
+        std::darray<GLT::editor::asset_entry>       tree = default;            // folders below root, depth first, by name
+        std::darray<GLT::editor::asset_entry>       items = default;           // the open folder's folders, then files
+        std::string                                 filter = default;          // shows items whose name contains it
+        std::string                                 selected = default;        // "": none
+        std::darray<std::filesystem::path>          history = default;         // the folders opened, oldest first
+        usize                                       history_at = 0;            // the one shown
+        std::darray<std::string>                    expanded = default;        // the tree's open folders
+        f32                                         icon_size = 56.0;          // the view settings' slider
+        std::darray<GLT::editor::asset_kind>        hidden = default;          // kinds the cells don't show (editor.cfg: content.hidden)
+        std::string                                 clicked = default;         // last click and when: double-clicks
         f64                                         clicked_at = -10.0;
-        // the asset registry's files (assets and strays) when the folder was last read: another count reads it again
-        usize                                       files_seen = 0;
-        bool                                        hovered = false;        // the mouse is over the panel's items
+        usize                                       files_seen = 0;            // the registry's file count when last read
+        bool                                        hovered = false;           // the mouse is over the panel's items
 
-        // the item renamed in place ("" none), the name typed, and the frames its field has been up
+        // The item renamed in place ("" none), the name typed, the frames its field is up
         std::string                                 renaming = default;
-        bool                                        rename_in_tree = false; // its field is in the tree, not a cell
+        bool                                        rename_in_tree = false;    // its field is in the tree, not a cell
         std::string                                 rename_text = default;
         u32                                         rename_frames = 0;
-        // the item the context menu is for ("" the open folder itself), where it opens, and the click that opens it
+        // The context menu's item ("" the open folder), where it opens, the click that opened it
         std::string                                 context = default;
         bool                                        context_in_tree = false;
         std::ui::rect                               context_at = default;
         bool                                        context_flip = false;
-        // the item to delete once the confirmation under `delete_at` says so ("" none)
-        std::string                                 deleting = default;
-        usize                                       deleting_files = 0;     // in it, when it is a folder
+        std::string                                 deleting = default;        // deleted once the confirmation at `delete_at` says so
+        usize                                       deleting_files = 0;        // in it, when it is a folder
         std::ui::rect                               delete_at = default;
         bool                                        delete_flip = false;
-        // the item pressed on to drag it onto a folder ("" none), where the press was, and whether it moved enough
+        // The item dragged onto a folder ("" none), where it was pressed, if it moved enough
         std::string                                 dragged = default;
         std::ui::vec2                               drag_from = default;
         bool                                        dragging = false;
-        // the import dialog while it is shown, and the folder of the last file imported (where it opens next)
+        // The import dialog while shown, and the folder it opens in next
         std::option<std::windowing::file_dialog>    import_dialog = std::none;
         std::string                                 import_from = default;
-        // a file chosen that can become several kinds of asset: the menu of them under `import_at`
-        std::string                                 import_source = default;
-        std::darray<std::string>                    import_kinds = default;
-        std::ui::rect                               import_at = default;
-        bool                                        import_flip = false;
+        std::option<GLT::editor::import_batch>      batch = std::none;      // the import window while it is open
+        // keys go to the browser (it was the last panel clicked); the selection moved by keys is scrolled into view
+        bool                                        focused = false;
+        bool                                        reveal_selected = false;
 
         static GLT::editor::content_browser make(std::filesystem::path root);
 
@@ -161,7 +235,23 @@ namespace GLT::editor {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // The kinds of files, in the order the view settings list them (folders aren't one: they are always shown)
+    compile_time std::array<GLT::editor::asset_kind, 11> file_kinds = [
+        GLT::editor::asset_kind::world, GLT::editor::asset_kind::region, GLT::editor::asset_kind::mesh,
+        GLT::editor::asset_kind::material, GLT::editor::asset_kind::material_instance, GLT::editor::asset_kind::image,
+        GLT::editor::asset_kind::audio, GLT::editor::asset_kind::code, GLT::editor::asset_kind::shader,
+        GLT::editor::asset_kind::config, GLT::editor::asset_kind::other,
+    ];
+
     GLT::editor::asset_kind kind_of(std::filesystem::path& file);
+
+
+    // What the view settings call a kind: "Worlds", "Regions", "Meshes", ...
+    std::static_str label_of(GLT::editor::asset_kind kind);
+
+
+    // Whether the cells show files of `kind` (folders always)
+    bool shows_kind(GLT::editor::content_browser& browser, GLT::editor::asset_kind kind);
 
 
     std::ui::icon icon_of(GLT::editor::asset_kind kind);
@@ -177,8 +267,7 @@ namespace GLT::editor {
 
     // The import dialog's filters for what the factories import (`bindings`): everything they import first, then each
     // kind's files, then all files. Patterns are given in lower and upper case (the dialogs compare cases)
-    std::darray<GLT::editor::import_filter> import_filters(std::span<std::asset::binding> bindings,
-        std::span<std::asset::kind_info> kinds);
+    std::darray<GLT::editor::import_filter> import_filters(std::span<std::asset::binding> bindings, std::span<std::asset::kind_info> kinds);
 
 
     // Whether `name` can name a file or a folder of the content: not empty, without '/', not "." or ".."

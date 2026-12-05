@@ -12,27 +12,37 @@ namespace build {
         std::build::target library = meshopt.target("meshoptimizer");
         // a C++ target of ours: clusterlod.h's implementation and a C entry point to it whose callback takes pointers,
         // then meshoptimizer.h, clusterlod.h and that entry point as the Edax module `meshoptimizer_c` (namespace mo)
-        std::build::target api = graph.add_c_library(std::build::c_target{ .name = "mesh_optimizer_api",
-            .language = std::build::language::cpp });
+        std::build::target api = graph.add_c_library(std::build::c_target{
+            .name = "mesh_optimizer_api",
+            .language = std::build::language::cpp
+        });
         graph.add_sources(api, "c/mesh_optimizer_api.cpp");
         graph.add_include_dir(api, "c", std::build::visibility::shared);
         graph.add_include_dir(api, meshopt.at("demo"), std::build::visibility::shared);
         graph.link(api, library);
         graph.import_c_headers(api, std::build::c_import{
             .headers = ["meshoptimizer.h", "clusterlod.h", "mesh_optimizer_api.h"],
-            .module = "meshoptimizer_c", .namespace = "mo" });
+            .module = "meshoptimizer_c",
+            .namespace = "mo"
+        });
 
         // the engine's modules as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target plugin = graph.add_plugin(std::build::edax_target{ .name = "mesh_optimizer",
-            .root = "src/plugin.ed", .modules = "src" });
+        std::build::target plugin = graph.add_plugin(std::build::edax_target{
+            .name = "mesh_optimizer",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
         graph.import_modules(plugin, core, "engine");
         graph.link(plugin, api);
         std::trace::add_options(mut graph, plugin);             // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: the processing functions on meshes the test makes
-        std::build::target tests = graph.add_test(std::build::edax_target{ .name = "mesh_optimizer_test",
-            .root = "test/mesh_optimizer_test.ed", .modules = "src" });
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "mesh_optimizer_test",
+            .root = "test/mesh_optimizer_test.ed",
+            .modules = "src"
+        });
         graph.import_modules(tests, core, "engine");
         graph.link(tests, api);
 

@@ -1,5 +1,6 @@
 
 import std;
+import inspect::marks;
 
 
 
@@ -21,6 +22,9 @@ namespace GLT::render {
     // CONSTANTS =======================================================================================================
 
     // MACROS ==========================================================================================================
+
+    // The most levels of detail a mesh has, level 0 included
+    compile_time u32                                max_lods = 8;
 
     // TYPES ===========================================================================================================
 
@@ -45,6 +49,153 @@ namespace GLT::render {
         u32                                         material_slot = 0;
     }
 
+
+    // How a mesh keeps its detail at a distance: discrete levels of detail (whole simplified copies, one picked per
+    // object by its size on screen) or virtual geometry (a hierarchy of clusters, picked per cluster by the error it
+    // shows on screen). One mode per mesh; with virtual geometry the levels stay as the fallback of what can't use
+    // clusters (translucent parts, renderers without the path)
+    enum detail_mode : u8 {
+
+        discrete_lods,
+        virtual_geometry,
+    }
+
+
+    // How the normals of simplified levels are made: the source's (shared vertices), one per triangle (flat), averaged
+    // over the level's triangles (smooth), or averaged only over triangles within `smooth_angle` (auto-smooth)
+    enum lod_normals : u8 {
+
+        keep,
+        flat,
+        smooth,
+        auto_smooth,
+    }
+
+
+    // The settings of one level of detail after level 0: the screen size it takes over at (a fraction of the screen's
+    // height, std::geometry::select_level; 0: from its error and the pixel error), the share of triangles it aims for
+    // and the most error it may have (relative to the mesh's extent)
+    struct lod_level_settings {
+
+        f32                                         screen_size = 0.0;
+        f32                                         triangle_ratio = 0.5;
+        f32                                         max_error = 0.05;
+    }
+
+
+    // How a mesh's levels of detail are built and used. Every level is simplified from level 0 directly (its error is
+    // exact, not accumulated), per part, so the borders between materials stay where they are
+    struct lod_settings {
+
+        u32                                         level_count = 4;                // with level 0, at most GLT::render::max_lods
+        bool                                        lock_borders = false;           // open borders of the mesh stay
+        bool                                        auto_screen_sizes = true;       // screen sizes from the errors and `pixel_error`
+        f32                                         pixel_error = 1.0;              // at 1080 pixels of height
+        bool                                        prune = false;                  // small disconnected pieces may vanish
+        bool                                        keep_parts = true;              // a part keeps at least one triangle
+        f32                                         cull_screen_size = 0.0;         // below it the mesh isn't drawn (0: always)
+        f32                                         normal_weight = 0.5;            // how much normals hold vertices in place
+        f32                                         uv_weight = 0.25;               // the same for texture coordinates
+        GLT::render::lod_normals                    normals = GLT::render::lod_normals::keep;
+        f32                                         smooth_angle = 60.0;            // degrees, for auto_smooth
+        std::darray<GLT::render::lod_level_settings> levels = default;              // levels 1.. (missing ones: halved each)
+    }
+
+
+    // A built level of detail (level 0 is the mesh itself): the screen size it takes over at, the error it has
+    // (relative to the mesh's extent), its triangles, and where its parts' ranges are in mesh_detail.lod_ranges
+    struct lod_level {
+
+        f32                                         screen_size = 1.0;
+        f32                                         error = 0.0;
+        u32                                         triangles = 0;
+        u32                                         first_range = 0;
+    }
+
+
+    // How a mesh's cluster hierarchy is built and drawn. The error threshold and scale are used when drawing, so they
+    // change without a rebuild
+    struct cluster_settings {
+
+        u32                                         cluster_size = 128;             // triangles per cluster, 32 to 256
+        f32                                         normal_weight = 0.5;
+        f32                                         uv_weight = 0.25;
+        f32                                         pixel_error = 1.0;              // the error a cut may show, in pixels at 1080
+        f32                                         error_scale = 1.0;              // multiplies every cluster's error
+        u32                                         version = 1;                    // of the builder that made the clusters
+    }
+
+
+    // A cluster of the hierarchy as renderers read it (80 bytes, std430): its culling bounds, its backface cone (w >= 1:
+    // none), the bounds and error of the simplification that made it (error 0: source triangles) and of the one that
+    // replaces it (error f32::max: none does), and its triangles in mesh_detail.cluster_indices. `packed` holds the
+    // index count (low 16 bits) and the hierarchy level it was made at (high 16 bits)
+    struct cluster {
+
+        std::math::vec4                             sphere = default;
+        std::math::vec4                             cone = std::math::vec4::make(0.0, 0.0, 1.0, 1.0);
+        std::math::vec4                             own = default;
+        std::math::vec4                             parent = default;
+        f32                                         own_error = 0.0;
+        f32                                         parent_error = 0.0;
+        u32                                         first_index = 0;
+        u32                                         packed = 0;
+    }
+
+
+    // A node of a part's cluster hierarchy as renderers read it (32 bytes, std430): a sphere over everything under it and
+    // the largest error of the simplifications that replace its clusters (f32::max: some are never replaced). An inner
+    // node's children are `count` nodes from `first`; a leaf (`leaf` 1) is a group of `count` clusters from `first`
+    // (indices into mesh_detail.clusters). A renderer goes down while the error on screen is over its threshold and
+    // tests the clusters of the leaves it reaches (std::geometry::traverse_cut is the CPU twin)
+    struct cluster_node {
+
+        std::math::vec4                             sphere = default;
+        f32                                         error = 0.0;
+        u32                                         first = 0;
+        u32                                         count = 0;
+        u32                                         leaf = 0;
+    }
+
+
+    // The clusters of one part of a mesh: `cluster_count` from `first_cluster`, drawn with the part's material slot
+    struct cluster_part {
+
+        u32                                         first_cluster = 0;
+        u32                                         cluster_count = 0;
+        u32                                         material_slot = 0;
+        u32                                         levels = 0;
+    }
+
+
+    // A mesh's detail: its mode, the settings of both systems and what was built from them. Built data refers to the
+    // geometry's vertices; vertices from `lod_vertex_start` on are the levels' own (normals made for them), not used by
+    // level 0. Empty arrays: nothing built (the mesh is drawn whole)
+    struct mesh_detail {
+
+        GLT::render::detail_mode                    mode = GLT::render::detail_mode::discrete_lods;
+        GLT::render::lod_settings                   lod = default;
+        std::darray<GLT::render::lod_level>         levels = default;               // levels 1..
+        std::darray<GLT::render::submesh>           lod_ranges = default;           // per level, one per part, into lod_indices
+        std::darray<u32>                            lod_indices = default;
+        u32                                         lod_vertex_start = 0;           // 0: none of their own
+        GLT::render::cluster_settings               clustering = default;
+        std::darray<GLT::render::cluster>           clusters = default;
+        std::darray<GLT::render::cluster_part>      cluster_parts = default;
+        std::darray<u32>                            cluster_indices = default;
+        u32                                         cluster_levels = 0;
+        // the hierarchy over the clusters: its nodes, and per part the node at its root (both empty: none built, every
+        // cluster is tested)
+        std::darray<GLT::render::cluster_node>      cluster_nodes = default;
+        std::darray<u32>                            cluster_roots = default;
+
+        // Whether levels / clusters are built
+        bool has_lods();
+        bool has_clusters();
+
+        // The same settings and mode, nothing built (what is left when the vertices change)
+        GLT::render::mesh_detail settings_only();
+    }
 
     // What a light is: a point (light in every direction from its position), a spot (a cone along the entity's -z) or a
     // directional light (parallel light along the entity's -z, from everywhere: a sun)
@@ -82,6 +233,10 @@ namespace GLT::render {
     // plugin runs: a type registered by a plugin's code would have to be forgotten when that plugin is unloaded
     void register_components(mut std::ecs::world& world);
 
+    // A linear HDR colour as a texel of a sky_cubemap: three 9-bit mantissas sharing a 5-bit exponent
+    // (VK_FORMAT_E5B9G9R9_UFLOAT_PACK32); negative values become 0, values above 65408 are clamped
+    u32 pack_rgb9e5(std::math::vec3 c);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================
@@ -108,10 +263,16 @@ namespace GLT::render {
         template<type T>
         void add_stream(std::str name, std::span<T> elements) mut;
 
+        // Adds a stream already in bytes (`raw.count` elements of `raw.layout`): another geometry's, changed by a tool
+        void add_raw_stream(GLT::render::stream raw) mut;
+
         void set_indices(std::span<u32> indices) mut;
 
         // The parts drawn with their own materials (ranges of the indices); none: the whole geometry with slot 0
         void set_submeshes(std::span<GLT::render::submesh> parts) mut;
+
+        // Its levels of detail or clusters and their settings (GLT::render::mesh_detail)
+        void set_detail(GLT::render::mesh_detail detail) mut;
 
         // Elements per patch for `topology::patches`
         void set_patch_size(u32 size) mut;
@@ -132,6 +293,8 @@ namespace GLT::render {
         std::span<u32> get_indices();                               // empty: draw the elements in order
 
         std::span<GLT::render::submesh> get_submeshes();            // empty: one part, slot 0
+
+        GLT::render::mesh_detail& get_detail();
 
         // The field `name` ("position") in any stream, the first one found
         std::option<GLT::render::found_field> find_field(std::str name);
@@ -177,6 +340,165 @@ namespace GLT::render {
     }
 
 
+    // How a camera's exposure is chosen: from the image's brightness, adapting over time as an eye does, or fixed
+    enum exposure_mode : u8 {
+
+        automatic,
+        manual,
+    }
+
+
+    // The curve that maps the exposed HDR image to the display
+    enum tonemapper : u8 {
+
+        aces,                                       // filmic, contrasty (Narkowicz's fit)
+        agx,                                        // filmic, keeps the hue of bright colours (AgX)
+        neutral,                                    // keeps colours as they are up to the highlights (Khronos PBR Neutral)
+    }
+
+
+    // How a camera's image is exposed and finished: on the camera's entity (none: the defaults). Exposure is in stops
+    // (EV): +1 is twice as bright. Automatic exposure meters the image's average brightness and brings it to middle
+    // grey, adapting over `adapt_brighter` / `adapt_darker` seconds within [min_ev, max_ev]; bloom spreads the light of
+    // bright areas (lamps, emissive surfaces) around them; ambient occlusion darkens the ambient light where the
+    // surroundings within `occlusion_radius` hide a point
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.post_process" }
+    struct post_process {
+
+        @std::ui::group{ .name = "Exposure" }
+        GLT::render::exposure_mode                  exposure = GLT::render::exposure_mode::automatic;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::range{ .min = -6.0, .max = 6.0 }
+        @std::ui::unit{ .text = "EV" }
+        @std::ui::tooltip{ .text = "Added to the exposure: + brighter, - darker" }
+        f32                                         compensation = 0.0;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "EV" }
+        @std::ui::tooltip{ .text = "Manual exposure: the image is multiplied by 2 to the power of this" }
+        f32                                         manual_ev = 0.0;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "EV" }
+        @std::ui::tooltip{ .text = "Automatic exposure: the darkest scene brightness it adapts to (lower: sees further into the dark)" }
+        f32                                         min_ev = -8.0;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "EV" }
+        @std::ui::tooltip{ .text = "Automatic exposure: the brightest scene brightness it adapts to" }
+        f32                                         max_ev = 10.0;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "s" }
+        @std::ui::tooltip{ .text = "How long adapting to a brighter scene takes" }
+        f32                                         adapt_brighter = 0.8;
+        @std::ui::group{ .name = "Exposure" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "s" }
+        @std::ui::tooltip{ .text = "How long adapting to a darker scene takes (eyes adapt to the dark slowly)" }
+        f32                                         adapt_darker = 3.0;
+        @std::ui::group{ .name = "Bloom" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the image is the blurred light of bright areas" }
+        f32                                         bloom = 0.04;
+        @std::ui::group{ .name = "Bloom" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How far bloom spreads: higher keeps more of the wide glow" }
+        f32                                         bloom_radius = 0.7;
+        @std::ui::group{ .name = "Ambient occlusion" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much corners, creases and contact points darken the ambient light (0: off)" }
+        f32                                         ambient_occlusion = 0.8;
+        @std::ui::group{ .name = "Ambient occlusion" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far around a point it looks for what hides it from the ambient light" }
+        f32                                         occlusion_radius = 0.8;
+        @std::ui::group{ .name = "Finish" }
+        GLT::render::tonemapper                     tonemapper = GLT::render::tonemapper::agx;
+        @std::ui::group{ .name = "Finish" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "Darkens the image's corners" }
+        f32                                         vignette = 0.15;
+    }
+
+
+    // What is behind everything: the camera's clear colour, or the sky a plugin provides
+    enum sky_kind : u8 {
+
+        color,                                      // the camera's clear colour
+        provided,                                   // the world's sky_cubemap (a sky plugin's: space_sky); black without one
+    }
+
+
+    // A sky as a cube of HDR colours, drawn behind everything when the environment's sky is `provided`. A resource of
+    // the session's world that a sky plugin sets (space_sky makes one from its starfield component); the renderer
+    // uploads it again whenever `version` changes. Faces in Vulkan's order (+x, -x, +y, -y, +z, -z), rows from the top
+    // as seen from inside, each texel packed by pack_rgb9e5 (4 bytes, little-endian)
+    @std::ecs::resource
+    struct sky_cubemap {
+
+        u32                                         size = 0;               // texels along a face's side
+        std::shared_ptr<std::darray<u8>>            texels = std::shared_ptr<std::darray<u8>>::make(std::darray<u8>{}); // 6 * size * size * 4 bytes
+        u64                                         version = 0;            // new for every new picture (unique per process)
+    }
+
+
+    // The world's surroundings: on any entity of the world (the renderer takes the first it finds; none: the camera's
+    // clear colour, or the sky_cubemap when a plugin provides one, and a dim grey ambient light). The sky (the clear colour, or a plugin's picture; with the disc of the
+    // first directional light), the ambient light that reaches every surface (from above and from below, scaled by the
+    // materials' occlusion) and the fog (thicker towards `fog_height` and below it, starting `fog_start` meters from
+    // the camera)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.environment" }
+    @GLT::inspect::world_only
+    struct environment {
+
+        @std::ui::group{ .name = "Sky" }
+        @std::ui::tooltip{ .text = "The camera's clear colour, or the sky a plugin provides (space_sky: stars and nebulae)" }
+        GLT::render::sky_kind                       sky = GLT::render::sky_kind::provided;
+        @std::ui::group{ .name = "Sky" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "The size of the sun's disc (the first directional light): 0.5 is our sun's from Earth" }
+        f32                                         sun_size = 1.2;
+        @std::ui::group{ .name = "Sky" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::tooltip{ .text = "How bright the sun's disc is, times its light" }
+        f32                                         sun_brightness = 40.0;
+        @std::ui::group{ .name = "Ambient light" }
+        std::math::vec3                             ambient_above = std::math::vec3::make(0.05, 0.06, 0.08);
+        @std::ui::group{ .name = "Ambient light" }
+        std::math::vec3                             ambient_below = std::math::vec3::make(0.02, 0.018, 0.016);
+        @std::ui::group{ .name = "Ambient light" }
+        @std::ui::step{ .value = 0.01 }
+        f32                                         ambient_intensity = 1.0;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::tooltip{ .text = "The fog's own light, linear RGB (keep it dark in dark spaces: lamps don't light it yet)" }
+        std::math::vec3                             fog_color = std::math::vec3::make(0.06, 0.065, 0.075);
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::step{ .value = 0.0005 }
+        @std::ui::tooltip{ .text = "How thick the fog is (0: none): the share of light it takes per meter at its height" }
+        f32                                         fog_density = 0.0;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The height the fog is as thick as its density; it thins above it" }
+        f32                                         fog_height = 0.0;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::step{ .value = 0.01 }
+        @std::ui::tooltip{ .text = "How fast the fog thins above its height (per meter; 0: as thick everywhere)" }
+        f32                                         fog_falloff = 0.1;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::unit{ .text = "m" }
+        f32                                         fog_start = 0.0;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much the fog glows with the light of directional lights it is looked through towards" }
+        f32                                         fog_scattering = 0.5;
+    }
+
+
     // A light at the entity's transform. `color` is linear RGB, `intensity` scales it (point and spot: candela-like,
     // the light falls off with the square of the distance and reaches nothing beyond `range`; directional: the light on
     // a surface facing it). A spot's cone is full inside `inner_angle` and fades out to `outer_angle` (half angles)
@@ -192,6 +514,18 @@ namespace GLT::render {
         f32                                         range = 10.0;
         std::math::radians                          inner_angle = std::math::deg(20.0);
         std::math::radians                          outer_angle = std::math::deg(30.0);
+        @std::ui::group{ .name = "Shadows" }
+        @std::ui::tooltip{ .text = "Whether it casts shadows (the renderer gives shadows to the lights that matter most on screen)" }
+        bool                                        casts_shadows = true;
+        @std::ui::group{ .name = "Shadows" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "Directional lights: how far from the camera shadows reach (split into cascades)" }
+        f32                                         shadow_distance = 150.0;
+        @std::ui::group{ .name = "Shadows" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How soft the shadows' edges are" }
+        f32                                         shadow_softness = 0.3;
     }
 
     // Hidden in the editor (the World panel's eye): renderers skip it. Not saved: the game never sees it

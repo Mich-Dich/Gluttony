@@ -1,0 +1,205 @@
+
+import std;
+import engine::game::session;
+import engine::game::session_manager;
+import engine::render::scene;
+import engine::world::space;
+import engine::physics::body;
+import simulation;
+
+
+
+// The physics plugin's simulation without a window: bodies made from components, a box falling onto a floor and
+// written back, contacts as events, queries, an entity moved by hand, a collider removed, and a region a million meters
+// from the origin (the transforms stay in its frame, the bodies are in world space). `edaxc test` in plugin/physics
+// runs it
+
+
+// A world as a session has it, with the sample's region far away
+std::ecs::world session_world() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    mut GLT::world::world_map map = GLT::world::world_map::make();
+    _ = map.add_region(GLT::world::region_info{
+        .name = std::string::from("far"),
+        .offset = std::math::vec3<f64>::make(1000000.0, 0.0, -2500000.0),
+        .turn = std::math::vec3::make(0.0, 90.0, 0.0)
+    });
+    map.place_regions();
+    world.set_resource(move map);
+    return world;
+}
+
+
+// A floor (still) and a box (dynamic) above it; in region `region` (none: global)
+(std::ecs::entity, std::ecs::entity) floor_and_box(mut std::ecs::world& world, GLT::world::region_id region) {
+
+    std::ecs::entity floor = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::identity() },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(10.0, 0.5, 10.0) });
+    std::ecs::entity box = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 5.0, 0.0)) },
+        GLT::physics::collider{},
+        GLT::physics::rigid_body{});
+    if (!region.is_none()) {
+        world.add(floor, GLT::world::member{ .region = region });
+        world.add(box, GLT::world::member{ .region = region });
+    }
+    return (floor, box);
+}
+
+
+// Steps the simulation for `seconds` of 60 passes a second
+void run(mut physics_plugin::jolt_simulation& sim, mut std::ecs::world& world, mut std::event::router& events, f32 seconds) {
+
+    u32 passes = cast::truncate<u32>((seconds * 60.0).round());
+    for (u32 i : 0..passes) {
+        sim.update(mut world, mut events, 1.0 / 60.0, true);
+        world.update();
+    }
+}
+
+
+f32 height_of(std::ecs::world& world, std::ecs::entity e) { return world.get<GLT::render::transform>(e).world.c3.y; }
+
+
+void falls_and_rests() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut std::event::inbox<GLT::physics::contact_began> began = events.subscribe<GLT::physics::contact_began>(std::event::inbox_options{});
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    (std::ecs::entity floor, std::ecs::entity box) = floor_and_box(mut world, GLT::world::region_id::none());
+
+    // an editor's world: bodies, but nothing moves
+    sim.update(mut world, mut events, 1.0 / 60.0, false);
+    run_time check (sim.body_count() == 2) else "a body per collider";
+    run_time check (sim.has_body(box) && sim.has_body(floor)) else "both have bodies";
+    run_time check (height_of(world, box) == 5.0) else "not running: not moved";
+
+    run(mut sim, mut world, mut events, 2.0);
+    f32 y = height_of(world, box);
+    std::println(f"box rests at {y}");
+    run_time check ((y - 1.0).abs() < 0.02) else "on the floor: its centre half a meter above the floor's top";
+    run_time check (sim.steps() == 120) else "fixed steps: 2 s at 60 Hz";
+
+    _ = events.deliver();
+    mut usize touches = 0;
+    while (began.next() is std::some(c)) {
+        run_time check ((c.a == floor && c.b == box) || (c.a == box && c.b == floor))
+            else "the floor and the box touch";
+        touches += 1;
+    }
+    run_time check (touches == 1) else "one contact began";
+
+    // a ray down from above the box hits its top
+    std::option<GLT::physics::hit> hit = sim.cast_ray(GLT::physics::ray{
+        .origin = std::math::vec3<f64>::make(0.0, 10.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0)
+    });
+    match (hit) {
+        std::some(h) => {
+            run_time check (h.entity == box) else "the box is hit first";
+            run_time check ((h.point.y - 1.5).abs() < 0.02) else "at its top";
+        },
+        std::none => { run_time check (false) else "the ray hits"; },
+    }
+    mut std::darray<std::ecs::entity> near = default;
+    sim.overlap_sphere(std::math::vec3<f64>::make(0.0, 1.0, 0.0), 0.2, GLT::physics::all_layers, mut near);
+    run_time check (near.length() == 1 && near[0] == box) else "the sphere overlaps the box only";
+
+    // moved by hand (the editor, a teleport): the body follows and falls again
+    world.get_mut<GLT::render::transform>(box).world = std::math::mat4x3::translation(std::math::vec3::make(3.0, 4.0, 0.0));
+    sim.update(mut world, mut events, 1.0 / 60.0, true);
+    run_time check (height_of(world, box) < 4.0 && height_of(world, box) > 3.9)
+        else "put there, then one step of falling";
+    run_time check (world.get<GLT::render::transform>(box).world.c3.x == 3.0) else "where it was put";
+
+    // an impulse up
+    run(mut sim, mut world, mut events, 1.5);
+    sim.add_impulse(box, std::math::vec3::make(0.0, 5000.0, 0.0));
+    run(mut sim, mut world, mut events, 0.2);
+    run_time check (height_of(world, box) > 1.5) else "thrown up";
+
+    // the collider removed: the body goes, the contact ends (what was posted before is delivered first)
+    _ = events.deliver();
+    mut std::event::inbox<GLT::physics::contact_ended> ended = events.subscribe<GLT::physics::contact_ended>(std::event::inbox_options{});
+    run(mut sim, mut world, mut events, 2.0);
+    world.remove<GLT::physics::collider>(floor);
+    run(mut sim, mut world, mut events, 0.1);
+    run_time check (sim.body_count() == 1 && !sim.has_body(floor)) else "the floor has no body";
+    _ = events.deliver();
+    mut usize ends = 0;
+    while (ended.next() is std::some(c)) { ends += 1; }
+    run_time check (ends == 1) else "the box no longer touches the floor";
+    run(mut sim, mut world, mut events, 1.0);
+    run_time check (height_of(world, box) < 0.0) else "nothing holds it now";
+
+    sim.stop(mut world);
+    run_time check (sim.body_count() == 0) else "stopped: no bodies";
+}
+
+
+void changed_components() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    (std::ecs::entity floor, std::ecs::entity box) = floor_and_box(mut world, GLT::world::region_id::none());
+    run(mut sim, mut world, mut events, 2.0);
+
+    // a sphere of radius 1 instead of the box: rebuilt, it rests higher
+    world.get_mut<GLT::physics::collider>(box).shape = GLT::physics::shape_kind::sphere;
+    world.get_mut<GLT::physics::collider>(box).radius = 1.0;
+    run(mut sim, mut world, mut events, 2.0);
+    run_time check ((height_of(world, box) - 1.5).abs() < 0.03) else "the sphere rests on the floor";
+
+    // kinematic: follows its transform, gravity doesn't move it
+    world.get_mut<GLT::physics::rigid_body>(box).motion = GLT::physics::motion::kinematic;
+    world.get_mut<GLT::render::transform>(box).world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 6.0, 0.0));
+    run(mut sim, mut world, mut events, 1.0);
+    run_time check (height_of(world, box) == 6.0) else "kinematic: stays where its transform says";
+
+    // a scaled transform scales the shape
+    world.get_mut<GLT::render::transform>(floor).world =
+        std::math::mat4x3::trs(std::math::vec3::make(0.0, -1.0, 0.0), std::math::quat::identity(), std::math::vec3::make(1.0, 2.0, 1.0));
+    world.get_mut<GLT::physics::rigid_body>(box).motion = GLT::physics::motion::dynamic;
+    run(mut sim, mut world, mut events, 3.0);
+    run_time check ((height_of(world, box) - 1.0).abs() < 0.03)
+        else "the floor is a meter thick now, its top still at 0";
+}
+
+
+void far_region() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    GLT::world::region_id far = world.resource<GLT::world::world_map>().named("far").expect("the region");
+    (std::ecs::entity floor, std::ecs::entity box) = floor_and_box(mut world, far);
+    run(mut sim, mut world, mut events, 2.0);
+
+    // the transform stays in the region's frame
+    std::math::vec3 local = world.get<GLT::render::transform>(box).world.c3;
+    std::println(f"far: box rests at {local} in its region");
+    run_time check ((local.y - 1.0).abs() < 0.02) else "on the floor";
+    run_time check (local.x.abs() < 0.001 && local.z.abs() < 0.001) else "it fell straight down in its region";
+
+    // the body is in world space: a ray down there hits it
+    GLT::world::world_point above = world.resource<GLT::world::world_map>().frame_of(far).to_world(std::math::vec3::make(0.0, 10.0, 0.0));
+    match (sim.cast_ray(GLT::physics::ray{ .origin = above.at, .direction = std::math::vec3::make(0.0, -20.0, 0.0) })) {
+        std::some(h) => { run_time check (h.entity == box) else "the far box is hit"; },
+        std::none => { run_time check (false) else "the ray hits the far box"; },
+    }
+}
+
+
+i32 main() {
+
+    falls_and_rests();
+    changed_components();
+    far_region();
+    std::println("physics: all passed");
+    return 0;
+}

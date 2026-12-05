@@ -56,11 +56,7 @@ namespace GLT::editor {
             if (!world.has<GLT::world::folder>(e)) { return; }
             world.remove<GLT::world::folder>(e);
             // a removed component leaves no change behind for the world plugin to see: its region differs from its file
-            u32 region = GLT::editor::region_value(world, e);
-            if (region != 0 && world.has_resource<GLT::world::world_map>()) {
-                mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
-                if (map.find_mut(GLT::world::region_id{ .value = region }) is std::some(r)) { r.changed = true; }
-            }
+            GLT::editor::region_changed(mut world, e);
         } else {
             world.add(e, GLT::world::folder{ .path = std::string::from(path) });
         }
@@ -107,8 +103,7 @@ namespace GLT::editor {
         }
         for (usize i : 0..moved.length()) {
             std::array<std::ecs::entity, 1> one = [moved[i]];
-            GLT::editor::move_to_folder(mut world, one.as_span(), into,
-                GLT::world::clean_folder(new_paths[i].as_str()).as_str());
+            GLT::editor::move_to_folder(mut world, one.as_span(), into, GLT::world::clean_folder(new_paths[i].as_str()).as_str());
         }
         if (world.has_resource<GLT::world::world_map>()) {
             mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
@@ -126,6 +121,15 @@ namespace GLT::editor {
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void region_changed(mut std::ecs::world& world, std::ecs::entity e) {
+
+        u32 region = GLT::editor::region_value(world, e);
+        if (region == 0 || !world.has_resource<GLT::world::world_map>()) { return; }
+        mut GLT::world::world_map& map = world.resource_mut<GLT::world::world_map>();
+        if (map.find_mut(GLT::world::region_id{ .value = region }) is std::some(r)) { r.changed = true; }
+    }
+
 
     std::array<GLT::editor::entity_preset, 7> all_presets() {
 
@@ -190,7 +194,9 @@ namespace GLT::editor {
         }
         if (world.has_resource<GLT::world::world_map>()) {
             world.resource_mut<GLT::world::world_map>().folders.push(GLT::world::folder_entry{
-                .region = GLT::world::region_id{ .value = region }, .path = path.clone() });
+                .region = GLT::world::region_id{ .value = region },
+                .path = path.clone()
+            });
         }
         return path;
     }
@@ -254,8 +260,7 @@ namespace GLT::editor {
     }
 
 
-    std::darray<std::ecs::entity> entities_in(mut std::ecs::world& world, u32 region, std::str path,
-        bool whole_region) {
+    std::darray<std::ecs::entity> entities_in(mut std::ecs::world& world, u32 region, std::str path, bool whole_region) {
 
         mut std::darray<std::ecs::entity> roots = default;
         mut std::darray<std::ecs::entity> candidates = default;
@@ -316,8 +321,7 @@ namespace GLT::editor {
     }
 
 
-    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region,
-        std::str path) {
+    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region, std::str path) {
 
         // three meters in front of the scene's camera, in the frame of `region`
         mut GLT::world::world_point at = GLT::world::world_point{};
@@ -341,15 +345,11 @@ namespace GLT::editor {
         if (region != 0) { world.add(e, GLT::world::member{ .region = GLT::world::region_id{ .value = region } }); }
         if (!path.is_empty()) { world.add(e, GLT::world::folder{ .path = std::string::from(path) }); }
         match (preset) {
-            GLT::editor::entity_preset::cube => world.add(e,
-                GLT::render::mesh::at(GLT::render::cube_mesh)),
-            GLT::editor::entity_preset::sphere => world.add(e,
-                GLT::render::mesh::at(GLT::render::sphere_mesh)),
-            GLT::editor::entity_preset::plane => world.add(e,
-                GLT::render::mesh::at(GLT::render::plane_mesh)),
+            GLT::editor::entity_preset::cube => world.add(e, GLT::render::mesh::at(GLT::render::cube_mesh)),
+            GLT::editor::entity_preset::sphere => world.add(e, GLT::render::mesh::at(GLT::render::sphere_mesh)),
+            GLT::editor::entity_preset::plane => world.add(e, GLT::render::mesh::at(GLT::render::plane_mesh)),
             GLT::editor::entity_preset::point_light => world.add(e, GLT::render::light{}),
-            GLT::editor::entity_preset::spot_light => world.add(e,
-                GLT::render::light{ .kind = GLT::render::light_kind::spot }),
+            GLT::editor::entity_preset::spot_light => world.add(e, GLT::render::light{ .kind = GLT::render::light_kind::spot }),
             GLT::editor::entity_preset::camera => world.add(e, GLT::render::camera{ .active = false }),
             GLT::editor::entity_preset::empty => {},
         }
@@ -361,8 +361,7 @@ namespace GLT::editor {
         std::array<std::static_str, 6> kinds = ["Rock", "Torch", "Crate", "Barrel", "Banner", "Bone pile"];
         for (usize i : 0..count) {
             std::string path = std::format(f"Stress/Block {i / 100000}/Row {(i / 1000) % 100}");
-            std::math::vec3 at = std::math::vec3::make(cast::round<f32>(i % 1000) * 2.0, 0.0,
-                cast::round<f32>(i / 1000) * 2.0);
+            std::math::vec3 at = std::math::vec3::make(cast::round<f32>(i % 1000) * 2.0, 0.0, cast::round<f32>(i / 1000) * 2.0);
             std::ecs::entity e = world.spawn(
                 GLT::render::transform{ .world = std::math::mat4x3::translation(at) },
                 GLT::world::name{ .text = std::format(f"{kinds[i % kinds.length()]} {i}") },

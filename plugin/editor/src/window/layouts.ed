@@ -12,6 +12,7 @@ import panel::material_editor;
 import panel::viewport;
 import panel::world;
 import settings_page::page;
+import engine::settings::registry;
 
 
 
@@ -51,9 +52,10 @@ namespace GLT::editor {
     private std::ui::dock::layout start_layout() {
 
         mut std::ui::dock::layout l = std::ui::dock::tabs([GLT::editor::viewport_name, GLT::editor::mesh_editor_name,
-            "Settings", GLT::editor::profiler_name,
+            GLT::editor::editor_settings_name, GLT::editor::game_settings_name, GLT::editor::profiler_name,
             GLT::editor::material_window_name]);
-        l.close("Settings");
+        l.close(GLT::editor::editor_settings_name);
+        l.close(GLT::editor::game_settings_name);
         l.close(GLT::editor::profiler_name);
         l.close(GLT::editor::material_window_name);
         l.activate(GLT::editor::viewport_name);
@@ -72,10 +74,13 @@ namespace GLT::editor {
     }
 
 
-    // The mesh editor preview's own dockspace: its view and its details
+    // The mesh editor's own dockspace: the preview in the middle, the outliner and the rendering analysis left, the
+    // mesh's settings right (what is watched on one side while the other is changed)
     private std::ui::dock::layout mesh_layout() {
 
-        return std::ui::dock::split_x(0.68, std::ui::dock::tabs(["Mesh view"]), std::ui::dock::tabs(["Mesh details"]));
+        return std::ui::dock::split_x(0.24, std::ui::dock::tabs([GLT::editor::mesh_outliner_name]),
+            std::ui::dock::split_x(0.69, std::ui::dock::tabs([GLT::editor::mesh_view_name]),
+                std::ui::dock::tabs([GLT::editor::mesh_details_name])));
     }
 
 
@@ -88,12 +93,47 @@ namespace GLT::editor {
         ws.restrict(GLT::editor::scene_name, GLT::editor::viewport_space);
         ws.restrict(GLT::editor::viewport_name, GLT::editor::main_space);
         ws.restrict(GLT::editor::mesh_editor_name, GLT::editor::main_space);
-        ws.restrict("Settings", GLT::editor::main_space);
+        ws.restrict(GLT::editor::editor_settings_name, GLT::editor::main_space);
+        ws.restrict(GLT::editor::game_settings_name, GLT::editor::main_space);
+        // layouts saved before the settings were two windows and the Scene was called View
+        {
+            mut std::ui::dock::layout& main = ws.edit();
+            if (main.contains("Settings") || main.is_closed("Settings")) { main.remove("Settings"); }
+            std::array<std::str, 2> settings_windows = [GLT::editor::editor_settings_name, GLT::editor::game_settings_name];
+            for (std::str name : settings_windows) {
+                if (!main.contains(name) && !main.is_closed(name)) {
+                    main.add(name);
+                    main.close(name);
+                }
+            }
+        }
+        match (ws.edit_nested(GLT::editor::viewport_space)) {
+            std::some(l) => {
+                if (l.contains("Scene")) {
+                    if (!l.dock_next_to(GLT::editor::scene_name, "Scene", std::ui::dock::side::center, 0.5)) { l.add(GLT::editor::scene_name); }
+                    l.remove("Scene");
+                    l.activate(GLT::editor::scene_name);
+                }
+            },
+            std::none => {},
+        }
         ws.restrict(GLT::editor::profiler_name, GLT::editor::main_space);
         ws.restrict(GLT::editor::material_window_name, GLT::editor::main_space);
         ws.nest(GLT::editor::mesh_space, GLT::editor::mesh_editor_name, GLT::editor::mesh_layout());
-        ws.restrict("Mesh view", GLT::editor::mesh_space);
-        ws.restrict("Mesh details", GLT::editor::mesh_space);
+        ws.restrict(GLT::editor::mesh_view_name, GLT::editor::mesh_space);
+        ws.restrict(GLT::editor::mesh_details_name, GLT::editor::mesh_space);
+        ws.restrict(GLT::editor::mesh_outliner_name, GLT::editor::mesh_space);
+        // a saved layout from before the outliner: it goes left of the preview
+        match (ws.edit_nested(GLT::editor::mesh_space)) {
+            std::some(l) => {
+                if (!l.contains(GLT::editor::mesh_outliner_name) && !l.is_closed(GLT::editor::mesh_outliner_name)) {
+                    if (!l.dock_next_to(GLT::editor::mesh_outliner_name, GLT::editor::mesh_view_name, std::ui::dock::side::left, 0.3)) {
+                        l.add(GLT::editor::mesh_outliner_name);
+                    }
+                }
+            },
+            std::none => {},
+        }
     }
 
 
@@ -103,15 +143,17 @@ namespace GLT::editor {
         ws.set_icon(GLT::editor::viewport_name, std::ui::icon::globe);
         ws.set_icon(GLT::editor::scene_name, std::ui::icon::camera);
         ws.set_icon(GLT::editor::mesh_editor_name, std::ui::icon::cube);
-        ws.set_icon("Mesh view", std::ui::icon::eye);
-        ws.set_icon("Mesh details", std::ui::icon::list);
+        ws.set_icon(GLT::editor::mesh_view_name, std::ui::icon::eye);
+        ws.set_icon(GLT::editor::mesh_details_name, std::ui::icon::list);
+        ws.set_icon(GLT::editor::mesh_outliner_name, std::ui::icon::chart);
         ws.set_icon("World", std::ui::icon::layers);
         ws.set_icon("Inspector", std::ui::icon::list);
         ws.set_icon("Content", std::ui::icon::folder);
         ws.set_icon("Console", std::ui::icon::terminal);
         ws.set_icon(GLT::editor::profiler_name, std::ui::icon::chart);
         ws.set_icon(GLT::editor::material_window_name, std::ui::icon::layers);
-        ws.set_icon("Settings", std::ui::icon::settings);
+        ws.set_icon(GLT::editor::editor_settings_name, std::ui::icon::settings);
+        ws.set_icon(GLT::editor::game_settings_name, std::ui::icon::play);
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
@@ -127,6 +169,27 @@ namespace GLT::editor {
         ws.restrict(name.as_str(), GLT::editor::viewport_space);
         ws.set_icon(name.as_str(), std::ui::icon::camera);
         ws.reopen(name.as_str());
+    }
+
+
+    void open_player_outside(mut std::ui::dock::workspace& ws, u32 number, std::ui::rect desktop) {
+
+        std::string name = GLT::editor::player_window_name(number);
+        ws.restrict(name.as_str(), GLT::editor::viewport_space);
+        ws.set_icon(name.as_str(), std::ui::icon::camera);
+        match (ws.edit_nested(GLT::editor::viewport_space)) {
+            std::some(l) => {
+                if (l.contains(name.as_str()) || l.is_closed(name.as_str())) { l.remove(name.as_str()); }
+                l.float_window(name.as_str(), desktop);
+                for (mut std::ui::dock::floating_stack& f : l.floating) {
+                    if (f.windows.contains(name)) {
+                        f.outside = true;
+                        f.bounds = desktop;
+                    }
+                }
+            },
+            std::none => GLT::editor::open_player_window(mut ws, number),
+        }
     }
 
 
@@ -151,9 +214,7 @@ namespace GLT::editor {
             std::some(loaded) => {
                 mut std::ui::dock::workspace ws = move loaded;
                 // (the main dockspace has no name until it is drawn: the viewport must be in the main layout)
-                bool in_main =
-                    ws.current().contains(GLT::editor::viewport_name)
-                    || ws.current().is_closed(GLT::editor::viewport_name);
+                bool in_main = ws.current().contains(GLT::editor::viewport_name) || ws.current().is_closed(GLT::editor::viewport_name);
                 bool scene_home = ws.space_of(GLT::editor::scene_name).as_str() == GLT::editor::viewport_space;
                 // (the profiler was a panel of the viewport for a day: such a layout starts over)
                 std::string profiler_space = ws.space_of(GLT::editor::profiler_name);
@@ -163,9 +224,7 @@ namespace GLT::editor {
                 bool old = ws.names().length() > 0 || !in_main || !scene_home || profiler_nested;
                 if (!old) {
                     // a layout from before the profiler: it joins the main dockspace's tabs, closed
-                    bool known =
-                        ws.current().contains(GLT::editor::profiler_name)
-                        || ws.current().is_closed(GLT::editor::profiler_name);
+                    bool known = ws.current().contains(GLT::editor::profiler_name) || ws.current().is_closed(GLT::editor::profiler_name);
                     if (!known && profiler_space.is_empty()) {
                         ws.edit().add(GLT::editor::profiler_name);
                         ws.edit().close(GLT::editor::profiler_name);
@@ -212,12 +271,16 @@ namespace GLT::editor {
             _ = w.open();                                   // its own dockspace covers it
         }
         {
-            mut std::ui::immediate::scope w = space.window("Mesh view");
-            if (w.open()) { GLT::editor::mesh_view(mut w, mut st, image); }
+            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_view_name);
+            if (w.open()) { GLT::editor::mesh_view(mut w, mut st); }
         }
         {
-            mut std::ui::immediate::scope w = space.window("Mesh details");
-            if (w.open()) { GLT::editor::mesh_details(mut w, mut st); }
+            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_details_name);
+            if (w.open()) { GLT::editor::mesh_details(mut w, mut st, mut services); }
+        }
+        {
+            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_outliner_name);
+            if (w.open()) { GLT::editor::mesh_outliner(mut w, mut st, mut services); }
         }
         {
             mut std::ui::immediate::scope w = space.window("World");
@@ -229,7 +292,7 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window("Content");
-            if (w.open()) { GLT::editor::content_panel(mut w, mut st, icons, mut services.assets); }
+            if (w.open()) { GLT::editor::content_panel(mut w, mut st, icons, mut services.assets, services.templates); }
         }
         {
             mut std::ui::immediate::scope w = space.window("Console");
@@ -244,9 +307,13 @@ namespace GLT::editor {
             if (w.open()) { GLT::editor::material_panel(mut w, mut st, mut world, mut services.materials, mut services.assets); }
         }
         {
-            mut std::ui::immediate::scope w = space.window("Settings");
-            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services.actions); }
+            mut std::ui::immediate::scope w = space.window(GLT::editor::editor_settings_name);
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, GLT::settings::window::editor); }
             else { st.color_preview = std::none; }              // a colour's preview ends with the page
+        }
+        {
+            mut std::ui::immediate::scope w = space.window(GLT::editor::game_settings_name);
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, GLT::settings::window::game); }
         }
     }
 

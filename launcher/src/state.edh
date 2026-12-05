@@ -22,6 +22,7 @@ namespace GLT::launcher {
 
         projects,
         edit,
+        plugins,                // the edited project's plugin selection
         engines,
         roadmap,
         showcase,
@@ -46,61 +47,60 @@ namespace GLT::launcher {
 
         GLT::launcher::page                                 current = GLT::launcher::page::projects;
         GLT::launcher::launcher_settings                    settings = default;
-        // The UI style (style.cfg); `tokens` are the colours of the theme in use, taken every frame, so drawing follows
-        // the theme while it fades to a new style
+        // The UI style (style.cfg) and the theme's colours this frame
         std::ui::styled::settings                           look = default;
         std::ui::styled::tokens                             tokens = default;
-        // Set when `look` changed: the app applies it before the next frame
-        bool                                                look_changed = false;
+        bool                                                look_changed = false;    // applied before the next frame
 
         std::darray<GLT::launcher::project>                 projects = default;
         std::darray<GLT::launcher::engine_install>          engines = default;
         GLT::launcher::wiki                                 wiki = default;
 
-        // Projects page: the search text and the category filter (0 all, then game, demo, tool)
+        // Projects page: search text and category (0 all, game, demo, tool)
         std::string                                         search = default;
         usize                                               filter = 0;
 
-        // Edit page: the project being edited (none: a new one), its copy being changed, and where a new one goes
+        // Edit page: the project, its edited copy, where a new one goes
         std::option<usize>                                  editing = std::none;
         GLT::launcher::project                              draft = default;
         std::string                                         draft_tags = default;
         std::string                                         new_location = default;
+        std::darray<std::string>                            world_files = default;   // the .world files in the draft's content/ (relative)
+        std::string                                         world_files_of = default; // the root they were listed for
+        // Plugins page: a change that turns off plugins the project's content uses, waiting for a yes: the plugins as
+        // they would be, and per plugin turned off the files that need it
+        std::option<std::darray<std::string>>               plugins_pending = std::none;
+        std::darray<std::string>                            pending_users = default;
 
-        // Engines page: the engine shown, and the folder typed into "Add engine"
+        // Engines page: the engine shown, the folder typed into "Add engine"
         usize                                               selected_engine = 0;
         std::string                                         engine_path = default;
 
-        // Wiki pages: another page of the wiki opened from the page list (empty: the page's own)
-        std::string                                         wiki_other = default;
+        std::string                                         wiki_other = default;    // a wiki page opened from the list ("": the page's own)
 
-        // Projects page: the folder typed into "Add existing" (shown while `adding`)
+        // Projects page: the folder typed into "Add existing"
         bool                                                adding = false;
         std::string                                         add_path = default;
 
-        // Settings page: the wiki URL being typed
-        std::string                                         wiki_url = default;
+        std::string                                         wiki_url = default;      // Settings page: the URL being typed
 
-        // A message at the bottom of the window until `notice_until` (seconds of the launcher's clock)
+        // A message at the bottom until `notice_until` (launcher seconds)
         std::string                                         notice = default;
         bool                                                notice_is_error = false;
         f64                                                 notice_until = 0.0;
-        // Seconds since the launcher started, and unix seconds now (both set every frame)
+        // Launcher seconds, and unix seconds now (set every frame)
         f64                                                 clock = 0.0;
         i64                                                 now = 0;
 
-        // Pictures the app uploaded (thumbnails, wiki pictures), by file path (a texture with id 0: the file couldn't
-        // be read), and the files pages asked for this frame (the app uploads them before the next one)
+        // Uploaded pictures by path (texture id 0: unreadable), and the ones pages asked for
         std::hash_map<std::string, std::ui::texture>        images = default;
         std::darray<std::string>                            wanted_images = default;
 
-        // The desktop's file dialog while it is open, and what its answer is for. `no_dialog`: the system has none,
-        // so pages show text fields for paths instead
+        // The desktop's file dialog while open, and what it is for (`no_dialog`: text fields)
         std::option<std::windowing::file_dialog>            dialog = std::none;
         GLT::launcher::dialog_use                           dialog_for = GLT::launcher::dialog_use::add_project;
         bool                                                no_dialog = false;
-        // Set when a game was started: the launcher's job is done, the app closes it
-        bool                                                quit = false;
+        bool                                                quit = false;            // a game was started: the app closes the launcher
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -144,7 +144,7 @@ namespace GLT::launcher {
     void forget_project(mut GLT::launcher::state& st, usize index);
 
 
-    // Adds the project in folder `root` (it must have a project.edp)
+    // Adds the project at `root`: its project.edp or the folder with it
     void add_existing(mut GLT::launcher::state& st, std::str root);
 
 

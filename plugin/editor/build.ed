@@ -7,8 +7,11 @@ namespace build {
 
         // the engine's modules (its plugin API and window system) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target editor = graph.add_plugin(std::build::edax_target{ .name = "editor", .root = "src/plugin.ed",
-            .modules = "src" });
+        std::build::target editor = graph.add_plugin(std::build::edax_target{
+            .name = "editor",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
         graph.import_modules(editor, core, "engine");
         std::trace::add_options(mut graph, editor);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 

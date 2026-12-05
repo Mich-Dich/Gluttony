@@ -1,0 +1,65 @@
+
+import std;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A light that may cast a shadow this frame, as extract found it: everything camera relative (the eye at 0)
+    struct shadow_caster {
+
+        usize                                                       light = 0;              // its index in the frame's lights
+        GLT::render::light_kind                                     kind = GLT::render::light_kind::point;
+        std::math::vec3                                             position = default;
+        std::math::vec3                                             direction = default;    // where the light goes
+        f32                                                         range = 10.0;
+        std::math::radians                                          outer_angle = std::math::deg(30.0);
+        f32                                                         distance = 150.0;       // directional: how far its shadows reach
+        f32                                                         softness = 0.3;
+        f32                                                         intensity = 1.0;
+    }
+
+
+    // The camera the shadows are planned for: its place and axes (camera relative), its projection, and where the eye
+    // is in the world (f64), so the cascades snap to a grid of the world and don't shimmer as the camera moves
+    struct shadow_camera {
+
+        std::math::mat4x3                                           world = default;
+        std::math::mat4                                             view_projection = default;
+        std::math::radians                                          vertical_fov = std::math::deg(60.0);
+        f32                                                         aspect = 1.0;
+        f32                                                         near = 0.1;
+        f32                                                         far = 1000.0;
+        std::math::vec3<f64>                                        eye = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The shadow views of this frame and their places in the atlas, at most max_shadow_views: the first directional
+    // light that casts shadows gets shadow_cascades cascades over its shadow distance, then the spot and point lights
+    // in view by how much they matter (their light and size against their distance), spot lights with one view, point
+    // lights with six (+x, -x, +y, -y, +z, -z), while the atlas has room. Each light's `shadow` names its first view and
+    // how many it has (-1: none)
+    std::darray<forward_plus::shadow_view> plan_shadows(std::span<forward_plus::shadow_caster> casters,
+        mut std::darray<forward_plus::gpu_light>& lights, forward_plus::shadow_camera& camera);
+
+    // An up vector that isn't parallel to `direction`
+    std::math::vec3 up_for(std::math::vec3 direction);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

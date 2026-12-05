@@ -9,7 +9,8 @@ import engine::world::naming;
 
 // World files: `<project>/world/main.world`, text in the style of the material files. It says how the world streams and
 // lists its regions and the links between them; each region's entities are in a file of their own next to it
-// (`<name>.region`, written by std::ecs::world::save_entities).
+// (`<name>.region`, written by std::ecs::world::save_entities), and the world's own entity (GLT::world::world_entity:
+// the sky, the environment) in `<world file's stem>.global`.
 //
 //     world {
 //         name = "Hollow depths";
@@ -86,8 +87,7 @@ namespace world_plugin {
 
         world_plugin::world_settings                settings = default;
         std::option<world_plugin::grid_spec>        grid = std::none;
-        // the map's first regions, written as region blocks
-        usize                                       authored = 0;
+        usize                                       authored = 0;    // written as region blocks
     }
 
     // What is wrong with a world file, and where
@@ -102,8 +102,7 @@ namespace world_plugin {
     // FUNCTION DECLARATION ============================================================================================
 
     // Reads a world file into `map` (cleared first; regions placed) and returns the rest of what it says
-    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text,
-        mut GLT::world::world_map& map);
+    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text, mut GLT::world::world_map& map);
 
     // A world file for `map` and `doc`: the authored regions as blocks, the grid as its block
     std::string write_world(GLT::world::world_map& map, world_plugin::world_document& doc);

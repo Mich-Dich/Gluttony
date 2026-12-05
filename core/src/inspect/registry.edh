@@ -1,6 +1,7 @@
 
 import std;
 import world::space;
+import inspect::marks;
 
 
 
@@ -37,6 +38,8 @@ namespace GLT::inspect {
 
         u64                                         id = 0;                 // std::meta::type_id
         std::static_str                             type_name = "";         // std::type_name, as world.component_names
+        std::static_str                             persist_name = "";      // what its values are saved under (@std::ecs::persist, else type_name)
+        bool                                        world_only = false;     // @world_only: only the world's entity gets it
         std::string                                 label = default;
         // draws (and edits) the component of the entity: the std::ui::immediate::scope and the std::ecs::world are
         // passed by address, so the code of any plugin can draw through it

@@ -7,8 +7,10 @@ import engine::render::scene;
 import engine::render::material;
 import engine::render::shapes;
 import engine::world::space;
+import engine::settings::registry;
 import frame::state;
 import frame::passes;
+import frame::shadows;
 import mesh::upload;
 import material::variants;
 
@@ -29,7 +31,8 @@ import material::variants;
 // draw needs it; one that doesn't compile is reported to the material library and drawn with the error material.
 // Textures go into one bindless table. Offscreen, it also draws the material previews the host asks for.
 // It draws into the main window on its own device, or offscreen on the host's device (an editor's viewport), where it
-// offers the views Lit, Light complexity (a heatmap of the lights per cluster), Base colour and Normals.
+// offers the views Lit, Light complexity (a heatmap of the lights per cluster), Base colour, Normals, Wireframe (the
+// triangles' edges over the lit image), UV checker and Triangles (a colour per triangle).
 // Geometries need a "position"; "normal", "color", "uv" and "tangent" are used when they are there (no normal: the
 // triangle's own). GLSL is embedded and compiled with std::graphics::shaders; buffers reach the shaders through device
 // addresses. GLT_VALIDATION=1 turns on the validation layer (own device), GLT_FORWARD_VIEW=<n> picks a view in a
@@ -46,34 +49,55 @@ namespace forward_plus {
 
     @std::plugin_export
     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
-        .name         = "forward_plus",
+        .name = "forward_plus",
         .display_name = "Forward+ renderer",
-        .description  = "clustered Forward+: lit surfaces, point, spot and directional lights",
-        .category     = "renderer",
-        .version      = std::version{ .major = 0, .minor = 1 },
-        .load_phase   = GLT::api::phase::on_demand,
+        .description = "clustered Forward+: lit surfaces, point, spot and directional lights",
+        .category = "renderer",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::on_demand,
         .dependencies = [],
+        .target = "renderer",
     };
 
     @std::plugin_export
     compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{
-        .graphics    = std::graphics::api_name::vulkan,
-        .technique   = "forward+ (clustered)",
+        .graphics = std::graphics::api_name::vulkan,
+        .technique = "forward+ (clustered)",
         .description = "metallic-roughness surfaces lit by many lights, culled per cluster",
-        .priority    = 20,
+        .priority = 20,
     };
 
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
 
+    // What the game settings window shows of the renderer: limits that trade looks for speed
+    @GLT::settings::page{ .title = "Renderer", .note = "How far and how richly Forward+ draws (every camera)",
+        .window = GLT::settings::window::game }
+    struct render_settings {
+
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 50.0, .max = 100000.0 }
+        @std::ui::tooltip{ .text = "Nothing further than this is drawn (a camera's far plane is cut to it)" }
+        f32                                         draw_distance = 20000.0;
+        @std::ui::range{ .min = 0.25, .max = 4.0 }
+        @std::ui::tooltip{ .text = "Levels of detail: above 1 coarser and faster, below 1 finer" }
+        f32                                         detail = 1.0;
+        @std::ui::tooltip{ .text = "Lights cast shadows (those set to)" }
+        bool                                        shadows = true;
+        @std::ui::tooltip{ .text = "Screen-space ambient occlusion (where the camera's post process asks for it)" }
+        bool                                        ambient_occlusion = true;
+        @std::ui::tooltip{ .text = "Bright light glows (where the camera's post process asks for it)" }
+        bool                                        bloom = true;
+    }
+
+
     // The image an offscreen frame draws into, and which of the renderer's images it is
     private struct output_image {
 
         vk::gpu_image<GLT::platform::vulkan>        image;
         u64                                         generation = 0;
-        // a frame left it in SHADER_READ_ONLY_OPTIMAL
-        bool                                        drawn = false;
+        bool                                        drawn = false;    // a frame left it SHADER_READ_ONLY_OPTIMAL
     }
 
     // An entity with a geometry this frame, before its material is resolved
@@ -92,6 +116,29 @@ namespace forward_plus {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A sky cube `size` texels a side from `texels` (six faces of rgb9e5 texels, as GLT::render::sky_cubemap holds
+    // them), copied through `up`
+    private std::result<vk::gpu_image<GLT::platform::vulkan>, std::string> make_sky_cube(vk::device<GLT::platform::vulkan>& g,
+        mut vk::uploader<GLT::platform::vulkan>& up, u32 size, std::span<u8> texels) {
+
+        vk::gpu_image<GLT::platform::vulkan> cube = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
+            .format = vk::VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
+            .width = size,
+            .height = size,
+            .layers = 6,
+            .kind = vk::image_kind::cube,
+            .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            .name = "forward+ sky"
+        })?;
+        usize face = cast<usize>(size) * cast<usize>(size) * 4;
+        for (u32 layer : 0..6) {
+            usize from = cast<usize>(layer) * face;
+            up.copy_to_image(cube, texels.slice(from, from + face), 0, layer);
+        }
+        return std::ok(move cube);
+    }
+
 
     // The light of `l` at `t` as the shaders read it
     private forward_plus::gpu_light light_of(GLT::render::light& l, GLT::render::transform& t) {
@@ -124,6 +171,16 @@ namespace forward_plus {
     }
 
 
+    // The handle of a shader made at attach (0: none)
+    private u64 handle_of(std::option<vk::shader<GLT::platform::vulkan>>& shader) {
+
+        return match (shader) {
+            std::some(sh) => sh.handle(),
+            std::none => 0,
+        };
+    }
+
+
     // Where a preview shape is turned to face the camera
     private std::math::mat4 preview_model(GLT::api::preview_shape shape) {
 
@@ -141,8 +198,7 @@ namespace forward_plus {
 
         f32 px = cast::round<f32>(size);
         std::math::vec3 eye = std::math::vec3::make(0.0, 1.1, 3.8);
-        std::math::mat4 view = std::math::look_at(eye, std::math::vec3::make(0.0, 0.0, 0.0),
-            std::math::vec3::make(0.0, 1.0, 0.0));
+        std::math::mat4 view = std::math::look_at(eye, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 1.0, 0.0));
         mut std::math::mat4 projection = std::math::perspective(std::math::deg(34.0), 1.0, 0.1, 20.0);
         projection.c1.y = -projection.c1.y;
         return forward_plus::frame_globals{
@@ -179,6 +235,7 @@ namespace forward_plus {
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
             std::log::info(f"forward+: activated in project [{ctx.project.name.as_str()}]");
+            GLT::settings::add<forward_plus::render_settings>(mut ctx.services.settings);
         }
 
 
@@ -213,11 +270,21 @@ namespace forward_plus {
                 std::none => {
                     swapchain = std::some(vk::swapchain<GLT::platform::vulkan>::make(made,
                         vk::swapchain_options{ .vsync = true, .frames_in_flight = forward_plus::frames_in_flight })?);
-                    window_view =
-                        std::env::variable("GLT_FORWARD_VIEW").value_or(std::string::from("0")).as_str().parse<u32>()
-                        .value_or(0);
+                    window_view = std::env::variable("GLT_FORWARD_VIEW").value_or(std::string::from("0")).as_str().parse<u32>().value_or(0);
                 },
             }
+            sun_hook = match (std::env::variable("GLT_FORWARD_SUN")) {
+                std::some(text) => {
+                    mut std::darray<f32> parts = default;
+                    for (std::str p : text.as_str().split(',')) { parts.push(p.trim().parse<f32>().value_or(0.0)); }
+                    if (parts.length() == 3) { std::some(std::math::vec3::make(parts[0], parts[1], parts[2])) } else { std::none }
+                },
+                std::none => std::none,
+            };
+            lamp_hook = std::env::variable("GLT_FORWARD_LAMP").is_some();
+            sky_hook = std::env::variable("GLT_FORWARD_SKY").is_some();
+            fog_hook = std::env::variable("GLT_FORWARD_FOG").value_or(std::string::from("0")).as_str().parse<f32>().value_or(0.0);
+            shadows_on = std::env::variable("GLT_FORWARD_SHADOWS").value_or(std::string::from("1")).as_str() != "0";
 
             if (!made.info().descriptor_indexing) {
                 return std::error(std::string::from("the GPU has no descriptor indexing (bindless textures)"));
@@ -229,10 +296,39 @@ namespace forward_plus {
             depth_shader = std::some(forward_plus::compile_shared_depth(made, mut compiler)?);
             cull_shader = std::some(forward_plus::compile_plain(made, mut compiler,
                 std::embed_text("../shader/cull.comp"), "forward_plus/cull.comp", shaders::stage::compute)?);
+            std::string instance_text = std::format(f"{std::embed_text("../shader/culling.glsl")}{std::embed_text("../shader/instances.comp")}");
+            instance_shader = std::some(forward_plus::compile_plain(made, mut compiler, instance_text.as_str(), "forward_plus/instances.comp", shaders::stage::compute)?);
+            std::string cluster_text = std::format(f"{std::embed_text("../shader/culling.glsl")}{std::embed_text("../shader/clusters.comp")}");
+            cluster_shader = std::some(forward_plus::compile_plain(made, mut compiler, cluster_text.as_str(), "forward_plus/clusters.comp", shaders::stage::compute)?);
+            std::string node_text = std::format(f"{std::embed_text("../shader/culling.glsl")}{std::embed_text("../shader/nodes.comp")}");
+            node_shader = std::some(forward_plus::compile_plain(made, mut compiler, node_text.as_str(), "forward_plus/nodes.comp", shaders::stage::compute)?);
+            std::string pyramid_text = std::format(f"{std::embed_text("../shader/culling.glsl")}{std::embed_text("../shader/pyramid.comp")}");
+            pyramid_shader = std::some(forward_plus::compile_plain(made, mut compiler, pyramid_text.as_str(), "forward_plus/pyramid.comp", shaders::stage::compute)?);
             tonemap_vertex = std::some(forward_plus::compile_plain(made, mut compiler,
                 std::embed_text("../shader/tonemap.vert"), "forward_plus/tonemap.vert", shaders::stage::vertex)?);
+            std::str post_text = std::embed_text("../shader/post.glsl");
+            std::string tonemap_text = std::format(f"{post_text}{std::embed_text("../shader/tonemap.frag")}");
             tonemap_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
-                std::embed_text("../shader/tonemap.frag"), "forward_plus/tonemap.frag", shaders::stage::fragment)?);
+                tonemap_text.as_str(), "forward_plus/tonemap.frag", shaders::stage::fragment)?);
+            std::string histogram_text = std::format(f"{post_text}{std::embed_text("../shader/histogram.comp")}");
+            histogram_shader = std::some(forward_plus::compile_plain(made, mut compiler, histogram_text.as_str(), "forward_plus/histogram.comp", shaders::stage::compute)?);
+            std::string adapt_text = std::format(f"{post_text}{std::embed_text("../shader/adapt.comp")}");
+            adapt_shader = std::some(forward_plus::compile_plain(made, mut compiler, adapt_text.as_str(), "forward_plus/adapt.comp", shaders::stage::compute)?);
+            std::string down_text = std::format(f"{post_text}{std::embed_text("../shader/bloom_down.comp")}");
+            bloom_down_shader = std::some(forward_plus::compile_plain(made, mut compiler, down_text.as_str(), "forward_plus/bloom_down.comp", shaders::stage::compute)?);
+            ssao_shader = std::some(forward_plus::compile_plain(made, mut compiler, std::embed_text("../shader/ssao.comp"), "forward_plus/ssao.comp", shaders::stage::compute)?);
+            ssao_blur_shader = std::some(forward_plus::compile_plain(made, mut compiler, std::embed_text("../shader/ssao_blur.comp"), "forward_plus/ssao_blur.comp", shaders::stage::compute)?);
+            std::string up_text = std::format(f"{post_text}{std::embed_text("../shader/bloom_up.comp")}");
+            bloom_up_shader = std::some(forward_plus::compile_plain(made, mut compiler, up_text.as_str(), "forward_plus/bloom_up.comp", shaders::stage::compute)?);
+            sky_vertex = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/sky.vert"), "forward_plus/sky.vert", shaders::stage::vertex)?);
+            sky_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/sky.frag"), "forward_plus/sky.frag", shaders::stage::fragment)?);
+            // the Wireframe view needs polygons drawn as lines
+            if (made.info().wireframe) {
+                wire_shader = std::some(forward_plus::compile_plain(made, mut compiler,
+                    std::embed_text("../shader/wire.frag"), "forward_plus/wire.frag", shaders::stage::fragment)?);
+            }
             shader_compiler = std::some(move compiler);
             texture_uploads = std::some(vk::uploader<GLT::platform::vulkan>::make(made)?);
 
@@ -240,30 +336,107 @@ namespace forward_plus {
             // culling pushes its constants; the tonemapping samples the HDR target
             mut vk::bindless<GLT::platform::vulkan> table = vk::bindless<GLT::platform::vulkan>::make(made,
                 vk::bindless_options{ .sampled_images = 4096, .storage_images = 16, .samplers = 16 })?;
-            std::array<u64, 1> draw_sets = [table.layout()];
+            // draws: set 0 the bindless table, set 1 what the forward pass lights with (the shadow atlas)
+            std::array<vk::set_binding, 3> lighting_bindings = [
+                vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+                vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+                vk::set_binding{ .binding = 2, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+            ];
+            vk::set_layout<GLT::platform::vulkan> lighting_set = vk::set_layout<GLT::platform::vulkan>::make(made, lighting_bindings.as_span())?;
+            vk::sampler<GLT::platform::vulkan> shadow_sampler = vk::sampler<GLT::platform::vulkan>::make(made,
+                vk::sampler_desc{
+                    .linear = true,
+                    .mipmaps = false,
+                    .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                    .compare = std::some(vk::VK_COMPARE_OP_LESS_OR_EQUAL)
+                })?;
+            std::array<u64, 2> draw_sets = [table.layout(), lighting_set.handle()];
             std::array<u64, 0> no_sets = [];
             vk::pipeline_layout<GLT::platform::vulkan> draw_layout =
-                vk::pipeline_layout<GLT::platform::vulkan>::make(made, draw_sets.as_span(),
-                forward_plus::draw_constants_size)?;
+                vk::pipeline_layout<GLT::platform::vulkan>::make(made, draw_sets.as_span(), forward_plus::draw_constants_size)?;
             vk::pipeline_layout<GLT::platform::vulkan> cull_layout =
                 vk::pipeline_layout<GLT::platform::vulkan>::make(made, no_sets.as_span(), 16)?;
-            std::array<vk::set_binding, 1> bindings = [vk::set_binding{ .binding = 0,
-                .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT }];
-            vk::set_layout<GLT::platform::vulkan> tonemap_set = vk::set_layout<GLT::platform::vulkan>::make(made,
-                bindings.as_span())?;
+            // the tonemapping: the HDR image and the bloom
+            std::array<vk::set_binding, 2> bindings = [
+                vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+                vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+            ];
+            vk::set_layout<GLT::platform::vulkan> tonemap_set = vk::set_layout<GLT::platform::vulkan>::make(made, bindings.as_span())?;
             std::array<u64, 1> tonemap_sets = [tonemap_set.handle()];
             vk::pipeline_layout<GLT::platform::vulkan> tonemap_layout =
-                vk::pipeline_layout<GLT::platform::vulkan>::make(made, tonemap_sets.as_span(), 8)?;
+                vk::pipeline_layout<GLT::platform::vulkan>::make(made, tonemap_sets.as_span(),
+                cast::truncate<u32>(std::size_of<forward_plus::tonemap_constants>()))?;
+            // the post-processing's compute passes: a sampled image, a storage image and another sampled image
+            std::array<vk::set_binding, 3> filter_bindings = [
+                vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT },
+                vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT },
+                vk::set_binding{ .binding = 2, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT },
+            ];
+            vk::set_layout<GLT::platform::vulkan> filter_set = vk::set_layout<GLT::platform::vulkan>::make(made, filter_bindings.as_span())?;
+            std::array<u64, 1> filter_sets = [filter_set.handle()];
+            vk::pipeline_layout<GLT::platform::vulkan> post_layout =
+                vk::pipeline_layout<GLT::platform::vulkan>::make(made, filter_sets.as_span(),
+                cast::truncate<u32>(std::size_of<forward_plus::adapt_constants>()))?;
+            vk::pipeline<GLT::platform::vulkan> histogram = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(histogram_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> adapt = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(adapt_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> bloom_down = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(bloom_down_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> bloom_up = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(bloom_up_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> ssao = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(ssao_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> ssao_blur = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), forward_plus::handle_of(ssao_blur_shader), "main", 0)?;
+            vk::sampler<GLT::platform::vulkan> nearest = vk::sampler<GLT::platform::vulkan>::make(made,
+                vk::sampler_desc{ .linear = false, .mipmaps = false, .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE })?;
+            // the exposure, kept on the GPU from frame to frame: zero (not metered yet)
+            mut vk::buffer<GLT::platform::vulkan> exposure = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
+                .size = forward_plus::exposure_bytes,
+                .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ exposure"
+            })?;
+            mut std::darray<u32> zeros = default;
+            zeros.resize(cast::truncate<usize>(forward_plus::exposure_bytes / 4), 0);
+            exposure.write(0, zeros.as_span());
             u64 cull_handle = match (cull_shader) {
                 std::some(sh) => sh.handle(),
                 std::none => 0,
             };
             vk::pipeline<GLT::platform::vulkan> cull = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
                 cull_layout.handle(), cull_handle, "main", 0)?;
+            vk::pipeline_layout<GLT::platform::vulkan> instance_layout =
+                vk::pipeline_layout<GLT::platform::vulkan>::make(made, no_sets.as_span(),
+                cast::truncate<u32>(std::size_of<forward_plus::instance_constants>()))?;
+            u64 instance_handle = match (instance_shader) {
+                std::some(sh) => sh.handle(),
+                std::none => 0,
+            };
+            vk::pipeline<GLT::platform::vulkan> instances = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                instance_layout.handle(), instance_handle, "main", 0)?;
+            u64 cluster_handle = match (cluster_shader) {
+                std::some(sh) => sh.handle(),
+                std::none => 0,
+            };
+            vk::pipeline<GLT::platform::vulkan> cluster_cull = vk::pipeline<GLT::platform::vulkan>::make_compute(made, instance_layout.handle(), cluster_handle, "main", 0)?;
+            u64 node_handle = match (node_shader) {
+                std::some(sh) => sh.handle(),
+                std::none => 0,
+            };
+            vk::pipeline<GLT::platform::vulkan> node_cull = vk::pipeline<GLT::platform::vulkan>::make_compute(made, instance_layout.handle(), node_handle, "main", 0)?;
+            u64 pyramid_handle = match (pyramid_shader) {
+                std::some(sh) => sh.handle(),
+                std::none => 0,
+            };
+            vk::pipeline<GLT::platform::vulkan> pyramid = vk::pipeline<GLT::platform::vulkan>::make_compute(made, instance_layout.handle(), pyramid_handle, "main", 0)?;
             vk::sampler<GLT::platform::vulkan> linear = vk::sampler<GLT::platform::vulkan>::make(made,
-                vk::sampler_desc{ .linear = true, .mipmaps = false,
-                .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE })?;
+                vk::sampler_desc{
+                    .linear = true,
+                    .mipmaps = false,
+                    .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+                })?;
 
             // the materials' samplers, by wrap (repeat, clamp, mirror) * 2 + filter (linear, nearest)
             mut std::darray<vk::sampler<GLT::platform::vulkan>> material_samplers = default;
@@ -275,8 +448,11 @@ namespace forward_plus {
                 for (bool smooth : filters) {
                     vk::sampler<GLT::platform::vulkan> made_sampler = vk::sampler<GLT::platform::vulkan>::make(made,
                         vk::sampler_desc{
-                        .linear = smooth, .mipmaps = true, .address = wrap,
-                        .anisotropy = if (smooth) { 8.0 } else { 0.0 } })?;
+                            .linear = smooth,
+                            .mipmaps = true,
+                            .address = wrap,
+                            .anisotropy = if (smooth) { 8.0 } else { 0.0 }
+                        })?;
                     sampler_indices.push(table.add_sampler(made_sampler.handle()));
                     material_samplers.push(move made_sampler);
                 }
@@ -286,31 +462,104 @@ namespace forward_plus {
             for (u32 i : 0..forward_plus::frames_in_flight) {
                 slots.push(forward_plus::frame_slot{
                     .globals = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
-                        .size = 512, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        .memory = vk::memory_usage::gpu_upload, .name = "forward+ frame" })?,
+                        .size = cast<u64>(std::size_of<forward_plus::frame_globals>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ frame"
+                    })?,
                     .lights = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
-                        .size = 64 * 64, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        .memory = vk::memory_usage::gpu_upload, .name = "forward+ lights" })?,
+                        .size = cast<u64>(64 * std::size_of<forward_plus::gpu_light>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ lights"
+                    })?,
                     .light_capacity = 64,
                     .parameters = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
-                        .size = 4096, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        .memory = vk::memory_usage::gpu_upload, .name = "forward+ parameters" })?,
+                        .size = 4096,
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ parameters"
+                    })?,
                     .parameter_capacity = 4096,
                     .preview_globals = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
-                        .size = 512, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        .memory = vk::memory_usage::gpu_upload, .name = "forward+ preview frame" })?,
+                        .size = cast<u64>(std::size_of<forward_plus::frame_globals>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ preview frame"
+                    })?,
+                    .shadow_globals = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
+                        .size = cast<u64>(forward_plus::max_shadow_views) * forward_plus::shadow_globals_stride,
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ shadow frames"
+                    })?,
+                    .shadow_views = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
+                        .size = cast<u64>(forward_plus::max_shadow_views * std::size_of<forward_plus::shadow_view>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ shadow views"
+                    })?,
                     .preview_lights = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
-                        .size = 2 * 64, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                        .memory = vk::memory_usage::gpu_upload, .name = "forward+ preview lights" })?,
+                        .size = cast<u64>(2 * std::size_of<forward_plus::gpu_light>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ preview lights"
+                    })?,
                     .sets = vk::descriptor_arena<GLT::platform::vulkan>::make(made)?,
+                    .instances = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::gpu_instance>(), vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .records = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::draw_record>(), vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .groups = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::group_info>(), vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .counts = forward_plus::make_slot_buffer(made, 4, vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vk::VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .work = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::cluster_work>(), vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_only)?,
+                    .hierarchy = forward_plus::make_slot_buffer(made, 8, vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vk::VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .visibility = forward_plus::make_slot_buffer(made, 4, vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_only)?,
+                    .commands = forward_plus::make_slot_buffer(made, 20, vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vk::VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, vk::memory_usage::gpu_only)?,
+                    .infos = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::draw_info>(), vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .counters = vk::buffer<GLT::platform::vulkan>::make(made, vk::buffer_desc{
+                        .size = cast<u64>(std::size_of<forward_plus::draw_counters>()),
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::gpu_upload,
+                        .name = "forward+ draw counters"
+                    })?,
                 });
             }
+            // the sky until a world provides one: black
+            vk::gpu_image<GLT::platform::vulkan> sky_cube = {
+                mut vk::uploader<GLT::platform::vulkan> first = vk::uploader<GLT::platform::vulkan>::make(made)?;
+                mut std::darray<u8> black = default;
+                black.resize(24, 0);
+                vk::gpu_image<GLT::platform::vulkan> made_cube = forward_plus::make_sky_cube(made, mut first, 1, black.as_span())?;
+                first.submit_and_wait()?;
+                move made_cube
+            };
             mut forward_plus::render_state made_state = forward_plus::render_state{
                 .draw_layout = move draw_layout,
                 .cull_layout = move cull_layout,
                 .tonemap_set = move tonemap_set,
                 .tonemap_layout = move tonemap_layout,
                 .cull = move cull,
+                .instance_layout = move instance_layout,
+                .instances = move instances,
+                .cluster_cull = move cluster_cull,
+                .node_cull = move node_cull,
+                .pyramid = move pyramid,
+                .filter_set = move filter_set,
+                .post_layout = move post_layout,
+                .histogram = move histogram,
+                .adapt = move adapt,
+                .bloom_down = move bloom_down,
+                .bloom_up = move bloom_up,
+                .ssao = move ssao,
+                .ssao_blur = move ssao_blur,
+                .nearest = move nearest,
+                .exposure = move exposure,
+                .lighting_set = move lighting_set,
+                .sky_cube = move sky_cube,
+                .shadow_sampler = move shadow_sampler,
+                .depth_clamp = made.info().depth_clamp,
+                .indirect_count = made.info().indirect_count,
+                .occlusion = made.info().indirect_count,
+                .multi_draw = made.info().multi_draw_indirect,
                 .linear = move linear,
                 .table = move table,
                 .material_samplers = move material_samplers,
@@ -318,6 +567,21 @@ namespace forward_plus {
                 .slots = move slots,
             };
             made_state.shaders = this.handles();
+            // the sky: behind everything (depth 1, where the prepass left the far plane)
+            mut vk::graphics_pipeline_desc sky_desc = vk::graphics_pipeline_desc{
+                .layout = made_state.draw_layout.handle(),
+                .vertex = forward_plus::handle_of(sky_vertex),
+                .fragment = forward_plus::handle_of(sky_fragment),
+                .depth_test = true,
+                .depth_write = false,
+                .depth_compare = vk::VK_COMPARE_OP_LESS_OR_EQUAL,
+                .depth_format = forward_plus::depth_format
+            };
+            sky_desc.add_color(forward_plus::hdr_format);
+            made_state.sky = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(made, sky_desc, 0)?);
+            if (made.info().geometry_shader) {
+                made_state.device_defines = std::string::from("#define HAS_PRIMITIVE_ID 1\n");
+            }
 
             // the previews' shapes: a sphere, a cube and a plane
             std::array<std::shared_ptr<GLT::render::geometry_data>, 3> shapes = [
@@ -329,8 +593,7 @@ namespace forward_plus {
                 forward_plus::gpu_mesh mesh = forward_plus::make_mesh(made, mut made_state, *shape)?;
                 made_state.shapes.push(move mesh);
             }
-            graph = std::some(rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>::make(made,
-                rg::vulkan_graph_options{})?);
+            graph = std::some(rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>::make(made, rg::vulkan_graph_options{})?);
             state = std::some(move made_state);
             framebuffer = ctx.framebuffer;
             std::log::info(
@@ -343,7 +606,9 @@ namespace forward_plus {
         void extract(mut GLT::api::extract_context& ctx) mut override {
 
             framebuffer = ctx.framebuffer;
+            settings = ctx.services.settings.get<forward_plus::render_settings>();
             elapsed += ctx.delta_time;
+            frame_delta = ctx.delta_time;
             mut std::darray<forward_plus::upload> found = default;
             if (ctx.first) {
                 reset = true;
@@ -387,17 +652,94 @@ namespace forward_plus {
                 GLT::render::transform& t) { light_entities.push(e); });
             mut std::darray<forward_plus::gpu_light> suns = default;
             mut std::darray<forward_plus::gpu_light> local = default;
+            mut std::darray<forward_plus::shadow_caster> sun_casters = default;
+            mut std::darray<forward_plus::shadow_caster> local_casters = default;
             for (std::ecs::entity e : light_entities) {
                 GLT::render::light& l = ctx.world.get<GLT::render::light>(e);
                 GLT::render::transform placed = GLT::render::transform{
                     .world = space.relative_of(ctx.world, e, ctx.world.get<GLT::render::transform>(e).world),
                 };
-                if (l.kind == GLT::render::light_kind::directional) { suns.push(forward_plus::light_of(l, placed)); }
+                bool sun_light = l.kind == GLT::render::light_kind::directional;
+                if (l.casts_shadows) {
+                    forward_plus::shadow_caster caster = forward_plus::shadow_caster{
+                        .light = if (sun_light) { suns.length() } else { local.length() },
+                        .kind = l.kind,
+                        .position = placed.world.c3,
+                        .direction = std::math::normalize(placed.world.c2) * -1.0,
+                        .range = l.range.max(0.01),
+                        .outer_angle = l.outer_angle,
+                        .distance = l.shadow_distance.max(1.0),
+                        .softness = l.shadow_softness.clamp(0.0, 1.0),
+                        .intensity = l.intensity,
+                    };
+                    if (sun_light) { sun_casters.push(caster); } else { local_casters.push(caster); }
+                }
+                if (sun_light) { suns.push(forward_plus::light_of(l, placed)); }
                 else { local.push(forward_plus::light_of(l, placed)); }
             }
+            // test hooks: a sun along GLT_FORWARD_SUN ("x,y,z"), a lamp at the camera (GLT_FORWARD_LAMP=1)
+            if (sun_hook is std::some(d)) {
+                GLT::render::light sun_light = GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 4.0,
+                    .color = std::math::vec3::make(1.0, 0.92, 0.82) };
+                std::math::vec3 z = std::math::normalize(d) * -1.0;
+                std::math::vec3 x = std::math::normalize(std::math::cross(forward_plus::up_for(z), z));
+                GLT::render::transform placed = GLT::render::transform{ .world = std::math::mat4x3::from_columns(x, std::math::cross(z, x), z, std::math::vec3::make(0.0, 0.0, 0.0)) };
+                sun_casters.push(forward_plus::shadow_caster{ .light = suns.length(), .kind = sun_light.kind, .direction = std::math::normalize(d),
+                    .distance = sun_light.shadow_distance, .softness = sun_light.shadow_softness, .intensity = sun_light.intensity });
+                suns.push(forward_plus::light_of(sun_light, placed));
+            }
+            std::option<std::ecs::entity> lamp_camera = if (lamp_hook) { chosen_camera(mut ctx) } else { std::none };
+            if (lamp_camera is std::some(cam)) {
+                GLT::render::light lamp = GLT::render::light{ .kind = GLT::render::light_kind::spot, .intensity = 60.0, .range = 30.0,
+                    .inner_angle = std::math::deg(14.0), .outer_angle = std::math::deg(24.0), .color = std::math::vec3::make(1.0, 0.85, 0.65) };
+                mut std::math::mat4x3 at = space.relative_of(ctx.world, cam, ctx.world.get<GLT::render::transform>(cam).world);
+                at.c3 = at.c3 + std::math::normalize(at.c0) * 0.35 - std::math::normalize(at.c1) * 0.2;
+                GLT::render::transform placed = GLT::render::transform{ .world = at };
+                local_casters.push(forward_plus::shadow_caster{ .light = local.length(), .kind = lamp.kind, .position = at.c3,
+                    .direction = std::math::normalize(at.c2) * -1.0, .range = lamp.range, .outer_angle = lamp.outer_angle,
+                    .softness = lamp.shadow_softness, .intensity = lamp.intensity * 4.0 });
+                local.push(forward_plus::light_of(lamp, placed));
+            }
             directional_count = cast::truncate<u32>(suns.length());
+            // the local lights follow the directional ones
+            for (mut forward_plus::shadow_caster& c : local_casters) {
+                c.light += suns.length();
+                sun_casters.push(c);
+            }
+            shadow_casters = move sun_casters;
             for (forward_plus::gpu_light& l : local) { suns.push(l); }
             lights = move suns;
+            eye_world = space.eye().at;
+            mut std::option<GLT::render::environment> surroundings = std::none;
+            ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
+                if (surroundings.is_none()) { surroundings = std::some(env); }
+            });
+            // test hook: GLT_FORWARD_SKY=1 gives a world without one the default surroundings
+            if (surroundings.is_none() && sky_hook) { surroundings = std::some(GLT::render::environment{}); }
+            // test hook: GLT_FORWARD_FOG=<density> thickens the fog
+            match (mut surroundings) {
+                std::some(env) => { if (fog_hook > 0.0) { env.fog_density = fog_hook; } },
+                std::none => {},
+            }
+            environment = surroundings;
+            // the sky a plugin provides: taken again when it is a new one
+            if (ctx.world.has_resource<GLT::render::sky_cubemap>()) {
+                GLT::render::sky_cubemap& provided = ctx.world.resource<GLT::render::sky_cubemap>();
+                if (provided.version != sky_taken) {
+                    sky_taken = provided.version;
+                    new_sky = std::some(provided.clone());
+                }
+            } else if (sky_taken != 0) {
+                // gone (its plugin too, maybe): black again
+                sky_taken = 0;
+                mut std::darray<u8> black = default;
+                black.resize(24, 0);
+                new_sky = std::some(GLT::render::sky_cubemap{
+                    .size = 1,
+                    .texels = std::shared_ptr<std::darray<u8>>::make(move black),
+                    .version = 0
+                });
+            }
 
             // the active camera with the lowest order; none: looking down -z from (0, 0, 5)
             mut std::option<GLT::render::camera> best = std::none;
@@ -415,6 +757,13 @@ namespace forward_plus {
                 }
             });
             view_camera = best.value_or(GLT::render::camera{});
+            camera_post = match (chosen) {
+                std::some(e) => match (ctx.world.find<GLT::render::post_process>(e)) {
+                    std::some(p) => p,
+                    std::none => GLT::render::post_process{},
+                },
+                std::none => GLT::render::post_process{},
+            };
             camera_world = match (chosen) {
                 std::some(e) => space.relative_of(ctx.world, e, ctx.world.get<GLT::render::transform>(e).world),
                 std::none => std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 5.0)),
@@ -453,8 +802,21 @@ namespace forward_plus {
             shader_compiler = std::none;
             depth_shader = std::none;
             cull_shader = std::none;
+            instance_shader = std::none;
+            cluster_shader = std::none;
+            node_shader = std::none;
+            pyramid_shader = std::none;
             tonemap_vertex = std::none;
             tonemap_fragment = std::none;
+            histogram_shader = std::none;
+            adapt_shader = std::none;
+            sky_vertex = std::none;
+            sky_fragment = std::none;
+            ssao_shader = std::none;
+            ssao_blur_shader = std::none;
+            bloom_down_shader = std::none;
+            bloom_up_shader = std::none;
+            wire_shader = std::none;
             output = std::none;
             retired = std::darray<forward_plus::output_image>{};
             preview_output = std::none;
@@ -474,33 +836,55 @@ namespace forward_plus {
     private:
         // Field order: what is made from the device is destroyed before it
         std::option<vk::device<GLT::platform::vulkan>>          gpu = std::none;
-        std::option<vk::swapchain<GLT::platform::vulkan>>       swapchain = std::none;      // drawing into the window
-        std::option<vk::frames<GLT::platform::vulkan>>          frames = std::none;         // drawing offscreen
+        std::option<vk::swapchain<GLT::platform::vulkan>>       swapchain = std::none;          // drawing into the window
+        std::option<vk::frames<GLT::platform::vulkan>>          frames = std::none;             // drawing offscreen
         std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
-        // the offscreen image drawn into now
-        std::option<forward_plus::output_image>                 output = std::none;
-        // older ones the host may still show
-        std::darray<forward_plus::output_image>                 retired = default;
-        // the material preview's image
-        std::option<forward_plus::output_image>                 preview_output = std::none;
+        std::option<forward_plus::output_image>                 output = std::none;             // the offscreen image drawn into now
+        std::darray<forward_plus::output_image>                 retired = default;              // older ones the host may still show
+        std::option<forward_plus::output_image>                 preview_output = std::none;     // the material preview's image
         std::darray<forward_plus::output_image>                 preview_retired = default;
         u64                                                     preview_generation = 0;
-        // the materials' variants
-        std::option<shaders::compiler>                          shader_compiler = std::none;
+        std::option<shaders::compiler>                          shader_compiler = std::none;    // the materials' variants
         std::option<vk::uploader<GLT::platform::vulkan>>        texture_uploads = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          depth_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          cull_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          instance_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          cluster_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          node_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          pyramid_shader = std::none;
+        // what the instance culling counted in the newest finished frame, and the draws it had
+        forward_plus::draw_counters                             counted = default;
         std::option<vk::shader<GLT::platform::vulkan>>          tonemap_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          tonemap_fragment = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          wire_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          ssao_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          ssao_blur_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          sky_vertex = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          sky_fragment = std::none;
+        std::option<GLT::render::environment>                   environment = std::none;        // the world's (first found)
+        std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload in prepare
+        u64                                                     sky_taken = 0;                  // the version of the last one taken
+        std::option<vk::shader<GLT::platform::vulkan>>          histogram_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          adapt_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          bloom_down_shader = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          bloom_up_shader = std::none;
+        GLT::render::post_process                               camera_post = default;          // the active camera's post_process (or the defaults)
+        std::darray<forward_plus::shadow_caster>                shadow_casters = default;       // extract → render: the lights that may cast shadows
+        std::math::vec3<f64>                                    eye_world = default;            // where the camera is in the world
+        std::option<std::math::vec3>                            sun_hook = std::none;           // GLT_FORWARD_SUN: a test sun going this way
+        bool                                                    lamp_hook = false;              // GLT_FORWARD_LAMP: a test spot light at the camera
+        bool                                                    shadows_on = true;
+        forward_plus::render_settings                           settings = default;             // the game settings window's, this frame
+        f32                                                     fog_hook = 0.0;                 // GLT_FORWARD_FOG=<density>: the environment's fog this thick
+        bool                                                    sky_hook = false;               // GLT_FORWARD_SKY=1: default surroundings when the world has none              // GLT_FORWARD_SHADOWS=0: no shadows
+        f32                                                     frame_delta = 0.0;              // extract → render: the pass's seconds
         std::option<rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>> graph = std::none;
         std::option<forward_plus::render_state>                 state = std::none;
-        // offscreen images made so far
-        u64                                                     generation = 0;
+        u64                                                     generation = 0;                 // offscreen images made so far
         u32                                                     window_view = 0;
 
-        // extract → render (the renderer is on one thread at a time)
-        std::windowing::size                                    framebuffer = default;
-        bool                                                    reset = false;              // drop every mesh first
+        std::windowing::size                                    framebuffer = default;          // extract → render (one thread at a time)
+        bool                                                    reset = false;                  // drop every mesh first
         std::darray<forward_plus::upload>                       geometry_uploads = default;
         std::darray<std::ecs::entity>                           removals = default;
         std::darray<forward_plus::placement>                    placements = default;
@@ -509,23 +893,34 @@ namespace forward_plus {
         GLT::render::camera                                     view_camera = default;
         std::math::mat4x3                                       camera_world = default;
         u32                                                     view_mode = 0;
-        // seconds since attach (frame_data.time)
-        f32                                                     elapsed = 0.0;
+        f32                                                     elapsed = 0.0;                  // seconds since attach (frame_data.time)
         std::option<std::shared_ptr<GLT::render::material_instance>> fallback = std::none;  // the error material
         std::option<std::shared_ptr<GLT::render::material_reports>> reports = std::none;
         std::option<forward_plus::preview_job>                  wanted_preview = std::none;
 
         // main thread only: the entities' materials, resolved
         std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>> material_cache =
-            std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(
-                64);
+            std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(64);
         u64                                                     cache_generation = 0;
 
         u64                                                     frames_drawn = 0;
-        // an error was logged (once)
-        bool                                                    failed = false;
-        // geometries it can't draw, told once
-        std::darray<std::ecs::entity>                           warned = default;
+        bool                                                    failed = false;                 // an error was logged (once)
+        std::darray<std::ecs::entity>                           warned = default;               // geometries it can't draw, told once
+
+
+        // The active camera with the lowest order
+        std::option<std::ecs::entity> chosen_camera(mut GLT::api::extract_context& ctx) {
+
+            mut std::option<std::ecs::entity> chosen = std::none;
+            mut i32 order = 0;
+            ctx.world.each([mut &chosen, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+                if (c.active && (chosen.is_none() || c.order < order)) {
+                    chosen = std::some(e);
+                    order = c.order;
+                }
+            });
+            return chosen;
+        }
 
 
         // The handles of the shader modules made at attach
@@ -535,6 +930,7 @@ namespace forward_plus {
             if (depth_shader is std::some(sh)) { h.depth = sh.handle(); }
             if (tonemap_vertex is std::some(sh)) { h.tonemap_vertex = sh.handle(); }
             if (tonemap_fragment is std::some(sh)) { h.tonemap_fragment = sh.handle(); }
+            if (wire_shader is std::some(sh)) { h.wire = sh.handle(); }
             return h;
         }
 
@@ -556,21 +952,51 @@ namespace forward_plus {
         }
 
 
-        std::result<bool, std::string> draw_with(vk::device<GLT::platform::vulkan>& g,
-            mut forward_plus::render_state& s) mut {
+        std::result<bool, std::string> draw_with(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s) mut {
 
             sync_meshes(g, mut s);
             u32 width = framebuffer.width.max(1);
             u32 height = framebuffer.height.max(1);
-            mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state> frame_graph =
-                match (std::take(mut graph)) {
+            mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state> frame_graph = match (std::take(mut graph)) {
                 std::some(fg) => move fg,
                 std::none => return std::ok(false),
+            };
+            s.detail = match (target) {
+                std::some(t) => (*t).detail(),
+                std::none => GLT::api::detail_controls{},
             };
             std::result<bool, std::string> result = match (target) {
                 std::some(t) => draw_offscreen(g, mut s, mut frame_graph, t.clone()),
                 std::none => draw_window(g, mut s, mut frame_graph, width, height),
             };
+            // what a frame a few frames ago drew, for the host's views
+            match (target) {
+                std::some(t) => {
+                    mut f64 gpu_ms = 0.0;
+                    mut f64 geometry_ms = 0.0;
+                    // the exposure a recent frame finished with (exposure_data after its bins)
+                    std::darray<f32> metered = s.exposure.read<f32>(1024, 2);
+                    for (rg::pass_timing& timing : frame_graph.timings()) {
+                        gpu_ms += timing.milliseconds;
+                        if (timing.name == "instance culling" || timing.name == "cluster culling" || timing.name == "depth prepass" || timing.name == "forward") { geometry_ms += timing.milliseconds; }
+                    }
+                    (*t).publish_statistics(GLT::api::render_statistics{
+                        .frame = frames_drawn,
+                        .draws = counted.records,
+                        .drawn = counted.drawn,
+                        .triangles = cast<u64>(counted.triangles),
+                        .clusters = counted.clusters,
+                        .lod_draws = counted.lod_draws,
+                        .nodes = counted.nodes,
+                        .occluded = counted.occluded,
+                        .gpu_ms = cast::round<f32>(gpu_ms),
+                        .geometry_ms = cast::round<f32>(geometry_ms),
+                        .exposure_ev = if (metered[0] > 0.0) { std::some(std::math::log2(metered[0])) } else { std::none },
+                        .scene_ev = if (metered[0] > 0.0) { std::some(metered[1]) } else { std::none }
+                    });
+                },
+                std::none => {},
+            }
             graph = std::some(move frame_graph);
             return result;
         }
@@ -636,10 +1062,12 @@ namespace forward_plus {
                 generation += 1;
                 output = std::some(forward_plus::output_image{
                     .image = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
-                        .format = forward_plus::offscreen_format, .width = width, .height = height,
-                        .usage =
-                        vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                        .name = "forward+ offscreen" })?,
+                        .format = forward_plus::offscreen_format,
+                        .width = width,
+                        .height = height,
+                        .usage = vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        .name = "forward+ offscreen"
+                    })?,
                     .generation = generation,
                 });
             }
@@ -688,19 +1116,27 @@ namespace forward_plus {
                     if (result.is_ok()) {
                         out.drawn = true;
                         (*t).publish(GLT::api::offscreen_image{
-                            .image = out.image.handle(), .view = out.image.view(),
+                            .image = out.image.handle(),
+                            .view = out.image.view(),
                             .format = forward_plus::offscreen_format,
-                            .width = width, .height = height, .generation = out.generation,
-                            .frame = frames_drawn + 1 });
+                            .width = width,
+                            .height = height,
+                            .generation = out.generation,
+                            .frame = frames_drawn + 1
+                        });
                         if (previewed) {
                             match (mut preview_output) {
                                 std::some(p) => {
                                     p.drawn = true;
                                     (*t).publish_preview(GLT::api::offscreen_image{
-                                        .image = p.image.handle(), .view = p.image.view(),
+                                        .image = p.image.handle(),
+                                        .view = p.image.view(),
                                         .format = forward_plus::offscreen_format,
-                                        .width = p.image.desc().width, .height = p.image.desc().height,
-                                        .generation = p.generation, .frame = frames_drawn + 1 });
+                                        .width = p.image.desc().width,
+                                        .height = p.image.desc().height,
+                                        .generation = p.generation,
+                                        .frame = frames_drawn + 1
+                                    });
                                 },
                                 std::none => {},
                             }
@@ -722,6 +1158,10 @@ namespace forward_plus {
             mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& frame_graph, vk::frame f) mut {
 
             s.slot = f.slot;
+            s.post = camera_post;
+            if (!settings.bloom) { s.post.bloom = 0.0; }
+            if (!settings.ambient_occlusion) { s.post.ambient_occlusion = 0.0; }
+            s.frame_seconds = frame_delta.clamp(0.0, 0.25);
             write_globals(mut s, f.width.max(1), f.height.max(1))?;
             usize tonemap = forward_plus::tonemap_for(g, mut s, f.format)?;
             prepare(g, mut s)?;
@@ -736,9 +1176,10 @@ namespace forward_plus {
             mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& frame_graph,
             vk::frame f, rg::texture shown, usize tonemap, bool offscreen, std::option<rg::texture> preview) mut {
 
-            forward_plus::add_passes(mut frame_graph, s, shown, tonemap, f.width.max(1), f.height.max(1),
-                view_camera.clear_color, offscreen);
-            if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap); }
+            std::math::vec4 clear = if (s.globals.sky.x > 0.5) { std::math::vec4::make(0.0, 0.0, 0.0, 1.0) } else { view_camera.clear_color };
+            forward_plus::lighting_inputs inputs = forward_plus::add_passes(mut frame_graph, s, shown, tonemap, f.width.max(1), f.height.max(1),
+                clear, offscreen);
+            if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap, inputs); }
             frame_graph.execute(f.commands, mut s)?;
             return std::ok(true);
         }
@@ -757,16 +1198,18 @@ namespace forward_plus {
                 mut usize capacity = s.slots[at].light_capacity.max(64);
                 while (capacity < lights.length()) { capacity *= 2; }
                 s.slots[at].lights = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
-                    .size = cast<u64>(capacity * 64), .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                    .memory = vk::memory_usage::gpu_upload, .name = "forward+ lights" })?;
+                    .size = cast<u64>(capacity * std::size_of<forward_plus::gpu_light>()),
+                    .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    .memory = vk::memory_usage::gpu_upload,
+                    .name = "forward+ lights"
+                })?;
                 s.slots[at].light_capacity = capacity;
             }
-            if (!lights.is_empty()) { s.slots[at].lights.write(0, lights.as_span()); }
 
             f32 w = cast::round<f32>(width);
             f32 h = cast::round<f32>(height);
             f32 near = view_camera.near.max(0.001);
-            f32 far = view_camera.far.max(near * 2.0);
+            f32 far = view_camera.far.min(settings.draw_distance).max(near * 2.0);
             mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov, w / h, near, far);
             projection.c1.y = -projection.c1.y;                         // Vulkan's clip space has y down
             std::math::mat4 view = std::math::affine_inverse(camera_world.to_mat4());
@@ -786,16 +1229,71 @@ namespace forward_plus {
                 .grid_z = forward_plus::depth_slices,
                 .tile = forward_plus::tile_pixels,
                 .screen = std::math::vec4::make(w, h, 1.0 / w, 1.0 / h),
-                .depth_slicing = std::math::vec4::make(near, far, slices / log_ratio,
-                    slices * std::math::log(near) / log_ratio),
+                .depth_slicing = std::math::vec4::make(near, far, slices / log_ratio, slices * std::math::log(near) / log_ratio),
                 .light_count = cast::truncate<u32>(lights.length()),
                 .directional_count = directional_count,
                 .view_mode = view_mode,
                 .exposure = 1.0,
                 .ambient = std::math::vec4::make(0.03, 0.035, 0.045, 0.0),
+                .ambient_below = std::math::vec4::make(0.03, 0.035, 0.045, 0.0),
+                .sun = std::math::vec4::make(1.0, 0.0, -1.0, 0.0),
+                .use_occlusion = if (s.post.ambient_occlusion > 0.0) { 1 } else { 0 },
                 .lights = s.slots[at].lights.address(),
                 .time = elapsed,
+                .forced_level = match (s.detail.forced_level) {
+                    std::some(l) => l,
+                    std::none => u32::max,
+                },
+                .error_scale = (s.detail.error_scale * settings.detail).max(0.0001),
             };
+
+            // the world's surroundings: the sky, the ambient light and the fog
+            match (environment) {
+                std::some(env) => {
+                    std::math::vec3 above = env.ambient_above * env.ambient_intensity;
+                    std::math::vec3 below = env.ambient_below * env.ambient_intensity;
+                    s.globals.ambient = std::math::vec4::make(above.x, above.y, above.z, 0.0);
+                    s.globals.ambient_below = std::math::vec4::make(below.x, below.y, below.z, 0.0);
+                    s.globals.sky = std::math::vec4::make(if (env.sky == GLT::render::sky_kind::provided) { 1.0 } else { 0.0 },
+                        0.0, 0.0, 0.0);
+                    s.globals.sun = std::math::vec4::make(std::math::cos(std::math::deg(env.sun_size.max(0.01) * 0.5)), env.sun_brightness,
+                        if (directional_count > 0) { 0.0 } else { -1.0 }, 0.0);
+                    s.globals.fog_color = std::math::vec4::make(env.fog_color.x, env.fog_color.y, env.fog_color.z, env.fog_density.max(0.0));
+                    // the fog's height relative to the camera (the shaders work camera relative)
+                    f32 fog_above = cast::round<f32>(cast<f64>(env.fog_height) - eye_world.y);
+                    s.globals.fog = std::math::vec4::make(fog_above, env.fog_falloff.max(0.0), env.fog_start.max(0.0), env.fog_scattering.clamp(0.0, 1.0));
+                },
+                // no environment: a sky a plugin provides still shows
+                std::none => { if (sky_taken != 0) { s.globals.sky = std::math::vec4::make(1.0, 0.0, 0.0, 0.0); } },
+            }
+
+            // the shadows, planned for this camera (none without indirect counts: the views are ranges of the culling);
+            // each view's frame is the camera's with the view's projection, so its culling picks levels as the camera's
+            mut std::darray<forward_plus::gpu_light> shaded = lights.clone();
+            forward_plus::shadow_camera eye_camera = forward_plus::shadow_camera{
+                .world = camera_world,
+                .view_projection = s.globals.view_projection,
+                .vertical_fov = view_camera.vertical_fov,
+                .aspect = w / h,
+                .near = near,
+                .far = far,
+                .eye = eye_world,
+            };
+            s.shadows = if (s.indirect_count && shadows_on && settings.shadows) { forward_plus::plan_shadows(shadow_casters.as_span(), mut shaded, eye_camera) }
+                else { std::darray<forward_plus::shadow_view>{} };
+            s.shadow_count = cast::truncate<u32>(s.shadows.length());
+            if (!shaded.is_empty()) { s.slots[at].lights.write(0, shaded.as_span()); }
+            s.globals.shadows = s.slots[at].shadow_views.address();
+            s.globals.shadow_count = s.shadow_count;
+            if (!s.shadows.is_empty()) {
+                s.slots[at].shadow_views.write(0, s.shadows.as_span());
+                for (usize v : 0..s.shadows.length()) {
+                    mut forward_plus::frame_globals view_frame = s.globals;
+                    view_frame.view_projection = s.shadows[v].view_projection;
+                    std::array<forward_plus::frame_globals, 1> one_view = [view_frame];
+                    s.slots[at].shadow_globals.write(cast<u64>(v) * forward_plus::shadow_globals_stride, one_view.as_span());
+                }
+            }
             std::array<forward_plus::frame_globals, 1> one = [s.globals];
             s.slots[at].globals.write(0, one.as_span());
             s.globals_address = s.slots[at].globals.address();
@@ -806,14 +1304,31 @@ namespace forward_plus {
         // Brings the GPU copies of the geometries up to date with what extract found: drops and uploads
         void sync_meshes(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s) mut {
 
+            s.pass += 1;
+            forward_plus::release_dropped(mut s);
             if (reset) {
-                s.meshes = std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
+                mut std::darray<std::ecs::entity> all = default;
+                for (std::map_entry<std::ecs::entity, forward_plus::gpu_mesh> e : s.meshes.entries()) { all.push(e.key); }
+                for (std::ecs::entity e : all) {
+                    match (s.meshes.remove(e)) {
+                        std::some(m) => forward_plus::drop_mesh(mut s, move m),
+                        std::none => {},
+                    }
+                }
                 reset = false;
             }
-            for (std::ecs::entity e : removals) { _ = s.meshes.remove(e); }
+            for (std::ecs::entity e : removals) {
+                match (s.meshes.remove(e)) {
+                    std::some(m) => forward_plus::drop_mesh(mut s, move m),
+                    std::none => {},
+                }
+            }
             removals = std::darray<std::ecs::entity>{};
             for (forward_plus::upload& u : geometry_uploads) {
-                _ = s.meshes.remove(u.entity);
+                match (s.meshes.remove(u.entity)) {
+                    std::some(m) => forward_plus::drop_mesh(mut s, move m),
+                    std::none => {},
+                }
                 match (forward_plus::make_mesh(g, mut s, *u.data)) {
                     std::ok(mesh) => { _ = s.meshes.insert(u.entity, move mesh); },
                     std::error(why) => {
@@ -825,14 +1340,12 @@ namespace forward_plus {
                 }
             }
             geometry_uploads = std::darray<forward_plus::upload>{};
-            s.pass += 1;
         }
 
 
         // This frame's draws and preview (materials compiled, textures uploaded, parameter blocks written), and the
         // preview's frame data
-        std::result<void, std::string> prepare(vk::device<GLT::platform::vulkan>& g,
-            mut forward_plus::render_state& s) mut {
+        std::result<void, std::string> prepare(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s) mut {
 
             std::shared_ptr<GLT::render::material_reports> said = match (reports) {
                 std::some(r) => r.clone(),
@@ -859,13 +1372,40 @@ namespace forward_plus {
             };
             std::math::vec3 eye = camera_world.c3;
             std::result<void, std::string> done = {
-                mut forward_plus::draw_context ctx = forward_plus::draw_context{ .compiler = c, .uploads = up,
-                    .reports = *said, .fallback = broken.clone(), .frame = s.pass };
+                mut forward_plus::draw_context ctx = forward_plus::draw_context{
+                    .compiler = c,
+                    .uploads = up,
+                    .reports = *said,
+                    .fallback = broken.clone(),
+                    .frame = s.pass
+                };
                 forward_plus::prepare_draws(g, mut s, mut ctx, placements.as_span(), eye, move job)
             };
+            // a new sky: its cube replaces the one drawn (which goes once the frames in flight are done)
+            match (std::take(mut new_sky)) {
+                std::some(sky) => {
+                    usize wanted = 6 * cast<usize>(sky.size) * cast<usize>(sky.size) * 4;
+                    if (sky.size > 0 && (*sky.texels).length() == wanted && sky.version != s.sky_version) {
+                        match (forward_plus::make_sky_cube(g, mut up, sky.size, (*sky.texels).as_span())) {
+                            std::ok(cube) => {
+                                match (up.submit()) {
+                                    std::ok(_) => {
+                                        s.sky_cube = move cube;
+                                        s.sky_version = sky.version;
+                                    },
+                                    std::error(why) => std::log::warn(f"forward+: the sky can't be sent ({why.as_str()})"),
+                                }
+                            },
+                            std::error(why) => std::log::warn(f"forward+: the sky can't be made ({why.as_str()})"),
+                        }
+                    }
+                },
+                std::none => {},
+            }
             shader_compiler = std::some(move c);
             texture_uploads = std::some(move up);
             (move done)?;
+            counted = forward_plus::prepare_instances(g, mut s)?;
             forward_plus::drop_idle_textures(mut s, s.pass);
 
             // the preview's frame: its own camera and lights
@@ -873,10 +1413,8 @@ namespace forward_plus {
             match (mut s.preview) {
                 std::some(p) => {
                     std::array<forward_plus::gpu_light, 2> preview_lights = [
-                        forward_plus::sun(std::math::vec3::make(0.55, -0.65, -0.55),
-                        std::math::vec3::make(1.0, 0.96, 0.9), 2.6),
-                        forward_plus::sun(std::math::vec3::make(-0.7, -0.15, 0.4),
-                        std::math::vec3::make(0.55, 0.65, 0.85), 0.7),
+                        forward_plus::sun(std::math::vec3::make(0.55, -0.65, -0.55), std::math::vec3::make(1.0, 0.96, 0.9), 2.6),
+                        forward_plus::sun(std::math::vec3::make(-0.7, -0.15, 0.4), std::math::vec3::make(0.55, 0.65, 0.85), 0.7),
                     ];
                     s.slots[at].preview_lights.write(0, preview_lights.as_span());
                     p.globals = forward_plus::preview_globals(p.size, s.slots[at].preview_lights.address(), elapsed);
@@ -897,8 +1435,7 @@ namespace forward_plus {
             u64 library_generation = ctx.services.materials.generation();
             if (ctx.first || library_generation != cache_generation) {
                 material_cache =
-                    std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(
-                64);
+                    std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(64);
                 cache_generation = library_generation;
             } else {
                 std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::material>();
@@ -955,19 +1492,24 @@ namespace forward_plus {
                         GLT::api::preview_shape::cube => 1,
                         GLT::api::preview_shape::plane => 2,
                     };
-                    std::some(forward_plus::preview_job{ .material = library.find_with(r.material.as_str(),
-                        r.overrides.as_span()), .shape = shape,
-                        .model = forward_plus::preview_model(r.shape), .size = r.size.clamp(32, 2048) })
+                    std::some(forward_plus::preview_job{
+                        .material = library.find_with(r.material.as_str(), r.overrides.as_span()),
+                        .shape = shape,
+                        .model = forward_plus::preview_model(r.shape),
+                        .size = r.size.clamp(32, 2048)
+                    })
                 },
                 std::none => std::none,
             };
 
-            mut std::darray<forward_plus::placement> placed =
-                std::darray<forward_plus::placement>::with_capacity(where.length());
+            mut std::darray<forward_plus::placement> placed = std::darray<forward_plus::placement>::with_capacity(where.length());
             for (forward_plus::located& l : where) {
                 match (material_cache.get(l.entity)) {
-                    std::some(m) => placed.push(forward_plus::placement{ .entity = l.entity, .model = l.model,
-                        .materials = m.clone() }),
+                    std::some(m) => placed.push(forward_plus::placement{
+                        .entity = l.entity,
+                        .model = l.model,
+                        .materials = m.clone()
+                    }),
                     std::none => {},
                 }
             }
@@ -999,9 +1541,12 @@ namespace forward_plus {
             preview_generation += 1;
             preview_output = std::some(forward_plus::output_image{
                 .image = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
-                    .format = forward_plus::offscreen_format, .width = size, .height = size,
+                    .format = forward_plus::offscreen_format,
+                    .width = size,
+                    .height = size,
                     .usage = vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT,
-                    .name = "forward+ preview" })?,
+                    .name = "forward+ preview"
+                })?,
                 .generation = preview_generation,
             });
             return std::ok();

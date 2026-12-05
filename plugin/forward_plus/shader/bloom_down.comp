@@ -1,0 +1,62 @@
+// Bloom, down: one mip level of the bloom chain from the level above (or the HDR image), with the 13-tap filter of
+// Jimenez (Call of Duty: Advanced Warfare). The first level weighs its taps by 1 / (1 + luminance) (Karis), so a
+// single very bright pixel doesn't flicker into a big glow.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target;
+
+layout(push_constant, std430) uniform bloom_constants {
+    vec2 source_texel;      // 1 / the source's size
+    uint first;             // 1: from the HDR image (Karis average)
+    float radius;           // bloom_up: how much of the coarser level it keeps
+} pc;
+
+vec3 tap(vec2 uv) {
+    vec3 c = textureLod(source, uv, 0.0).rgb;
+    return clamp(c, vec3(0.0), vec3(65000.0));
+}
+
+vec3 karis(vec3 a, vec3 b, vec3 c, vec3 d) {
+    float wa = 1.0 / (1.0 + luminance(a));
+    float wb = 1.0 / (1.0 + luminance(b));
+    float wc = 1.0 / (1.0 + luminance(c));
+    float wd = 1.0 / (1.0 + luminance(d));
+    return (a * wa + b * wb + c * wc + d * wd) / max(wa + wb + wc + wd, 1e-4);
+}
+
+void main() {
+    ivec2 size = imageSize(target);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= size.x || p.y >= size.y) {
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec2 t = pc.source_texel;
+    vec3 a = tap(uv + t * vec2(-2.0, -2.0));
+    vec3 b = tap(uv + t * vec2( 0.0, -2.0));
+    vec3 c = tap(uv + t * vec2( 2.0, -2.0));
+    vec3 d = tap(uv + t * vec2(-2.0,  0.0));
+    vec3 e = tap(uv);
+    vec3 f = tap(uv + t * vec2( 2.0,  0.0));
+    vec3 g = tap(uv + t * vec2(-2.0,  2.0));
+    vec3 h = tap(uv + t * vec2( 0.0,  2.0));
+    vec3 i = tap(uv + t * vec2( 2.0,  2.0));
+    vec3 j = tap(uv + t * vec2(-1.0, -1.0));
+    vec3 k = tap(uv + t * vec2( 1.0, -1.0));
+    vec3 l = tap(uv + t * vec2(-1.0,  1.0));
+    vec3 m = tap(uv + t * vec2( 1.0,  1.0));
+    vec3 result;
+    if (pc.first == 1u) {
+        result = karis(j, k, l, m) * 0.5
+            + karis(a, b, d, e) * 0.125 + karis(b, c, e, f) * 0.125
+            + karis(d, e, g, h) * 0.125 + karis(e, f, h, i) * 0.125;
+    } else {
+        result = (j + k + l + m) * 0.125
+            + (a + c + g + i) * 0.03125
+            + (b + d + f + h) * 0.0625
+            + e * 0.125;
+    }
+    imageStore(target, p, vec4(result, 1.0));
+}

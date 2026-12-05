@@ -29,8 +29,7 @@ namespace world_plugin {
 
     // Moves the roaming members of `region` that are outside it into the loaded region they are in, before `region`
     // unloads; how many moved
-    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region,
-        f32 margin);
+    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region, f32 margin);
 
     // Counts each region's members into the map (region_info.entities)
     void count_members(mut std::ecs::world& world, mut GLT::world::world_map& map);

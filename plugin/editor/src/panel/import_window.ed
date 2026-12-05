@@ -1,0 +1,947 @@
+
+import std;
+import app::state;
+import asset::content;
+import ui::skin;
+import ui::widgets;
+import panel::mesh;
+import engine::render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time f32 import_label_width = 190.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A file the inspecting thread reads: its item, the factory of its first kind, its path and that kind
+    private struct import_look {
+
+        usize                                       item = 0;
+        std::asset::factory_ref                     factory = default;
+        std::string                                 source = default;
+        std::string                                 kind = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The options for all files of `kind` in `batch`, made from `defaults` the first time
+    private usize defaults_of(mut GLT::editor::import_batch& batch, std::str kind, std::asset::option_set defaults) {
+
+        for (usize i : 0..batch.defaults.length()) {
+            if (batch.defaults[i].kind.as_str() == kind) { return i; }
+        }
+        batch.defaults.push(GLT::editor::import_defaults{ .kind = std::string::from(kind), .options = defaults.clone(),
+            .factory = move defaults });
+        return batch.defaults.length() - 1;
+    }
+
+
+    // The options for all of the kind `item` is imported as
+    private std::asset::option_set shared_options(GLT::editor::import_batch& batch, GLT::editor::import_item& item) {
+
+        std::str kind = item.kinds[item.kind].as_str();
+        for (GLT::editor::import_defaults& d : batch.defaults) {
+            if (d.kind.as_str() == kind) { return d.options.clone(); }
+        }
+        return std::asset::option_set{};
+    }
+
+
+    // A label at the start of an option's row, its description as a tooltip; `changed` marks it (an own option that
+    // differs from the options for all)
+    private void option_label(mut std::ui::immediate::scope& row, GLT::editor::state& st,
+        std::asset::option_field& field, bool changed) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = GLT::editor::import_label_width, .y = 30.0 });
+        std::ui::immediate::response over = row.interact(std::hash_combine(std::hash("import label"),
+            std::hash(field.name.as_str())), r);
+        mut std::ui::painter p = row.painter();
+        p.list.push_clip(r);
+        if (changed) {
+            std::ui::rect dot = std::ui::rect{ .x = r.x, .y = r.y + 12.0, .width = 6.0, .height = 6.0 };
+            p.list.fill(dot, t.accent, 3.0);
+        }
+        _ = p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 7.0 }, field.label.as_str(),
+            GLT::editor::ui_text(13.0, t.text));
+        p.list.pop_clip();
+    }
+
+
+    // The editors of `options`, by group: a toggle, a number, a list or a text field per option. `compare` marks the
+    // options that differ from it. True in the frame a value changed
+    private bool option_editors(mut std::ui::immediate::scope& w, GLT::editor::state& st,
+        mut std::asset::option_set& options, std::option<std::asset::option_set&> compare, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (options.fields.is_empty()) {
+            w.muted(f"This kind of file has no import options.");
+            return false;
+        }
+        mut bool changed = false;
+        mut std::string group = std::string::from("\u{1}");
+        for (usize i : 0..options.fields.length()) {
+            if (!(options.fields[i].group == group)) {
+                group = options.fields[i].group.clone();
+                if (!group.is_empty()) {
+                    std::ui::styled::gap(mut w, 6.0);
+                    std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+                    mut std::ui::painter p = w.painter();
+                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, std::ui::upper(group.as_str()).as_str(),
+                        std::ui::styled::caps(t.muted));
+                    GLT::editor::hairline(mut p, t, r);
+                }
+            }
+            bool differs = match (compare) {
+                std::some(other) => match (other.find(options.fields[i].name.as_str())) {
+                    std::some(o) => !GLT::editor::same_option(o.value, options.fields[i].value),
+                    std::none => false,
+                },
+                std::none => false,
+            };
+            mut std::ui::immediate::scope keyed = w.id(std::hash_combine(id, cast<u64>(i)));
+            {
+            mut std::ui::immediate::scope row = keyed.row();
+            GLT::editor::option_label(mut row, st, options.fields[i], differs);
+            f32 wide = (row.available_width() - 8.0).max(120.0).min(320.0);
+            std::asset::option_value now = options.fields[i].value.clone();
+            std::option<std::asset::option_value> next = match (now) {
+                std::asset::option_value::flag(v) => {
+                    mut bool b = v;
+                    if (row.toggle("", mut b)) { std::some(std::asset::option_value::flag(b)) } else { std::none }
+                },
+                std::asset::option_value::number(v) => {
+                    mut f64 n = v;
+                    f64 speed = if (options.fields[i].max > options.fields[i].min) {
+                        ((options.fields[i].max - options.fields[i].min) / 2000.0).max(0.0001).min(0.01)
+                    } else { 0.01 };
+                    if (row.width(std::ui::px(wide)).drag("", mut n, speed)) {
+                        std::some(std::asset::option_value::number(n))
+                    } else { std::none }
+                },
+                std::asset::option_value::text(v) => {
+                    mut std::string typed = v.clone();
+                    if (row.width(std::ui::px(wide)).input_text("", mut typed)) {
+                        std::some(std::asset::option_value::text(move typed))
+                    } else { std::none }
+                },
+                std::asset::option_value::choice(v) => {
+                    mut std::darray<std::str> names = default;
+                    for (std::string& c : options.fields[i].choices) { names.push(c.as_str()); }
+                    mut usize chosen = v;
+                    if (!names.is_empty() && row.width(std::ui::px(wide)).combo("", mut chosen, names.as_span())) {
+                        std::some(std::asset::option_value::choice(chosen))
+                    } else { std::none }
+                },
+            };
+            match (move next) {
+                std::some(value) => {
+                    std::string name = options.fields[i].name.clone();
+                    _ = options.set(name.as_str(), move value);
+                    changed = true;
+                },
+                std::none => {},
+            }
+            }
+            // what the option does, always in sight
+            if (!options.fields[i].description.is_empty()) {
+                keyed.muted(f"{options.fields[i].description.as_str()}");
+            }
+            std::ui::styled::gap(mut keyed, 4.0);
+        }
+        return changed;
+    }
+
+
+    // Whether two option values are the same
+    private bool same_option(std::asset::option_value& a, std::asset::option_value& b) {
+
+        mut std::asset::option_set one = std::asset::option_set{};
+        mut std::asset::option_set two = std::asset::option_set{};
+        one.fields.push(std::asset::option_field{ .name = std::string::from("v"), .value = a.clone() });
+        two.fields.push(std::asset::option_field{ .name = std::string::from("v"), .value = b.clone() });
+        return one.same_values(two);
+    }
+
+
+    // The right side: the options for all files of each kind, or the file `batch.shown`'s
+    private void options_side(mut std::ui::immediate::scope& body, GLT::editor::state& st,
+        mut GLT::editor::import_batch& batch, bool several) {
+
+        std::ui::styled::tokens t = st.tokens;
+        match (batch.shown) {
+            std::none => {
+                if (several) {
+                    body.muted(f"Every file of a kind is imported with these, unless it has options of its own.");
+                }
+                for (usize d : 0..batch.defaults.length()) {
+                    mut std::ui::immediate::scope keyed = body.id(d);
+                    std::string label = GLT::editor::kind_label(batch.defaults[d].kind.as_str());
+                    keyed.heading(std::format(f"{label.as_str()} files").as_str());
+                    _ = GLT::editor::option_editors(mut keyed, st, mut batch.defaults[d].options,
+                        std::some(batch.defaults[d].factory), std::hash_combine(std::hash("import all"),
+                        cast<u64>(d)));
+                    {
+                        mut std::ui::immediate::scope row = keyed.row();
+                        if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Factory defaults", false,
+                            std::hash_combine(std::hash("import factory"), cast<u64>(d)))) {
+                            batch.defaults[d].options = batch.defaults[d].factory.clone();
+                        }
+                    }
+                }
+            },
+            std::some(i) => {
+                std::asset::option_set shared = GLT::editor::shared_options(batch, batch.items[i]);
+                mut GLT::editor::import_item& item = batch.items[i];
+                body.heading(std::filesystem::path::from(item.source.as_str()).file_name());
+                body.muted(f"{item.source.as_str()}");
+                if (item.kinds.length() > 1) {
+                    mut std::darray<std::string> labels = default;
+                    for (std::string& kind : item.kinds) { labels.push(GLT::editor::kind_label(kind.as_str())); }
+                    mut std::darray<std::str> names = default;
+                    for (std::string& l : labels) { names.push(l.as_str()); }
+                    mut std::ui::immediate::scope row = body.row();
+                    _ = row.text(f"Import as");
+                    if (row.width(std::ui::px(220.0)).combo("", mut item.kind, names.as_span())) {
+                        item.own = false;
+                    }
+                }
+                if (body.toggle("Own options", mut item.own) && item.own) {
+                    item.options = shared.clone();
+                }
+                if (item.own) {
+                    _ = GLT::editor::option_editors(mut body, st, mut item.options, std::some(shared),
+                        std::hash_combine(std::hash("import own"), cast<u64>(i)));
+                    mut std::ui::immediate::scope row = body.row();
+                    if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Same as for all files", false,
+                        std::hash("import same"))) {
+                        item.options = shared.clone();
+                    }
+                } else {
+                    body.muted(f"Imported with the options for all files of its kind (the first row on the left).");
+                }
+            },
+        }
+    }
+
+
+    // A count from a fact's text ("102,400" → 102400); none when it isn't one
+    private std::option<u64> count_of(std::str text) {
+
+        mut u64 n = 0;
+        mut bool any = false;
+        for (std::str part : text.split(',')) {
+            match (part.trim().parse<u64>()) {
+                std::some(v) => {
+                    n = n * 1000 + v;
+                    any = true;
+                },
+                std::none => return std::none,
+            }
+        }
+        return if (any) { std::some(n) } else { std::none };
+    }
+
+
+    // The value of the fact `label` of a file, if it was read
+    private std::option<std::string> fact_of(GLT::editor::import_item& item, std::str label) {
+
+        match (item.facts) {
+            std::some(facts) => {
+                for (std::asset::source_fact& f : facts) { if (f.label.as_str() == label) { return std::some(f.value.clone()); } }
+            },
+            std::none => {},
+        }
+        return std::none;
+    }
+
+
+    // `bytes` as text: 4.2 MB, 310 KB
+    private std::string size_text(u64 bytes) {
+
+        if (bytes >= 1048576) { return std::format(f"{cast::round<f64>(bytes) / 1048576.0:.1} MB"); }
+        if (bytes >= 1024) { return std::format(f"{bytes / 1024} KB"); }
+        return std::format(f"{bytes} B");
+    }
+
+
+    // A count shortened: 102.4k, 6.6k, 840
+    private std::string short_count(f64 n) {
+
+        if (n >= 1000000.0) { return std::format(f"{n / 1000000.0:.1}M"); }
+        if (n >= 10000.0) { return std::format(f"{n / 1000.0:.0}k"); }
+        if (n >= 1000.0) { return std::format(f"{n / 1000.0:.1}k"); }
+        return std::format(f"{n:.0}");
+    }
+
+
+    // A caption over a block of a column, in letter-spaced capitals
+    private void import_caption(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str text) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::gap(mut w, 6.0);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 20.0 });
+        mut std::ui::painter p = w.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, std::ui::upper(text).as_str(), std::ui::styled::caps(t.muted));
+    }
+
+
+    // The left column's row of the file `i`: whether it is imported (before the import), its name, its kind and
+    // triangles or its state, and while it is imported its progress
+    private void file_row(mut std::ui::immediate::scope& list, GLT::editor::state& st, mut GLT::editor::import_batch& batch,
+        usize i, f32 fraction) {
+
+        std::ui::styled::tokens t = st.tokens;
+        mut std::ui::immediate::scope one = list.id(i);
+        bool started = batch.running.is_some();
+        bool chosen = match (batch.shown) {
+            std::some(s) => s == i,
+            std::none => false,
+        };
+        mut std::ui::immediate::scope row = one.row();
+        if (!started) { _ = row.checkbox("", mut batch.items[i].included); }
+        bool running = batch.items[i].status == GLT::editor::import_status::running;
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = row.available_width(), .y = if (running) { 54.0 } else { 44.0 } });
+        std::ui::immediate::response resp = GLT::editor::selectable_row(mut row, st,
+            std::hash_combine(std::hash("import row"), cast<u64>(i)), r, chosen);
+        GLT::editor::import_item& item = batch.items[i];
+        mut std::ui::painter p = row.painter();
+        p.list.push_clip(r);
+        f32 x = r.x + 8.0;
+        // the state's mark
+        if (started) {
+            std::ui::rect mark = std::ui::rect{ .x = x, .y = r.y + 12.0, .width = 16.0, .height = 16.0 };
+            match (item.status) {
+                GLT::editor::import_status::done => p.list.draw_icon(std::ui::icon::checkmark, mark, t.accent),
+                GLT::editor::import_status::failed => p.list.draw_icon(std::ui::icon::close, mark, t.danger),
+                GLT::editor::import_status::running => std::ui::styled::outline(mut p, mark.shrunk(2.0), t.accent, 6.0, 2.0),
+                GLT::editor::import_status::waiting => std::ui::styled::outline(mut p, mark.shrunk(2.0), if (item.included) { t.faint } else { t.line }, 6.0, 1.5),
+            }
+        }
+        f32 text_x = if (started) { x + 26.0 } else { x };
+        std::str name = std::filesystem::path::from(item.source.as_str()).file_name();
+        std::ui::color tone = if (item.included) { t.text } else { t.faint };
+        _ = p.text(std::ui::vec2{ .x = text_x, .y = r.y + 5.0 }, name, if (running) { GLT::editor::ui_strong(13.0, tone) } else { GLT::editor::ui_text(13.0, tone) });
+        std::string kind = if (item.kinds.is_empty()) { std::string::from("?") } else { GLT::editor::kind_label(item.kinds[item.kind].as_str()) };
+        std::string sub = match (item.status) {
+            GLT::editor::import_status::failed => std::format(f"failed: {item.problem.as_str()}"),
+            GLT::editor::import_status::done => std::format(f"imported in {item.took:.1} s"),
+            _ => match (GLT::editor::fact_of(item, "Triangles")) {
+                std::some(tris) => std::format(f"{kind.as_str()} · {tris.as_str()} tris · {GLT::editor::size_text(item.bytes).as_str()}"),
+                std::none => std::format(f"{kind.as_str()} · {GLT::editor::size_text(item.bytes).as_str()}"),
+            },
+        };
+        std::ui::color sub_tone = if (item.status == GLT::editor::import_status::failed) { t.danger } else { t.muted };
+        _ = p.text(std::ui::vec2{ .x = text_x, .y = r.y + 24.0 }, sub.as_str(), GLT::editor::ui_mono(11.0, sub_tone));
+        if (item.own) {
+            std::str own = "own";
+            f32 mw = GLT::editor::pill_width(mut p, own);
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - mw - 6.0, .y = r.y + 6.0 }, own,
+                t.accent, t.accent.with_alpha(0.14));
+        }
+        if (running) {
+            std::ui::rect track = std::ui::rect{ .x = text_x, .y = r.y + 42.0, .width = r.right() - text_x - 10.0, .height = 4.0 };
+            p.list.fill(track, t.sunken, 2.0);
+            p.list.fill(std::ui::rect{ .x = track.x, .y = track.y, .width = (track.width * fraction.clamp(0.0, 1.0)).round(), .height = 4.0 }, t.accent, 2.0);
+        }
+        p.list.pop_clip();
+        if (resp.clicked) { batch.shown = std::some(i); }
+    }
+
+
+    // The middle column: what is in the file `i` (its factory's facts: the geometry as tiles, the rest as rows), and
+    // what the import makes of it: the triangles of each level of detail as steps from near to far
+    private void file_overview(mut std::ui::immediate::scope& w, GLT::editor::state& st, GLT::editor::import_batch& batch,
+        usize i) {
+
+        std::ui::styled::tokens t = st.tokens;
+        GLT::editor::import_item& item = batch.items[i];
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 26.0 });
+            mut std::ui::painter p = w.painter();
+            p.list.push_clip(r);
+            std::str name = std::filesystem::path::from(item.source.as_str()).file_name();
+            f32 wide = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 2.0 }, name, GLT::editor::ui_strong(15.0, t.text));
+            std::string size = GLT::editor::size_text(item.bytes);
+            _ = p.text(std::ui::vec2{ .x = r.x + wide + 10.0, .y = r.y + 5.0 }, size.as_str(), GLT::editor::ui_mono(11.0, t.faint));
+            p.list.pop_clip();
+        }
+        GLT::editor::import_caption(mut w, st, "In the file");
+        match (item.facts) {
+            std::some(facts) => {
+                if (facts.is_empty()) { w.muted(f"Its factory doesn't tell what is in it."); }
+                // the geometry as tiles, three to a row
+                mut std::darray<usize> tiles = default;
+                for (usize k : 0..facts.length()) { if (facts[k].group.as_str() == "Geometry") { tiles.push(k); } }
+                mut usize first = 0;
+                while (first < tiles.length()) {
+                    f32 wide = w.available_width();
+                    std::ui::rect r = w.allocate(std::ui::vec2{ .x = wide, .y = 52.0 });
+                    mut std::ui::painter p = w.painter();
+                    f32 cell = ((wide - 12.0) / 3.0).floor();
+                    for (usize c : 0..3) {
+                        if (first + c < tiles.length()) {
+                            std::asset::source_fact f = facts[tiles[first + c]].clone();
+                            std::ui::rect cr = std::ui::rect{ .x = r.x + cast::round<f32>(c) * (cell + 6.0), .y = r.y, .width = cell, .height = 48.0 };
+                            p.list.fill(cr, t.panel, 6.0);
+                            std::ui::styled::outline(mut p, cr, t.line, 6.0, 1.0);
+                            p.list.push_clip(cr);
+                            std::str whole = f.value.as_str();
+                            std::str value = match (whole.find(" ")) {
+                                std::some(at) => whole.slice(0, at),
+                                std::none => whole,
+                            };
+                            _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 6.0 }, value, GLT::editor::ui_mono(16.0, if (f.notable) { t.warn } else { t.text }));
+                            _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 28.0 }, f.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
+                            p.list.pop_clip();
+                        }
+                    }
+                    first += 3;
+                }
+                // the rest by group, a notable value in the warning colour
+                mut std::string group = default;
+                for (std::asset::source_fact& f : facts) {
+                    if (f.group.as_str() == "Geometry") { continue; }
+                    if (!(f.group == group)) {
+                        group = f.group.clone();
+                        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+                        mut std::ui::painter p = w.painter();
+                        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 6.0 }, group.as_str(), GLT::editor::ui_text(11.0, t.faint));
+                    }
+                    std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+                    mut std::ui::painter p = w.painter();
+                    p.list.push_clip(r);
+                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, f.label.as_str(), GLT::editor::ui_text(12.5, t.muted));
+                    _ = p.text(std::ui::vec2{ .x = r.x + (r.width * 0.42).min(140.0), .y = r.y + 3.0 }, f.value.as_str(),
+                        GLT::editor::ui_mono(12.0, if (f.notable) { t.warn } else { t.text }));
+                    p.list.pop_clip();
+                }
+            },
+            std::none => w.muted(f"Reading the file …"),
+        }
+
+        // what the import makes of it
+        GLT::editor::import_caption(mut w, st, "After import");
+        std::asset::option_set used = if (item.own) { item.options.clone() } else { GLT::editor::shared_options(batch, item) };
+        if (used.find("lods").is_none()) {
+            w.muted(f"Imported as it is.");
+            return;
+        }
+        usize lods = cast::saturate<usize>(used.number("lods", 0.0));
+        usize mode = used.choice("detail_mode", 0);
+        f64 triangles = match (GLT::editor::fact_of(item, "Triangles")) {
+            std::some(text) => cast::round<f64>(GLT::editor::count_of(text.as_str()).value_or(0)),
+            std::none => 0.0,
+        };
+        bool clusters = mode == 2 || (mode == 0 && triangles >= 250000.0);
+        if (clusters) {
+            w.text(f"Virtual geometry: clusters are built, drawn finer or coarser by the pixel error.");
+        }
+        if (lods == 0) {
+            if (!clusters) { w.muted(f"No levels of detail: the mesh is drawn whole at every distance."); }
+            return;
+        }
+        // the steps: level i keeps about half the triangles of the one before (mesh_optimizer's targets)
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 150.0 });
+        mut std::ui::painter p = w.painter();
+        p.list.fill(r, t.sunken, 6.0);
+        std::ui::rect plot = std::ui::rect{ .x = r.x + 12.0, .y = r.y + 20.0, .width = r.width - 24.0, .height = r.height - 46.0 };
+        p.list.line(std::ui::vec2{ .x = plot.x, .y = plot.bottom() }, std::ui::vec2{ .x = plot.right(), .y = plot.bottom() }, 1.0, t.line_strong);
+        p.list.line(std::ui::vec2{ .x = plot.x, .y = plot.y }, std::ui::vec2{ .x = plot.x, .y = plot.bottom() }, 1.0, t.line_strong);
+        usize levels = lods + 1;
+        f32 step = plot.width / cast::round<f32>(levels);
+        mut std::darray<std::ui::vec2> path = default;
+        for (usize level : 0..levels) {
+            f32 share = std::math::pow(0.5, cast::round<f32>(level));
+            f32 y = plot.bottom() - plot.height * share;
+            f32 x0 = plot.x + step * cast::round<f32>(level);
+            path.push(std::ui::vec2{ .x = x0, .y = y });
+            path.push(std::ui::vec2{ .x = x0 + step, .y = y });
+            std::string label = if (triangles > 0.0) { GLT::editor::short_count(triangles * cast<f64>(share)) } else { std::format(f"{share * 100.0:.0}%") };
+            _ = p.text(std::ui::vec2{ .x = x0 + 4.0, .y = y - 16.0 }, label.as_str(), GLT::editor::ui_mono(10.5, t.muted));
+            std::math::vec3 c = std::geometry::level_color(cast::truncate<u32>(level));
+            p.list.fill(std::ui::rect{ .x = x0 + 2.0, .y = plot.bottom() + 4.0, .width = step - 4.0, .height = 3.0 },
+                std::ui::color::from_vec4(std::math::vec4::make(c.x, c.y, c.z, 0.9)), 1.0);
+        }
+        p.list.polyline(path.as_span(), 2.0, t.accent);
+        _ = p.text(std::ui::vec2{ .x = plot.x, .y = plot.bottom() + 10.0 }, "near", GLT::editor::ui_text(10.5, t.faint));
+        _ = p.text(std::ui::vec2{ .x = plot.right() - 18.0, .y = plot.bottom() + 10.0 }, "far", GLT::editor::ui_text(10.5, t.faint));
+        std::string note = std::format(f"{levels} levels, each about half the one before: estimated, built for real during the import.");
+        w.muted(f"{note.as_str()}");
+    }
+
+
+    // Where the file `item` goes and as which kind: (kind, content-relative target); none when no kind imports it
+    private std::option<(std::string, std::string)> target_of(GLT::editor::state& st, mut std::asset::registry& assets,
+        GLT::editor::import_batch& batch, GLT::editor::import_item& item) {
+
+        if (item.kinds.is_empty()) { return std::none; }
+        std::str kind = item.kinds[item.kind].as_str();
+        std::string extension = match (assets.kind_named(kind)) {
+            std::some(k) => k.extension.clone(),
+            std::none => return std::none,
+        };
+        std::filesystem::path from = std::filesystem::path::from(item.source.as_str());
+        std::string inside = st.content.relative(batch.folder.as_str());
+        std::string target = if (inside.is_empty()) { std::format(f"{from.stem()}.{extension.as_str()}") }
+            else { std::format(f"{inside.as_str()}/{from.stem()}.{extension.as_str()}") };
+        return std::some((std::string::from(kind), move target));
+    }
+
+
+    // Starts the next file of the running import on a worker thread (files that can't start are marked failed); does
+    // nothing once every file went or the import was stopped
+    private void start_next(mut GLT::editor::state& st, mut std::asset::registry& assets,
+        mut GLT::editor::import_batch& batch) {
+
+        mut GLT::editor::import_run run = match (std::take(mut batch.running)) {
+            std::some(r) => move r,
+            std::none => return,
+        };
+        while (run.next < run.order.length() && !run.stop) {
+            usize i = run.order[run.next];
+            std::option<(std::string, std::string)> where = GLT::editor::target_of(st, mut assets, batch, batch.items[i]);
+            (std::string kind, std::string target) = match (move where) {
+                std::some(found) => move found,
+                std::none => {
+                    batch.items[i].status = GLT::editor::import_status::failed;
+                    batch.items[i].problem = std::string::from("no kind imports it");
+                    run.failed += 1;
+                    run.next += 1;
+                    continue;
+                },
+            };
+            std::asset::option_set used = if (batch.items[i].own) { batch.items[i].options.clone() }
+                else { GLT::editor::shared_options(batch, batch.items[i]) };
+            std::option<std::darray<u8>> bytes = if (used.fields.is_empty()) { std::none } else { std::some(used.to_bytes()) };
+            std::filesystem::path from = std::filesystem::path::from(batch.items[i].source.as_str());
+            match (assets.begin_import(from, kind.as_str(), target.as_str(), move bytes)) {
+                std::ok(job) => {
+                    run.progress = std::some(job.progress());
+                    std::channel<std::asset::import_job> channel = std::channel<std::asset::import_job>::unbounded();
+                    std::channel_sender<std::asset::import_job> sender = channel.sender();
+                    run.results = std::some(channel.receiver());
+                    run.channel = std::some(move channel);
+                    run.thread = std::some(std::thread::spawn(std::thread::options{ .name = "import" },
+                        [mut running = move job, move sender]() {
+                        running.run();
+                        _ = sender.send(std::take(mut running));
+                    }));
+                    run.file_started = st.clock;
+                    batch.items[i].status = GLT::editor::import_status::running;
+                    batch.running = std::some(move run);
+                    return;
+                },
+                std::error(e) => {
+                    batch.items[i].status = GLT::editor::import_status::failed;
+                    batch.items[i].problem = e.to_text();
+                    run.failed += 1;
+                    run.next += 1;
+                },
+            }
+        }
+        // every file went (or the import was stopped): what happened, in the log line under the window
+        if (run.failed > 0) {
+            GLT::editor::notify(mut st, std::format(f"{run.done} imported, {run.failed} failed").as_str(), true);
+        } else {
+            std::string text = if (run.done == 1) { std::string::from("1 file imported") }
+                else { std::format(f"{run.done} files imported") };
+            GLT::editor::notify(mut st, text.as_str(), false);
+        }
+        st.content.refresh();
+        run.progress = std::none;
+        batch.running = std::some(move run);
+    }
+
+
+    // A finished job of the running import written into the content (on this thread), then the next file started
+    private void poll_import(mut GLT::editor::state& st, mut std::asset::registry& assets,
+        mut GLT::editor::import_batch& batch) {
+
+        mut std::option<std::asset::import_job> finished = std::none;
+        match (mut batch.running) {
+            std::some(run) => {
+                match (mut run.results) {
+                    std::some(r) => {
+                        match (r.try_receive()) {
+                            std::ok(job) => { finished = std::some(move job); },
+                            std::error(_) => {},
+                        }
+                    },
+                    std::none => {},
+                }
+            },
+            std::none => return,
+        }
+        mut std::asset::import_job job = match (move finished) {
+            std::some(j) => move j,
+            std::none => return,
+        };
+        mut GLT::editor::import_run run = (std::take(mut batch.running)).expect("a running import");
+        match (std::take(mut run.thread)) {
+            std::some(t) => (move t).join(),
+            std::none => {},
+        }
+        run.results = std::none;
+        run.channel = std::none;
+        usize i = run.order[run.next];
+        std::string target = std::string::from(job.target());
+        // the detail authored in the mesh editor survives a re-import
+        std::option<GLT::render::mesh_detail> authored = GLT::editor::authored_detail(mut assets, target.as_str());
+        match (assets.finish_import(move job)) {
+            std::ok(_) => {
+                match (move authored) {
+                    std::some(d) => GLT::editor::restore_detail(mut st, mut assets, target.as_str(), move d),
+                    std::none => {},
+                }
+                batch.items[i].status = GLT::editor::import_status::done;
+                run.done += 1;
+                st.content.selected = std::string::from((st.content.root / target.as_str()).as_str());
+            },
+            std::error(e) => {
+                batch.items[i].status = GLT::editor::import_status::failed;
+                batch.items[i].problem = e.to_text();
+                run.failed += 1;
+            },
+        }
+        batch.items[i].took = st.clock - run.file_started;
+        run.next += 1;
+        batch.running = std::some(move run);
+        GLT::editor::start_next(mut st, mut assets, mut batch);
+    }
+
+
+    // The facts the inspecting thread sent since the last frame, given to their files
+    private void take_facts(mut GLT::editor::import_batch& batch) {
+
+        mut std::darray<GLT::editor::import_facts> arrived = default;
+        match (mut batch.facts) {
+            std::some(r) => {
+                while (r.try_receive() is std::ok(found)) { arrived.push(move found); }
+            },
+            std::none => return,
+        }
+        for (mut GLT::editor::import_facts& f : arrived) {
+            if (f.item < batch.items.length()) { batch.items[f.item].facts = std::some(std::take(mut f.facts)); }
+        }
+    }
+
+
+    // Whether the batch's import runs (a file is on a worker thread)
+    private bool importing(GLT::editor::import_batch& batch) {
+
+        return match (batch.running) {
+            std::some(run) => run.thread.is_some(),
+            std::none => false,
+        };
+    }
+
+
+    // Whether the batch's import ran to its end (or was stopped): the window then shows what happened
+    private bool imported(GLT::editor::import_batch& batch) {
+
+        return match (batch.running) {
+            std::some(run) => run.thread.is_none(),
+            std::none => false,
+        };
+    }
+
+
+    // The files to import, in the window's order, each waiting, and the first one started
+    private void begin_import_run(mut GLT::editor::state& st, mut std::asset::registry& assets,
+        mut GLT::editor::import_batch& batch) {
+
+        mut GLT::editor::import_run run = GLT::editor::import_run{ .started = st.clock };
+        for (usize i : 0..batch.items.length()) {
+            if (batch.items[i].included) {
+                run.order.push(i);
+                batch.items[i].status = GLT::editor::import_status::waiting;
+                batch.items[i].problem = std::string{};
+            }
+        }
+        batch.running = std::some(move run);
+        GLT::editor::start_next(mut st, mut assets, mut batch);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void start_import(mut GLT::editor::state& st, mut std::asset::registry& assets, std::span<std::string> sources,
+        std::str folder) {
+
+        mut GLT::editor::import_batch batch = GLT::editor::import_batch{ .folder = std::string::from(folder) };
+        mut std::darray<GLT::editor::import_look> looks = default;
+        mut usize skipped = 0;
+        for (std::string& source : sources) {
+            std::darray<std::asset::import_choice> ways =
+                assets.imports_for(std::filesystem::path::from(source.as_str()));
+            if (ways.is_empty()) {
+                skipped += 1;
+                continue;
+            }
+            mut GLT::editor::import_item item = GLT::editor::import_item{ .source = source.clone() };
+            item.bytes = match (std::filesystem::info(std::filesystem::path::from(source.as_str()))) {
+                std::ok(found) => found.size,
+                std::error(_) => 0,
+            };
+            match (assets.factory_of(ways[0])) {
+                std::some(factory) => looks.push(GLT::editor::import_look{ .item = batch.items.length(), .factory = move factory,
+                    .source = source.clone(), .kind = ways[0].kind.clone() }),
+                std::none => {},
+            }
+            for (std::asset::import_choice& way : ways) {
+                item.kinds.push(way.kind.clone());
+                std::darray<u8> bytes = assets.default_options(way);
+                std::asset::option_set defaults = std::asset::option_set::from_bytes(bytes.as_span());
+                _ = GLT::editor::defaults_of(mut batch, way.kind.as_str(), move defaults);
+            }
+            item.options = GLT::editor::shared_options(batch, item);
+            batch.items.push(move item);
+        }
+        if (skipped > 0) {
+            std::string text = std::format(f"{skipped} file(s) left out: no factory imports them");
+            GLT::editor::notify(mut st, text.as_str(), true);
+        }
+        if (batch.items.is_empty()) { return; }
+        // the files read for the window on a worker thread, one after the other (a large model takes a while)
+        std::channel<GLT::editor::import_facts> channel = std::channel<GLT::editor::import_facts>::unbounded();
+        std::channel_sender<GLT::editor::import_facts> sender = channel.sender();
+        batch.facts = std::some(channel.receiver());
+        batch.facts_channel = std::some(move channel);
+        batch.facts_thread = std::some(std::thread::spawn(std::thread::options{ .name = "import facts" },
+            [move looks, move sender]() {
+            for (GLT::editor::import_look& l : looks) {
+                std::filesystem::path file = std::filesystem::path::from(l.source.as_str());
+                std::darray<std::asset::source_fact> found = match (l.factory.inspect(file, l.kind.as_str())) {
+                    std::ok(facts) => move facts,
+                    std::error(_) => std::darray<std::asset::source_fact>{},
+                };
+                if (sender.send(GLT::editor::import_facts{ .item = l.item, .facts = move found }).is_error()) { return; }
+            }
+        }));
+        st.content.batch = std::some(move batch);
+    }
+
+
+    void import_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, mut std::asset::registry& assets,
+        std::ui::vec2 size) {
+
+        if (st.content.batch.is_none()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut GLT::editor::import_batch batch = (std::take(mut st.content.batch)).expect("an import");
+        GLT::editor::take_facts(mut batch);
+        GLT::editor::poll_import(mut st, mut assets, mut batch);
+        bool busy = GLT::editor::importing(batch);
+        bool finished = GLT::editor::imported(batch);
+        bool several = batch.items.length() > 1;
+        mut bool close = st.input.escape && !busy;
+        mut bool import_now = false;
+        if (busy && st.input.escape) {
+            match (mut batch.running) {
+                std::some(run) => { run.stop = true; },
+                std::none => {},
+            }
+        }
+
+        // the editor behind it dimmed: the window has the mouse
+        {
+            std::ui::rect all = std::ui::rect{ .width = size.x, .height = size.y };
+            mut std::ui::immediate::scope back = f.panel(std::hash("import backdrop"), all, 1000000000, 0.0, false);
+            _ = back.interact(std::hash("import backdrop"), all);
+            mut std::ui::painter p = back.painter();
+            p.list.fill(all, t.base.with_alpha(0.6), 0.0);
+        }
+        f32 width = (1200.0 * k).round().min(size.x - 40.0);
+        f32 height = (760.0 * k).round().min(size.y - 40.0);
+        std::ui::rect area = std::ui::rect{ .x = ((size.x - width) * 0.5).round(), .y = ((size.y - height) * 0.5).round(),
+            .width = width, .height = height };
+        mut std::ui::immediate::scope w = f.panel(std::hash("import window"), area, 1000000001, (16.0 * k).round());
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::outline(mut p, area, t.line_strong, (8.0 * k).round(), 1.0);
+        }
+        // the file running, for the middle and the rows' bars
+        mut std::option<usize> current = std::none;
+        mut f32 fraction = 0.0;
+        match (batch.running) {
+            std::some(run) => {
+                if (busy) { current = std::some(run.order[run.next]); }
+                match (run.progress) {
+                    std::some(cell) => {
+                        std::mutex_guard<std::asset::import_progress> g = (*cell).lock();
+                        fraction = (*g).fraction;
+                    },
+                    std::none => {},
+                }
+            },
+            std::none => {},
+        }
+
+        // the title, and how far the import is
+        std::string where = st.content.relative(batch.folder.as_str());
+        std::string title = std::format(f"Import {batch.items.length()} file{if (several) { "s" } else { "" }} into Content{if (where.is_empty()) { "" } else { "/" }}{where.as_str()}");
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 30.0 });
+            mut std::ui::painter p = w.painter();
+            p.list.draw_icon(std::ui::icon::folder, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 18.0, .height = 18.0 }, t.accent);
+            _ = p.text(std::ui::vec2{ .x = r.x + 28.0, .y = r.y + 2.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
+            match (batch.running) {
+                std::some(run) => {
+                    std::string state = std::format(f"{run.done + run.failed} of {run.order.length()} done · {st.clock - run.started:.0} s");
+                    f32 sw = p.measure(state.as_str(), GLT::editor::ui_mono(12.0, t.muted)).x;
+                    _ = p.text(std::ui::vec2{ .x = r.right() - sw, .y = r.y + 6.0 }, state.as_str(), GLT::editor::ui_mono(12.0, t.muted));
+                },
+                std::none => {},
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        f32 body_h = (w.available_height() - (64.0 * k).round()).max(120.0);
+        usize focused = batch.shown.value_or(current.value_or(0)).min(batch.items.length() - 1);
+
+        // three columns: the files, what is in the one chosen and what the import makes of it, the options
+        mut std::ui::dock::split files_rest = w.split_x("import files", 0.25, body_h / k);
+        {
+            mut std::ui::immediate::scope side = files_rest.first();
+            mut std::ui::immediate::scope list = side.scroll(side.available_height().max(80.0));
+            GLT::editor::import_caption(mut list, st, "Files");
+            if (several) {
+                bool was = list.set_inert(busy || finished);
+                std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = (32.0 * k).round() });
+                std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st,
+                    std::hash("import all row"), r, batch.shown.is_none());
+                mut std::ui::painter p = list.painter();
+                _ = p.text(std::ui::vec2{ .x = r.x + 8.0, .y = r.y + 8.0 }, "Options for all files",
+                    GLT::editor::ui_strong(13.0, t.text));
+                if (resp.clicked) { batch.shown = std::none; }
+                _ = list.set_inert(was);
+                std::ui::styled::gap(mut list, 4.0);
+            }
+            for (usize i : 0..batch.items.length()) {
+                f32 shown_fraction = if (current.value_or(usize::max) == i) { fraction } else { 0.0 };
+                GLT::editor::file_row(mut list, st, mut batch, i, shown_fraction);
+            }
+            if (busy) {
+                std::ui::styled::gap(mut list, 8.0);
+                list.muted(f"Files already imported are in Content. Stop ends the import after the file running.");
+            }
+        }
+        {
+            mut std::ui::immediate::scope rest = files_rest.second();
+            mut std::ui::dock::split info_options = rest.split_x("import info", 0.45, body_h / k);
+            {
+                mut std::ui::immediate::scope middle = info_options.first();
+                mut std::ui::immediate::scope info = middle.scroll(middle.available_height().max(80.0));
+                GLT::editor::file_overview(mut info, st, batch, focused);
+            }
+            {
+                mut std::ui::immediate::scope right = info_options.second();
+                std::ui::rect top = right.allocate(std::ui::vec2{ .x = right.available_width(), .y = 0.0 });
+                mut std::ui::immediate::scope body = right.scroll(right.available_height().max(80.0));
+                // nothing to change while the files are imported (or after)
+                bool was_inert = body.set_inert(busy || finished);
+                GLT::editor::import_caption(mut body, st, if (busy || finished) { "Options · locked while importing" } else { "Options" });
+                GLT::editor::options_side(mut body, st, mut batch, several);
+                _ = body.set_inert(was_inert);
+                if (busy || finished) {
+                    // dimmed: they can't be changed now
+                    std::ui::rect over = std::ui::rect{ .x = top.x - 4.0, .y = top.y, .width = top.width + 8.0, .height = body_h };
+                    mut std::ui::painter p = body.painter();
+                    p.list.fill(over, t.base.with_alpha(0.45), 0.0);
+                }
+            }
+        }
+        bool was_inert = false;
+        _ = w.set_inert(was_inert);
+
+        // the bar: the progress while importing, what happened after, else the buttons
+        {
+            std::ui::styled::gap(mut w, 8.0);
+            mut usize count = 0;
+            for (GLT::editor::import_item& item : batch.items) { if (item.included) { count += 1; } }
+            mut std::ui::immediate::scope bar = w.row();
+            match (batch.running) {
+                std::some(run) => {
+                    usize total = run.order.length().max(1);
+                    (f32 file_fraction, std::string step) = match (run.progress) {
+                        std::some(cell) => {
+                            std::mutex_guard<std::asset::import_progress> g = (*cell).lock();
+                            ((*g).fraction, (*g).step.clone())
+                        },
+                        std::none => (0.0, std::string{}),
+                    };
+                    f32 overall = if (busy) { (cast::round<f32>(run.next) + file_fraction) / cast::round<f32>(total) } else { 1.0 };
+                    std::string text = if (busy) {
+                        std::string name = std::string::from(std::filesystem::path::from(batch.items[run.order[run.next]].source.as_str()).file_name());
+                        std::format(f"{name.as_str()}: {step.as_str()} · file {run.next + 1} of {total}{if (run.stop) { " · stopping after this file" } else { "" }}")
+                    } else if (run.failed > 0) {
+                        std::format(f"{run.done} imported, {run.failed} failed in {st.clock - run.started:.1} s")
+                    } else {
+                        std::format(f"{run.done} imported in {st.clock - run.started:.1} s")
+                    };
+                    f32 bar_width = (bar.available_width() - (if (busy) { 190.0 } else { 110.0 }) * k).max(120.0);
+                    std::ui::rect r = bar.allocate(std::ui::vec2{ .x = bar_width, .y = (34.0 * k).round() });
+                    mut std::ui::painter p = bar.painter();
+                    std::ui::rect track = std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = r.width, .height = 6.0 };
+                    p.list.fill(track, t.sunken, 3.0);
+                    p.list.fill(std::ui::rect{ .x = track.x, .y = track.y, .width = (track.width * overall.clamp(0.0, 1.0)).round(),
+                        .height = track.height }, if (run.failed > 0 && !busy) { t.warn } else { t.accent }, 3.0);
+                    p.list.push_clip(r);
+                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 15.0 }, text.as_str(), GLT::editor::ui_text(12.0, t.muted));
+                    p.list.pop_clip();
+                    bar.spacer();
+                    if (busy) {
+                        if (GLT::editor::button(mut bar, t, std::ui::icon::close, if (run.stop) { "Stopping…" } else { "Stop after this file" },
+                            false, std::hash("import stop"))) {
+                            match (mut batch.running) {
+                                std::some(running) => { running.stop = true; },
+                                std::none => {},
+                            }
+                        }
+                    } else if (GLT::editor::button(mut bar, t, std::ui::icon::checkmark, "Close", true, std::hash("import close"))) {
+                        close = true;
+                    }
+                },
+                std::none => {
+                    bar.spacer();
+                    if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Cancel", false, std::hash("import cancel"))) {
+                        close = true;
+                    }
+                    std::string label = std::format(f"Import {count}");
+                    if (GLT::editor::button(mut bar, t, std::ui::icon::checkmark, label.as_str(), count > 0,
+                        std::hash("import go")) && count > 0) {
+                        import_now = true;
+                    }
+                },
+            }
+        }
+        if (import_now) { GLT::editor::begin_import_run(mut st, mut assets, mut batch); }
+        if (!close) { st.content.batch = std::some(move batch); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

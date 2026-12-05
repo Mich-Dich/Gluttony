@@ -21,13 +21,13 @@ namespace importer {
 
     @std::plugin_export
     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
-        .name         = "importer",
+        .name = "importer",
         .display_name = "Importer",
-        .description  = "Turns images, OBJ models and text materials into the engine's assets",
-        .category     = "asset",
-        .version      = std::version{ .major = 0, .minor = 1 },
-        .load_phase   = GLT::api::phase::post_application_init,
-        .ticks        = false,
+        .description = "Turns images, OBJ models and text materials into the engine's assets",
+        .category = "asset",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = false,
         .dependencies = [],
     };
 

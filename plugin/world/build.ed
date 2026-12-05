@@ -7,14 +7,20 @@ namespace build {
 
         // the engine's modules (its plugin API, the scene and the world contract) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target world = graph.add_plugin(std::build::edax_target{ .name = "world", .root = "src/plugin.ed",
-            .modules = "src" });
+        std::build::target world = graph.add_plugin(std::build::edax_target{
+            .name = "world",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
         graph.import_modules(world, core, "engine");
         std::trace::add_options(mut graph, world);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: world files, layouts and the streamer without a window
-        std::build::target tests = graph.add_test(std::build::edax_target{ .name = "world_test",
-            .root = "test/world_test.ed", .modules = "src" });
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "world_test",
+            .root = "test/world_test.ed",
+            .modules = "src"
+        });
         graph.import_modules(tests, core, "engine");
 
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)

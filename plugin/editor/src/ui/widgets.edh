@@ -28,8 +28,7 @@ namespace GLT::editor {
 
 
     // A button in the flow: filled with the accent (`primary`) or quiet; true in the frame it was clicked
-    bool button(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::icon symbol, std::str label,
-        bool primary, u64 id);
+    bool button(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::icon symbol, std::str label, bool primary, u64 id);
 
     // TEMPLATE DECLARATION ============================================================================================
 

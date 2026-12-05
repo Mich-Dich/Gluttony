@@ -6,10 +6,17 @@ layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec4 v_color;
 layout(location = 3) in vec2 v_uv;
 layout(location = 4) in vec4 v_tangent;
+layout(location = 5) flat in uint v_instance;
+layout(location = 6) flat in uint v_debug;
+
+// The fragment's instance (what the vertex shader read)
+draw_instance this_instance() {
+    return pc.instances.items[v_instance];
+}
 
 // The material's surface; `n` the shading normal (world space, facing the viewer on two-sided back faces)
 surface_output evaluate_surface(out vec3 n) {
-    params = pc.material;
+    params = this_instance().material;
     frame_data f = pc.frame;
     vec3 v = normalize(f.camera_position.xyz - v_world);
 

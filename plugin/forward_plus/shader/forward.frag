@@ -2,9 +2,97 @@
 // Smith-Schlick visibility, Schlick Fresnel) by the directional lights and the local lights of the fragment's cluster,
 // into the HDR target. Unlit materials, points and lines (DRAW_UNLIT) show base colour plus emissive. Masked materials
 // leave holes under their cutoff; translucent ones come out premultiplied by their opacity, additive ones as light to
-// add. View modes: the lights per cluster as a heatmap over the lit image, the base colour, the normals.
+// add. View modes: the lights per cluster as a heatmap over the lit image, the base colour, the normals, the lit image
+// (the Wireframe view: wire.frag draws the edges over it), a checker of the texture coordinates and every triangle in a
+// colour of its own; the level of detail (or cluster level) of every draw, and every cluster in a colour of its own.
 
 layout(location = 0) out vec4 out_color;
+
+// The shadow atlas (forward_plus::shadow_view each names its rectangle), read with a comparison sampler
+layout(set = 1, binding = 0) uniform sampler2DShadow shadow_atlas;
+
+// The ambient occlusion of the camera's view (half resolution, 1: open), read when the frame says so
+layout(set = 1, binding = 1) uniform sampler2D ambient_occlusion;
+
+// The surface's own normal for the shadows' offset (not the material's): the mesh's, or the triangle's
+vec3 shadow_normal() {
+    vec3 g = v_normal;
+    if (dot(g, g) < 1e-8) {
+        g = cross(dFdx(v_world), dFdy(v_world));
+    }
+    g = normalize(g);
+    return gl_FrontFacing ? g : -g;
+}
+
+// How much of a shadow view's light reaches the point `p` with the normal `g`: 1 lit, 0 in its shadow. The point is
+// moved along its normal by a texel (more as the surface turns from the light) so it doesn't shadow itself, and the
+// atlas is read with a 3 x 3 filter `softness` texels apart (each tap filtered by the hardware's comparison)
+float view_shadow(shadow_view v, vec3 p, vec3 g, float n_dot_l, float light_distance) {
+    float texel = v.position.w > 0.5 ? v.texel * light_distance : v.texel;
+    vec3 q = p + g * texel * (1.0 + 2.0 * (1.0 - n_dot_l));
+    vec4 clip = v.view_projection * vec4(q, 1.0);
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    vec3 ndc = clip.xyz / clip.w;
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    float depth = clamp(ndc.z, 0.0, 1.0);
+    float atlas_texel = 1.0 / float(textureSize(shadow_atlas, 0).x);
+    vec2 uv = v.rect.xy + (ndc.xy * 0.5 + 0.5) * v.rect.zw;
+    vec2 low = v.rect.xy + vec2(atlas_texel * 1.5);
+    vec2 high = v.rect.xy + v.rect.zw - vec2(atlas_texel * 1.5);
+    float step_size = max(v.softness, 0.5) * atlas_texel;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 at = clamp(uv + vec2(float(x), float(y)) * step_size, low, high);
+            sum += texture(shadow_atlas, vec3(at, depth));
+        }
+    }
+    return sum / 9.0;
+}
+
+// The shadow on `p` from light `l` (1 without one): a directional light's cascade by the point's distance along the
+// view (faded out over the last tenth of the last one), a spot light's view, a point light's face
+float light_shadow(light l, vec3 p, vec3 g, float n_dot_l, float view_depth) {
+    int first = int(l.shadow.x);
+    int count = int(l.shadow.y);
+    frame_data f = pc.frame;
+    if (first < 0 || count <= 0 || n_dot_l <= 0.0) {
+        return 1.0;
+    }
+    uint kind = uint(l.direction_kind.w);
+    if (kind == LIGHT_DIRECTIONAL) {
+        for (int c = 0; c < count; c++) {
+            shadow_view v = f.shadows.items[first + c];
+            if (view_depth <= v.split) {
+                float s = view_shadow(v, p, g, n_dot_l, 1.0);
+                if (c == count - 1) {
+                    float fade = clamp((v.split - view_depth) / (v.split * 0.1), 0.0, 1.0);
+                    s = mix(1.0, s, fade);
+                }
+                return s;
+            }
+        }
+        return 1.0;
+    }
+    vec3 d = p - l.position_range.xyz;
+    float distance_to_light = length(d);
+    int face = 0;
+    if (kind == LIGHT_POINT && count >= 6) {
+        vec3 a = abs(d);
+        if (a.x >= a.y && a.x >= a.z) {
+            face = d.x > 0.0 ? 0 : 1;
+        } else if (a.y >= a.z) {
+            face = d.y > 0.0 ? 2 : 3;
+        } else {
+            face = d.z > 0.0 ? 4 : 5;
+        }
+    }
+    return view_shadow(f.shadows.items[first + face], p, g, n_dot_l, distance_to_light);
+}
 
 float distribution_ggx(float n_dot_h, float alpha) {
     float a2 = alpha * alpha;
@@ -77,7 +165,7 @@ void main() {
     vec3 n;
     surface_output o = evaluate_surface(n);
 #ifdef MATERIAL_BLEND_MASKED
-    if (o.opacity < pc.alpha_cutoff) {
+    if (o.opacity < this_instance().alpha_cutoff) {
         discard;
     }
 #endif
@@ -90,7 +178,56 @@ void main() {
         out_color = blended(n * 0.5 + 0.5, o.opacity);
         return;
     }
-    bool unlit = (pc.flags & DRAW_UNLIT) != 0u;
+    // light from the camera's side, so the shape reads in the views without lighting
+    float facing = 0.35 + 0.65 * abs(dot(n, normalize(f.camera_position.xyz - v_world)));
+    if (f.view_mode == 5u) {
+        // eight squares per unit of the texture coordinates, a grid line at every unit; magenta: none
+        vec2 cells = floor(v_uv * 8.0);
+        float even = mod(cells.x + cells.y, 2.0);
+        vec3 checker = mix(vec3(0.18, 0.18, 0.2), vec3(0.85, 0.85, 0.82), even);
+        vec2 unit = abs(fract(v_uv + 0.5) - 0.5) / max(fwidth(v_uv), vec2(1e-5));
+        checker = mix(vec3(0.95, 0.35, 0.1), checker, clamp(min(unit.x, unit.y) - 0.5, 0.0, 1.0));
+#ifndef HAS_UV
+        checker = vec3(0.9, 0.1, 0.8);
+#endif
+        out_color = blended(checker * facing, o.opacity);
+        return;
+    }
+    if (f.view_mode == 6u) {
+        // a colour from the triangle's number (without gl_PrimitiveID: from its plane, so coplanar neighbours share
+        // one): small triangles make noise, large ones flat patches
+#ifdef HAS_PRIMITIVE_ID
+        uint h = uint(gl_PrimitiveID) * 2654435761u;
+#else
+        vec3 facet = normalize(cross(dFdx(v_world), dFdy(v_world)));
+        uvec3 q = uvec3(ivec3(facet * 1024.0) + 1024);
+        uint h = (q.x * 73856093u) ^ (q.y * 19349663u) ^ (q.z * 83492791u)
+            ^ uint(int(dot(facet, v_world) * 256.0)) * 2654435761u;
+#endif
+        h ^= h >> 15;
+        h *= 2246822519u;
+        h ^= h >> 13;
+        vec3 color = vec3(float(h & 255u), float((h >> 8) & 255u), float((h >> 16) & 255u)) / 255.0;
+        out_color = blended((0.25 + 0.75 * color) * facing, o.opacity);
+        return;
+    }
+    if (f.view_mode == 7u || f.view_mode == 8u) {
+        // the level of detail or cluster level each draw is at, or every cluster (a mesh without clusters: every
+        // object) in a colour of its own
+        vec3 color = f.view_mode == 7u ? level_color(v_debug >> 24u) : cluster_color(v_debug & 0xffffffu);
+        out_color = blended(color * facing, o.opacity);
+        return;
+    }
+    if (f.view_mode == 9u) {
+        // the ambient occlusion the ambient light is multiplied by (the material's times the view's)
+        float ao = clamp(o.occlusion, 0.0, 1.0);
+        if (f.use_occlusion == 1u) {
+            ao *= texture(ambient_occlusion, gl_FragCoord.xy * f.screen.zw).r;
+        }
+        out_color = blended(vec3(ao), o.opacity);
+        return;
+    }
+    bool unlit = (this_instance().flags & DRAW_UNLIT) != 0u;
 #ifdef MATERIAL_UNLIT
     unlit = true;
 #endif
@@ -103,17 +240,28 @@ void main() {
     float metallic = clamp(o.metallic, 0.0, 1.0);
     float roughness = clamp(o.roughness, 0.04, 1.0);
     vec3 f0 = mix(vec3(0.08 * clamp(o.specular, 0.0, 1.0)), base, metallic);
-    vec3 color = f.ambient.rgb * base * (1.0 - 0.5 * metallic) * clamp(o.occlusion, 0.0, 1.0) + o.emissive;
+    vec3 ambient = mix(f.ambient_below.rgb, f.ambient.rgb, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    float occluded = clamp(o.occlusion, 0.0, 1.0);
+    if (f.use_occlusion == 1u) {
+        occluded *= texture(ambient_occlusion, gl_FragCoord.xy * f.screen.zw).r;
+    }
+    vec3 color = ambient * base * (1.0 - 0.5 * metallic) * occluded + o.emissive;
 
+    vec3 g = shadow_normal();
+    float view_depth = -(f.view * vec4(v_world, 1.0)).z;
     for (uint i = 0u; i < f.directional_count; i++) {
         light l = f.lights.items[i];
-        color += shade(n, v, -l.direction_kind.xyz, l.color_intensity.rgb, base, metallic, roughness, f0);
+        vec3 to_sun = -l.direction_kind.xyz;
+        float lit = light_shadow(l, v_world, g, dot(g, to_sun), view_depth);
+        if (lit > 0.0) {
+            color += shade(n, v, to_sun, l.color_intensity.rgb * lit, base, metallic, roughness, f0);
+        }
     }
 
     // the fragment's cluster: its tile and its depth slice (no local lights, no cluster buffer: a preview)
     uint count = 0u;
     if (f.light_count > f.directional_count) {
-        float view_z = -(f.view * vec4(v_world, 1.0)).z;
+        float view_z = view_depth;
         uvec2 tile = min(uvec2(gl_FragCoord.xy) / f.grid.w, f.grid.xy - 1u);
         uint slice = uint(clamp(log(max(view_z, 1e-4)) * f.depth_slicing.z - f.depth_slicing.w, 0.0, float(f.grid.z - 1u)));
         uint index = tile.x + tile.y * f.grid.x + slice * f.grid.x * f.grid.y;
@@ -134,6 +282,9 @@ void main() {
                 amount *= smoothstep(l.cone.x, l.cone.y, cos_angle);
             }
             if (amount > 0.0) {
+                amount *= light_shadow(l, v_world, g, dot(g, to_light), view_depth);
+            }
+            if (amount > 0.0) {
                 color += shade(n, v, to_light, l.color_intensity.rgb * amount, base, metallic, roughness, f0);
             }
         }
@@ -142,6 +293,15 @@ void main() {
     if (f.view_mode == 1u) {
         float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
         color = mix(vec3(luminance * 0.25), heat(count), 0.7);
+    } else {
+        // the fog between the camera and the surface (additive light fades in it, it adds no fog of its own)
+        vec3 fog_rgb;
+        float fogged = fog_amount(f, v_world - f.camera_position.xyz, fog_rgb);
+#ifdef MATERIAL_BLEND_ADDITIVE
+        color *= 1.0 - fogged;
+#else
+        color = mix(color, fog_rgb, fogged);
+#endif
     }
     out_color = blended(color, o.opacity);
 }

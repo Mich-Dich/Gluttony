@@ -53,8 +53,7 @@ namespace world_plugin {
 
         // Makes `bytes`' entities in `world`, members of `region` (owned unless they say roaming); how many. What the
         // region kept in memory is handed over: it is in the world now
-        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region,
-            std::darray<u8> bytes) mut;
+        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region, std::darray<u8> bytes) mut;
 
         // The members of `region` and their descendants
         std::darray<std::ecs::entity> members_of(mut std::ecs::world& world, GLT::world::region_id region);

@@ -105,8 +105,7 @@ namespace world_plugin {
             if (region.id.is_none() || i >= distance.length() || distance[i] == world_plugin::unreached) {
                 return GLT::world::relevance{};
             }
-            bool kept =
-                region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
+            bool kept = region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
             u32 reach = if (kept) { depth + 1 } else { depth };
             if (distance[i] > reach) { return GLT::world::relevance{}; }
             return GLT::world::relevance{ .priority = wanted[i], .lod = 0 };
@@ -121,8 +120,7 @@ namespace world_plugin {
 
     private:
         u32                                         depth = 1;
-        // per region: the fewest hops from an observer
-        std::darray<u32>                            distance = default;
+        std::darray<u32>                            distance = default;     // per region: fewest hops from an observer
         std::darray<f32>                            wanted = default;       // per region: the most an observer wants it
     }
 

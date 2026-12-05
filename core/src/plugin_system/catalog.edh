@@ -1,0 +1,133 @@
+import std;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+
+
+
+// What plugins an engine has and which of them a project runs: read by the engine (before it activates anything) and by
+// the launcher (its plugin selection), so both see the same plugins and choose the same way.
+//
+// Some plugins fill a target: a part of the engine exactly one plugin provides (the renderer, the world, physics). A
+// project runs one plugin per target, picked automatically when the project names none (if the engine has one). Every
+// other plugin is an extension (tools, factories, game code): a project runs any number of them, none to all. Whatever a
+// chosen plugin depends on runs too.
+
+namespace GLT::catalog {
+
+    // CONSTANTS =======================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A part of the engine one plugin fills
+    struct target {
+
+        std::static_str                             name = "";              // what plugin_info.target says
+        std::static_str                             display_name = "";
+        std::static_str                             description = "";
+    }
+
+
+    // What a plugin's `info` (and a renderer's `renderer`) says, copied out of the library: it is closed again after
+    // reading, so nothing of the plugin runs
+    struct plugin_entry {
+
+        std::string                                 name = default;
+        std::string                                 display_name = default;
+        std::string                                 description = default;
+        std::string                                 category = default;
+        std::string                                 author = default;
+        std::version                                version = default;
+        GLT::api::phase                             load_phase = GLT::api::phase::on_demand;
+        bool                                        ticks = false;
+        std::darray<std::string>                    dependencies = default;
+        std::filesystem::path                       path = default;
+        std::string                                 target = default;           // "": an extension
+        bool                                        renderer = false;           // a GLT::api::renderer
+        i32                                         renderer_priority = 0;
+        std::graphics::api_name                     renderer_graphics = std::graphics::api_name::vulkan;
+    }
+
+
+    // What a feature of a plugin is
+    enum feature_kind : u8 {
+
+        component,                                  // a component type, by the name its values are saved under
+        extension,                                  // files it makes (an asset template's extension)
+    }
+
+
+    // Something a plugin brings that a project's content can use: content using it is left without it when the plugin
+    // doesn't run (component values are kept as stored data, files aren't read)
+    struct plugin_feature {
+
+        std::string                                 plugin = default;
+        GLT::catalog::feature_kind                  kind = GLT::catalog::feature_kind::component;
+        std::string                                 name = default;             // the persist name, or the extension
+    }
+
+
+    // The plugins a project runs, worked out from what it names
+    struct selection {
+
+        std::darray<std::string>                    plugins = default;          // the chosen ones and their dependencies
+        std::darray<std::string>                    picked = default;           // per target (in targets()' order); "": none there
+        std::darray<std::string>                    notes = default;            // what was picked automatically, left out and why
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The targets the engine has, in the order a selection screen shows them
+    std::array<GLT::catalog::target, 3> targets();
+
+
+    // The plugin at `path`, or `none` when it is no plugin of this engine (the log says why)
+    std::option<GLT::catalog::plugin_entry> read_plugin(std::filesystem::path& path);
+
+
+    // Every plugin in `folder` and its subfolders, sorted by name; a second plugin of a name is left out
+    std::darray<GLT::catalog::plugin_entry> scan(std::filesystem::path& folder);
+
+
+    // The index of the plugin `name` in `plugins`
+    std::option<usize> find(std::span<GLT::catalog::plugin_entry> plugins, std::str name);
+
+
+    // The plugin a project gets for `target` when it names none: the renderer with the highest priority, else the first
+    // by name; none when no plugin fills it
+    std::option<usize> automatic(std::span<GLT::catalog::plugin_entry> plugins, std::str target);
+
+
+    // What a project naming `wanted` runs: for each target the first plugin of it named (another one named is left
+    // out), else the automatic one; every extension named; then the dependencies of all of them. Names that aren't
+    // there are left out, and so is a plugin whose dependency is missing or fills a target with another plugin
+    GLT::catalog::selection resolve(std::span<GLT::catalog::plugin_entry> plugins, std::span<std::string> wanted);
+
+
+    // The value of `key = value` in the text of a project.edp; `none` when the key isn't there
+    std::option<std::string> project_value(std::str text, std::str key);
+
+
+    // A comma-separated list (a project.edp's `plugins`), trimmed, empty parts left out
+    std::darray<std::string> split_names(std::str text);
+
+
+    // What the engine knows of the plugins a project ran: cache/plugin_features.cfg, written each time it activates one
+    // (a line per feature: `<plugin> component <persist name>` or `<plugin> extension <extension>`). Empty without it
+    std::darray<GLT::catalog::plugin_feature> read_features(std::filesystem::path& cache);
+
+
+    // Puts `plugin`'s features (only those: the others' stay) into cache/plugin_features.cfg; what went wrong otherwise
+    std::result<void, std::string> record_features(std::filesystem::path& cache, std::str plugin,
+        std::span<GLT::catalog::plugin_feature> features);
+
+
+    // Whether the engine recorded anything of `plugin` (it ran in this project since recording began)
+    bool features_known(std::span<GLT::catalog::plugin_feature> features, std::str plugin);
+
+
+    // The files of `content` that need `plugin`, content-relative and sorted: region files holding values of its
+    // components (their saved names' hashes are in the file) and files of the extensions it makes
+    std::darray<std::string> content_using(std::span<GLT::catalog::plugin_feature> features, std::str plugin,
+        std::filesystem::path& content);
+
+}

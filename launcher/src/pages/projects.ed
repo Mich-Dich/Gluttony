@@ -86,8 +86,12 @@ namespace GLT::launcher::pages {
             p.centered_text(cell, text.as_str(),
                 std::ui::styled::mono(11.0, if (on) { t.text } else { t.muted.mix(t.text, resp.state.hover) }));
             if (on) {
-                std::ui::rect bar = std::ui::rect{ .x = cell.x, .y = cell.bottom() - 2.0, .width = cell.width,
-                    .height = 2.0 };
+                std::ui::rect bar = std::ui::rect{
+                    .x = cell.x,
+                    .y = cell.bottom() - 2.0,
+                    .width = cell.width,
+                    .height = 2.0
+                };
                 std::ui::styled::glow(mut p, bar, t.accent, 0.6);
                 p.list.fill(bar, t.accent, 0.0);
             }
@@ -123,8 +127,12 @@ namespace GLT::launcher::pages {
         u64 id = std::hash_combine(std::hash("project card"), std::hash(st.projects[index].root.as_str()));
         std::ui::immediate::response resp = s.interact(id, r);
         f32 hover = resp.state.hover;
-        std::ui::rect thumb = std::ui::rect{ .x = r.x + 1.0, .y = r.y + 1.0, .width = r.width - 2.0,
-            .height = thumb_height };
+        std::ui::rect thumb = std::ui::rect{
+            .x = r.x + 1.0,
+            .y = r.y + 1.0,
+            .width = r.width - 2.0,
+            .height = thumb_height
+        };
         std::string thumb_file = GLT::launcher::thumbnail_file(st.projects[index]);
         std::ui::texture image = GLT::launcher::image(mut st, thumb_file.as_str()).value_or(std::ui::texture{});
         {
@@ -163,8 +171,7 @@ namespace GLT::launcher::pages {
                 else { t.accent.with_alpha(0.55) };
             std::ui::styled::dot(mut p, std::ui::vec2{ .x = x + 3.0, .y = y + 10.0 }, state_color);
             p.list.push_clip(std::ui::rect{ .x = x, .y = y, .width = r.width - 28.0, .height = 24.0 });
-            _ = p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, pr.name.as_str(),
-                std::ui::styled::display(16.0, t.text));
+            _ = p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, pr.name.as_str(), std::ui::styled::display(16.0, t.text));
             p.list.pop_clip();
             y += 26.0;
             p.list.push_clip(std::ui::rect{ .x = x, .y = y, .width = r.width - 28.0, .height = 36.0 });
@@ -180,19 +187,20 @@ namespace GLT::launcher::pages {
             std::string version = std::format(f"V{pr.version}");
             std::ui::text_style data = std::ui::styled::mono(10.5, t.faint);
             f32 vw = p.text(std::ui::vec2{ .x = x, .y = footer + 8.0 }, version.as_str(), data);
-            _ = p.text(std::ui::vec2{ .x = x + vw + 8.0, .y = footer + 8.0 }, "|",
-                std::ui::styled::mono(10.5, t.line_strong));
-            std::string engine = match (GLT::launcher::engine_for(st.engines.as_span(), pr.engine,
-                st.settings.default_engine)) {
+            _ = p.text(std::ui::vec2{ .x = x + vw + 8.0, .y = footer + 8.0 }, "|", std::ui::styled::mono(10.5, t.line_strong));
+            std::string engine = match (GLT::launcher::engine_for(st.engines.as_span(), pr.engine, st.settings.default_engine)) {
                 std::some(e) => std::ui::upper(st.engines[e].label.as_str()),
                 std::none => std::string::from("NO ENGINE"),
             };
             std::string age = GLT::launcher::age_text(pr.last_opened, st.now);
             f32 aw = p.measure(age.as_str(), data).x;
-            p.list.push_clip(std::ui::rect{ .x = x, .y = footer, .width = (r.right() - 14.0 - aw - 10.0 - x).max(0.0),
-                .height = 28.0 });
-            _ = p.text(std::ui::vec2{ .x = x + vw + 20.0, .y = footer + 8.0 }, engine.as_str(),
-                std::ui::styled::mono(10.5, t.muted));
+            p.list.push_clip(std::ui::rect{
+                .x = x,
+                .y = footer,
+                .width = (r.right() - 14.0 - aw - 10.0 - x).max(0.0),
+                .height = 28.0
+            });
+            _ = p.text(std::ui::vec2{ .x = x + vw + 20.0, .y = footer + 8.0 }, engine.as_str(), std::ui::styled::mono(10.5, t.muted));
             p.list.pop_clip();
             _ = p.text(std::ui::vec2{ .x = r.right() - 14.0 - aw, .y = footer + 8.0 }, age.as_str(), data);
 
@@ -202,8 +210,12 @@ namespace GLT::launcher::pages {
                 while (band < thumb.height) {
                     p.list.fill(std::ui::rect{ .x = thumb.x, .y = thumb.y + band, .width = thumb.width, .height = 2.0 },
                         t.base.with_alpha(0.92 * hover), 0.0);
-                    p.list.fill(std::ui::rect{ .x = thumb.x, .y = thumb.y + band + 2.0, .width = thumb.width,
-                        .height = 2.0 }, t.base.with_alpha(0.84 * hover), 0.0);
+                    p.list.fill(std::ui::rect{
+                        .x = thumb.x,
+                        .y = thumb.y + band + 2.0,
+                        .width = thumb.width,
+                        .height = 2.0
+                    }, t.base.with_alpha(0.84 * hover), 0.0);
                     band += 4.0;
                 }
             }
@@ -218,7 +230,12 @@ namespace GLT::launcher::pages {
 
                 GLT::launcher::launch(mut st, index);
             }
-            if (std::ui::styled::button_at(mut s, std::ui::rect{ .x = bx, .y = by + 40.0, .width = bw, .height = 32.0 }, 
+            if (std::ui::styled::button_at(mut s, std::ui::rect{
+                .x = bx,
+                .y = by + 40.0,
+                .width = bw,
+                .height = 32.0
+            }, 
                 std::ui::icon::settings, "Edit project", std::ui::variant::ghost, std::hash_combine(id, 2))) {
 
                 GLT::launcher::begin_edit(mut st, std::some(index));
@@ -250,7 +267,7 @@ namespace GLT::launcher::pages {
         if (st.adding) {
             std::ui::styled::gap(mut s, 6.0);
             mut std::ui::immediate::scope bar = s.row();
-            bar.placeholder("/home/me/projects/my_game  (the folder with project.edp)");
+            bar.placeholder("/home/me/projects/my_game/project.edp  (or its folder)");
             _ = bar.width(std::ui::fill(1.0)).input_text("", mut st.add_path);
             if (std::ui::styled::button(mut bar, std::ui::icon::checkmark, "Add", std::ui::variant::primary, 0.0)) {
                 std::string path = st.add_path.clone();
@@ -287,8 +304,12 @@ namespace GLT::launcher::pages {
         for (usize k : 0..visible.length()) {
             f32 col = cast::round<f32>(k % columns);
             f32 row = cast::round<f32>(k / columns);
-            std::ui::rect r = std::ui::rect{ .x = area.x + col * (card_width + card_gap),
-                .y = area.y + row * (card_height + card_gap), .width = card_width, .height = card_height };
+            std::ui::rect r = std::ui::rect{
+                .x = area.x + col * (card_width + card_gap),
+                .y = area.y + row * (card_height + card_gap),
+                .width = card_width,
+                .height = card_height
+            };
             card(mut s, mut st, visible[k], r);
         }
     }

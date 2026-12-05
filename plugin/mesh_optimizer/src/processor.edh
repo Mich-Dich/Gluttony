@@ -1,0 +1,48 @@
+
+import std;
+import engine::render::scene;
+import engine::render::mesh_processing;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The plugin's GLT::render::mesh_processor: meshoptimizer on whole geometries, every stream of the vertices kept
+// together (a geometry has as many streams as its maker gave it, with any layout)
+
+namespace mesh_optimizer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // What the plugin puts into GLT::game::services.mesh_processing while it is active. Holds nothing: safe on any
+    // thread
+    struct processor : GLT::render::mesh_processor {
+
+        std::result<GLT::render::mesh_statistics, std::string> analyze(GLT::render::geometry_data& data) override;
+
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> optimize(
+            GLT::render::geometry_data& data, GLT::render::mesh_optimize_options options) override;
+
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_lods(
+            GLT::render::geometry_data& data, GLT::render::lod_settings settings) override;
+
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_clusters(
+            GLT::render::geometry_data& data, GLT::render::cluster_settings settings) override;
+    }
+
+}

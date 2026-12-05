@@ -48,8 +48,7 @@ i32 main() {
 
         _ = std::filesystem::create_directories(root / "source");
         std::filesystem::path png = root / "source" / "red.png";
-        _ = std::filesystem::write_bytes(png, std::image::encode_png(std::image::rgba8::filled(3, 2, 255, 0, 0, 255))
-            .as_span());
+        _ = std::filesystem::write_bytes(png, std::image::encode_png(std::image::rgba8::filled(3, 2, 255, 0, 0, 255)).as_span());
         std::filesystem::path material = root / "source" / "rock.material";
         _ = std::filesystem::write_text(material, material_text);
         std::filesystem::path instance = root / "source" / "mossy.minst";

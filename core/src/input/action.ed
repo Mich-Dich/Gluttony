@@ -93,26 +93,32 @@ namespace GLT::input {
     // The source a word of a binding names (without its `=what`)
     private std::result<GLT::input::source, std::string> source_of(std::str name) {
 
-        if (name == "mouse_x") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_x }); }
-        if (name == "mouse_y") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_y }); }
-        if (name == "mouse_delta") {
-            return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::mouse_delta });
+        // the mouse's axes and the wheel by their names (keys and buttons are named below)
+        match (std::meta::from_name<GLT::input::source_kind>(name)) {
+            std::some(kind) => {
+                if (kind != GLT::input::source_kind::key && kind != GLT::input::source_kind::button) {
+                    return std::ok(GLT::input::source{ .kind = kind });
+                }
+            },
+            std::none => {},
         }
-        if (name == "wheel") { return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::wheel }); }
         if (name.starts_with("mouse_")) {
             match (std::meta::from_name<std::windowing::mouse_button>(name.slice(6, name.length()))) {
                 std::some(b) => {
-                    return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::button,
-                        .code = cast<u8>(b) });
+                    return std::ok(GLT::input::source{
+                        .kind = GLT::input::source_kind::button,
+                        .code = cast<u8>(b)
+                    });
                 },
                 std::none => return std::error(std::format(f"'{name}' is no mouse button")),
             }
         }
         match (std::meta::from_name<std::windowing::key>(name)) {
-            std::some(k) => return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::key,
-                .code = cast<u8>(k) }),
-            std::none => return std::error(
-                std::format(f"'{name}' is no key (std::windowing::key's names: w, space, ...)")),
+            std::some(k) => return std::ok(GLT::input::source{
+                .kind = GLT::input::source_kind::key,
+                .code = cast<u8>(k)
+            }),
+            std::none => return std::error(std::format(f"'{name}' is no key (std::windowing::key's names: w, space, ...)")),
         }
     }
 
@@ -127,8 +133,7 @@ namespace GLT::input {
             .evaluate = [](std::raw_ptr<mut u8> world_at, std::raw_ptr<u8> entry_at) -> void {
 
                 mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
-                GLT::input::action_type& me =
-                    unsafe { *cast::reinterpret<std::raw_ptr<GLT::input::action_type>>(entry_at) };
+                GLT::input::action_type& me = unsafe { *cast::reinterpret<std::raw_ptr<GLT::input::action_type>>(entry_at) };
                 if (!world.has_resource<GLT::input::players>()) { return; }
                 // the players' state, copied: the query below changes the world
                 mut std::darray<GLT::input::player> players = default;
@@ -178,12 +183,17 @@ namespace GLT::input {
         }
         for compile_time (std::meta::field f : std::meta::fields<T>()) {
             mut GLT::input::field_binding binding = GLT::input::field_binding{ .field = f.name };
+            compile_time type field_type = f.type;
+            if compile_time (std::is_same<field_type, f32>()) { binding.kind = GLT::input::field_kind::number; }
+            else if compile_time (std::is_same<field_type, std::math::vec2>()) { binding.kind = GLT::input::field_kind::vector2; }
+            else if compile_time (std::is_same<field_type, std::math::vec3>()) { binding.kind = GLT::input::field_kind::vector3; }
             if compile_time (f.has<GLT::input::bind>()) {
                 GLT::input::bind given = f.annotation<GLT::input::bind>().expect("checked");
                 binding.text = std::string::from(given.to);
                 binding.default_text = std::string::from(given.to);
                 binding.bindable = true;
                 binding.scale = given.scale;
+                binding.default_scale = given.scale;
                 match (GLT::input::parse_binding(given.to)) {
                     std::ok(parsed) => { binding.sources = move parsed; },
                     std::error(problem) => std::log::error(
@@ -202,7 +212,7 @@ namespace GLT::input {
         mut std::darray<GLT::input::source> out = default;
         for (std::str word : text.split(' ')) {
             std::str w = word.trim();
-            if (w.is_empty()) { continue; }
+            if (w.is_empty() || w.starts_with("scale=")) { continue; }
             mut std::str name = w;
             mut std::str what = "";
             match (w.find("=")) {
@@ -213,9 +223,8 @@ namespace GLT::input {
                 std::none => {},
             }
             mut GLT::input::source s = GLT::input::source_of(name)?;
-            if (what == "pressed") { s.when = GLT::input::trigger::pressed; }
-            else if (what == "released") { s.when = GLT::input::trigger::released; }
-            else if (what == "down" || what.is_empty()) { }
+            if (what.is_empty()) { }
+            else if (std::meta::from_name<GLT::input::trigger>(what) is std::some(when)) { s.when = when; }
             else {
                 mut std::str axis = what;
                 if (what.starts_with("-")) {
@@ -228,13 +237,76 @@ namespace GLT::input {
                 else if (axis == "y") { s.axis = 1; }
                 else if (axis == "z") { s.axis = 2; }
                 else if (!axis.is_empty()) {
-                    return std::error(
-                        std::format(f"'{w}': after '=' comes +, -, an axis (+x, -z), down, pressed or released"));
+                    return std::error(std::format(f"'{w}': after '=' comes +, -, an axis (+x, -z), down, pressed or released"));
                 }
             }
             out.push(s);
         }
         return std::ok(move out);
+    }
+
+
+    std::option<f32> binding_scale(std::str text) {
+
+        for (std::str word : text.split(' ')) {
+            std::str w = word.trim();
+            if (w.starts_with("scale=")) {
+                return w.slice(6, w.length()).parse<f32>();
+            }
+        }
+        return std::none;
+    }
+
+
+    std::string source_name(GLT::input::source s) {
+
+        match (s.kind) {
+            GLT::input::source_kind::key => {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+                    if (cast<u8>(a.make()) == s.code) { return std::string::from(a.name); }
+                }
+                return std::string::from("?");
+            },
+            GLT::input::source_kind::button => {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+                    if (cast<u8>(a.make()) == s.code) { return std::format(f"mouse_{a.name}"); }
+                }
+                return std::string::from("mouse_?");
+            },
+            _ => return std::string::from(std::meta::name_of(s.kind)),
+        }
+    }
+
+
+    std::string write_binding(std::span<GLT::input::source> sources, GLT::input::field_kind kind, f32 scale, f32 default_scale) {
+
+        mut std::string out = default;
+        for (GLT::input::source& s : sources) {
+            if (!out.is_empty()) { out.push_str(" "); }
+            out.push_str(GLT::input::source_name(s).as_str());
+            match (kind) {
+                GLT::input::field_kind::flag => {
+                    if (s.when != GLT::input::trigger::down) { out.push_str(std::format(f"={std::meta::name_of(s.when)}").as_str()); }
+                },
+                GLT::input::field_kind::number => {
+                    if (s.sign < 0.0) { out.push_str("=-"); }
+                },
+                _ => {
+                    if (s.axis >= 0) {
+                        std::str sign = if (s.sign < 0.0) { "-" } else { "+" };
+                        std::str axis = if (s.axis == 0) { "x" } else if (s.axis == 1) { "y" } else { "z" };
+                        out.push_str(std::format(f"={sign}{axis}").as_str());
+                    } else if (s.sign < 0.0) {
+                        out.push_str("=-");
+                    }
+                },
+            }
+        }
+        if (std::math::abs(scale - default_scale) > 0.00001) {
+            if (!out.is_empty()) { out.push_str(" "); }
+            out.push_str(std::format(f"scale={scale}").as_str());
+        }
+        return out;
     }
 
 
@@ -397,6 +469,7 @@ namespace GLT::input {
                         std::ok(parsed) => {
                             f.sources = move parsed;
                             f.text = o.text.clone();
+                            f.scale = GLT::input::binding_scale(o.text.as_str()).value_or(f.default_scale);
                         },
                         std::error(problem) => {
                             std::string which = std::format(f"{o.type_name.as_str()}.{o.field.as_str()}");
@@ -435,14 +508,18 @@ namespace GLT::input {
                     if (!f.bindable) { return std::error(std::format(f"{type_name}.{field} has no @bind")); }
                     f.sources = GLT::input::parse_binding(text)?;
                     f.text = std::string::from(text);
+                    f.scale = GLT::input::binding_scale(text).value_or(f.default_scale);
                     std::string type_text = std::string::from(type_name);
                     std::string field_text = std::string::from(field);
                     overrides.retain([&type_text, &field_text](GLT::input::binding_override& o) {
                         return !(o.type_name == type_text && o.field == field_text);
                     });
                     if (f.text != f.default_text) {
-                        overrides.push(GLT::input::binding_override{ .type_name = move type_text,
-                            .field = move field_text, .text = f.text.clone() });
+                        overrides.push(GLT::input::binding_override{
+                            .type_name = move type_text,
+                            .field = move field_text,
+                            .text = f.text.clone()
+                        });
                     }
                     return std::ok();
                 }
@@ -533,8 +610,7 @@ namespace GLT::input {
                 std::some(f) => f.clone(),
                 std::none => return std::ok(),
             };
-            mut std::string text =
-                std::string::from("# The project's rebound actions (type.field = binding), written by the editor\n");
+            mut std::string text = std::string::from("# The project's rebound actions (type.field = binding), written by the editor\n");
             for (GLT::input::binding_override& o : overrides) {
                 text.push_str(std::format(f"{o.type_name.as_str()}.{o.field.as_str()} = {o.text.as_str()}\n").as_str());
             }
@@ -553,8 +629,7 @@ namespace GLT::input {
 
             for (GLT::input::action_type& e : list) {
                 unsafe {
-                    (e.evaluate)(cast::reinterpret<std::raw_ptr<mut u8>>(&world),
-                        cast::reinterpret<std::raw_ptr<u8>>(&e));
+                    (e.evaluate)(cast::reinterpret<std::raw_ptr<mut u8>>(&world), cast::reinterpret<std::raw_ptr<u8>>(&e));
                 }
                 // what it read is taken from the action types below, for the players that have its context on
                 if (e.context.is_empty() || !world.has_resource<GLT::input::players>()) { continue; }
@@ -581,8 +656,7 @@ namespace GLT::input {
 
     private:
         std::darray<GLT::input::action_type>        list = default;
-        // the project's rebindings, and where they are kept (load)
-        std::darray<GLT::input::binding_override>   overrides = default;
+        std::darray<GLT::input::binding_override>   overrides = default;    // the project's rebindings and their file
         std::option<std::filesystem::path>          bindings_file = std::none;
     }
 

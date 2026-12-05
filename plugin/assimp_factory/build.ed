@@ -7,10 +7,8 @@ namespace build {
 
         // assimp, pinned: fetched into build/packages/assimp and built with the plugin
         std::build::package assimp = graph.package(std::build::package_spec{
-            .source  = std::build::git{ .url = "https://github.com/assimp/assimp", .tag = "v6.0.6" },
-            .options = [("BUILD_SHARED_LIBS", "OFF"), ("ASSIMP_BUILD_TESTS", "OFF"), ("ASSIMP_BUILD_ASSIMP_TOOLS", "OFF"),
-                ("ASSIMP_BUILD_SAMPLES", "OFF"), ("ASSIMP_NO_EXPORT", "ON"), ("ASSIMP_INSTALL", "OFF"),
-                ("ASSIMP_BUILD_ZLIB", "ON"), ("ASSIMP_WARNINGS_AS_ERRORS", "OFF"), ("ASSIMP_IGNORE_GIT_HASH", "ON")],
+            .source = std::build::git{ .url = "https://github.com/assimp/assimp", .tag = "v6.0.6" },
+            .options = [("BUILD_SHARED_LIBS", "OFF"), ("ASSIMP_BUILD_TESTS", "OFF"), ("ASSIMP_BUILD_ASSIMP_TOOLS", "OFF"), ("ASSIMP_BUILD_SAMPLES", "OFF"), ("ASSIMP_NO_EXPORT", "ON"), ("ASSIMP_INSTALL", "OFF"), ("ASSIMP_BUILD_ZLIB", "ON"), ("ASSIMP_WARNINGS_AS_ERRORS", "OFF"), ("ASSIMP_IGNORE_GIT_HASH", "ON")],
         });
         std::build::target library = assimp.target("assimp");
         // its C API as the Edax module `assimp` (namespace ai), read through a C target of ours that links it
@@ -19,7 +17,9 @@ namespace build {
         graph.link(api, library);
         graph.import_c_headers(api, std::build::c_import{
             .headers = ["assimp/cimport.h", "assimp/scene.h", "assimp/postprocess.h", "assimp/version.h"],
-            .module = "assimp", .namespace = "ai" });
+            .module = "assimp",
+            .namespace = "ai"
+        });
 
         // the engine's modules (its plugin API and meshes) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });

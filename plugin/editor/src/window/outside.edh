@@ -16,6 +16,15 @@ namespace GLT::editor {
 
     // TYPES ===========================================================================================================
 
+    // A player's newest image as a texture of one window's presenter: the view's id and the image's generation
+    struct player_image {
+
+        u64                                         view = 0;
+        std::option<std::ui::texture>               texture = std::none;
+        u64                                         generation = 0;
+    }
+
+
     // The renderer's images as textures of one window's presenter (on the main window's device): the Scene's and the
     // material preview's, and the generations they show (0: none)
     struct shown_images {
@@ -24,6 +33,7 @@ namespace GLT::editor {
         u64                                         scene_generation = 0;
         std::option<std::ui::texture>               preview = std::none;
         u64                                         preview_generation = 0;
+        std::darray<GLT::editor::player_image>      players = default;      // the players' views (Play's simulation windows)
     }
 
 

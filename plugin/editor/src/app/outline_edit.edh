@@ -40,6 +40,10 @@ namespace GLT::editor {
 
     std::static_str preset_name(GLT::editor::entity_preset p);
 
+    // Marks the region of `e` changed (saved with the world): for changes the world plugin doesn't see on its own, a
+    // component removed or one of a type it doesn't watch added or edited (the Inspector's)
+    void region_changed(mut std::ecs::world& world, std::ecs::entity e);
+
     // Files `list` in `path` of region `region` (0: global). Entities from another region move there; their transforms
     // are re-expressed in its frame, so they stay where they are
     void move_to_folder(mut std::ecs::world& world, std::span<std::ecs::entity> list, u32 region, std::str path);
@@ -74,8 +78,7 @@ namespace GLT::editor {
     void stress_world(mut std::ecs::world& world, usize count);
 
     // A new entity of `preset` three meters in front of the scene's camera, in `region`'s frame and `path`; the entity
-    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region,
-        std::str path);
+    std::ecs::entity spawn_preset(mut std::ecs::world& world, GLT::editor::entity_preset preset, u32 region, std::str path);
 
     // TEMPLATE DECLARATION ============================================================================================
 

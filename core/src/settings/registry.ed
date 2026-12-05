@@ -1,0 +1,299 @@
+import std;
+import inspect::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::settings {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // Whether fields of type V are kept in the file
+    private template<type V>
+    compile_time bool kept_in_text() {
+
+        if compile_time (std::is_integer<V>() || std::is_float<V>() || std::is_same<V, bool>() || std::is_same<V, std::string>()) {
+            return true;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            for (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if (a.has_payload) { return false; }
+            }
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+
+    // A value as the file writes it
+    private template<type V>
+    std::string text_of(V& value) {
+
+        if compile_time (std::is_same<V, bool>()) {
+            return std::string::from(if (value) { "true" } else { "false" });
+        } else if compile_time (std::is_same<V, std::string>()) {
+            return value.clone();
+        } else if compile_time (std::meta::is_enum<V>()) {
+            return std::string::from(std::meta::name_of(value));
+        } else {
+            return std::format(f"{value}");
+        }
+    }
+
+
+    // Reads `text` into `target` (left as it is when it doesn't read)
+    private template<type V>
+    void read_into(mut V& target, std::str text) {
+
+        if compile_time (std::is_same<V, bool>()) {
+            if (text == "true") { target = true; } else if (text == "false") { target = false; }
+        } else if compile_time (std::is_same<V, std::string>()) {
+            target = std::string::from(text);
+        } else if compile_time (std::meta::is_enum<V>()) {
+            match (std::meta::from_name<V>(text)) {
+                std::some(v) => { target = v; },
+                std::none => {},
+            }
+        } else {
+            match (text.parse<V>()) {
+                std::some(v) => { target = v; },
+                std::none => {},
+            }
+        }
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    void add(mut GLT::settings::settings_registry& registry) {
+
+        GLT::settings::page about = std::meta::annotation<GLT::settings::page, T>().value_or(GLT::settings::page{});
+        T defaults = T{};
+        registry.insert(GLT::settings::settings_entry{
+            .id = std::meta::type_id<T>(),
+            .type_name = std::type_name<T>(),
+            .title = if (about.title.is_empty()) { GLT::inspect::label_of(std::type_name<T>()) } else { std::string::from(about.title) },
+            .note = std::string::from(about.note),
+            .window = about.window,
+            .value = std::archive::save(defaults),
+            .draw = [](std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> entry_at) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::settings::settings_entry>>(entry_at) };
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                std::ui::edit done = s.inspect_fields(mut value);
+                if (done.changed) { e.value = std::archive::save(value); }
+                return done;
+            },
+            .to_text = [](std::raw_ptr<u8> entry_at) -> std::string {
+
+                GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<GLT::settings::settings_entry>>(entry_at) };
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                mut std::string out = default;
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (GLT::settings::kept_in_text<ft>()) {
+                        std::string shown = GLT::settings::text_of<ft>(f.get(value));
+                        out.push_str(std::format(f"{std::type_name<T>()}.{f.name} = {shown.as_str()}\n").as_str());
+                    }
+                }
+                return out;
+            },
+            .from_text = [](std::raw_ptr<mut u8> entry_at, std::raw_ptr<u8> lines_at) -> void {
+
+                mut GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::settings::settings_entry>>(entry_at) };
+                std::hash_map<std::string, std::string>& lines = unsafe { *cast::reinterpret<std::raw_ptr<std::hash_map<std::string, std::string>>>(lines_at) };
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (GLT::settings::kept_in_text<ft>()) {
+                        std::string key = std::format(f"{std::type_name<T>()}.{f.name}");
+                        match (lines.get(key)) {
+                            std::some(text) => GLT::settings::read_into<ft>(mut f.get(mut value), text.as_str()),
+                            std::none => {},
+                        }
+                    }
+                }
+                e.value = std::archive::save(value);
+            },
+        });
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class settings_registry {
+    public:
+
+        static GLT::settings::settings_registry make() { return GLT::settings::settings_registry{}; }
+
+
+        void load(std::filesystem::path file) mut {
+
+            stored = std::hash_map<std::string, std::string>{};
+            match (std::filesystem::read_text(file)) {
+                std::ok(text) => {
+                    for (std::str raw : text.as_str().split('\n')) {
+                        std::str line = raw.trim();
+                        if (line.is_empty() || line.starts_with("#")) { continue; }
+                        match (line.find("=")) {
+                            std::some(at) => {
+                                stored.insert(std::string::from(line.slice(0, at).trim()),
+                                    std::string::from(line.slice(at + 1, line.length()).trim()));
+                            },
+                            std::none => {},
+                        }
+                    }
+                },
+                std::error(_) => {},
+            }
+            path = std::some(move file);
+            for (mut GLT::settings::settings_entry& e : list) {
+                unsafe { (e.from_text)(cast::reinterpret<std::raw_ptr<mut u8>>(&e), cast::reinterpret<std::raw_ptr<u8>>(&stored)); }
+                e.version += 1;
+            }
+        }
+
+
+        std::result<void, std::string> save() {
+
+            std::filesystem::path file = match (path) {
+                std::some(p) => p.clone(),
+                std::none => return std::ok(),
+            };
+            mut std::string text = std::string::from("# Settings of the engine's plugins (written by the tools' settings windows)\n");
+            mut std::hash_map<std::string, bool> written = default;
+            for (GLT::settings::settings_entry& e : list) {
+                std::string lines = unsafe { (e.to_text)(cast::reinterpret<std::raw_ptr<u8>>(&e)) };
+                text.push_str(lines.as_str());
+                for (std::str raw : lines.as_str().split('\n')) {
+                    match (raw.find("=")) {
+                        std::some(at) => { written.insert(std::string::from(raw.slice(0, at).trim()), true); },
+                        std::none => {},
+                    }
+                }
+            }
+            // what plugins that don't run now keep there
+            mut std::hash_map_entries<std::string, std::string> walk = stored.entries();
+            while (walk.next() is std::some(item)) {
+                if (written.contains(item.key)) { continue; }
+                text.push_str(std::format(f"{item.key.as_str()} = {item.value.as_str()}\n").as_str());
+            }
+            _ = std::filesystem::create_directories(file.parent());
+            match (std::filesystem::write_text(file, text.as_str())) {
+                std::ok(_) => return std::ok(),
+                std::error(e) => return std::error(std::format(f"{file.as_str()} can't be written ({e})")),
+            }
+        }
+
+
+        std::span<GLT::settings::settings_entry> entries() { return list.as_span(); }
+
+
+        template<type T>
+        T get() {
+
+            mut T value = T{};
+            for (GLT::settings::settings_entry& e : list) {
+                if (e.id == std::meta::type_id<T>()) { _ = std::archive::load(e.value.as_span(), mut value); }
+            }
+            return value;
+        }
+
+
+        template<type T>
+        u64 version() {
+
+            for (GLT::settings::settings_entry& e : list) {
+                if (e.id == std::meta::type_id<T>()) { return e.version; }
+            }
+            return 0;
+        }
+
+
+        template<type T>
+        void set(T value) mut {
+
+            for (mut GLT::settings::settings_entry& e : list) {
+                if (e.id != std::meta::type_id<T>()) { continue; }
+                e.value = std::archive::save(value);
+                e.version += 1;
+            }
+            _ = this.save();
+        }
+
+
+        std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut {
+
+            if (i >= list.length()) { return std::ui::edit{}; }
+            std::ui::edit done = unsafe {
+                (list[i].draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&s), cast::reinterpret<std::raw_ptr<mut u8>>(&list[i]))
+            };
+            if (done.changed) {
+                list[i].version += 1;
+                match (this.save()) {
+                    std::ok(_) => {},
+                    std::error(why) => std::log::warn(f"settings: {why.as_str()}"),
+                }
+            }
+            return done;
+        }
+
+
+        void insert(GLT::settings::settings_entry entry) mut {
+
+            mut GLT::settings::settings_entry e = move entry;
+            unsafe { (e.from_text)(cast::reinterpret<std::raw_ptr<mut u8>>(&e), cast::reinterpret<std::raw_ptr<u8>>(&stored)); }
+            for (mut GLT::settings::settings_entry& known : list) {
+                if (known.id == e.id) {
+                    e.version = known.version + 1;
+                    known = move e;
+                    return;
+                }
+            }
+            list.push(move e);
+        }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            usize before = list.length();
+            list.retain([&owns](GLT::settings::settings_entry& e) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(e.draw) });
+            });
+            return before - list.length();
+        }
+
+    private:
+        std::darray<GLT::settings::settings_entry>  list = default;
+        std::hash_map<std::string, std::string>     stored = default;       // the file's lines: key and value
+        std::option<std::filesystem::path>          path = std::none;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,0 +1,29 @@
+import std;
+import state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::launcher::pages {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The plugin selection of the project in `st.draft`, from the plugins of its engine: one card per plugin of each
+    // target (one of them is chosen; the automatic pick until the user picks one), then the extensions (any number),
+    // each with what it needs and, when chosen plugins need it, by whom (then it can't be turned off)
+    void plugins(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

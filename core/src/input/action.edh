@@ -28,7 +28,8 @@ import std;
 //   - sources: a std::windowing::key by name (`w`, `space`, `left_shift`, `f1`, ...), `mouse_left`, `mouse_right`,
 //     `mouse_middle`, `mouse_back`, `mouse_forward`, `mouse_x`, `mouse_y`, `mouse_delta` (both axes) and `wheel`;
 //   - `what` for a number: `+` or `-`; for a vector: the axis and its sign (`+x`, `-z`); for a bool: `down` (held, the
-//     default), `pressed` or `released` (this pass).
+//     default), `pressed` or `released` (this pass);
+//   - and once `scale=<factor>`: the field's scale instead of its @bind's (a sensitivity, `mouse_delta scale=1.5`).
 // Numbers and vectors add up what their sources give (a key gives 1 while held) times the field's `scale`. Fields
 // without @bind are left alone.
 //
@@ -68,12 +69,11 @@ namespace GLT::input {
         std::array<u64, 2>                          down = default;
         std::array<u64, 2>                          pressed = default;
         std::array<u64, 2>                          released = default;
-        // mouse buttons by std::windowing::mouse_button's index
-        u8                                          buttons_down = 0;
+        u8                                          buttons_down = 0;         // by std::windowing::mouse_button's index
         u8                                          buttons_pressed = 0;
         u8                                          buttons_released = 0;
-        std::math::vec2                             mouse_delta = default;  // screen units this pass
-        f32                                         wheel = 0.0;            // steps this pass, positive away
+        std::math::vec2                             mouse_delta = default;    // screen units this pass
+        f32                                         wheel = 0.0;              // steps this pass, positive away
 
         // What a window's input says this pass
         static GLT::input::frame_input of(std::windowing::input_state& state);
@@ -86,8 +86,7 @@ namespace GLT::input {
         u32                                         index = 0;
         std::darray<std::string>                    contexts = default;
         GLT::input::frame_input                     input = default;
-        // what action types with a higher priority took this pass (keys and buttons as in frame_input)
-        std::array<u64, 2>                          consumed_keys = default;
+        std::array<u64, 2>                          consumed_keys = default;    // taken by action types of higher priority this pass
         u8                                          consumed_buttons = 0;
         bool                                        consumed_mouse = false;
         bool                                        consumed_wheel = false;
@@ -113,6 +112,16 @@ namespace GLT::input {
     }
 
 
+    // What a bound field holds: what its sources can be told to do
+    enum field_kind : u8 {
+
+        flag,                                       // bool: down, pressed or released
+        number,                                     // f32: + or -
+        vector2,                                    // vec2: an axis and its sign (x, y)
+        vector3,                                    // vec3: an axis and its sign (x, y, z)
+    }
+
+
     // One source of a binding, parsed
     struct source {
 
@@ -128,12 +137,13 @@ namespace GLT::input {
     struct field_binding {
 
         std::static_str                             field = "";
-        std::string                                 text = default;         // as written (or rebound)
-        std::string                                 default_text = default; // as @bind wrote it
+        std::string                                 text = default;            // as written (or rebound)
+        std::string                                 default_text = default;    // as @bind wrote it
         std::darray<GLT::input::source>            sources = default;
-        f32                                         scale = 1.0;
-        // has @bind (a field without one is left alone, and isn't rebound)
-        bool                                        bindable = false;
+        f32                                         scale = 1.0;               // the binding's `scale=`, else the default
+        f32                                         default_scale = 1.0;       // as @bind wrote it
+        GLT::input::field_kind                      kind = GLT::input::field_kind::flag;
+        bool                                        bindable = false;          // has @bind (others aren't rebound)
     }
 
 
@@ -165,6 +175,19 @@ namespace GLT::input {
 
     // The sources of a binding's text, or what is wrong with it
     std::result<std::darray<GLT::input::source>, std::string> parse_binding(std::str text);
+
+
+    // The `scale=` of a binding's text; none when it has none (or it doesn't read)
+    std::option<f32> binding_scale(std::str text);
+
+
+    // A source's name in a binding (`w`, `left_shift`, `mouse_right`, `mouse_delta`, `wheel`)
+    std::string source_name(GLT::input::source s);
+
+
+    // The text of a binding of a field of `kind`: each source with what it gives (`w=+z`, `space=pressed`), then
+    // `scale=` when `scale` isn't `default_scale`
+    std::string write_binding(std::span<GLT::input::source> sources, GLT::input::field_kind kind, f32 scale, f32 default_scale);
 
     // Whether `context` is among `contexts`
     bool listed(std::span<std::string> contexts, std::str context);

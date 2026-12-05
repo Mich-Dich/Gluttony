@@ -5,6 +5,7 @@ import data::config;
 import data::projects;
 import data::engines;
 import ui::style;
+import engine::plugin_system::catalog;
 
 
 
@@ -58,6 +59,28 @@ namespace GLT::launcher::pages {
     }
 
 
+    // The .world files below `root`/content, relative to it, sorted
+    private std::darray<std::string> world_files(std::str root) {
+
+        mut std::darray<std::string> out = default;
+        if (root.is_empty()) { return out; }
+        std::filesystem::path content = std::filesystem::path::from(root) / "content";
+        mut std::filesystem::walker<std::filesystem::path> walker = match (std::filesystem::walk(content,
+            std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(started) => move started,
+            std::error(_) => return out,
+        };
+        std::str prefix = content.as_str();
+        for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+            std::str path = entry.path.as_str();
+            if (!path.ends_with(".world") || path.length() <= prefix.length() + 1) { continue; }
+            out.push(std::string::from(path.slice(prefix.length() + 1, path.length())));
+        }
+        out.sort_by([](std::string& a, std::string& b) { return a < b; });
+        return out;
+    }
+
+
     private void small_label(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text) {
 
         std::string caps = std::ui::upper(text);
@@ -70,8 +93,7 @@ namespace GLT::launcher::pages {
         std::ui::styled::tokens t = st.tokens;
         std::ui::styled::section(mut s, "01", "identity");
         name_and_version(mut s, t, mut st.draft.name, mut st.draft.version);
-        _ = std::ui::styled::text_field(mut s, "description", mut st.draft.description,
-            "What the project is, in a sentence");
+        _ = std::ui::styled::text_field(mut s, "description", mut st.draft.description, "What the project is, in a sentence");
         small_label(mut s, t, "category");
         std::array<std::str, 3> categories = ["game", "demo", "tool"];
         mut usize category = 0;
@@ -91,10 +113,8 @@ namespace GLT::launcher::pages {
                 std::ui::styled::line(mut s, st.draft.root.as_str(), std::ui::styled::mono(12.0, t.text));
             },
             std::none => {
-                _ = std::ui::styled::text_field(mut s, "location", mut st.new_location,
-                    "the folder the project folder goes into");
-                if (!st.no_dialog && std::ui::styled::button(mut s, std::ui::icon::folder, "Browse…",
-                    std::ui::variant::ghost, 0.0)) {
+                _ = std::ui::styled::text_field(mut s, "location", mut st.new_location, "the folder the project folder goes into");
+                if (!st.no_dialog && std::ui::styled::button(mut s, std::ui::icon::folder, "Browse…", std::ui::variant::ghost, 0.0)) {
                     GLT::launcher::ask(mut st, GLT::launcher::dialog_use::project_location);
                 }
                 std::string target = std::format(f"> {st.new_location}/{st.draft.name}");
@@ -103,19 +123,16 @@ namespace GLT::launcher::pages {
         }
         small_label(mut s, t, "engine");
         if (st.engines.is_empty()) {
-            std::ui::styled::line(mut s, "no engine found: add one on the Engines page",
-                std::ui::styled::mono(12.0, t.warn));
+            std::ui::styled::line(mut s, "no engine found: add one on the Engines page", std::ui::styled::mono(12.0, t.warn));
         } else {
             mut std::darray<std::str> labels = default;
             for (GLT::launcher::engine_install& e : st.engines) { labels.push(e.label.as_str()); }
-            mut usize chosen = GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine,
-                st.settings.default_engine).value_or(0);
+            mut usize chosen = GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine).value_or(0);
             if (std::ui::styled::options(mut s, labels.as_span(), mut chosen)) {
                 st.draft.engine = std::some(st.engines[chosen].dir.clone());
             }
         }
-        _ = std::ui::styled::text_field(mut s, "launch arguments", mut st.draft.args,
-            "extra arguments for the engine: --frames 600");
+        _ = std::ui::styled::text_field(mut s, "launch arguments", mut st.draft.args, "extra arguments for the engine: --frames 600");
         std::string where = if (st.draft.root.is_empty()) {
             std::format(f"> written to {st.new_location}/{st.draft.name}/{GLT::launcher::project_file}")
         }
@@ -143,8 +160,7 @@ namespace GLT::launcher::pages {
             p.list.brackets(picture, 10.0, 1.0, t.text.with_alpha(0.5));
         }
         if (st.no_dialog) {
-            _ = std::ui::styled::text_field(mut s, "image in the project folder", mut st.draft.thumbnail,
-                "thumbnail.png (PNG or JPEG)");
+            _ = std::ui::styled::text_field(mut s, "image in the project folder", mut st.draft.thumbnail, "thumbnail.png (PNG or JPEG)");
         } else {
             mut std::ui::immediate::scope buttons = s.row();
             if (std::ui::styled::button(mut buttons, std::ui::icon::folder, "Choose image…", std::ui::variant::ghost, 0.0)) {
@@ -160,33 +176,62 @@ namespace GLT::launcher::pages {
         std::ui::styled::section(mut s, "04", "plugins");
         match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
             std::some(e) => {
-                if (st.engines[e].plugins.is_empty()) {
-                    std::ui::styled::line(mut s, "the engine has no plugins", std::ui::styled::mono(12.0, t.faint));
+                GLT::catalog::selection chosen = GLT::catalog::resolve(st.engines[e].catalog.as_span(), st.draft.plugins.as_span());
+                std::array<GLT::catalog::target, 3> targets = GLT::catalog::targets();
+                for (usize ti : 0..targets.length()) {
+                    mut std::ui::immediate::scope row = s.id(ti).row();
+                    std::string label = std::ui::upper(targets[ti].display_name);
+                    std::ui::styled::text(mut row, label.as_str(), std::ui::styled::caps(t.faint));
+                    row.spacer();
+                    std::str picked = chosen.picked[ti].as_str();
+                    std::ui::styled::text(mut row, if (picked.is_empty()) { "none" } else { picked },
+                        std::ui::styled::mono(12.0, if (picked.is_empty()) { t.warn } else { t.text }));
                 }
-                for (usize i : 0..st.engines[e].plugins.length()) {
-                    std::string name = st.engines[e].plugins[i].name.clone();
-                    mut bool on = false;
-                    for (std::string& used : st.draft.plugins) {
-                        if (used == name) { on = true; }
-                    }
-                    mut std::ui::immediate::scope row = s.id(i);
-                    if (std::ui::styled::toggle(mut row, name.as_str(), mut on)) {
-                        if (on) {
-                            st.draft.plugins.push(move name);
-                        } else {
-                            st.draft.plugins.retain([&name](std::string& p) { return p != name; });
-                        }
-                    }
+                usize extensions = chosen.plugins.length() - {
+                    mut usize filled = 0;
+                    for (std::string& p : chosen.picked) { if (!p.is_empty()) { filled += 1; } }
+                    filled
+                };
+                std::string more = std::format(f"> {extensions} extensions with what they need");
+                std::ui::styled::line(mut s, more.as_str(), std::ui::styled::mono(11.0, t.faint));
+                if (std::ui::styled::button(mut s, std::ui::icon::settings, "Choose plugins…", std::ui::variant::ghost, 0.0)) {
+                    st.current = GLT::launcher::page::plugins;
                 }
             },
             std::none => std::ui::styled::line(mut s, "no engine", std::ui::styled::mono(12.0, t.faint)),
         }
+        std::ui::styled::gap(mut s, 10.0);
+
+        std::ui::styled::section(mut s, "05", "start world");
+        if (st.world_files_of != st.draft.root || st.world_files_of.is_empty()) {
+            st.world_files = GLT::launcher::pages::world_files(st.draft.root.as_str());
+            st.world_files_of = st.draft.root.clone();
+        }
+        std::darray<std::string> files = st.world_files.clone();
+        mut usize current = 0;
+        for (usize i : 0..files.length()) {
+            if (files[i] == st.draft.world) { current = i + 1; }
+        }
+        if (!st.draft.world.is_empty() && current == 0) {
+            std::string missing = std::format(f"[{st.draft.world}] is not in content/");
+            std::ui::styled::line(mut s, missing.as_str(), std::ui::styled::mono(11.0, t.warn));
+        }
+        bool changed = {
+            mut std::darray<std::str> worlds = default;
+            worlds.push("none (an empty world)");
+            for (std::string& f : files) { worlds.push(f.as_str()); }
+            s.combo("", mut current, worlds.as_span())
+        };
+        if (changed) {
+            st.draft.world = if (current == 0) { std::string{} } else { files[current - 1].clone() };
+        }
+        std::ui::styled::line(mut s, "> opened first; others open from the editor's Content",
+            std::ui::styled::mono(10.5, t.faint));
         match (st.editing) {
             std::some(index) => {
                 std::ui::styled::gap(mut s, 14.0);
                 std::ui::styled::line(mut s, "DANGER ZONE", std::ui::styled::caps(t.danger));
-                std::ui::styled::line(mut s, "Removes the project from the launcher; its files stay",
-                    std::ui::styled::body(12.0, t.muted));
+                std::ui::styled::line(mut s, "Removes the project from the launcher; its files stay", std::ui::styled::body(12.0, t.muted));
                 if (std::ui::styled::button(mut s, std::ui::icon::trash, "Remove from list", std::ui::variant::danger, 0.0)) {
                     GLT::launcher::forget_project(mut st, index);
                 }

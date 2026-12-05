@@ -1,0 +1,114 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Settings plugins (and the engine) show in a tool's settings windows: one registry for every session
+// (GLT::game::services.settings). A plugin registers a struct of settings when it is activated; its fields are shown and
+// edited by reflection (std::ui's inspect_fields and its field annotations: @std::ui::range, @std::ui::tooltip, ...),
+// in the window it names (game: how the game runs; editor: how the tools work), and the plugin reads them back
+// whenever it wants:
+//
+//     @GLT::settings::page{ .title = "Renderer", .window = GLT::settings::window::game }
+//     struct render_settings { @std::ui::unit{ .text = "m" } f32 draw_distance = 2000.0; bool shadows = true; }
+//
+//     GLT::settings::add<render_settings>(mut ctx.services.settings);         // on_activate
+//     render_settings now = ctx.services.settings.get<render_settings>();     // any time; version<T>() says if it changed
+//
+// The values are kept in the project's content/config/settings.cfg, a line per field (`<type>.<field> = <value>`): bool,
+// numbers, enums without payloads and strings are kept, other fields keep their defaults. Lines of types nobody
+// registered (a plugin that isn't running) stay in the file. A plugin's entries go when it is unloaded
+
+namespace GLT::settings {
+
+    // CONSTANTS =======================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The settings windows of a tool
+    enum window : u8 {
+
+        game,                                       // how the game runs: the renderer, the input, the worlds
+        editor,                                     // how the tools work
+    }
+
+
+    // On a settings struct: its title and the window it shows in
+    annotation(std::meta::target::type)
+    struct page {
+
+        std::static_str                             title = "";             // "": the type's name, as a label
+        std::static_str                             note = "";              // a sentence about it
+        GLT::settings::window                       window = GLT::settings::window::game;
+    }
+
+
+    // A registered settings struct, its value kept as std::archive bytes
+    struct settings_entry {
+
+        u64                                         id = 0;                 // std::meta::type_id
+        std::static_str                             type_name = "";
+        std::string                                 title = default;
+        std::string                                 note = default;
+        GLT::settings::window                       window = GLT::settings::window::game;
+        std::darray<u8>                             value = default;
+        u64                                         version = 1;            // grows with every change
+        // draws the value (the std::ui::immediate::scope and the entry by address) and writes it back when edited
+        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> draw;
+        // the value's lines for the file
+        std::fn_ptr<std::string(std::raw_ptr<u8>)> to_text;
+        // reads the file's lines (a std::hash_map<std::string, std::string> of key and value, by address) into the value
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>)> from_text;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Every registered settings struct, in the order they came
+    class settings_registry {
+    public:
+
+        static GLT::settings::settings_registry make();
+
+        // Reads the values kept in `file` (what is registered later takes its values from there) and saves there
+        void load(std::filesystem::path file) mut;
+
+        // Writes every value to the file `load` named; what went wrong otherwise
+        std::result<void, std::string> save();
+
+        std::span<GLT::settings::settings_entry> entries();
+
+        // The value of the settings struct T: its defaults until it is registered
+        template<type T>
+        T get();
+
+        // How often T changed (0: not registered): read it again when this grows
+        template<type T>
+        u64 version();
+
+        // Sets the value of T (registered) and saves it
+        template<type T>
+        void set(T value) mut;
+
+        // Draws entry `i` into `s` (a settings window); an edit is kept and saved at once
+        std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut;
+
+        // For add: puts `entry` in (replacing one of its type), its value from the file's lines when they are there
+        void insert(GLT::settings::settings_entry entry) mut;
+
+        // Drops the entries whose code `owns` says belongs to an unloaded plugin; how many went
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Registers the settings struct T (its @page says where it shows), with the code of the caller
+    template<type T>
+    void add(mut GLT::settings::settings_registry& registry);
+
+}

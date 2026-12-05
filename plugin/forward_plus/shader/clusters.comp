@@ -1,0 +1,68 @@
+// Cluster culling (virtual geometry): one workgroup per work item, one invocation per cluster of a record. The work
+// items are the flat parts' (written on the CPU) and the leaves the node passes reached (nodes.comp); the pass is
+// dispatched indirectly with their count. With occlusion culling it runs twice over the same items (draw_in_phase). A cluster
+// is drawn when it is in the cut (std::geometry::in_cut: its own error on screen at most the record's threshold and
+// the error of what replaces it over it, so exactly one version of every piece of surface passes), its sphere is in
+// the frustum and, for rigid instances with one-sided materials, its backface cone doesn't face away from the eye. A
+// drawn cluster writes one indexed indirect command into its record's group.
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint item = gl_WorkGroupID.x;
+    if (item >= min(pc.hierarchy.work_dispatch.x, pc.hierarchy.work_capacity)) {
+        return;
+    }
+    cluster_work w = pc.work.items[item];
+    uint local = gl_LocalInvocationID.x;
+    if (local >= w.count) {
+        return;
+    }
+    draw_record r = pc.records.items[w.record];
+    uint index = w.first + local;
+    mesh_cluster c = r.clusters.items[index];
+    mat4 model = pc.instances.items[r.instance].model;
+    float scale = max_scale(model);
+    float errors = r.error_scale * scale;
+
+    vec3 own_center = (model * vec4(c.own.xyz, 1.0)).xyz;
+    vec3 parent_center = (model * vec4(c.parent.xyz, 1.0)).xyz;
+    float threshold = r.threshold * pc.frame.error_scale;
+    bool own_fine = c.own_error <= 0.0 || projected_error(own_center, c.own.w * scale, c.own_error * errors) <= threshold;
+    bool parent_coarse = c.parent_error >= 3.0e38 || projected_error(parent_center, c.parent.w * scale, c.parent_error * errors) > threshold;
+    if (!own_fine || !parent_coarse) {
+        return;
+    }
+    vec3 center = (model * vec4(c.sphere.xyz, 1.0)).xyz;
+    float radius = c.sphere.w * scale;
+    bool visible = in_frustum(pc.frame.view_projection, center, radius);
+    if (visible && (r.mode & RECORD_CONE) != 0u && c.cone.w < 1.0 && uniform_scale(model)) {
+        vec3 axis = normalize(mat3(model) * c.cone.xyz);
+        vec3 to = center - pc.frame.camera_position.xyz;
+        if (dot(to, axis) >= c.cone.w * length(to) + radius) {
+            visible = false;
+        }
+    }
+    if (!visible) {
+        if (pc.phase == 0u) {
+            atomicAdd(pc.counters.culled, 1u);
+        } else if (pc.hzb_width != 0u) {
+            pc.visibility.items[r.visible_base + index] = 0u;
+        }
+        return;
+    }
+    if (!draw_in_phase(r.visible_base + index, center, radius)) {
+        return;
+    }
+    uint at = take_command(r);
+    if (at == 0xffffffffu) {
+        return;
+    }
+    uint count = c.packed & 0xffffu;
+    uint level = c.packed >> 16u;
+    pc.commands.items[at] = draw_command(count, 1u, r.first_index[0].x + c.first_index, r.vertex_offset, at);
+    pc.infos.items[at] = written_info(r.instance, (level << 24u) | ((r.debug_base + index) & 0xffffffu));
+    atomicAdd(pc.counters.drawn, 1u);
+    atomicAdd(pc.counters.clusters, 1u);
+    atomicAdd(pc.counters.triangles, count / 3u);
+}

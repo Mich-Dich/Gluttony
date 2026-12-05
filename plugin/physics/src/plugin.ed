@@ -1,0 +1,130 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import engine::physics::body;
+import simulation;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The physics plugin: a Jolt world per session (physics_plugin::jolt_simulation), set as the session's
+// GLT::physics::scene so game code and tools reach it. Each pass it matches the bodies to the entities' colliders and
+// rigid bodies and, while the session runs, steps it in fixed steps. An editor's world gets bodies too (queries work
+// there) but never steps.
+//
+// GLT_PHYSICS_VERBOSE=1 prints the bodies of each session every second
+
+namespace physics_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "physics",
+        .display_name = "Physics",
+        .description = "Rigid bodies and colliders on Jolt Physics, in world space",
+        .category = "simulation",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+        .target = "physics",
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class physics_plugin_entry : GLT::api::module {
+    public:
+
+        static physics_plugin_entry make() { return physics_plugin_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            verbose = match (std::env::variable("GLT_PHYSICS_VERBOSE")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            match (physics_plugin::jolt_simulation::make(ctx.world)) {
+                std::ok(made) => {
+                    std::unique_ptr<physics_plugin::jolt_simulation> simulation =
+                        std::unique_ptr<physics_plugin::jolt_simulation>::make(move made);
+                    ctx.world.set_resource(GLT::physics::scene{ .simulation = move simulation });
+                },
+                std::error(e) => std::log::error(f"physics: the session gets no simulation ({e.message.as_str()})"),
+            }
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            // taken out for the pass: it changes the world while it runs
+            match (ctx.world.take_resource<GLT::physics::scene>()) {
+                std::some(found) => {
+                    mut GLT::physics::scene scene = move found;
+                    (*scene.simulation).update(mut ctx.world, mut ctx.events, ctx.delta_time, ctx.running);
+                    if (verbose && ctx.frame % 60 == 0) {
+                        u32 bodies = (*scene.simulation).body_count();
+                        u32 awake = (*scene.simulation).active_body_count();
+                        std::println(f"physics: session {ctx.session.index}: {bodies} bodies, {awake} awake");
+                    }
+                    ctx.world.set_resource(move scene);
+                },
+                std::none => {},
+            }
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override {
+
+            match (ctx.world.take_resource<GLT::physics::scene>()) {
+                std::some(found) => {
+                    mut GLT::physics::scene scene = move found;
+                    (*scene.simulation).stop(mut ctx.world);
+                },
+                std::none => {},
+            }
+        }
+
+    private:
+        bool                                                            verbose = false;    // GLT_PHYSICS_VERBOSE=1
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

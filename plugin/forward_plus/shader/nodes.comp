@@ -1,0 +1,57 @@
+// Cluster hierarchy (virtual geometry): one pass per depth below the parts' roots, one invocation per queued node. A
+// node is gone into while it is in the frustum and its error on screen is over the record's threshold (under it,
+// everything below is replaced by something coarser): an inner node queues its children for the next depth, a leaf
+// (a group of clusters) adds work items for the cluster culling. std::geometry::traverse_cut is the CPU twin.
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint depth = pc.depth;
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= min(pc.hierarchy.dispatch[depth].w, pc.hierarchy.segments[depth].y)) {
+        return;
+    }
+    uvec2 entry = pc.hierarchy.entries[pc.hierarchy.segments[depth].x + index];
+    draw_record r = pc.records.items[entry.x];
+    cluster_node n = r.nodes.items[entry.y];
+    atomicAdd(pc.counters.nodes, 1u);
+    mat4 model = pc.instances.items[r.instance].model;
+    float scale = max_scale(model);
+    vec3 center = (model * vec4(n.sphere.xyz, 1.0)).xyz;
+    float radius = n.sphere.w * scale;
+    if (!in_frustum(pc.frame.view_projection, center, radius)) {
+        return;
+    }
+    float threshold = r.threshold * pc.frame.error_scale;
+    bool over = n.error >= 3.0e38 || projected_error(center, radius, n.error * r.error_scale * scale) > threshold;
+    if (!over) {
+        return;
+    }
+    if (n.leaf != 0u) {
+        for (uint first = 0u; first < n.count; first += 64u) {
+            uint at = atomicAdd(pc.hierarchy.work_dispatch.x, 1u);
+            if (at < pc.hierarchy.work_capacity) {
+                pc.work.items[at] = cluster_work(entry.x, n.first - r.debug_base + first, min(64u, n.count - first), 0u);
+            } else {
+                atomicAdd(pc.hierarchy.overflow, 1u);
+            }
+        }
+        return;
+    }
+    uint next = depth + 1u;
+    if (next >= 16u) {
+        atomicAdd(pc.hierarchy.overflow, n.count);
+        return;
+    }
+    for (uint k = 0u; k < n.count; k++) {
+        uint at = atomicAdd(pc.hierarchy.dispatch[next].w, 1u);
+        if (at < pc.hierarchy.segments[next].y) {
+            pc.hierarchy.entries[pc.hierarchy.segments[next].x + at] = uvec2(entry.x, n.first + k);
+            if (at % 64u == 0u) {
+                atomicAdd(pc.hierarchy.dispatch[next].x, 1u);
+            }
+        } else {
+            atomicAdd(pc.hierarchy.overflow, 1u);
+        }
+    }
+}

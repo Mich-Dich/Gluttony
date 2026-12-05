@@ -6,6 +6,7 @@ import engine::input::action;
 import engine::inspect::registry;
 import ui::skin;
 import ui::widgets;
+import config::files;
 
 
 
@@ -33,6 +34,8 @@ namespace GLT::editor {
         key,
         windows,
         action_binding,
+        action_scale,
+        world_file,
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -45,81 +48,419 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // The text field `field` of the action struct `type_name` is bound to ("" when there is none)
-    private std::string binding_text(GLT::input::action_registry& actions, std::str type_name, std::str field) {
+    // The binding of `field` of the action struct `type_name` (a copy), if it is registered
+    private std::option<GLT::input::field_binding> binding_of(GLT::input::action_registry& actions, std::str type_name,
+        std::str field) {
 
         for (GLT::input::action_type& a : actions.entries()) {
             if (a.type_name != type_name) { continue; }
-            for (GLT::input::field_binding& f : a.fields) { if (f.field == field) { return f.text.clone(); } }
+            for (GLT::input::field_binding& f : a.fields) { if (f.field == field) { return std::some(f.clone()); } }
         }
-        return std::string{};
+        return std::none;
     }
 
 
-    // A game input row: the binding as text (bound as typed, once it reads), why it doesn't read, and Default when the
-    // project rebound it. Every change is saved to the project's bindings file
+    // A source as the rows name it: "W", "Left shift", "Right button", "Mouse movement", "Wheel"
+    private std::string source_title(GLT::input::source s) {
+
+        return match (s.kind) {
+            GLT::input::source_kind::key => GLT::inspect::label_of(GLT::input::source_name(s).as_str()),
+            GLT::input::source_kind::button => {
+                std::string name = GLT::input::source_name(s);
+                std::format(f"{GLT::inspect::label_of(name.as_str().slice(6, name.length())).as_str()} button")
+            },
+            GLT::input::source_kind::mouse_delta => std::string::from("Mouse movement"),
+            GLT::input::source_kind::mouse_x => std::string::from("Mouse X"),
+            GLT::input::source_kind::mouse_y => std::string::from("Mouse Y"),
+            _ => std::string::from("Wheel"),
+        };
+    }
+
+
+    // How many inputs a field of `kind` has in the settings: one per direction (+X, -X, ...), a bool's key and second
+    // key
+    private usize slot_count(GLT::input::field_kind kind) {
+
+        return match (kind) {
+            GLT::input::field_kind::flag => 2,
+            GLT::input::field_kind::number => 2,
+            GLT::input::field_kind::vector2 => 4,
+            GLT::input::field_kind::vector3 => 6,
+        };
+    }
+
+
+    // The name of input `slot` of a field of `kind`
+    private std::static_str slot_name(GLT::input::field_kind kind, usize slot) {
+
+        if (kind == GLT::input::field_kind::flag) { return if (slot == 0) { "key" } else { "second key" }; }
+        if (kind == GLT::input::field_kind::number) { return if (slot == 0) { "+" } else { "−" }; }
+        std::array<std::static_str, 6> names = ["+X", "−X", "+Y", "−Y", "+Z", "−Z"];
+        return names[slot.min(5)];
+    }
+
+
+    // `sources` with the mouse movement of a vector split into its two axes (each its own input)
+    private std::darray<GLT::input::source> expanded(std::span<GLT::input::source> sources, GLT::input::field_kind kind) {
+
+        mut std::darray<GLT::input::source> out = default;
+        bool vector = kind == GLT::input::field_kind::vector2 || kind == GLT::input::field_kind::vector3;
+        for (GLT::input::source& s : sources) {
+            if (vector && s.kind == GLT::input::source_kind::mouse_delta && s.axis < 0) {
+                out.push(GLT::input::source{ .kind = GLT::input::source_kind::mouse_x, .axis = 0, .sign = s.sign });
+                out.push(GLT::input::source{ .kind = GLT::input::source_kind::mouse_y, .axis = 1, .sign = s.sign });
+            } else {
+                out.push(s);
+            }
+        }
+        return out;
+    }
+
+
+    // The input of a field of `kind` source `i` of `sources` fills (an expanded list)
+    private usize slot_of(std::span<GLT::input::source> sources, usize i, GLT::input::field_kind kind) {
+
+        GLT::input::source s = sources[i];
+        usize flipped = if (s.sign < 0.0) { 1 } else { 0 };
+        return match (kind) {
+            GLT::input::field_kind::flag => i.min(1),
+            GLT::input::field_kind::number => flipped,
+            _ => {
+                i8 axis = if (s.axis >= 0) { s.axis } else if (s.kind == GLT::input::source_kind::mouse_y) { 1 } else { 0 };
+                cast<usize>(cast::truncate<u8>(axis)) * 2 + flipped
+            },
+        };
+    }
+
+
+    // The source in input `slot`, if one is
+    private std::option<GLT::input::source> source_in(std::span<GLT::input::source> sources, usize slot,
+        GLT::input::field_kind kind) {
+
+        for (usize i : 0..sources.length()) {
+            if (GLT::editor::slot_of(sources, i, kind) == slot) { return std::some(sources[i]); }
+        }
+        return std::none;
+    }
+
+
+    // `sources` with input `slot` set to `given` (none: emptied)
+    private std::darray<GLT::input::source> with_slot(std::span<GLT::input::source> sources, usize slot,
+        GLT::input::field_kind kind, std::option<GLT::input::source> given) {
+
+        mut std::darray<GLT::input::source> out = default;
+        for (usize i : 0..sources.length()) {
+            if (GLT::editor::slot_of(sources, i, kind) != slot) { out.push(sources[i]); }
+        }
+        match (given) {
+            std::some(s) => {
+                // a bool's first key stays first
+                if (kind == GLT::input::field_kind::flag && slot == 0) { out.insert(0, s); } else { out.push(s); }
+            },
+            std::none => {},
+        }
+        return out;
+    }
+
+
+    // The source a captured input ("w", "mouse_right", "mouse_x+", "wheel-") becomes in input `slot` of a field of
+    // `kind`: keys and buttons go in the slot's direction, a mouse axis or the wheel so that the movement made goes there
+    private std::option<GLT::input::source> captured_source(std::str captured, usize slot, GLT::input::field_kind kind) {
+
+        mut std::str name = captured;
+        mut f32 moved = 1.0;
+        if (captured.ends_with("+") || captured.ends_with("-")) {
+            name = captured.slice(0, captured.length() - 1);
+            if (captured.ends_with("-")) { moved = -1.0; }
+        }
+        mut GLT::input::source s = match (GLT::input::parse_binding(name)) {
+            std::ok(parsed) => if (parsed.is_empty()) { return std::none } else { parsed[0] },
+            std::error(_) => return std::none,
+        };
+        f32 direction = if (slot % 2 == 1) { -1.0 } else { 1.0 };
+        match (kind) {
+            GLT::input::field_kind::flag => {},
+            GLT::input::field_kind::number => { s.sign = direction * moved; },
+            _ => {
+                s.axis = cast::truncate<i8>(slot / 2);
+                s.sign = direction * moved;
+            },
+        }
+        return std::some(s);
+    }
+
+
+    // The keys and buttons of `sources` that another bound field reads in a context that can be on at the same time
+    // ("Left shift: also Spectator actions · Fast"); empty when there are none
+    private std::string binding_conflicts(GLT::input::action_registry& actions, std::str type_name, std::str field,
+        std::str context, std::span<GLT::input::source> sources) {
+
+        mut std::string out = default;
+        for (GLT::input::action_type& a : actions.entries()) {
+            bool together = a.context.is_empty() || context.is_empty() || a.context == context;
+            if (!together) { continue; }
+            for (GLT::input::field_binding& f : a.fields) {
+                if (!f.bindable || (a.type_name == type_name && f.field == field)) { continue; }
+                for (GLT::input::source& mine : sources) {
+                    if (mine.kind != GLT::input::source_kind::key && mine.kind != GLT::input::source_kind::button) { continue; }
+                    for (GLT::input::source& theirs : f.sources) {
+                        if (theirs.kind != mine.kind || theirs.code != mine.code) { continue; }
+                        if (!out.is_empty()) { out.push_str(" · "); }
+                        std::string what = std::format(f"{GLT::editor::source_title(mine).as_str()}: also {GLT::inspect::label_of(a.type_name).as_str()} · {GLT::inspect::label_of(f.field).as_str()}");
+                        out.push_str(what.as_str());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+
+    // Rebinds `field` of `type_name` to `sources` and `scale` and saves the bindings file; what went wrong stays in
+    // st.action_problems under `key`
+    private void apply_binding(mut GLT::editor::state& st, mut GLT::input::action_registry& actions, std::str type_name,
+        std::str field, std::str key, GLT::input::field_binding& binding, std::span<GLT::input::source> sources, f32 scale) {
+
+        std::string text = GLT::input::write_binding(sources, binding.kind, scale, binding.default_scale);
+        match (actions.rebind(type_name, field, text.as_str())) {
+            std::ok(_) => {
+                _ = st.action_problems.remove(std::string::from(key));
+                match (actions.save()) {
+                    std::ok(_) => {},
+                    std::error(why) => GLT::editor::notify(mut st, std::format(f"The bindings can't be saved: {why.as_str()}").as_str(), true),
+                }
+            },
+            std::error(problem) => {
+                GLT::editor::notify(mut st, std::format(f"{key}: {problem.as_str()}").as_str(), true);
+                st.action_problems.insert(std::string::from(key), move problem);
+            },
+        }
+    }
+
+
+    // A game input row: one input of a bound field (`e.action_slot`), as the Key bindings rows show keys: its key caps,
+    // Rebind (the next key, mouse button other than the left, mouse movement or wheel turn; Escape cancels), Default
+    // when it differs from the struct's and Unbind. Changes apply at once and are saved to the project's bindings file
     private void action_binding_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st,
         mut GLT::input::action_registry& actions, GLT::editor::setting_entry& e, u64 id) {
 
         std::ui::styled::tokens t = st.tokens;
-        f32 k = t.density;
         std::str type_name = e.action_type.as_str();
         std::str field = e.action_field.as_str();
-        std::string key = std::format(f"{type_name}.{field}");
-        // the registry's text, unless one is being typed
-        std::string current = GLT::editor::binding_text(actions, type_name, field);
-        mut std::string text = match (st.action_texts.get(key.clone())) {
-            std::some(typed) => typed.clone(),
-            std::none => current.clone(),
+        usize slot = e.action_slot;
+        std::string key = std::format(f"{type_name}.{field}#{slot}");
+        GLT::input::field_binding binding = match (GLT::editor::binding_of(actions, type_name, field)) {
+            std::some(b) => move b,
+            std::none => return,
         };
-        bool rebound = actions.is_rebound(type_name, field);
-        f32 h = (36.0 * k.max(1.0)).round();
-        f32 buttons_w = if (rebound) { (100.0 * k.max(1.0)).round() } else { 0.0 };
-        f32 field_w = (inner.available_width() - buttons_w).max(80.0);
-        mut bool saved = false;
+        mut std::string context = default;
         {
-            mut std::ui::immediate::scope row = inner.row();
-            std::ui::rect at = row.allocate(std::ui::vec2{ .x = field_w, .y = h });
-            bool typed = {
-                mut std::ui::immediate::scope cell = row.region(std::hash_combine(id, 10), at, 0.0);
-                cell.width(std::ui::px(field_w - (8.0 * k).round())).input_text("", mut text)
-            };
-            if (typed) {
-                match (actions.rebind(type_name, field, text.as_str())) {
-                    std::ok(_) => {
-                        _ = st.action_problems.remove(key.clone());
-                        _ = st.action_texts.remove(key.clone());
-                        saved = true;
-                    },
-                    std::error(problem) => {
-                        st.action_problems.insert(key.clone(), move problem);
-                        st.action_texts.insert(key.clone(), text.clone());
-                    },
-                }
-            }
-            if (rebound) {
-                if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Default", false, std::hash_combine(id, 2))) {
-                    actions.reset(type_name, field);
-                    _ = st.action_problems.remove(key.clone());
-                    _ = st.action_texts.remove(key.clone());
-                    saved = true;
-                }
+            for (GLT::input::action_type& a : actions.entries()) { if (a.type_name == type_name) { context = std::string::from(a.context); } }
+        }
+        std::darray<GLT::input::source> sources = GLT::editor::expanded(binding.sources.as_span(), binding.kind);
+        std::darray<GLT::input::source> defaults = match (GLT::input::parse_binding(binding.default_text.as_str())) {
+            std::ok(parsed) => GLT::editor::expanded(parsed.as_span(), binding.kind),
+            std::error(_) => std::darray<GLT::input::source>{},
+        };
+        std::option<GLT::input::source> now = GLT::editor::source_in(sources.as_span(), slot, binding.kind);
+        std::option<GLT::input::source> by_default = GLT::editor::source_in(defaults.as_span(), slot, binding.kind);
+        mut std::option<std::darray<GLT::input::source>> changed = std::none;
+        bool waiting = match (st.binding_capture) {
+            std::some(c) => c == key,
+            std::none => false,
+        };
+        // what was pressed or moved while this row waited
+        if (waiting && st.binding_captured.is_some()) {
+            std::option<std::string> pressed = std::take(mut st.binding_captured);
+            st.binding_capture = std::none;
+            match (pressed) {
+                std::some(name) => match (GLT::editor::captured_source(name.as_str(), slot, binding.kind)) {
+                    std::some(s) => { changed = std::some(GLT::editor::with_slot(sources.as_span(), slot, binding.kind, std::some(s))); },
+                    std::none => {},
+                },
+                std::none => {},
             }
         }
-        match (st.action_problems.get(key.clone())) {
-            std::some(problem) => {
-                std::ui::rect r = inner.allocate(std::ui::vec2{ .x = inner.available_width(), .y = 0.0 });
-                mut std::ui::painter p = inner.painter();
-                _ = p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 1.0 }, problem.as_str(),
-                    GLT::editor::ui_text((11.0 * k).round(), t.danger));
+        bool still_waiting = match (st.binding_capture) {
+            std::some(c) => c == key,
+            std::none => false,
+        };
+        mut std::ui::immediate::scope row = inner.row();
+        {
+            // what is there: the source, or the axis its other direction's mouse movement covers
+            mut std::string shown = default;
+            mut bool covered = false;
+            match (now) {
+                std::some(s) => { shown = GLT::editor::source_title(s); },
+                std::none => {
+                    bool vector = binding.kind == GLT::input::field_kind::vector2 || binding.kind == GLT::input::field_kind::vector3;
+                    std::option<GLT::input::source> other = GLT::editor::source_in(sources.as_span(), slot ^ 1, binding.kind);
+                    match (other) {
+                        std::some(o) => {
+                            if ((vector || binding.kind == GLT::input::field_kind::number)
+                                && o.kind != GLT::input::source_kind::key && o.kind != GLT::input::source_kind::button) {
+                                shown = std::format(f"{GLT::editor::source_title(o).as_str()} (both ways)");
+                                covered = true;
+                            }
+                        },
+                        std::none => {},
+                    }
+                },
+            }
+            std::str asking = "Press a key or move the mouse";
+            f32 w = {
+                mut std::ui::painter p = row.painter();
+                if (still_waiting) { GLT::editor::pill_width(mut p, asking) }
+                else if (now.is_some()) { GLT::editor::keys_width(mut p, shown.as_str()) }
+                else if (covered) { p.measure(shown.as_str(), GLT::editor::ui_text(12.5, t.faint)).x }
+                else { p.measure("None", GLT::editor::ui_text(12.5, t.faint)).x }
+            };
+            std::ui::rect r = row.allocate(std::ui::vec2{ .x = w.max(96.0) + 16.0, .y = 32.0 });
+            mut std::ui::painter p = row.painter();
+            if (still_waiting) {
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x, .y = r.y + 6.0 }, asking, t.on_accent, t.accent);
+            } else if (now.is_some()) {
+                _ = GLT::editor::keys(mut p, t, std::ui::vec2{ .x = r.x, .y = r.y + 5.0 }, shown.as_str());
+            } else {
+                _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 8.0 }, if (covered) { shown.as_str() } else { "None" },
+                    GLT::editor::ui_text(12.5, t.faint));
+            }
+        }
+        if (GLT::editor::button(mut row, t, std::ui::icon::none, if (still_waiting) { "Cancel" } else { "Rebind" },
+            false, std::hash_combine(id, 1))) {
+            st.binding_capture = if (still_waiting) { std::none } else { std::some(key.clone()) };
+            st.binding_captured = std::none;
+            st.binding_moved = std::ui::vec2{};
+        }
+        bool same = match (now) {
+            std::some(a) => match (by_default) {
+                std::some(b) => a.kind == b.kind && a.code == b.code && a.axis == b.axis && a.sign == b.sign && a.when == b.when,
+                std::none => false,
+            },
+            std::none => by_default.is_none(),
+        };
+        if (!same) {
+            _ = row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
+            if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Default", false, std::hash_combine(id, 2))) {
+                changed = std::some(GLT::editor::with_slot(sources.as_span(), slot, binding.kind, by_default));
+            }
+        }
+        if (now.is_some()) {
+            _ = row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
+            if (GLT::editor::button(mut row, t, std::ui::icon::close, "Unbind", false, std::hash_combine(id, 3))) {
+                changed = std::some(GLT::editor::with_slot(sources.as_span(), slot, binding.kind, std::none));
+            }
+        }
+        // a key another field reads at the same time
+        match (now) {
+            std::some(s) => {
+                std::array<GLT::input::source, 1> one = [s];
+                std::string clash = GLT::editor::binding_conflicts(actions, type_name, field, context.as_str(), one.as_span());
+                if (!clash.is_empty()) {
+                    _ = row.allocate(std::ui::vec2{ .x = 10.0, .y = 32.0 });
+                    std::ui::rect r = row.allocate(std::ui::vec2{ .x = row.available_width(), .y = 32.0 });
+                    mut std::ui::painter p = row.painter();
+                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 8.0 }, clash.as_str(), GLT::editor::ui_text(11.5, t.warn));
+                }
             },
             std::none => {},
         }
-        if (saved) {
-            match (actions.save()) {
-                std::ok(_) => {},
-                std::error(why) => GLT::editor::notify(mut st,
-                    std::format(f"The bindings can't be saved: {why.as_str()}").as_str(), true),
+        match (changed) {
+            std::some(list) => GLT::editor::apply_binding(mut st, mut actions, type_name, field, key.as_str(), binding,
+                list.as_span(), binding.scale),
+            std::none => {},
+        }
+    }
+
+
+    // The .world files of the content, relative to it and sorted
+    private std::darray<std::string> world_files_of(std::filesystem::path& content) {
+
+        mut std::darray<std::string> out = default;
+        std::str root = content.as_str();
+        match (std::filesystem::walk(content, std::filesystem::walk_options{ .max_depth = 16 })) {
+            std::ok(found) => {
+                mut std::filesystem::walker<std::filesystem::path> walker = move found;
+                for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+                    if (entry.is_directory() || !entry.name().ends_with(".world")) { continue; }
+                    std::str full = entry.path.as_str();
+                    out.push(std::string::from(if (full.starts_with(root) && full.length() > root.length() + 1) {
+                        full.slice(root.length() + 1, full.length()) } else { full }));
+                }
+            },
+            std::error(_) => {},
+        }
+        out.sort();
+        return out;
+    }
+
+
+    // A Worlds row: the world the game starts with, or (`editor`) the one the editor opens instead ("The game's
+    // world": none), chosen from the content's .world files and written to project.edp at once
+    private void world_file_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st, bool editor) {
+
+        if (st.clock - st.world_choices_at > 3.0) {
+            st.world_choices = GLT::editor::world_files_of(st.content_root);
+            st.world_choices_at = st.clock;
+        }
+        mut std::darray<std::str> items = default;
+        if (editor) { items.push("The game's world"); }
+        for (std::string& w : st.world_choices) { items.push(w.as_str()); }
+        std::str current = if (editor) { st.editor_world.as_str() } else { st.game_world.as_str() };
+        mut usize chosen = 0;
+        mut bool listed = current.is_empty() && editor;
+        for (usize i : 0..items.length()) {
+            if (items[i] == current) {
+                chosen = i;
+                listed = true;
+            }
+        }
+        if (!listed) {
+            // a file that isn't there (any more): shown so it can be seen and changed
+            items.push(current);
+            chosen = items.length() - 1;
+        }
+        usize before = chosen;
+        mut std::ui::immediate::scope row = inner.row();
+        _ = row.width(std::ui::px(row.available_width().min(420.0))).combo("", mut chosen, items.as_span());
+        if (chosen == before) { return; }
+        std::string picked = if (editor && chosen == 0) { std::string{} } else { std::string::from(items[chosen]) };
+        std::str key = if (editor) { "editor_world" } else { "world" };
+        match (GLT::editor::set_project_value(st.project_file, key, picked.as_str())) {
+            std::ok(_) => {
+                if (editor) { st.editor_world = picked.clone(); } else { st.game_world = picked.clone(); }
+                std::string said = if (picked.is_empty()) { std::format(f"{key}: the game's world") } else { std::format(f"{key}: {picked.as_str()}") };
+                GLT::editor::notify(mut st, said.as_str(), false);
+            },
+            std::error(e) => GLT::editor::notify(mut st, std::format(f"project.edp can't be written ({e})").as_str(), true),
+        }
+    }
+
+
+    // A game input row of a number or vector field's sensitivity: the scale its inputs are multiplied by
+    private void action_scale_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st,
+        mut GLT::input::action_registry& actions, GLT::editor::setting_entry& e) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::str type_name = e.action_type.as_str();
+        std::str field = e.action_field.as_str();
+        GLT::input::field_binding binding = match (GLT::editor::binding_of(actions, type_name, field)) {
+            std::some(b) => move b,
+            std::none => return,
+        };
+        mut f32 scale = binding.scale;
+        mut std::ui::immediate::scope row = inner.row();
+        if (row.width(std::ui::px(200.0)).drag("", mut scale, 0.01)) {
+            std::string key = std::format(f"{type_name}.{field}");
+            GLT::editor::apply_binding(mut st, mut actions, type_name, field, key.as_str(), binding,
+                binding.sources.as_span(), scale.max(0.01));
+        }
+        if (std::math::abs(binding.scale - binding.default_scale) > 0.00001) {
+            _ = row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
+            if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Default", false, std::hash_combine(std::hash(type_name), std::hash(field)))) {
+                std::string key = std::format(f"{type_name}.{field}");
+                GLT::editor::apply_binding(mut st, mut actions, type_name, field, key.as_str(), binding,
+                    binding.sources.as_span(), binding.default_scale);
             }
         }
     }
@@ -166,23 +507,32 @@ namespace GLT::editor {
         };
         {
             mut std::ui::painter p = s.painter();
-            std::ui::rect sw = std::ui::rect{ .x = r.x, .y = r.y + ((r.height - swatch) * 0.5).round(), .width = swatch,
-                .height = swatch };
+            std::ui::rect sw = std::ui::rect{
+                .x = r.x,
+                .y = r.y + ((r.height - swatch) * 0.5).round(),
+                .width = swatch,
+                .height = swatch
+            };
             std::ui::styled::box(mut p, sw, c, (6.0 * k).round());
             std::ui::styled::outline(mut p, sw, t.line_strong, (6.0 * k).round(), 1.0);
             std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), t.muted);
             p.list.push_clip(std::ui::rect{ .x = sw.right(), .y = r.y, .width = name_w, .height = r.height });
-            _ = p.text(std::ui::vec2{ .x = sw.right() + (8.0 * k).round(),
-                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round() }, label, style);
+            _ = p.text(std::ui::vec2{
+                .x = sw.right() + (8.0 * k).round(),
+                .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
+            }, label, style);
             p.list.pop_clip();
         }
         mut bool changed = false;
         {
-            std::ui::rect field = std::ui::rect{ .x = r.x + swatch + name_w, .y = r.y + (3.0 * k).round(),
-                .width = field_w, .height = r.height - (3.0 * k).round() };
+            std::ui::rect field = std::ui::rect{
+                .x = r.x + swatch + name_w,
+                .y = r.y + (3.0 * k).round(),
+                .width = field_w,
+                .height = r.height - (3.0 * k).round()
+            };
             mut std::ui::immediate::scope cell = s.region(std::hash_combine(id, 1), field, 0.0);
-            if (role + 1 < st.color_texts.length() && cell.width(std::ui::px(field_w)).input_text("",
-                mut st.color_texts[role + 1])) {
+            if (role + 1 < st.color_texts.length() && cell.width(std::ui::px(field_w)).input_text("", mut st.color_texts[role + 1])) {
                 match (std::ui::styled::parse_hex(st.color_texts[role + 1].as_str())) {
                     std::some(v) => {
                         if (v != c) {
@@ -194,8 +544,12 @@ namespace GLT::editor {
                 }
             }
         }
-        std::ui::rect button = std::ui::rect{ .x = r.x + swatch + name_w + field_w + (6.0 * k).round(),
-            .y = r.y + ((r.height - eye) * 0.5).round(), .width = eye, .height = eye };
+        std::ui::rect button = std::ui::rect{
+            .x = r.x + swatch + name_w + field_w + (6.0 * k).round(),
+            .y = r.y + ((r.height - eye) * 0.5).round(),
+            .width = eye,
+            .height = eye
+        };
         std::ui::immediate::response resp = s.interact(std::hash_combine(id, 2), button);
         s.tooltip(if (previewing) { "Stop showing where this colour is used" }
             else { "Show where this colour is used: it cycles through the rainbow" });
@@ -208,8 +562,12 @@ namespace GLT::editor {
             }
             f32 size = (15.0 * k).round();
             p.list.draw_icon(std::ui::icon::eye,
-                std::ui::rect{ .x = button.x + ((eye - size) * 0.5).round(),
-                .y = button.y + ((eye - size) * 0.5).round(), .width = size, .height = size },
+                std::ui::rect{
+                    .x = button.x + ((eye - size) * 0.5).round(),
+                    .y = button.y + ((eye - size) * 0.5).round(),
+                    .width = size,
+                    .height = size
+                },
                 if (previewing) { t.accent } else { t.muted.mix(t.text, resp.state.hover) });
         }
         if (resp.clicked) { st.color_preview = if (previewing) { std::none } else { std::some(role) }; }
@@ -250,6 +608,43 @@ namespace GLT::editor {
     }
 
 
+    bool capture_binding_key(mut GLT::editor::state& st, std::windowing::input_state& input) {
+
+        if (st.binding_capture.is_none() || st.binding_captured.is_some()) { return st.binding_capture.is_some(); }
+        if (input.key_pressed(std::windowing::key::escape)) {
+            st.binding_capture = std::none;
+            return true;
+        }
+        for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+            if (st.binding_captured.is_none() && input.key_pressed(a.make())) {
+                st.binding_captured = std::some(std::string::from(a.name));
+            }
+        }
+        // mouse buttons (not the left one: it clicks the page), then the mouse moved far enough or the wheel turned
+        for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+            if (st.binding_captured.is_none() && a.make() != std::windowing::mouse_button::left && input.mouse_pressed(a.make())) {
+                st.binding_captured = std::some(std::format(f"mouse_{a.name}"));
+            }
+        }
+        std::windowing::position moved = input.cursor_delta();
+        st.binding_moved = std::ui::vec2{
+            .x = st.binding_moved.x + cast::round<f32>(moved.x),
+            .y = st.binding_moved.y + cast::round<f32>(moved.y)
+        };
+        f32 wheel = cast::round<f32>(input.scroll().y);
+        if (st.binding_captured.is_none()) {
+            if (std::math::abs(st.binding_moved.x) > 60.0) {
+                st.binding_captured = std::some(std::string::from(if (st.binding_moved.x > 0.0) { "mouse_x+" } else { "mouse_x-" }));
+            } else if (std::math::abs(st.binding_moved.y) > 60.0) {
+                st.binding_captured = std::some(std::string::from(if (st.binding_moved.y > 0.0) { "mouse_y+" } else { "mouse_y-" }));
+            } else if (wheel != 0.0) {
+                st.binding_captured = std::some(std::string::from(if (wheel > 0.0) { "wheel+" } else { "wheel-" }));
+            }
+        }
+        return true;
+    }
+
+
     std::darray<GLT::editor::setting_entry> section_rows(usize section, GLT::input::action_registry& actions) {
 
         mut std::darray<GLT::editor::setting_entry> rows = default;
@@ -258,56 +653,82 @@ namespace GLT::editor {
                 .kind = GLT::editor::setting_kind::accent,
                 .title = std::string::from("Accent colour"),
                 .note = std::string::from("Buttons, selection, focus and the logo"),
-                .symbol = std::ui::icon::eye });
+                .symbol = std::ui::icon::eye
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::brightness,
                 .title = std::string::from("Brightness"),
                 .note = std::string::from("Dark, black for OLED screens, or light"),
-                .symbol = std::ui::icon::light });
+                .symbol = std::ui::icon::light
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::corners,
                 .title = std::string::from("Corners"),
                 .note = std::string::from("Cut, square or rounded panels and controls"),
-                .symbol = std::ui::icon::layout });
+                .symbol = std::ui::icon::layout
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::backdrop,
                 .title = std::string::from("Backdrop"),
                 .note = std::string::from("The pattern behind viewports"),
-                .symbol = std::ui::icon::grid });
+                .symbol = std::ui::icon::grid
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::density,
                 .title = std::string::from("Density"),
                 .note = std::string::from("Spacing and size of every control"),
-                .symbol = std::ui::icon::scale });
+                .symbol = std::ui::icon::scale
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::glow,
                 .title = std::string::from("Glow"),
                 .note = std::string::from("The light around active things"),
-                .symbol = std::ui::icon::bolt });
+                .symbol = std::ui::icon::bolt
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::colours,
                 .title = std::string::from("Theme colours"),
                 .note = std::string::from("Base, panels, lines, text and states"),
-                .symbol = std::ui::icon::layers });
+                .symbol = std::ui::icon::layers
+            });
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::reset,
                 .title = std::string::from("Reset"),
                 .note = std::string::from("Back to the default colours or look"),
-                .symbol = std::ui::icon::undo });
+                .symbol = std::ui::icon::undo
+            });
         } else if (section == 2) {
             for (GLT::editor::action a : GLT::editor::all_actions()) {
                 rows.push(GLT::editor::setting_entry{
                     .kind = GLT::editor::setting_kind::key,
                     .title = std::string::from(GLT::editor::title_of(a)),
-                .note = std::string::from(GLT::editor::description_of(a)),
-                .symbol = std::ui::icon::code, .action = a });
+                    .note = std::string::from(GLT::editor::description_of(a)),
+                    .symbol = std::ui::icon::code,
+                    .action = a
+                });
             }
         } else if (section == 3) {
             rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::windows,
                 .title = std::string::from("New windows open"),
                 .note = std::string::from("Docked into their dockspace, or floating in it"),
-                .symbol = std::ui::icon::layout });
+                .symbol = std::ui::icon::layout
+            });
+        } else if (section == 5) {
+            rows.push(GLT::editor::setting_entry{
+                .kind = GLT::editor::setting_kind::world_file,
+                .title = std::string::from("Game world"),
+                .note = std::string::from("The world the game starts with (project.edp: world)"),
+                .symbol = std::ui::icon::globe,
+                .action_field = std::string::from("game")
+            });
+            rows.push(GLT::editor::setting_entry{
+                .kind = GLT::editor::setting_kind::world_file,
+                .title = std::string::from("Editor world"),
+                .note = std::string::from("The world the editor opens instead (project.edp: editor_world)"),
+                .symbol = std::ui::icon::globe,
+                .action_field = std::string::from("editor")
+            });
         } else if (section == 4) {
             // every field with @bind of every action struct, in the order the sessions fill them
             for (GLT::input::action_type& a : actions.entries()) {
@@ -316,13 +737,29 @@ namespace GLT::editor {
                     else { std::format(f"context {a.context}") };
                 for (GLT::input::field_binding& f : a.fields) {
                     if (!f.bindable) { continue; }
-                    rows.push(GLT::editor::setting_entry{
-                        .kind = GLT::editor::setting_kind::action_binding,
-                        .title = std::format(f"{owner.as_str()} · {GLT::inspect::label_of(f.field).as_str()}"),
-                        .note = std::format(f"{a.type_name}.{f.field} · {context.as_str()}"),
-                        .symbol = std::ui::icon::code,
-                        .action_type = std::string::from(a.type_name),
-                        .action_field = std::string::from(f.field) });
+                    // an input per direction (a bool: a key and a second one), then the sensitivity
+                    std::string field_label = GLT::inspect::label_of(f.field);
+                    for (usize slot : 0..GLT::editor::slot_count(f.kind)) {
+                        rows.push(GLT::editor::setting_entry{
+                            .kind = GLT::editor::setting_kind::action_binding,
+                            .title = std::format(f"{owner.as_str()} · {field_label.as_str()} {GLT::editor::slot_name(f.kind, slot)}"),
+                            .note = std::format(f"{a.type_name}.{f.field} · {context.as_str()}"),
+                            .symbol = std::ui::icon::code,
+                            .action_type = std::string::from(a.type_name),
+                            .action_field = std::string::from(f.field),
+                            .action_slot = slot
+                        });
+                    }
+                    if (f.kind != GLT::input::field_kind::flag) {
+                        rows.push(GLT::editor::setting_entry{
+                            .kind = GLT::editor::setting_kind::action_scale,
+                            .title = std::format(f"{owner.as_str()} · {field_label.as_str()} sensitivity"),
+                            .note = std::string::from("What its inputs are multiplied by"),
+                            .symbol = std::ui::icon::code,
+                            .action_type = std::string::from(a.type_name),
+                            .action_field = std::string::from(f.field)
+                        });
+                    }
                 }
             }
         }
@@ -335,8 +772,6 @@ namespace GLT::editor {
         return match (kind) {
             GLT::editor::setting_kind::colours => 6.0 * (40.0 * density).round(),
             GLT::editor::setting_kind::accent => (40.0 * density).round(),
-            // the field, and a line for why its text can't be bound
-            GLT::editor::setting_kind::action_binding => (36.0 * density.max(1.0)).round() + (16.0 * density).round(),
             _ => (36.0 * density.max(1.0)).round(),         // the editor's buttons and segments don't shrink
         };
     }
@@ -356,8 +791,12 @@ namespace GLT::editor {
                 f32 step = (40.0 * k).round();
                 std::ui::rect all = inner.allocate(std::ui::vec2{ .x = inner.available_width(), .y = h });
                 for (usize i : 0..8) {
-                    std::ui::rect sw = std::ui::rect{ .x = all.x + 3.0 + cast::round<f32>(i) * step,
-                        .y = all.y + ((h - side) * 0.5).round(), .width = side, .height = side };
+                    std::ui::rect sw = std::ui::rect{
+                        .x = all.x + 3.0 + cast::round<f32>(i) * step,
+                        .y = all.y + ((h - side) * 0.5).round(),
+                        .width = side,
+                        .height = side
+                    };
                     std::ui::immediate::response resp = inner.interact(std::hash_combine(id, cast<u64>(i)), sw);
                     std::ui::color c = GLT::editor::accent_at(i);
                     if (resp.clicked) { look.accent = c; }
@@ -367,8 +806,7 @@ namespace GLT::editor {
                         std::ui::styled::outline(mut p, sw.expanded(3.0), t.text, radius + 1.0, 2.0);
                     }
                     else if (resp.state.hover > 0.0) {
-                        std::ui::styled::outline(mut p, sw.expanded(3.0), c.with_alpha(0.6 * resp.state.hover), radius + 1.0,
-                            1.5);
+                        std::ui::styled::outline(mut p, sw.expanded(3.0), c.with_alpha(0.6 * resp.state.hover), radius + 1.0, 1.5);
                     }
                     std::ui::styled::box(mut p, sw, c, radius);
                     if (look.accent == c) {
@@ -380,8 +818,12 @@ namespace GLT::editor {
                 f32 field_w = (110.0 * k).round().min((all.right() - field_x).max(0.0));
                 if (st.color_texts.length() > 0 && field_w > 0.0) {
                     mut std::ui::immediate::scope cell = inner.region(std::hash_combine(id, 100),
-                        std::ui::rect{ .x = field_x, .y = all.y + (3.0 * k).round(), .width = field_w,
-                        .height = h - (3.0 * k).round() }, 0.0);
+                        std::ui::rect{
+                            .x = field_x,
+                            .y = all.y + (3.0 * k).round(),
+                            .width = field_w,
+                            .height = h - (3.0 * k).round()
+                        }, 0.0);
                     if (cell.width(std::ui::px(field_w)).input_text("", mut st.color_texts[0])) {
                         match (std::ui::styled::parse_hex(st.color_texts[0].as_str())) {
                             std::some(v) => {
@@ -428,10 +870,8 @@ namespace GLT::editor {
                         else { std::ui::backdrop_style::dots };
                 }
             },
-            GLT::editor::setting_kind::density => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.density,
-                0.7, 1.4); },
-            GLT::editor::setting_kind::glow => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.glow, 0.0,
-                1.0); },
+            GLT::editor::setting_kind::density => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.density, 0.7, 1.4); },
+            GLT::editor::setting_kind::glow => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.glow, 0.0, 1.0); },
             GLT::editor::setting_kind::colours => {
                 mut bool typed = false;
                 std::array<std::str, 11> names = ["base", "chrome", "panel", "sunken", "line", "line strong", "text",
@@ -443,8 +883,12 @@ namespace GLT::editor {
                 f32 cell_w = ((all.width - gap) * 0.5).floor();
                 for (usize i : 0..GLT::editor::role_count) {
                     if (i + 1 >= st.color_texts.length()) { break; }
-                    std::ui::rect r = std::ui::rect{ .x = all.x + cast::round<f32>(i % 2) * (cell_w + gap),
-                        .y = all.y + cast::round<f32>(i / 2) * row_h, .width = cell_w, .height = row_h };
+                    std::ui::rect r = std::ui::rect{
+                        .x = all.x + cast::round<f32>(i % 2) * (cell_w + gap),
+                        .y = all.y + cast::round<f32>(i / 2) * row_h,
+                        .width = cell_w,
+                        .height = row_h
+                    };
                     mut std::ui::color c = GLT::editor::role_color(look.colors, i);
                     if (GLT::editor::color_field(mut inner, mut st, r, i, names[i], mut c)) {
                         GLT::editor::set_role_color(mut look.colors, i, c);
@@ -455,13 +899,11 @@ namespace GLT::editor {
             },
             GLT::editor::setting_kind::reset => {
                 mut std::ui::immediate::scope row = inner.row();
-                if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Reset colours", false,
-                    std::hash_combine(id, 1))) {
+                if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Reset colours", false, std::hash_combine(id, 1))) {
                     look.colors = std::ui::styled::color_set::defaults(look.mode);
                 }
                 _ = row.allocate(std::ui::vec2{ .x = 8.0, .y = 32.0 });
-                if (GLT::editor::button(mut row, t, std::ui::icon::refresh, "Reset look", false,
-                    std::hash_combine(id, 2))) {
+                if (GLT::editor::button(mut row, t, std::ui::icon::refresh, "Reset look", false, std::hash_combine(id, 2))) {
                     look = std::ui::styled::settings{};
                 }
             },
@@ -492,8 +934,7 @@ namespace GLT::editor {
                         _ = GLT::editor::keys(mut p, t, std::ui::vec2{ .x = r.x, .y = r.y + 5.0 }, chord.as_str());
                     }
                     else {
-                        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 8.0 }, "None",
-                            GLT::editor::ui_text(12.5, t.faint));
+                        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 8.0 }, "None", GLT::editor::ui_text(12.5, t.faint));
                     }
                 }
                 if (GLT::editor::button(mut row, t, std::ui::icon::none, if (waiting) { "Cancel" } else { "Rebind" },
@@ -502,16 +943,14 @@ namespace GLT::editor {
                 }
                 if (!(st.keys.of(a) == defaults.of(a))) {
                     _ = row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
-                    if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Default", false,
-                        std::hash_combine(id, 2))) {
+                    if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Default", false, std::hash_combine(id, 2))) {
                         st.keys.set(a, defaults.of(a));
                         st.settings_changed = true;
                     }
                 }
                 if (st.keys.of(a).is_bound()) {
                     _ = row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
-                    if (GLT::editor::button(mut row, t, std::ui::icon::close, "Unbind", false,
-                        std::hash_combine(id, 3))) {
+                    if (GLT::editor::button(mut row, t, std::ui::icon::close, "Unbind", false, std::hash_combine(id, 3))) {
                         st.keys.set(a, GLT::editor::chord{});
                         st.settings_changed = true;
                     }
@@ -519,6 +958,12 @@ namespace GLT::editor {
             },
             GLT::editor::setting_kind::action_binding => {
                 GLT::editor::action_binding_controls(mut inner, mut st, mut actions, e, id);
+            },
+            GLT::editor::setting_kind::action_scale => {
+                GLT::editor::action_scale_controls(mut inner, mut st, mut actions, e);
+            },
+            GLT::editor::setting_kind::world_file => {
+                GLT::editor::world_file_controls(mut inner, mut st, e.action_field.as_str() == "editor");
             },
             GLT::editor::setting_kind::windows => {
                 std::array<std::str, 2> labels = ["Docked", "Floating"];
@@ -536,8 +981,7 @@ namespace GLT::editor {
 
         mut std::ui::styled::settings look = st.look;
         match (st.color_preview) {
-            std::some(role) => GLT::editor::set_role_color(mut look.colors, role,
-                GLT::editor::rainbow(cast::round<f32>(st.clock * 0.5))),
+            std::some(role) => GLT::editor::set_role_color(mut look.colors, role, GLT::editor::rainbow(cast::round<f32>(st.clock * 0.5))),
             std::none => {},
         }
         return look;

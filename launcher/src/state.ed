@@ -5,6 +5,7 @@ import data::settings;
 import data::projects;
 import data::engines;
 import data::wiki;
+import engine::plugin_system::catalog;
 
 
 
@@ -36,8 +37,7 @@ namespace GLT::launcher {
             std::some(r) => move r,
             std::none => return default,
         };
-        return match (std::process::command::make("git").arg("-C").arg(repo.as_str()).arg("remote").arg("get-url")
-            .arg("origin").run()) {
+        return match (std::process::command::make("git").arg("-C").arg(repo.as_str()).arg("remote").arg("get-url").arg("origin").run()) {
             std::ok(out) => if (out.status.success()) { GLT::launcher::wiki_url_of(out.stdout.as_str()) }
                 else { default },
             std::error(_) => default,
@@ -106,11 +106,27 @@ namespace GLT::launcher {
             },
         };
         std::windowing::dialog_options options = match (use) {
-            GLT::launcher::dialog_use::add_project => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "Add a project folder", .start = start },
-            GLT::launcher::dialog_use::project_location => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "Where the project folder goes", .start = start },
-            GLT::launcher::dialog_use::thumbnail => std::windowing::dialog_options{ .title = "Thumbnail",
-                .start = start, .filter = "*.png *.jpg *.jpeg *.qoi" },
-            GLT::launcher::dialog_use::add_engine => std::windowing::dialog_options{ .kind = std::windowing::dialog_kind::folder, .title = "An engine folder (with the engine executable)", .start = start },
+            GLT::launcher::dialog_use::add_project => std::windowing::dialog_options{
+                .kind = std::windowing::dialog_kind::open_file,
+                .title = "Add a project (its project.edp)",
+                .start = start,
+                .filter = "*.edp"
+            },
+            GLT::launcher::dialog_use::project_location => std::windowing::dialog_options{
+                .kind = std::windowing::dialog_kind::folder,
+                .title = "Where the project folder goes",
+                .start = start
+            },
+            GLT::launcher::dialog_use::thumbnail => std::windowing::dialog_options{
+                .title = "Thumbnail",
+                .start = start,
+                .filter = "*.png *.jpg *.jpeg *.qoi"
+            },
+            GLT::launcher::dialog_use::add_engine => std::windowing::dialog_options{
+                .kind = std::windowing::dialog_kind::folder,
+                .title = "An engine folder (with the engine executable)",
+                .start = start
+            },
         };
         std::log::trace(f"file dialog [{std::meta::name_of(use)}] from [{start}]");
         st.dialog = std::some(std::windowing::file_dialog::show(options));
@@ -134,8 +150,7 @@ namespace GLT::launcher {
             GLT::launcher::notify(mut st, std::format(f"[{st.projects[index].root}] has no project file").as_str(), true);
             return;
         }
-        usize engine = match (GLT::launcher::engine_for(st.engines.as_span(), st.projects[index].engine,
-            st.settings.default_engine)) {
+        usize engine = match (GLT::launcher::engine_for(st.engines.as_span(), st.projects[index].engine, st.settings.default_engine)) {
             std::some(e) => e,
             std::none => {
                 GLT::launcher::notify(mut st, "no engine found: add one on the Engines page", true);
@@ -143,20 +158,19 @@ namespace GLT::launcher {
             },
         };
         std::filesystem::path exe = GLT::launcher::engine_executable(st.engines[engine]);
+        std::filesystem::path file = std::filesystem::path::from(st.projects[index].root.as_str()) / GLT::launcher::project_file;
         mut std::process::command cmd = std::process::command::make(exe.as_str())
-            .arg(st.projects[index].root.as_str())
+            .arg(file.as_str())
             .arg("--log-level").arg(std::meta::name_of(st.settings.log_level))
             .working_dir(st.engines[engine].dir.as_str());
         for (std::str extra : st.projects[index].args.as_str().split(' ')) {
             if (!extra.trim().is_empty()) { cmd = cmd.arg(extra.trim()); }
         }
-        std::log::trace(
-            f"launch [{exe.as_str()}] in [{st.engines[engine].dir.as_str()}] for [{st.projects[index].root}]");
+        std::log::trace(f"launch [{exe.as_str()}] in [{st.engines[engine].dir.as_str()}] for [{st.projects[index].root}]");
         match (cmd.spawn()) {
             std::ok(_) => {
                 st.projects[index].last_opened = st.now;
-                std::log::info(
-                    f"started [{st.projects[index].name}] with engine [{st.engines[engine].label}]: the launcher closes");
+                std::log::info(f"started [{st.projects[index].name}] with engine [{st.engines[engine].label}]: the launcher closes");
                 save_list(mut st);
                 st.quit = true;
             },
@@ -183,8 +197,7 @@ namespace GLT::launcher {
                 st.dialog = std::none;
                 st.no_dialog = true;
                 st.adding = st.dialog_for == GLT::launcher::dialog_use::add_project;
-                GLT::launcher::notify(mut st,
-                    "no file dialog on this system (install kdialog or zenity): type the path instead", true);
+                GLT::launcher::notify(mut st, "no file dialog on this system (install kdialog or zenity): type the path instead", true);
             },
             std::windowing::dialog_state::chosen(path) => {
                 std::log::trace(f"file dialog [{std::meta::name_of(st.dialog_for)}] chose [{path}]");
@@ -230,6 +243,20 @@ namespace GLT::launcher {
     void finish_edit(mut GLT::launcher::state& st) {
 
         st.draft.tags = GLT::launcher::split_list(st.draft_tags.as_str(), ',');
+        // the plugins picked automatically for the targets are written down, so the project keeps them
+        match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
+            std::some(e) => {
+                GLT::catalog::selection chosen = GLT::catalog::resolve(st.engines[e].catalog.as_span(), st.draft.plugins.as_span());
+                for (std::string& picked : chosen.picked) {
+                    mut bool there = picked.is_empty();
+                    for (std::string& n : st.draft.plugins) {
+                        if (n == picked) { there = true; }
+                    }
+                    if (!there) { st.draft.plugins.push(picked.clone()); }
+                }
+            },
+            std::none => {},
+        }
         match (st.editing) {
             std::some(i) => {
                 match (GLT::launcher::save_project(st.draft)) {
@@ -245,8 +272,7 @@ namespace GLT::launcher {
                 }
             },
             std::none => {
-                match (GLT::launcher::create_project(st.new_location.as_str(), st.draft.name.as_str(),
-                    st.draft.engine)) {
+                match (GLT::launcher::create_project(st.new_location.as_str(), st.draft.name.as_str(), st.draft.engine)) {
                     std::ok(made) => {
                         mut GLT::launcher::project p = st.draft.clone();
                         p.root = made.root.clone();
@@ -280,7 +306,12 @@ namespace GLT::launcher {
 
     void add_existing(mut GLT::launcher::state& st, std::str root) {
 
-        std::str dir = root.trim();
+        std::str given = root.trim();
+        std::filesystem::path folder = if (given.ends_with(".edp")) { std::filesystem::path::from(given).parent() }
+            else { std::filesystem::path::from(given) };
+        std::str dir = if (folder.as_str().length() > 1 && folder.as_str().ends_with("/")) {
+            folder.as_str().slice(0, folder.as_str().length() - 1)
+        } else { folder.as_str() };
         mut bool known = false;
         for (GLT::launcher::project& p : st.projects) {
             if (p.root.as_str() == dir) { known = true; }

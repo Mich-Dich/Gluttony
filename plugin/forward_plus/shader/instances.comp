@@ -1,0 +1,126 @@
+// Instance culling: one invocation per draw record. The record's bounding sphere, moved by its instance's model
+// matrix, is tested against the six planes of the camera's frustum; a record in view picks its level of detail by
+// the sphere's size on screen (std::geometry::select_level: the highest level whose screen size the size doesn't
+// exceed; none below the cull size) and writes an indexed indirect command into its group, packed by the group's
+// count (or at its own slot, instance count 0 when out of view). Records of virtual geometry are left to the cluster
+// culling (clusters.comp). Records without a sphere (w < 0) are always drawn at level 0. With occlusion culling it runs
+// twice (draw_in_phase): first for what was seen last frame, then, against the depth pyramid, for the rest.
+// A shadow view's culling (depth SHADOW_CULLING) tests the view's frustum without its near plane, picks levels as the
+// camera does (the view's frame keeps the camera's position and projection), draws cluster records from their level 0
+// and leaves out what casts no shadow; it counts nothing.
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.count) {
+        return;
+    }
+    draw_record r = pc.records.items[index];
+    bool shadow = pc.depth == SHADOW_CULLING;
+    if (shadow) {
+        if ((r.mode & RECORD_NO_SHADOW) != 0u) {
+            return;
+        }
+    } else if ((r.mode & RECORD_CLUSTERS) != 0u) {
+        return;
+    }
+    if (shadow) {
+        mat4 m = pc.instances.items[r.instance].model;
+        uint first = r.first_index[0].x;
+        uint total = r.index_count[0].x;
+        uint chosen = 0u;
+        if (r.sphere.w >= 0.0) {
+            vec3 c = (m * vec4(r.sphere.xyz, 1.0)).xyz;
+            float rad = r.sphere.w * max_scale(m);
+            if (!in_frustum_far(pc.frame.view_projection, c, rad)) {
+                return;
+            }
+            if ((r.mode & RECORD_CLUSTERS) == 0u) {
+                float size = projected_size(c, rad);
+                if (size < r.cull_size) {
+                    return;
+                }
+                for (uint i = 1u; i < r.level_count; i++) {
+                    if (size <= r.screen_size[i >> 2u][i & 3u]) {
+                        chosen = i;
+                    }
+                }
+            }
+        }
+        if ((r.mode & RECORD_CLUSTERS) != 0u) {
+            first = r.shadow_first;
+            total = r.shadow_count;
+        } else {
+            first = r.first_index[chosen >> 2u][chosen & 3u];
+            total = r.index_count[chosen >> 2u][chosen & 3u];
+        }
+        if (total == 0u) {
+            return;
+        }
+        uint at = take_command(r);
+        if (at == 0xffffffffu) {
+            return;
+        }
+        pc.commands.items[at] = draw_command(total, 1u, first, r.vertex_offset, at);
+        pc.infos.items[at] = written_info(r.instance, (chosen << 24u) | (r.instance & 0xffffffu));
+        return;
+    }
+    if (pc.phase == 0u) {
+        atomicAdd(pc.counters.records, 1u);
+    }
+    mat4 model = pc.instances.items[r.instance].model;
+    bool visible = true;
+    uint level = 0u;
+    vec3 center = vec3(0.0);
+    float radius = -1.0;
+    if (r.sphere.w >= 0.0) {
+        center = (model * vec4(r.sphere.xyz, 1.0)).xyz;
+        radius = r.sphere.w * max_scale(model);
+        visible = in_frustum(pc.frame.view_projection, center, radius);
+        float size = projected_size(center, radius);
+        if (visible && size < r.cull_size) {
+            visible = false;
+        }
+        for (uint i = 1u; i < r.level_count; i++) {
+            if (size <= r.screen_size[i >> 2u][i & 3u]) {
+                level = i;
+            }
+        }
+    }
+    if (pc.frame.forced_level != 0xffffffffu) {
+        level = min(pc.frame.forced_level, r.level_count - 1u);
+    }
+    uint count = r.index_count[level >> 2u][level & 3u];
+    if (count == 0u) {
+        visible = false;
+    }
+    if (!visible) {
+        if (pc.phase == 0u) {
+            atomicAdd(pc.counters.culled, 1u);
+            if (pc.compact == 0u || (r.mode & RECORD_FIXED) != 0u) {
+                uint at = take_command(r);
+                pc.commands.items[at] = draw_command(0u, 0u, 0u, 0, at);
+            }
+        } else if (pc.hzb_width != 0u) {
+            pc.visibility.items[index] = 0u;
+        }
+        return;
+    }
+    // without a sphere: drawn in phase 0
+    bool draw = radius < 0.0 ? pc.phase == 0u : draw_in_phase(index, center, radius);
+    if (!draw) {
+        return;
+    }
+    uint at = take_command(r);
+    if (at == 0xffffffffu) {
+        return;
+    }
+    pc.commands.items[at] = draw_command(count, 1u, r.first_index[level >> 2u][level & 3u], r.vertex_offset, at);
+    pc.infos.items[at] = written_info(r.instance, (level << 24u) | (r.instance & 0xffffffu));
+    atomicAdd(pc.counters.drawn, 1u);
+    atomicAdd(pc.counters.triangles, count / 3u);
+    if (level > 0u) {
+        atomicAdd(pc.counters.lod_draws, 1u);
+    }
+}

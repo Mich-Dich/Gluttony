@@ -1,0 +1,91 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::asset {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class template_registry {
+    public:
+
+        static GLT::asset::template_registry make() { return GLT::asset::template_registry{}; }
+
+
+        void add(GLT::asset::asset_template given) mut {
+
+            for (mut GLT::asset::asset_template& t : list) {
+                if (t.label == given.label && t.extension == given.extension) {
+                    t = move given;
+                    return;
+                }
+            }
+            list.push(move given);
+        }
+
+
+        std::span<GLT::asset::asset_template> entries() { return list.as_span(); }
+
+
+        std::result<std::string, std::string> create(std::str label, std::str folder) {
+
+            for (GLT::asset::asset_template& t : list) {
+                if (t.label.as_str() != label) { continue; }
+                mut std::string file = std::format(f"{folder}/{label}.{t.extension.as_str()}");
+                mut u32 n = 2;
+                while (std::filesystem::exists(std::filesystem::path::from(file.as_str()))) {
+                    file = std::format(f"{folder}/{label} {n}.{t.extension.as_str()}");
+                    n += 1;
+                }
+                match (t.create(file.as_str())) {
+                    std::ok(_) => return std::ok(move file),
+                    std::error(why) => return std::error(move why),
+                }
+            }
+            return std::error(std::format(f"nothing makes a '{label}'"));
+        }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            usize before = list.length();
+            list.retain([&owns](GLT::asset::asset_template& t) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(t.create) });
+            });
+            return before - list.length();
+        }
+
+    private:
+        std::darray<GLT::asset::asset_template>     list = default;
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,10 +1,18 @@
 
 import std;
 import app::state;
+import engine::game::services;
+import engine::render::scene;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
+
+// The Mesh editor: a window of the main dockspace with a dockspace of its own (window::layouts), its panels the Mesh
+// outliner (left), the Mesh view (middle) and Mesh details (right). Meshes are opened from Content (a double-click on a .gmesh) and shown as tabs; one at a time
+// is shown in the preview and measured. Optimizing goes through GLT::game::services.mesh_processing (the
+// mesh_optimizer plugin) and is an edit of the asset: Save writes it, Undo and Redo (Edit menu, Ctrl+Z, Ctrl+Shift+Z)
+// step through the edits
 
 namespace GLT::editor {
 
@@ -18,11 +26,48 @@ namespace GLT::editor {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // The mesh editor's preview panels: a window with a dockspace of its own whose panels dock only in it
-    void mesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, std::ui::texture image);
+    // Asks the Mesh editor to open the content-relative `path` (or to show it when it is open) and to be shown
+    void open_mesh(mut GLT::editor::state& st, std::str path);
 
 
-    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    // Before a frame: what was asked of the Mesh editor (open a mesh, undo, redo), and the shown mesh measured again
+    // when it changed (an edit, a reload)
+    void mesh_requests(mut GLT::editor::state& st, mut GLT::game::services& services);
+
+
+    // The Mesh view: a tab per open mesh, the preview (drag to orbit, the wheel to zoom), the renderer's views and
+    // the ground and bounds switches
+    void mesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // Mesh details, right of the preview: the shown mesh's file, Save, Undo, Redo and Close, its geometry detail (the
+    // mode, levels of detail as a chart with their settings, virtual geometry), how the preview draws it, Optimize
+    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::game::services& services);
+
+
+    // The Mesh outliner, left of the preview: either the outliner (the summary as tiles, the parts with their share of
+    // the triangles, the checks, the GPU statistics with the preview's live graphs) or the rendering analysis (what
+    // each detail system draws and costs over distance as graphs, the sides seen, the recommendation, the flight)
+    void mesh_outliner(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::game::services& services);
+
+
+    // What the mesh at the content-relative `target` has authored (its detail mode, levels or clusters), read before it
+    // is imported again; none when it has nothing of it (or isn't there)
+    std::option<GLT::render::mesh_detail> authored_detail(mut std::asset::registry& assets, std::str target);
+
+
+    // The mesh just imported to `target` given back its authored detail: levels and clusters built again with the
+    // settings it had (with the processor the Mesh editor keeps), its mode, then saved
+    void restore_detail(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str target, GLT::render::mesh_detail authored);
+
+
+    // The preview's world (session role preview) in step with st.mesh: made the first time (a camera, three lights, a
+    // ground, the bounds' lines and the mesh's entity), then the shown mesh, the ground and the bounds placed for its
+    // bounds, and the camera on its orbit around them
+    void update_preview_world(mut std::ecs::world& world, mut GLT::editor::state& st,
+        mut std::asset::registry& assets);
 
     // TEMPLATE DECLARATION ============================================================================================
 

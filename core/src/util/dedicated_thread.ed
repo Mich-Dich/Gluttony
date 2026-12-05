@@ -42,7 +42,11 @@ namespace GLT {
                 for (GLT::job work : input) { work(); }                 // until the queue is closed and drained
                 std::log::trace(f"thread [{name}] stopped");
             });
-            return GLT::dedicated_thread{ .label = name, .queue = move queue, .thread = move thread };
+            return GLT::dedicated_thread{
+                .label = name,
+                .queue = move queue,
+                .thread = move thread
+            };
         }
 
 
@@ -65,6 +69,7 @@ namespace GLT {
         }
 
     private:
+
         std::static_str                     label = "";
         std::channel<GLT::job>              queue = std::channel<GLT::job>::unbounded();
         std::thread::handle<void>           thread;                    // joined when destroyed

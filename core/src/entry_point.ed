@@ -28,7 +28,13 @@ import application;
 
 std::exit_code main(std::span<std::str> args) {
 
-    mut GLT::application app = match (GLT::application::make(args)) {
+    std::thread::set_current_name("main");
+    GLT::options opts = match (std::args::parse<GLT::options>(args)) {
+        std::ok(parsed) => move parsed,
+        std::error(e) => return e.report(),
+    };
+
+    mut GLT::application app = match (GLT::application::make(move opts)) {
         std::ok(made) => move made,
         std::error(code) => return code,
     };

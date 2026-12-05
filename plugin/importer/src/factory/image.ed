@@ -37,7 +37,10 @@ namespace importer {
             mut std::darray<std::asset::binding> out = default;
             std::array<std::str, 4> extensions = ["png", "jpg", "jpeg", "qoi"];
             for (std::str e : extensions) {
-                out.push(std::asset::binding{ .extension = std::string::from(e), .kind = std::string::from("glt.texture") });
+                out.push(std::asset::binding{
+                    .extension = std::string::from(e),
+                    .kind = std::string::from("glt.texture")
+                });
             }
             return out;
         }

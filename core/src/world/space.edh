@@ -40,6 +40,7 @@ namespace GLT::world {
         bool operator==(GLT::world::region_id& other) = default;
     }
 
+
     // A position in the whole world (f64), not relative to a region
     struct world_point {
 
@@ -57,6 +58,7 @@ namespace GLT::world {
 
         void format(mut std::formatter& out);
     }
+
 
     // Where a region is: its origin in the world and its rotation. Local positions are f32 in this frame
     struct frame {
@@ -89,6 +91,7 @@ namespace GLT::world {
         std::math::mat4x3 into(GLT::world::frame& other, std::math::mat4x3 local);
     }
 
+
     // The shape of a region in its frame, centred on the origin
     enum region_shape : u8 {
 
@@ -96,12 +99,14 @@ namespace GLT::world {
         sphere(f32),                                                // radius
     }
 
+
     // How an entity belongs to its region
     enum membership : u8 {
 
         owned,                                                      // loads, unloads and is saved with the region
         roaming,                                                    // the same, and moves to the region it walks into
     }
+
 
     // Where a region is in its life
     enum region_state : u8 {
@@ -112,29 +117,27 @@ namespace GLT::world {
         unloading,                                                  // wanted no more; unloads after the world's delay
     }
 
+
     // A region of the world map
     struct region_info {
 
         GLT::world::region_id                       id = default;
         std::string                                 name = default;
         GLT::world::region_id                       parent = default;
-        // the origin in the parent's frame (the world's without one)
-        std::math::vec3<f64>                        offset = default;
-        // degrees: pitch, yaw, roll in the parent's frame
-        std::math::vec3                             turn = default;
-        GLT::world::frame                           place = default;    // the frame in the world, from offset and turn
-        GLT::world::region_shape                    shape = GLT::world::region_shape::box(std::math::vec3::make(8.0,
-            4.0, 8.0));
-        std::string                                 file = default;     // the region's entities, next to the world file
-        u8                                          lods = 1;           // detail levels; 0 is the most detailed
+        std::math::vec3<f64>                        offset = default;    // in the parent's frame (the world's without one)
+        std::math::vec3                             turn = default;      // degrees: pitch, yaw, roll in the parent's frame
+        GLT::world::frame                           place = default;     // the frame in the world, from offset and turn
+        GLT::world::region_shape                    shape = GLT::world::region_shape::box(std::math::vec3::make(8.0, 4.0, 8.0));
+        std::string                                 file = default;      // the region's entities, next to the world file
+        u8                                          lods = 1;            // detail levels; 0 is the most detailed
         // ---- kept by the streamer ----
         GLT::world::region_state                    state = GLT::world::region_state::unloaded;
-        u8                                          lod = 0;            // the level it is loaded with
-        // how much the observers want it now; 0 not at all
-        f32                                         priority = 0.0;
-        usize                                       entities = 0;       // members while loaded
-        bool                                        changed = false;    // its entities differ from its file
+        u8                                          lod = 0;             // the level it is loaded with
+        f32                                         priority = 0.0;      // 0: not wanted
+        usize                                       entities = 0;        // members while loaded
+        bool                                        changed = false;     // its entities differ from its file
     }
+
 
     // A way between two regions: a portal, a door, an open side. `at`, `normal` and `half_size` are in `from`'s frame
     struct link {
@@ -146,6 +149,7 @@ namespace GLT::world {
         std::math::vec2                             half_size = std::math::vec2::make(1.0, 1.5);
     }
 
+
     // A folder of the World panel: kept so a folder stays when nothing is filed in it (entities name their folder
     // themselves, GLT::world::folder). `region` none: a folder of the global entities
     struct folder_entry {
@@ -154,6 +158,7 @@ namespace GLT::world {
         std::string                                 path = default;
     }
 
+
     // How much a region is wanted, and at which detail
     struct relevance {
 
@@ -161,12 +166,12 @@ namespace GLT::world {
         u8                                          lod = 0;
     }
 
+
     // Something that wants the world around it loaded: a camera, a player, a network peer
     struct observer_view {
 
         GLT::world::world_point                     at = default;
-        // the region it is in, none outside every region
-        GLT::world::region_id                       region = default;
+        GLT::world::region_id                       region = default;    // none: outside every region
         f32                                         weight = 1.0;
     }
 
@@ -201,10 +206,20 @@ namespace GLT::world {
     @std::ecs::persist{ .name = "glt.member" }
     struct member {
 
-        // none: put it in the region its transform is in
-        GLT::world::region_id                       region = default;
+        GLT::world::region_id                       region = default;    // none: the region its transform is in
         GLT::world::membership                      kind = GLT::world::membership::owned;
     }
+
+
+    // The world's own entity: one per world, always there wherever the observers are (it is in no region), saved in
+    // "<world file's stem>.global" next to the world file. What belongs to the whole world goes on it: the sky, the
+    // environment (components with @GLT::inspect::world_only can only be added to it)
+    @std::ecs::persist{ .name = "glt.world_entity" }
+    struct world_entity {
+
+        u32                                         version = 1;
+    }
+
 
     // An entity the world loads around: what an active camera is without one. `weight` scales how much it wants
     @std::ecs::persist{ .name = "glt.observer" }
@@ -219,8 +234,29 @@ namespace GLT::world {
     @std::event::request
     struct save_requested {
 
-        std::string                                 reason = default;   // for the log
+        std::string                                 reason = default;    // for the log
     }
+
+
+    // Asks the world plugin to close the session's world and open the world file `file` (absolute; its region files are
+    // next to it). Claimed by the world plugin in every session it streams; a copy (Play) ignores it. What the world
+    // open before has unsaved is lost: save first
+    @std::event::request
+    struct open_world_requested {
+
+        std::filesystem::path                       file = default;
+    }
+
+
+    // The world plugin opened a world file in a session, or couldn't (posted on the engine's router)
+    struct world_opened {
+
+        bool                                        ok = false;
+        std::filesystem::path                       file = default;
+        std::string                                 name = default;     // the world's name, from its file
+        std::string                                 message = default;  // what went wrong
+    }
+
 
     // The world was saved, or saving failed
     struct world_saved {
@@ -230,6 +266,7 @@ namespace GLT::world {
         usize                                       regions = 0;        // region files written
     }
 
+
     // A region's entities are in the world
     struct region_loaded {
 
@@ -237,6 +274,7 @@ namespace GLT::world {
         std::string                                 name = default;
         usize                                       entities = 0;
     }
+
 
     // A region's entities left the world (kept in memory until the world is saved)
     struct region_unloaded {
@@ -288,8 +326,7 @@ namespace GLT::world {
 
         // The deepest region whose shape holds `point`. `keep` (the region something is in now) wins while `point` is
         // less than `margin` outside it, so things on a border don't flip between regions
-        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep,
-            f32 margin);
+        std::option<GLT::world::region_id> locate(GLT::world::world_point point, GLT::world::region_id keep, f32 margin);
 
         // Places every region again from its offset and turn (parents before children); after the regions changed
         void place_regions() mut;
@@ -301,14 +338,15 @@ namespace GLT::world {
         void clear() mut;
 
         // ---- set by the world plugin ----
-        std::string                                 name = default;     // the world's name
-        std::filesystem::path                       file = default;     // the world file; empty: no world is open
-        std::string                                 layout = default;   // the layout's name
-        std::darray<GLT::world::region_info>        regions = default;  // region `id` is at `id.value - 1`
+        std::string                                 name = default;       // the world's name
+        std::filesystem::path                       file = default;       // the world file; empty: no world is open
+        std::string                                 layout = default;     // the layout's name
+        std::darray<GLT::world::region_info>        regions = default;    // region `id` is at `id.value - 1`
         std::darray<GLT::world::link>               links = default;
-        std::darray<GLT::world::folder_entry>       folders = default;  // the editor's folders, saved in the world file
-        u64                                         generation = 0;     // changes when regions are added or removed
+        std::darray<GLT::world::folder_entry>       folders = default;    // the editor's folders, saved in the world file
+        u64                                         generation = 0;       // changes when regions are added or removed
     }
+
 
     // Transforms relative to an eye: what a renderer draws, so the GPU never sees large coordinates. Made once per pass
     // with each region's matrix, then cheap per entity

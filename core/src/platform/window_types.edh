@@ -41,22 +41,18 @@ namespace GLT::platform {
 
         std::string                                 title = std::string::from("Gluttony");
         std::windowing::size                        size = std::windowing::size{ .width = 1600, .height = 900 };
-        std::option<std::windowing::point>          position = std::none;   // none: the window manager decides
+        std::option<std::windowing::point>          position = std::none;                           // none: the window manager decides
         window_state                                state = window_state::windowed;
         bool                                        resizable = true;
-        bool                                        decorated = true;       // title bar and borders
+        bool                                        decorated = true;                               // title bar and borders
         bool                                        visible = true;
-        // OpenGL only: Vulkan sets it on the swapchain
-        bool                                        vsync = false;
+        bool                                        vsync = false;                                  // OpenGL only (Vulkan: the swapchain)
         std::windowing::cursor_mode                 cursor = std::windowing::cursor_mode::normal;
         std::windowing::redraw                      redraw = std::windowing::redraw::continuous;
 
-        // none: a window without graphics (input only, software drawing)
-        std::option<std::graphics::api>             graphics = std::some(GLT::platform::opengl);
+        std::option<std::graphics::api>             graphics = std::some(GLT::platform::opengl);    // none: no graphics (input, software drawing)
 
-        // Whether the window closes itself when the user closes it. The main window doesn't: the application ends the
-        // loop instead
-        bool                                        close_on_request = true;
+        bool                                        close_on_request = true;                        // the main window doesn't: the loop ends instead
     }
 
 

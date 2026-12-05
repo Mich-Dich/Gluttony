@@ -1,0 +1,64 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Assets made from nothing: what the Content browser's New menu offers besides folders and materials. The engine and
+// its plugins register them (one registry for every session: GLT::game::services.templates); a plugin's go when it is
+// unloaded, like its inspectors and action structs.
+//
+//     ctx.services.templates.add(GLT::asset::asset_template{
+//         .label = "World",
+//         .extension = "world",
+//         .note = "An empty world with a start region",
+//         .create = [](std::str file) -> std::result<void, std::string> { ... write it ... },
+//     });
+
+namespace GLT::asset {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A kind of asset the Content browser can make
+    struct asset_template {
+
+        std::string                                 label = default;        // "World": the menu's item, the new file's name
+        std::string                                 extension = default;    // without the dot
+        std::string                                 note = default;         // what it makes (a tooltip)
+        // writes a new asset at the absolute path `file` (free: nothing is there); what went wrong otherwise
+        std::fn_ptr<std::result<void, std::string>(std::str)> create;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The templates registered, in the order they came (one per extension and label)
+    class template_registry {
+    public:
+
+        static GLT::asset::template_registry make();
+
+        // Adds `given`, or replaces the one with its label and extension
+        void add(GLT::asset::asset_template given) mut;
+
+        std::span<GLT::asset::asset_template> entries();
+
+        // Makes an asset from the template `label` in the folder `folder` (absolute): "<label>.<extension>", or
+        // "<label> 2.<extension>", ... when taken. The file's absolute path, or what went wrong
+        std::result<std::string, std::string> create(std::str label, std::str folder);
+
+        // Drops the templates whose code `owns` says belongs to an unloaded plugin; how many went
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+}

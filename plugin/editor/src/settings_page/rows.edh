@@ -31,9 +31,10 @@ namespace GLT::editor {
         std::string                                 note = default;
         std::ui::icon                               symbol = std::ui::icon::none;
         GLT::editor::action                         action = GLT::editor::action::quit;    // key rows
-        // game input rows: the field `action_field` of the action struct `action_type` (std::type_name)
+        // Game input rows: the field `action_field` of `action_type` (std::type_name)
         std::string                                 action_type = default;
         std::string                                 action_field = default;
+        usize                                       action_slot = 0;        // which input: a direction, a bool's key
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -41,6 +42,12 @@ namespace GLT::editor {
     // FUNCTION DECLARATION ============================================================================================
 
     std::ui::color role_color(std::ui::styled::color_set& c, usize i);
+
+
+    // While Settings › Game input waits for an input (binding_capture): the first key or mouse button (not the left)
+    // `input` saw go down, or the mouse moved far or the wheel turned ("mouse_x+", "wheel-"), as binding_captured;
+    // Escape cancels. True while it waits (the editor's own keys then do nothing)
+    bool capture_binding_key(mut GLT::editor::state& st, std::windowing::input_state& input);
 
 
     // The rows of a section (1 appearance, 2 key bindings, 3 windows, 4 game input: a row per bindable field of the

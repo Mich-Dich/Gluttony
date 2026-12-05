@@ -1,0 +1,18 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Annotations that tell tools how to treat a component type, without the Inspector's registry (any module can use them)
+
+namespace GLT::inspect {
+
+    // TYPES ===========================================================================================================
+
+    // On a component type: it belongs to the whole world, so the Inspector only adds it to the world's own entity
+    // (GLT::world::world_entity): the sky, the environment
+    annotation(std::meta::target::type)
+    struct world_only { }
+
+}

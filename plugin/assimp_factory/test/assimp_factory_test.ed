@@ -109,8 +109,7 @@ i32 main() {
         _ = std::filesystem::write_text(source / "quad.mtl", quad_mtl);
         _ = std::filesystem::write_text(source / "two.obj", two_materials_obj);
         _ = std::filesystem::write_text(source / "triangle.gltf", triangle_gltf);
-        _ = std::filesystem::write_bytes(source / "triangle.bin",
-            bytes_of([0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).as_span());
+        _ = std::filesystem::write_bytes(source / "triangle.bin", bytes_of([0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).as_span());
         _ = std::filesystem::write_text(source / "triangle.ply", triangle_ply);
         _ = std::filesystem::write_text(source / "triangle.stl", triangle_stl);
         _ = std::filesystem::write_text(source / "broken.gltf", "{ not json");
@@ -146,6 +145,22 @@ i32 main() {
         run_time check (w.slots.length() == 2 && w.slots[0].name.as_str() == "stone"
             && w.slots[1].name.as_str() == "moss") else "the slots are named after the materials";
         run_time check (near(w.bounds.box.max.x, 11.0) && w.bounds.sphere.radius > 5.0) else "the bounds";
+        std::math::vec3 small = w.bounds.box.size();
+
+        // the options: described, and applied (twice the size, the file's z up turned to y)
+        mut std::asset::option_set options = std::asset::option_set::from_bytes(
+            assimp_factory::mesh_factory{}.default_options("glt.mesh").as_span());
+        run_time check (options.find("scale").is_some() && options.find("up_axis").is_some()
+            && options.flag("flip_uvs", false)) else "the options describe themselves";
+        _ = options.set("scale", std::asset::option_value::number(2.0));
+        _ = options.set("up_axis", std::asset::option_value::choice(1));
+        _ = assets.import(source / "two.obj", "glt.mesh", "mesh/two_big.gmesh", std::some(options.to_bytes()))
+            .expect("imported with options");
+        std::asset::ref<GLT::render::mesh_asset> big = assets.load<GLT::render::mesh_asset>("mesh/two_big.gmesh")
+            .expect("it loads");
+        GLT::render::mesh_asset& b = assets.get(big).expect("loaded");
+        run_time check (near(b.bounds.box.max.x, 22.0) && near(b.bounds.box.size().y, small.z * 2.0)
+            && near(b.bounds.box.size().z, small.y * 2.0)) else "scaled and turned";
 
         // the glTF triangle: its .bin found beside it, the node's translation applied
         _ = assets.import(source / "triangle.gltf", "glt.mesh", "mesh/triangle.gmesh", std::none)
@@ -176,6 +191,36 @@ i32 main() {
                 run_time check (near(std::math::dot(along, v.normal), 0.0) && near(std::math::dot(along, along), 1.0))
                     else std::format(f"{name}: the tangent").as_str();
             }
+        }
+
+        // the file looked at before importing it (on a worker thread, through a factory_ref)
+        {
+            std::darray<std::asset::import_choice> ways = assets.imports_for(source / "two.obj");
+            std::asset::factory_ref shared_factory = assets.factory_of(ways[0]).expect("the factory");
+            std::filesystem::path file = source / "two.obj";
+            std::thread::handle<std::darray<std::asset::source_fact>> looking = std::thread::spawn([move shared_factory, move file]() {
+                return shared_factory.inspect(file, "glt.mesh").expect("inspected");
+            });
+            std::darray<std::asset::source_fact> facts = looking.join();
+            mut bool triangles = false;
+            mut bool by_material = false;
+            for (std::asset::source_fact& f : facts) {
+                if (f.label.as_str() == "Triangles" && f.value.as_str() == "2") { triangles = true; }
+                if (f.label.as_str() == "Parts" && f.value.as_str().starts_with("2")) { by_material = true; }
+            }
+            run_time check (triangles && by_material) else "the facts of the file";
+
+            // an import job: run on a worker thread, its progress at the end, finished here
+            mut std::asset::import_job job = assets.begin_import(source / "two.obj", "glt.mesh", "mesh/two_job.gmesh",
+                std::none).expect("begun");
+            std::shared_ptr<std::mutex<std::asset::import_progress>> progress = job.progress();
+            std::thread::handle<std::asset::import_job> worker = std::thread::spawn([mut running = move job]() {
+                running.run();
+                return std::take(mut running);
+            });
+            _ = assets.finish_import(worker.join()).expect("the job's import");
+            std::mutex_guard<std::asset::import_progress> p = (*progress).lock();
+            run_time check ((*p).fraction == 1.0) else "the progress at the end";
         }
 
         // a file assimp can't read: its message in the failure

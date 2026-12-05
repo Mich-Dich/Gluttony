@@ -81,13 +81,13 @@ namespace GLT::util {
         void write(std::log::record& r, std::str line) mut override {
 
             _ = target.post(GLT::api::log_record{
-                .level   = r.level,
+                .level = r.level,
                 .message = std::string::from(r.message),
-                .thread  = std::string::from(r.thread_name),
-                .file    = std::string::from(r.where.file_name),
-                .line    = r.where.line,
-                .time    = r.time,
-            // the router is gone at the very end: nothing to show it then
+                .thread = std::string::from(r.thread_name),
+                .file = std::string::from(r.where.file_name),
+                .line = r.where.line,
+                .time = r.time,
+                // the router is gone at the very end: nothing to show it then
             });
         }
 

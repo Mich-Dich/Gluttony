@@ -40,7 +40,8 @@ namespace GLT::editor {
     void request(mut GLT::editor::state& st, GLT::editor::action a) { st.requested.push(a); }
 
 
-    void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, f32 seconds) {
+    void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, bool typing_text,
+        f32 seconds) {
 
         std::windowing::modifiers held = input.modifiers();
         std::windowing::position at = input.cursor();
@@ -53,13 +54,35 @@ namespace GLT::editor {
             .right_pressed = input.mouse_pressed(std::windowing::mouse_button::right),
             .ctrl = held.control,
             .shift = held.shift,
-            .enter =
-                input.key_pressed(std::windowing::key::enter) || input.key_pressed(std::windowing::key::keypad_enter),
+            .enter = input.key_pressed(std::windowing::key::enter) || input.key_pressed(std::windowing::key::keypad_enter),
             .escape = input.key_pressed(std::windowing::key::escape),
             .delete_key = !typing && input.key_pressed(std::windowing::key::delete),
             .f2 = !typing && input.key_pressed(std::windowing::key::f2),
             .select_all = !typing && held.control && input.key_pressed(std::windowing::key::a),
+            .left = !typing_text && input.key_pressed(std::windowing::key::left),
+            .right = !typing_text && input.key_pressed(std::windowing::key::right),
+            .up = !typing_text && input.key_pressed(std::windowing::key::up),
+            .down = !typing_text && input.key_pressed(std::windowing::key::down),
+            .backspace = !typing_text && input.key_pressed(std::windowing::key::backspace),
+            .home = !typing_text && input.key_pressed(std::windowing::key::home),
+            .end = !typing_text && input.key_pressed(std::windowing::key::end),
         };
+    }
+
+
+    std::string statistics_text(GLT::api::render_statistics& s) {
+
+        f64 t = cast::round<f64>(s.triangles);
+        std::string triangles = if (t >= 1000000.0) { std::format(f"{t / 1000000.0:.2} M") }
+            else if (t >= 1000.0) { std::format(f"{t / 1000.0:.1} k") } else { std::format(f"{s.triangles}") };
+        mut std::string text = if (s.clusters > 0) { std::format(f"{s.drawn} draws ({s.clusters} clusters) · {triangles.as_str()} triangles") }
+            else { std::format(f"{s.drawn} of {s.draws} draws · {triangles.as_str()} triangles") };
+        if (s.occluded > 0) { text.push_str(std::format(f" · {s.occluded} occluded").as_str()); }
+        if (s.nodes > 0) { text.push_str(std::format(f" · {s.nodes} nodes tested").as_str()); }
+        if (s.lod_draws > 0) { text.push_str(std::format(f" · {s.lod_draws} at a lower level").as_str()); }
+        if (s.exposure_ev is std::some(ev)) { text.push_str(std::format(f" · exposure {ev:+.1} EV").as_str()); }
+        text.push_str(std::format(f" · {s.gpu_ms:.2} ms GPU").as_str());
+        return text;
     }
 
 
@@ -78,12 +101,10 @@ namespace GLT::editor {
         i64 day = r.time.seconds % 86400;
         if (st.console.length() >= GLT::editor::console_capacity) { _ = st.console.remove(0); }
         st.console.push(GLT::editor::console_line{
-            .level   = r.level,
+            .level = r.level,
             .message = r.message.clone(),
-            .source  = std::format(f"{r.file.as_str()}:{r.line}"),
-            .time    =
-            std::format(
-            f"{GLT::editor::two_digits(day / 3600)}:{GLT::editor::two_digits((day / 60) % 60)}:{GLT::editor::two_digits(day % 60)}"),
+            .source = std::format(f"{r.file.as_str()}:{r.line}"),
+            .time = std::format(f"{GLT::editor::two_digits(day / 3600)}:{GLT::editor::two_digits((day / 60) % 60)}:{GLT::editor::two_digits(day % 60)}"),
         });
     }
 

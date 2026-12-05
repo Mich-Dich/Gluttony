@@ -24,12 +24,15 @@ namespace GLT::game {
     @std::ecs::transient
     struct spectator_actions {
 
-        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x space=+y tab=-y" }
+        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x e=+y q=-y" }
         std::math::vec3                             move = default;
+
         @GLT::input::bind{ .to = "mouse_delta" }
         std::math::vec2                             look = default;
+
         @GLT::input::bind{ .to = "wheel" }
         f32                                         speed_steps = 0.0;
+
         @GLT::input::bind{ .to = "left_shift right_shift" }
         bool                                        fast = false;
     }

@@ -7,8 +7,11 @@ namespace build {
 
         // the engine's modules (its plugin and renderer API, the scene components) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target forward_plus = graph.add_plugin(std::build::edax_target{ .name = "forward_plus",
-            .root = "src/plugin.ed", .modules = "src" });
+        std::build::target forward_plus = graph.add_plugin(std::build::edax_target{
+            .name = "forward_plus",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
         graph.import_modules(forward_plus, core, "engine");
         std::trace::add_options(mut graph, forward_plus);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 

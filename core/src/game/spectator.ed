@@ -56,8 +56,7 @@ namespace GLT::game {
             mut f32 pitch = cast<f32>(std::math::asin(forward.y.max(-1.0).min(1.0)));
             yaw -= a.look.x * s.look_speed;
             pitch = (pitch - a.look.y * s.look_speed).max(-GLT::game::pitch_limit).min(GLT::game::pitch_limit);
-            std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw),
-                std::math::rad(0.0));
+            std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw), std::math::rad(0.0));
 
             // moving: forward and right along the view, up along the world's up
             mut std::math::vec3 step = turn.right() * a.move.x + turn.forward() * a.move.z

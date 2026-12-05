@@ -27,12 +27,10 @@ namespace GLT::api {
     enum phase : u8 {
 
         earliest_possible = 0,
-        pre_application_init,
-        post_application_init,
+        application_init,
         pre_application_run,
         post_application_run,
-        pre_application_shutdown,
-        post_application_shutdown,
+        application_shutdown,
         final_cleanup,
         on_demand,
     }
@@ -43,35 +41,43 @@ namespace GLT::api {
     // manager copies what it keeps before the library is closed again
     view struct plugin_info {
 
-        // identity
         std::str                                    name = "";              // unique key
         std::str                                    display_name = "";      // optional; falls back to name
         std::str                                    description = "";       // one-liner for the editor
         std::str                                    category = "";          // optional, for grouping in the UI
         std::str                                    author = "";            // optional
 
-        // versioning: no engine API version, std::plugin checks the interface itself
-        std::version                                version = default;      // this plugin's own version
+        std::version                                version = default;      // this plugin's own (std::plugin checks the interface)
 
-        // lifecycle
         GLT::api::phase                             load_phase = GLT::api::phase::on_demand;
         bool                                        ticks = false;          // whether on_update is called every frame
 
-        // the names of the plugins that must be active before this one
-        std::span<std::str>                         dependencies;
+        std::span<std::str>                         dependencies;           // must be active before this one
+        // the part of the engine it fills (GLT::catalog::targets: "renderer", "world", "physics"; a project runs one
+        // plugin per target), "" for an extension (a project runs any number)
+        std::str                                    target = "";
     }
 
 
     // What a plugin gets to know about the open project. It copies what it keeps: the values never change while the
     // project is open, and a copy is safe to read from any thread
+    // The project the engine runs, and where its files are. A project folder holds:
+    //   project.edp    its description (name, version, plugins, the world it starts with, ...): the engine is started
+    //                  with its absolute path
+    //   content/       everything the project's people make: assets, materials, meshes, the world and its regions,
+    //                  the input bindings (content/config/input.cfg); what tools browse
+    //   log/           what the engine writes about itself: engine.log, profiler traces (log/traces)
+    //   cache/         what the engine works out and can work out again: mesh analyses; safe to delete
+    // and whatever else the project's people keep there (docs/, README.md, ...), which the engine leaves alone.
     struct project_info {
 
-        std::string                                 name = default;         // the project folder's name
+        std::string                                 name = default;         // project.edp's name, else the folder's
         std::filesystem::path                       root = default;         // the project folder
-        // the project's renderer: the one on the command line (--renderer), else the renderer plugin with the highest
-        // priority, even when a plugin asks for none (an editor asks for it later, offscreen, and draws its UI with the
-        // same API); "" and none when there is no renderer plugin
-        std::string                                 renderer = default;
+        std::filesystem::path                       file = default;         // its project.edp
+        std::filesystem::path                       content = default;      // root/content
+        std::filesystem::path                       cache = default;        // root/cache
+        std::filesystem::path                       world = default;        // the world sessions open first (project.edp's `world =`, in content); empty: none
+        std::string                                 renderer = default;     // --renderer, else the highest priority one; "": none
         std::option<std::graphics::api_name>        graphics = std::none;
     }
 
@@ -108,6 +114,13 @@ namespace GLT::api {
         std::string                                 reason = default;       // for the log
     }
 
+    // The application is closing: the loop runs two more passes, so plugins can still finish work through events (an
+    // editor saves the world it edits). Posted once, on the engine's router
+    struct application_closing {
+
+        std::string                                 reason = default;
+    }
+
     // CONTEXTS ========================================================================================================
 
     // What the plugin manager hands a plugin when it becomes active or inactive. Valid during the call only: keep
@@ -115,15 +128,11 @@ namespace GLT::api {
     view struct lifecycle_context {
 
         GLT::api::project_info&                     project;
-        // the engine's router (engine-wide events; each session has its own for gameplay)
-        mut std::event::router&                     events;
-        // every session (each with its world); a plugin's per-session state is made in on_session_start
-        mut GLT::game::session_manager&             sessions;
-        // what every session shares: asset libraries, how tools show components, the action structs
-        mut GLT::game::services&                    services;
-        GLT::platform::window_handle                main_window = default;  // invalid when headless
-        // where the plugin's library is: its run-time files are next to it
-        std::filesystem::path                       plugin_folder = default;
+        mut std::event::router&                     events;                     // engine-wide; each session has its own
+        mut GLT::game::session_manager&             sessions;                   // per-session state is made in on_session_start
+        mut GLT::game::services&                    services;                   // assets, inspectors, action structs
+        GLT::platform::window_handle                main_window = default;      // invalid when headless
+        std::filesystem::path                       plugin_folder = default;    // its run-time files are next to it
     }
 
 
@@ -131,18 +140,15 @@ namespace GLT::api {
     // the plugin's own state; they are joined before on_update returns
     view struct update_context {
 
-        f32                                         delta_time = 0.0;       // seconds the last pass took
-        u64                                         frame = 0;              // passes since the loop started
+        f32                                         delta_time = 0.0;         // seconds the last pass took
+        u64                                         frame = 0;                // passes since the loop started
         GLT::api::project_info&                     project;
-        // the engine's router
-        mut std::event::router&                     events;
-        // every session: the editor picks the one it shows and the one the keyboard and mouse go to
-        mut GLT::game::session_manager&             sessions;
+        mut std::event::router&                     events;                   // engine-wide
+        mut GLT::game::session_manager&             sessions;                 // the editor picks the one shown and the one with input
         mut GLT::game::services&                    services;
         std::thread_pool&                           workers;
-        GLT::platform::window_handle                main_window = default;  // invalid when headless
-        // the engine's windows: draw into one, read its input
-        mut GLT::platform::window_system&           windows;
+        GLT::platform::window_handle                main_window = default;    // invalid when headless
+        mut GLT::platform::window_system&           windows;                  // draw into one, read its input
     }
 
     // What a plugin gets for one session: when it starts (or when the plugin becomes active while it runs), every pass
@@ -151,24 +157,16 @@ namespace GLT::api {
 
         GLT::game::session_id                       session = default;
         GLT::game::session_role                     role = GLT::game::session_role::standalone;
-        // the session's clock (also its world's GLT::game::session_clock): `running` says whether game code runs this
-        // pass (simulating, not paused); `delta_time` is the simulated seconds (0 when not running)
-        bool                                        running = false;
+        bool                                        running = false;        // if game code runs this pass (simulating, not paused)
         f32                                         delta_time = 0.0;
-        // the seconds the pass took, also when the session doesn't run (streaming, an editor's camera)
-        f32                                         pass_time = 0.0;
-        // the engine's passes since the loop started
-        u64                                         frame = 0;
-        // the session's world and its router (gameplay events stay in the session)
+        f32                                         pass_time = 0.0;        // the seconds the pass took
+        u64                                         frame = 0;              // passes since the loop started
         mut std::ecs::world&                        world;
         mut std::event::router&                     events;
-        // the engine's router (engine-wide events: a tool listening to every session)
-        mut std::event::router&                     engine_events;
+        mut std::event::router&                     engine_events;          // engine's router
         mut GLT::game::services&                    services;
         GLT::api::project_info&                     project;
-        // on_session_start of a session made as a copy: the world it was copied from (its entities are copied
-        // already; a plugin copies its own resources)
-        std::option<std::ecs::world&>               copy_of = std::none;
+        std::option<std::ecs::world&>               copy_of = std::none;    // on_session_start of a copy: the original world
     }
 
     // INTERFACES ======================================================================================================

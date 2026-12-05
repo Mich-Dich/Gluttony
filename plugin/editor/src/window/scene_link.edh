@@ -23,10 +23,8 @@ namespace GLT::editor {
     struct scene_link {
 
         std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
-        // of the image st.scene.texture shows (0: none)
-        u64                                         generation = 0;
-        // when the renderer was asked for (st.clock)
-        f64                                         asked_at = 0.0;
+        u64                                         generation = 0;    // of st.scene.texture's image (0: none)
+        f64                                         asked_at = 0.0;    // when the renderer was asked for (st.clock)
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -51,16 +49,20 @@ namespace GLT::editor {
     void sync_players(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
 
 
+    // Before a frame of the main window: the Mesh view's preview (st.mesh.preview) asks for its size and view, and
+    // shows its target's newest image as a texture of the main window's presenter `g`
+    void sync_mesh_preview(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
+
+
     // Before a window of its own draws: the renderer's newest images as textures of its presenter `g` (on the main
     // window's device; nothing for one of its own, OpenGL), in `images`. None once the target is gone
-    void sync_outside(GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g,
-        mut GLT::editor::shown_images& images);
+    void sync_outside(GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g, mut GLT::editor::shown_images& images,
+        std::span<GLT::editor::player_view> players);
 
 
     // After the frames of every window were submitted: the renderer may free images (and material previews) older than
     // the oldest one a window showed (`others`: the windows of their own)
-    void scene_shown(GLT::editor::scene_link& link, GLT::editor::state& st,
-        std::span<GLT::editor::outside_view> others);
+    void scene_shown(GLT::editor::scene_link& link, GLT::editor::state& st, std::span<GLT::editor::outside_view> others);
 
     // TEMPLATE DECLARATION ============================================================================================
 

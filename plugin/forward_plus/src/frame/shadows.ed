@@ -1,0 +1,261 @@
+
+import std;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace forward_plus {
+
+    // CONSTANTS =======================================================================================================
+
+    // Spot and point lights given shadows at most (point lights take six views each)
+    private compile_time usize most_spot_shadows = 8;
+
+    private compile_time usize most_point_shadows = 2;
+
+    // The spot lights that matter most get a block (2 x 2 cells) instead of a cell
+    private compile_time usize sharp_spots = 2;
+
+    // How far past their edges point light faces see, in texels: the filter reads a little around a texel
+    private compile_time f32 face_margin = 3.0;
+
+    // TYPES ===========================================================================================================
+
+    // Where the next views go in the atlas: blocks of 2 x 2 cells handed out in order, and the cells of blocks split for
+    // views of one cell
+    private struct atlas_cursor {
+
+        u32                                                         blocks = 0;
+        std::darray<std::math::vec4>                                cells = default;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // How many blocks the atlas has in a row, and in all
+    private u32 blocks_per_row() {
+
+        return forward_plus::shadow_atlas_size / (forward_plus::shadow_cell * 2);
+    }
+
+
+    // A block's rectangle in the atlas (0 to 1); none when the atlas is full
+    private std::option<std::math::vec4> take_block(mut forward_plus::atlas_cursor& cursor) {
+
+        u32 row = forward_plus::blocks_per_row();
+        if (cursor.blocks >= row * row) { return std::none; }
+        u32 b = cursor.blocks;
+        cursor.blocks += 1;
+        f32 size = 1.0 / cast::round<f32>(row);
+        return std::some(std::math::vec4::make(cast::round<f32>(b % row) * size, cast::round<f32>(b / row) * size, size, size));
+    }
+
+
+    // A cell's rectangle (a quarter of a block); none when the atlas is full
+    private std::option<std::math::vec4> take_cell(mut forward_plus::atlas_cursor& cursor) {
+
+        if (cursor.cells.is_empty()) {
+            std::math::vec4 block = match (forward_plus::take_block(mut cursor)) {
+                std::some(b) => b,
+                std::none => return std::none,
+            };
+            f32 half = block.z * 0.5;
+            cursor.cells.push(std::math::vec4::make(block.x + half, block.y + half, half, half));
+            cursor.cells.push(std::math::vec4::make(block.x, block.y + half, half, half));
+            cursor.cells.push(std::math::vec4::make(block.x + half, block.y, half, half));
+            cursor.cells.push(std::math::vec4::make(block.x, block.y, half, half));
+        }
+        return cursor.cells.pop();
+    }
+
+
+    // A perspective view from `position` along `direction` with the vertical (and horizontal) field `fov`, as far as
+    // `range`, into `rect` of the atlas
+    private forward_plus::shadow_view perspective_view(std::math::vec3 position, std::math::vec3 direction, std::math::vec3 up,
+        std::math::radians fov, f32 range, std::math::vec4 rect, f32 softness) {
+
+        f32 near = (range * 0.004).clamp(0.05, 0.5);
+        mut std::math::mat4 projection = std::math::perspective(fov, 1.0, near, range.max(near * 2.0));
+        projection.c1.y = -projection.c1.y;
+        std::math::mat4 view = std::math::look_at(position, position + direction, up);
+        f32 pixels = rect.z * cast::round<f32>(forward_plus::shadow_atlas_size);
+        return forward_plus::shadow_view{
+            .view_projection = projection * view,
+            .rect = rect,
+            .position = std::math::vec4::make(position.x, position.y, position.z, 1.0),
+            .texel = 2.0 * std::math::tan(fov * 0.5) / pixels,
+            .softness = softness,
+        };
+    }
+
+
+    // The cascades of a directional light: the camera's view from its near plane to the light's shadow distance cut
+    // into slices (between logarithmic and even), each slice's bounding sphere seen from the light in a block, its
+    // center snapped to the block's texels in world space (it doesn't shimmer when the camera moves or turns)
+    private void cascades(mut std::darray<forward_plus::shadow_view>& views, forward_plus::shadow_caster& c,
+        forward_plus::shadow_camera& camera, mut forward_plus::atlas_cursor& cursor) {
+
+        f32 near = camera.near.max(0.01);
+        f32 far = c.distance.min(camera.far).max(near * 2.0);
+        f32 count = cast::round<f32>(forward_plus::shadow_cascades);
+        f32 tan_y = std::math::tan(camera.vertical_fov * 0.5);
+        f32 tan_x = tan_y * camera.aspect;
+        f32 slope = tan_x * tan_x + tan_y * tan_y;              // the slice's corners: (slope at depth d)² off its axis
+        std::math::vec3 forward = std::math::normalize(camera.world.c2) * -1.0;
+        std::math::vec3 direction = std::math::normalize(c.direction);
+        std::math::vec3 up_hint = forward_plus::up_for(direction);
+        std::math::vec3 right = std::math::normalize(std::math::cross(direction, up_hint));
+        std::math::vec3 up = std::math::cross(right, direction);
+        std::math::vec3<f64> right_64 = std::math::vec3<f64>::make(cast<f64>(right.x), cast<f64>(right.y), cast<f64>(right.z));
+        std::math::vec3<f64> up_64 = std::math::vec3<f64>::make(cast<f64>(up.x), cast<f64>(up.y), cast<f64>(up.z));
+        mut f32 from = near;
+        for (u32 i : 0..forward_plus::shadow_cascades) {
+            f32 t = cast::round<f32>(i + 1) / count;
+            f32 even = near + (far - near) * t;
+            f32 spread = near * std::math::pow(far / near, t);
+            f32 to = 0.85 * spread + 0.15 * even;
+            // the bounding sphere of the slice [from, to]: its center on the view's axis, as near the middle as the
+            // corners allow
+            f32 middle = (from + to) * 0.5 * (1.0 + slope);
+            f32 at = middle.min(to);
+            f32 radius_a = std::math::sqrt((at - from) * (at - from) + slope * from * from);
+            f32 radius_b = std::math::sqrt((to - at) * (to - at) + slope * to * to);
+            f32 radius = radius_a.max(radius_b) * 1.02;
+            mut std::math::vec3 center = camera.world.c3 + forward * at;
+            std::math::vec4 rect = match (forward_plus::take_block(mut cursor)) {
+                std::some(r) => r,
+                std::none => return,
+            };
+            f32 pixels = rect.z * cast::round<f32>(forward_plus::shadow_atlas_size);
+            f32 texel = 2.0 * radius / pixels;
+            // snapped to the texel grid of the light's plane, in world space
+            std::math::vec3<f64> world = camera.eye + std::math::vec3<f64>::make(cast<f64>(center.x), cast<f64>(center.y), cast<f64>(center.z));
+            f64 texel_64 = cast<f64>(texel);
+            f64 x = std::math::dot(world, right_64);
+            f64 y = std::math::dot(world, up_64);
+            f32 dx = cast::round<f32>(std::math::floor(x / texel_64) * texel_64 - x);
+            f32 dy = cast::round<f32>(std::math::floor(y / texel_64) * texel_64 - y);
+            center = center + right * dx + up * dy;
+            // from far enough back that the light's side of the sphere is in front of the view (casters nearer the
+            // light are clamped to its near plane)
+            f32 back = radius * 2.0 + 10.0;
+            std::math::vec3 eye = center - direction * back;
+            mut std::math::mat4 projection = std::math::ortho(0.0 - radius, radius, 0.0 - radius, radius, 0.0, back + radius);
+            projection.c1.y = -projection.c1.y;
+            std::math::mat4 view = std::math::look_at(eye, center, up);
+            views.push(forward_plus::shadow_view{
+                .view_projection = projection * view,
+                .rect = rect,
+                .position = std::math::vec4::make(eye.x, eye.y, eye.z, 0.0),
+                .texel = texel,
+                .split = to,
+                .softness = 0.6 + c.softness * 2.4,
+            });
+            from = to;
+        }
+    }
+
+
+    // Whether the sphere at `center` with `radius` touches the camera's view (its view projection's frustum)
+    private bool sphere_in_view(std::math::mat4 m, std::math::vec3 center, f32 radius) {
+
+        std::math::vec4 row0 = std::math::vec4::make(m.c0.x, m.c1.x, m.c2.x, m.c3.x);
+        std::math::vec4 row1 = std::math::vec4::make(m.c0.y, m.c1.y, m.c2.y, m.c3.y);
+        std::math::vec4 row2 = std::math::vec4::make(m.c0.z, m.c1.z, m.c2.z, m.c3.z);
+        std::math::vec4 row3 = std::math::vec4::make(m.c0.w, m.c1.w, m.c2.w, m.c3.w);
+        std::array<std::math::vec4, 6> planes = [row3 + row0, row3 - row0, row3 + row1, row3 - row1, row2, row3 - row2];
+        for (std::math::vec4 p : planes) {
+            f32 len = std::math::length(std::math::vec3::make(p.x, p.y, p.z));
+            if (len <= 0.0) { continue; }
+            if (p.x * center.x + p.y * center.y + p.z * center.z + p.w < 0.0 - radius * len) { return false; }
+        }
+        return true;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::math::vec3 up_for(std::math::vec3 direction) {
+
+        return if (std::math::abs(direction.y) > 0.99) { std::math::vec3::make(1.0, 0.0, 0.0) }
+            else { std::math::vec3::make(0.0, 1.0, 0.0) };
+    }
+
+
+    std::darray<forward_plus::shadow_view> plan_shadows(std::span<forward_plus::shadow_caster> casters,
+        mut std::darray<forward_plus::gpu_light>& lights, forward_plus::shadow_camera& camera) {
+
+        mut std::darray<forward_plus::shadow_view> views = default;
+        mut forward_plus::atlas_cursor cursor = default;
+
+        // the sun: the first directional light that casts shadows
+        for (forward_plus::shadow_caster& c : casters) {
+            if (c.kind != GLT::render::light_kind::directional) { continue; }
+            usize first = views.length();
+            forward_plus::cascades(mut views, c, camera, mut cursor);
+            if (views.length() > first) {
+                lights[c.light].shadow = std::math::vec4::make(cast::round<f32>(first), cast::round<f32>(views.length() - first), 0.0, 0.0);
+            }
+            break;
+        }
+
+        // the spot and point lights in view, those that matter most first
+        mut std::darray<(f32, usize)> ranked = default;
+        for (usize i : 0..casters.length()) {
+            forward_plus::shadow_caster& c = casters[i];
+            if (c.kind == GLT::render::light_kind::directional) { continue; }
+            if (!forward_plus::sphere_in_view(camera.view_projection, c.position, c.range)) { continue; }
+            f32 distance = std::math::length(c.position - camera.world.c3);
+            f32 score = c.intensity * c.range / (distance.max(0.0) + c.range * 0.25 + 0.5);
+            ranked.push((score, i));
+        }
+        ranked.sort_by([]((f32, usize)& a, (f32, usize)& b) { return a.0 > b.0; });
+        mut usize spots = 0;
+        mut usize points = 0;
+        for ((f32, usize)& entry : ranked) {
+            forward_plus::shadow_caster& c = casters[entry.1];
+            f32 softness = 0.6 + c.softness * 2.4;
+            usize first = views.length();
+            if (c.kind == GLT::render::light_kind::spot) {
+                if (spots >= forward_plus::most_spot_shadows || views.length() >= forward_plus::max_shadow_views) { continue; }
+                std::option<std::math::vec4> place = if (spots < forward_plus::sharp_spots) { forward_plus::take_block(mut cursor) }
+                    else { forward_plus::take_cell(mut cursor) };
+                std::math::vec4 rect = match (place) {
+                    std::some(r) => r,
+                    std::none => break,
+                };
+                std::math::radians wide = c.outer_angle * 2.0 + std::math::deg(4.0);
+                std::math::radians fov = if (wide > std::math::deg(170.0)) { std::math::deg(170.0) } else { wide };
+                std::math::vec3 direction = std::math::normalize(c.direction);
+                views.push(forward_plus::perspective_view(c.position, direction, forward_plus::up_for(direction), fov, c.range, rect, softness));
+                spots += 1;
+            } else {
+                if (points >= forward_plus::most_point_shadows || views.length() + 6 > forward_plus::max_shadow_views) { continue; }
+                mut std::darray<std::math::vec4> faces = default;
+                for (u32 f : 0..6) {
+                    match (forward_plus::take_cell(mut cursor)) {
+                        std::some(r) => faces.push(r),
+                        std::none => break,
+                    }
+                }
+                if (faces.length() < 6) { break; }
+                f32 pixels = cast::round<f32>(forward_plus::shadow_cell);
+                std::math::radians fov = std::math::atan(1.0 + 2.0 * forward_plus::face_margin / pixels) * 2.0;
+                std::array<std::math::vec3, 6> directions = [
+                    std::math::vec3::make(1.0, 0.0, 0.0), std::math::vec3::make(-1.0, 0.0, 0.0),
+                    std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, -1.0, 0.0),
+                    std::math::vec3::make(0.0, 0.0, 1.0), std::math::vec3::make(0.0, 0.0, -1.0),
+                ];
+                for (usize f : 0..6) {
+                    views.push(forward_plus::perspective_view(c.position, directions[f], forward_plus::up_for(directions[f]), fov, c.range,
+                        faces[f], softness));
+                }
+                points += 1;
+            }
+            lights[c.light].shadow = std::math::vec4::make(cast::round<f32>(first), cast::round<f32>(views.length() - first), 0.0, 0.0);
+        }
+        return views;
+    }
+
+}

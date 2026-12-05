@@ -1,0 +1,66 @@
+// The exposure for the next frames: the histogram's average log2 luminance (the darkest 10 % and the brightest 2 % of
+// the pixels left out, black pixels count as the darkest), kept within [min_ev, max_ev]; the exposure that brings it to
+// a key brightness (middle grey, 0.18, in bright scenes, down to 0.045 in dark ones: a dark room stays dark), plus the
+// compensation, reached smoothly: over adapt_brighter seconds when the scene got brighter,
+// adapt_darker when it got darker. Manual: 2^(manual_ev + compensation). Clears the histogram.
+
+layout(local_size_x = 256) in;
+
+layout(push_constant, std430) uniform adapt_constants {
+    exposure_data data;
+    float min_ev;
+    float max_ev;
+    float delta_time;
+    float compensation;
+    float adapt_brighter;
+    float adapt_darker;
+    float manual_ev;
+    uint mode;              // 0 automatic, 1 manual
+} pc;
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    if (i == 0u) {
+        uint total = 0u;
+        for (uint b = 0u; b < 256u; b++) {
+            total += pc.data.bins[b];
+        }
+        float low = float(total) * 0.10;
+        float high = float(total) * 0.98;
+        float before = 0.0;
+        float sum = 0.0;
+        float taken = 0.0;
+        for (uint b = 0u; b < 256u; b++) {
+            float n = float(pc.data.bins[b]);
+            float take = clamp(before + n, low, high) - clamp(before, low, high);
+            before += n;
+            sum += take * (b == 0u ? HISTOGRAM_MIN : bin_ev(b));
+            taken += take;
+        }
+        float average = taken > 0.0 ? sum / taken : pc.data.average_ev;
+        float metered = clamp(average, pc.min_ev, pc.max_ev);
+        // the brightness the scene is brought to: middle grey (0.18) in bright scenes, less in dark ones, as eyes
+        // don't adapt fully to the dark (a key value after Krawczyk et al., from the metered luminance)
+        float key = clamp(1.03 - 2.0 / (2.0 + log(exp2(metered) + 1.0) / log(10.0) * 10.0), 0.045, 0.18);
+        float target = log2(key) - metered + pc.compensation;
+        float now;
+        if (pc.mode == 1u) {
+            now = pc.manual_ev + pc.compensation;
+        } else if (pc.data.exposure <= 0.0 || pc.data.frames == 0u) {
+            now = target;
+        } else {
+            float current = log2(pc.data.exposure);
+            // a lower target exposure: the scene got brighter
+            float seconds = target < current ? pc.adapt_brighter : pc.adapt_darker;
+            float k = 1.0 - exp(-pc.delta_time / max(seconds, 0.001));
+            now = mix(current, target, clamp(k, 0.0, 1.0));
+        }
+        pc.data.exposure = exp2(clamp(now, -24.0, 24.0));
+        pc.data.average_ev = average;
+        pc.data.target_ev = target;
+        pc.data.frames = pc.data.frames + 1u;
+    }
+    barrier();
+    memoryBarrierBuffer();
+    pc.data.bins[i] = 0u;
+}

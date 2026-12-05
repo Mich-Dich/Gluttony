@@ -92,8 +92,7 @@ namespace GLT::editor {
             out.pictures.push(move picture);
         }
         if (!missing.is_empty()) {
-            std::log::warn(
-                f"editor: pictures missing in [{folder.as_str()}] ({missing.as_str()}): std::ui icons are drawn instead");
+            std::log::warn(f"editor: pictures missing in [{folder.as_str()}] ({missing.as_str()}): std::ui icons are drawn instead");
         }
         return out;
     }

@@ -20,26 +20,21 @@ namespace GLT::launcher {
     // A project as the launcher shows it. Everything but `root` and `last_opened` lives in the project's own
     // `project.edp` (so it moves with the project); the launcher's list only keeps where projects are
     struct project {
-        // The project folder (absolute)
-        std::string                             root = default;
+        std::string                             root = default;         // absolute
         std::string                             name = default;
         std::string                             description = default;
         std::version                            version = std::version{ .minor = 1 };
-        // game, demo, tool
-        std::string                             category = default;
+        std::string                             category = default;     // game, demo, tool
         std::darray<std::string>                tags = default;
         // The folder of the engine install the project runs with; empty: the default engine
         std::option<std::filesystem::absolute_path> engine = std::none;
-        // Extra command-line arguments for the engine
-        std::string                             args = default;
-        // A PNG or JPEG in the project folder, relative to `root`; empty: a generated placeholder
-        std::string                             thumbnail = default;
-        // The plugins the project uses, by name
+        std::string                             args = default;         // extra arguments for the engine
+        std::string                             thumbnail = default;    // relative to `root`; empty: a placeholder
+        // the plugins chosen by name: one per target (GLT::catalog) and any extensions; what they depend on runs too
         std::darray<std::string>                plugins = default;
-        // Unix seconds of the last launch, 0: never
-        i64                                     last_opened = 0;
-        // The folder or its project.edp is gone
-        bool                                    missing = false;
+        std::string                             world = default;        // the world file it starts with, relative to content/; empty: none
+        i64                                     last_opened = 0;        // unix seconds of the last launch, 0: never
+        bool                                    missing = false;        // the folder or its project.edp is gone
 
         GLT::launcher::project clone();
     }
@@ -64,7 +59,7 @@ namespace GLT::launcher {
     std::result<void, std::io_error> save_project(GLT::launcher::project& p);
 
 
-    // A new project folder `parent/name` with a project.edp. Error: why it couldn't be made
+    // A new project folder `parent/name` with a project.edp and an empty content/. Error: why it couldn't be made
     std::result<GLT::launcher::project, std::string> create_project(std::str parent, std::str name,
         std::option<std::filesystem::absolute_path>& engine);
 

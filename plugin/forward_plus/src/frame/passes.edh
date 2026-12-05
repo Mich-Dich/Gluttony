@@ -21,20 +21,23 @@ namespace forward_plus {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Adds the passes of a frame of `width` x `height` to `graph` (begun, `target` imported): the depth prepass of the
-    // opaque and masked surfaces, the light culling into the clusters, the forward pass (surfaces, then blended draws)
-    // into the HDR target and the tonemapping into `target` with the tonemap pipeline `tonemap`. `keep` marks the last
-    // pass as having side effects (an offscreen image nobody presents)
-    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
+    // Adds the passes of a frame of `width` x `height` to `graph` (begun, `target` imported): the culling and the depth
+    // prepass of the opaque and masked surfaces, the shadow views (culled, then drawn into the shadow atlas), the light
+    // culling into the clusters, the forward pass (surfaces, then blended draws) into the HDR target, bloom and
+    // exposure, and the tonemapping into `target` with the tonemap pipeline `tonemap`. `keep` marks the last pass as
+    // having side effects (an offscreen image nobody presents). Returns the shadow atlas and the ambient occlusion (the
+    // preview's forward pass binds them too)
+    forward_plus::lighting_inputs add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
         usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep);
 
 
     // Adds the passes of the material preview (s.preview) into `target` (imported, s.preview's size): its own depth
-    // and HDR targets, no light culling (it has directional lights only)
+    // and HDR targets, no light culling (it has directional lights only); `inputs` are the frame's (its lights cast no
+    // shadows and it reads no occlusion, but the forward shaders' set 1 needs them)
     void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
-        usize tonemap);
+        usize tonemap, forward_plus::lighting_inputs inputs);
 
     // TEMPLATE DECLARATION ============================================================================================
 

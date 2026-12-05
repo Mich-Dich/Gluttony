@@ -1,0 +1,224 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::render::scene;
+import engine::inspect::registry;
+import starfield;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The space sky plugin, an extension: a sky of stars, a galactic band and nebulae for worlds whose environment's sky is
+// `provided`. Its component, space_sky::starfield ("Space sky" in the Inspector), sits on any entity of a world; each
+// session paints the first one found into a cube on a thread of its own and sets it as the world's
+// GLT::render::sky_cubemap, which the renderer draws. A changed starfield is painted again (the old picture stays
+// until the new one is done); without one the world gets no sky from it.
+//
+// GLT_SPACE_SKY_VERBOSE=1 prints how long each picture took; GLT_SPACE_SKY=1 paints the default starfield for worlds
+// without one (a test hook)
+
+namespace space_sky {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "space_sky",
+        .display_name = "Space sky",
+        .description = "Stars, a galactic band and nebulae as the sky of worlds whose environment provides one",
+        .category = "rendering",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+        .target = "",
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A picture painted on the painter's thread
+    private struct painting {
+
+        u32                                         size = 0;
+        std::darray<u8>                             texels = default;
+        f64                                         seconds = 0.0;
+    }
+
+
+    // A session's painting: what its sky shows (or will once painted), the thread painting it, and what to paint
+    // next when the starfield changed meanwhile
+    @std::ecs::resource
+    private struct painter {
+
+        std::option<space_sky::starfield>           shown = std::none;
+        std::option<space_sky::starfield>           next = std::none;
+        std::option<std::channel<space_sky::painting>> channel = std::none;
+        std::option<std::channel_receiver<space_sky::painting>> done = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Starts painting `settings` on a thread of its own; its picture comes through p.done
+    private void start_painting(mut space_sky::painter& p, space_sky::starfield settings) {
+
+        std::channel<space_sky::painting> made = std::channel<space_sky::painting>::unbounded();
+        std::channel_sender<space_sky::painting> sender = made.sender();
+        p.done = std::some(made.receiver());
+        p.channel = std::some(move made);
+        p.shown = std::some(settings);
+        space_sky::starfield wanted = settings;
+        p.thread = std::some(std::thread::spawn(std::thread::options{ .name = "space sky" }, [move wanted, move sender]() {
+            std::time::instant began = std::time::instant::now();
+            std::darray<u8> texels = space_sky::paint(wanted);
+            _ = sender.send(space_sky::painting{
+                .size = space_sky::face_size(wanted),
+                .texels = move texels,
+                .seconds = began.elapsed().as_seconds_f64()
+            });
+        }));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class space_sky_entry : GLT::api::module {
+    public:
+
+        static space_sky_entry make() { return space_sky_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            GLT::inspect::register_component<space_sky::starfield>(mut ctx.services.inspectors);
+            verbose = match (std::env::variable("GLT_SPACE_SKY_VERBOSE")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            always = match (std::env::variable("GLT_SPACE_SKY")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            ctx.world.register_component<space_sky::starfield>();
+            ctx.world.set_resource(space_sky::painter{});
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            if (!ctx.world.has_resource<space_sky::painter>()) { return; }
+            mut std::option<space_sky::starfield> wanted = std::none;
+            ctx.world.each([mut &wanted](std::ecs::entity e, space_sky::starfield& s) {
+                if (wanted.is_none()) { wanted = std::some(s); }
+            });
+            if (wanted.is_none() && always) { wanted = std::some(space_sky::starfield{}); }
+            mut std::option<space_sky::painting> finished = std::none;
+            {
+                mut space_sky::painter& p = ctx.world.resource_mut<space_sky::painter>();
+                // a picture done: the thread is joined (it has ended)
+                if (p.done is std::some(receiver)) {
+                    match (receiver.try_receive()) {
+                        std::ok(made) => {
+                            finished = std::some(move made);
+                            p.done = std::none;
+                            p.channel = std::none;
+                            match (std::take(mut p.thread)) {
+                                std::some(t) => t.join(),
+                                std::none => {},
+                            }
+                        },
+                        std::error(_) => {},
+                    }
+                }
+                bool busy = p.thread.is_some();
+                match (wanted) {
+                    std::some(s) => {
+                        bool painted = match (p.shown) {
+                            std::some(shown) => space_sky::same_picture(shown, s),
+                            std::none => false,
+                        };
+                        if (!painted) {
+                            if (busy) { p.next = std::some(s); }
+                            else { space_sky::start_painting(mut p, s); }
+                        } else {
+                            p.next = std::none;
+                        }
+                        if (!busy && p.thread.is_none()) {
+                            match (std::take(mut p.next)) {
+                                std::some(again) => space_sky::start_painting(mut p, again),
+                                std::none => {},
+                            }
+                        }
+                    },
+                    std::none => {
+                        p.shown = std::none;
+                        p.next = std::none;
+                    },
+                }
+            }
+            match (move finished) {
+                std::some(found) => {
+                    mut space_sky::painting made = move found;
+                    if (verbose) { std::log::info(f"space sky: {made.size}² × 6 texels painted in {made.seconds} s"); }
+                    // a picture of a starfield that is gone meanwhile isn't shown
+                    if (wanted.is_some()) {
+                        serial += 1;
+                        ctx.world.set_resource(GLT::render::sky_cubemap{
+                            .size = made.size,
+                            .texels = std::shared_ptr<std::darray<u8>>::make(std::take(mut made.texels)),
+                            .version = serial
+                        });
+                    }
+                },
+                std::none => {},
+            }
+            if (wanted.is_none() && ctx.world.has_resource<GLT::render::sky_cubemap>()) {
+                _ = ctx.world.take_resource<GLT::render::sky_cubemap>();
+            }
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override {
+
+            _ = ctx.world.take_resource<space_sky::painter>();
+            _ = ctx.world.take_resource<GLT::render::sky_cubemap>();
+        }
+
+    private:
+        bool                                                            verbose = false;    // GLT_SPACE_SKY_VERBOSE=1
+        bool                                                            always = false;     // GLT_SPACE_SKY=1
+        u64                                                             serial = 0;         // the pictures made, for their versions
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

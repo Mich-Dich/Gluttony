@@ -85,8 +85,7 @@ namespace world_plugin {
     }
 
 
-    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region,
-        f32 margin) {
+    usize migrate_out_of(mut std::ecs::world& world, GLT::world::world_map& map, GLT::world::region_id region, f32 margin) {
 
         mut std::darray<world_plugin::candidate> list = default;
         world.each([mut &list, region](std::ecs::entity e, GLT::world::member& m, GLT::render::transform& t) {

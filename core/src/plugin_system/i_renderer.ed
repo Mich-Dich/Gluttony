@@ -28,6 +28,8 @@ namespace GLT::api {
         std::option<GLT::api::preview_request>      preview = std::none;    // asked for since the renderer last looked
         std::option<GLT::api::offscreen_image>      latest_preview = std::none;
         u64                                         preview_seen = 0;
+        std::option<GLT::api::render_statistics>    statistics = std::none;
+        GLT::api::detail_controls                   detail = default;
         bool                                        closed = false;         // no renderer draws into it any more
     }
 
@@ -54,7 +56,7 @@ namespace GLT::api {
             std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size) {
 
             return std::shared_ptr<GLT::api::offscreen_target>::make(GLT::api::offscreen_target{
-                .gpu    = move gpu,
+                .gpu = move gpu,
                 .shared = std::mutex<GLT::api::offscreen_shared>::make(GLT::api::offscreen_shared{ .requested = size }),
             });
         }
@@ -177,6 +179,34 @@ namespace GLT::api {
 
             std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
             return (*s).preview_seen;
+        }
+
+
+        void publish_statistics(GLT::api::render_statistics stats) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            (*s).statistics = std::some(stats);
+        }
+
+
+        std::option<GLT::api::render_statistics> statistics() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return (*s).statistics;
+        }
+
+
+        void set_detail(GLT::api::detail_controls controls) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            (*s).detail = controls;
+        }
+
+
+        GLT::api::detail_controls detail() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return (*s).detail;
         }
 
 

@@ -16,13 +16,10 @@ namespace mesh_optimizer {
     // How well a triangle list suits the GPU (meshoptimizer's analyzers)
     struct mesh_statistics {
 
-        // vertices shaded per triangle (cache 16): 0.5 best, 3 worst
-        f32                                         acmr = 0.0;
+        f32                                         acmr = 0.0;             // per triangle (cache 16): 0.5 best, 3 worst
         f32                                         atvr = 0.0;             // vertices shaded per vertex: 1 best
-        // vertex bytes read per byte of vertex data: 1 best
-        f32                                         overfetch = 0.0;
-        // pixels shaded per pixel covered (from many directions): 1 best
-        f32                                         overdraw = 0.0;
+        f32                                         overfetch = 0.0;        // vertex bytes read per byte: 1 best
+        f32                                         overdraw = 0.0;         // pixels shaded per covered: 1 best
     }
 
 
@@ -30,8 +27,7 @@ namespace mesh_optimizer {
     struct simplified {
 
         std::darray<u32>                            indices = default;
-        // deviation from the source, relative to the mesh's extent
-        f32                                         error = 0.0;
+        f32                                         error = 0.0;    // relative to the mesh's extent
     }
 
 
@@ -59,8 +55,7 @@ namespace mesh_optimizer {
 
         u32                                         depth = 0;              // level of the hierarchy it was made at
         std::math::vec4                             sphere = default;       // xyz centre, w radius, in mesh space
-        // its simplification error in mesh units (max: never replaced)
-        f32                                         error = 0.0;
+        f32                                         error = 0.0;            // in mesh units (max: never replaced)
     }
 
 
@@ -71,9 +66,21 @@ namespace mesh_optimizer {
         u32                                         index_count = 0;
         u32                                         vertex_count = 0;
         i32                                         group = -1;             // the group it belongs to
-        // the finer group it was made from, -1: source triangles
-        i32                                         refined = -1;
+        i32                                         refined = -1;           // -1: source triangles
         std::math::vec4                             sphere = default;       // its own bounds (culling)
+    }
+
+
+    // A node of the spatial hierarchy over a cluster_lod's groups (clodBuildHierarchy): its sphere and the largest error
+    // of the groups under it (f32::max: a group never replaced); a leaf names its group, an inner node its children
+    // (`child_count` nodes from `child_offset`). Nodes 0..levels are the roots of one tree per hierarchy level
+    struct lod_node {
+
+        std::math::vec4                             sphere = default;
+        f32                                         error = 0.0;
+        i32                                         group = -1;             // -1: an inner node
+        u32                                         child_offset = 0;
+        u32                                         child_count = 0;
     }
 
 
@@ -90,9 +97,12 @@ namespace mesh_optimizer {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // The spatial hierarchy over `groups` (one tree per level of `level_count`, nodes of up to `width` children) for
+    // going down to the clusters that are drawn instead of testing them all
+    std::darray<mesh_optimizer::lod_node> build_hierarchy(std::span<mesh_optimizer::lod_group> groups, usize level_count, usize width);
+
     // The statistics of `indices` over `positions`, for vertices of `vertex_size` bytes
-    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions,
-        usize vertex_size);
+    mesh_optimizer::mesh_statistics analyze(std::span<u32> indices, std::span<std::math::vec3> positions, usize vertex_size);
 
     // `indices` reordered for the vertex cache (the triangles stay the same)
     std::darray<u32> optimize_vertex_cache(std::span<u32> indices, usize vertex_count);
@@ -108,8 +118,13 @@ namespace mesh_optimizer {
 
     // The cluster hierarchy of a mesh, clusters of at most `cluster_triangles` triangles (meshoptimizer's defaults for
     // rasterization otherwise)
-    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions,
-        usize cluster_triangles);
+    mesh_optimizer::cluster_lod build_cluster_lod(std::span<u32> indices, std::span<std::math::vec3> positions, usize cluster_triangles);
+
+    // The same over vertices in place: positions at `positions` every `position_stride` bytes, `attribute_count` floats of
+    // attributes per vertex at `attributes` (weighted by `weights`; none: positions only). Vertices `locked` (one byte
+    // each, may be empty) stay where they are
+    mesh_optimizer::cluster_lod build_cluster_lod_raw(std::span<u32> indices, std::raw_ptr<f32> positions, usize vertex_count,
+        usize position_stride, std::span<f32> attributes, std::span<f32> weights, std::span<u8> locked, usize cluster_triangles);
 
     // TEMPLATE DECLARATION ============================================================================================
 

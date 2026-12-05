@@ -1,22 +1,26 @@
 
 import std;
 
+
+
 namespace build {
 
     compile_time void build(mut std::build::graph& graph) {
 
         graph.output_dir("../build/{name}/{mode}");
-        std::build::target engine = graph.add_executable(std::build::edax_target{ .name = "engine",
-            .root = "src/entry_point.ed", .modules = "src" });
+        std::build::target engine = graph.add_executable(std::build::edax_target{
+            .name = "engine",
+            .root = "src/entry_point.ed",
+            .modules = "src"
+        });
         graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`
 
         // Add all plugins in the plugins dir
         std::trace::build_options tracing = std::trace::read_options(mut graph);
         tracing.apply(mut graph, engine);
         std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugin");
-        std::filesystem::walk_options  top_level = std::filesystem::walk_options{ .max_depth = 0 };
         for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins,
-            top_level).expect("no plugins folder")) {
+            std::filesystem::walk_options{ .max_depth = 0 }).expect("no plugins folder")) {
 
             if (!entry.is_directory() || !std::filesystem::exists(entry.path / "build.ed")) { continue; }
             std::build::project project = graph.dependency(std::build::local{ .path = entry.path.as_str() });
@@ -26,14 +30,32 @@ namespace build {
             tracing.apply(mut graph, plugin);
         }
 
-        // `edaxc test`: the material system without a GPU
-        _ = graph.add_test(std::build::edax_target{ .name = "materials_test", .root = "test/materials_test.ed",
-            .modules = "src" });
-        // `edaxc test`: mesh assets (parts, slots, bounds, version 1 files) without a window
-        _ = graph.add_test(std::build::edax_target{ .name = "meshes_test", .root = "test/meshes_test.ed",
-            .modules = "src" });
-        // `edaxc test`: sessions and input without a window
-        _ = graph.add_test(std::build::edax_target{ .name = "session_test", .root = "test/session_test.ed",
-            .modules = "src" });
+        // the material system without a GPU
+        _ = graph.add_test(std::build::edax_target{
+            .name = "materials_test",
+            .root = "test/materials_test.ed",
+            .modules = "src"
+        });
+           
+        // mesh assets (parts, slots, bounds, version 1 files) without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "meshes_test",
+            .root = "test/meshes_test.ed",
+            .modules = "src"
+        });
+            
+        // sessions and input without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "session_test",
+            .root = "test/session_test.ed",
+            .modules = "src"
+        });
+
+        // choosing a project's plugins (targets, automatic picks, dependencies) without plugin files
+        _ = graph.add_test(std::build::edax_target{
+            .name = "catalog_test",
+            .root = "test/catalog_test.ed",
+            .modules = "src"
+        });
     }
 }

@@ -306,9 +306,9 @@ namespace GLT::editor {
 
     private:
         std::darray<GLT::editor::outline_entity>    entries = default;
-        std::darray<u32>                            slots = default;        // per entity index: its entry + 1
+        std::darray<u32>                            slots = default;         // per entity index: its entry + 1
         std::darray<GLT::editor::outline_folder>    folder_list = default;
-        std::darray<GLT::editor::outline_group>     group_list = default;   // 0: global; region r at r
+        std::darray<GLT::editor::outline_group>     group_list = default;    // 0: global; region r at r
         std::darray<std::string>                    region_names = default;
         std::darray<GLT::editor::outline_row>       shown = default;
         GLT::editor::search_query                   searching = default;
@@ -318,9 +318,8 @@ namespace GLT::editor {
         u64                                         seen_map = 0;
         u64                                         seen_folders = 0;
         bool                                        relink_asked = false;
-        bool                                        global_shown = false;   // the global group has a row
-        // "<region>/<path>" -> folder + 1: kept between relinks, so entities keep their folder without a lookup
-        std::hash_map<std::string, u32>             folder_ids = default;
+        bool                                        global_shown = false;    // the global group has a row
+        std::hash_map<std::string, u32>             folder_ids = default;    // "<region>/<path>" -> folder + 1, kept between relinks
         u64                                         seen_open = 0xffffffffffffffff;
         bool                                        stale = true;
 
@@ -328,8 +327,7 @@ namespace GLT::editor {
         // Reads every entity again
         void rebuild(mut std::ecs::world& world) mut {
 
-            mut std::darray<GLT::editor::outline_entity> list =
-                std::darray<GLT::editor::outline_entity>::with_capacity(world.count());
+            mut std::darray<GLT::editor::outline_entity> list = std::darray<GLT::editor::outline_entity>::with_capacity(world.count());
             mut u32 top = 0;
             world.each([mut &list, mut &top](std::ecs::entity e) {
                 list.push(GLT::editor::outline_entity{ .entity = e });

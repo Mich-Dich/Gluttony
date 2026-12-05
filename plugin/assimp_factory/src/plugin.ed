@@ -2,6 +2,7 @@
 import std;
 import engine::plugin_system::i_plugin;
 import factory::mesh;
+import engine::render::mesh_processing;
 
 
 
@@ -18,13 +19,13 @@ namespace assimp_factory {
 
     @std::plugin_export
     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
-        .name         = "assimp_factory",
+        .name = "assimp_factory",
         .display_name = "Assimp factory",
-        .description  = "Turns models of every format assimp reads into the engine's meshes",
-        .category     = "asset",
-        .version      = std::version{ .major = 0, .minor = 1 },
-        .load_phase   = GLT::api::phase::on_demand,
-        .ticks        = false,
+        .description = "Turns models of every format assimp reads into the engine's meshes",
+        .category = "asset",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::on_demand,
+        .ticks = true,                                                     // keeps the factory's processor current
         .dependencies = [],
     };
 
@@ -57,14 +58,30 @@ namespace assimp_factory {
 
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
-            ctx.services.assets.register_factory(assimp_factory::mesh_factory{});
+            ctx.services.assets.register_factory(assimp_factory::mesh_factory{ .processing = processing.clone() });
         }
 
 
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            mut std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> p = (*processing).lock();
+            *p = std::none;
+        }
 
 
-        void on_update(mut GLT::api::update_context& ctx) mut override { }
+        // the factory imports with the processor the services have now (mesh_optimizer may come and go)
+        void on_update(mut GLT::api::update_context& ctx) mut override {
+
+            mut std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> p = (*processing).lock();
+            *p = match (ctx.services.mesh_processing) {
+                std::some(found) => std::some(found.clone()),
+                std::none => std::none,
+            };
+        }
+
+    private:
+        std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>> processing =
+            std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>>::make(std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>::make(std::none));
     }
 
     // CLASS PUBLIC ====================================================================================================

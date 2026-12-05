@@ -1,0 +1,71 @@
+// Ambient occlusion from the depth prepass, at half the resolution: each texel's view-space position and normal from
+// the depth (the normal from the neighbours with the smaller depth step, so edges don't bend it), then six directions
+// (turned per pixel by interleaved gradient noise) walked in four steps up to the radius on screen. A sample above the
+// point's tangent plane hides it by how far above it is, fading with the distance (Alchemy / HBAO style).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D target;
+
+layout(push_constant, std430) uniform occlusion_constants {
+    frame_data frame;
+    float radius;           // meters
+    float strength;         // 0: off (writes 1)
+} pc;
+
+vec3 view_position(ivec2 texel, ivec2 size) {
+    float d = texelFetch(depth, clamp(texel, ivec2(0), size - 1), 0).r;
+    vec2 uv = (vec2(texel) + 0.5) / vec2(size);
+    vec4 p = pc.frame.inverse_projection * vec4(uv * 2.0 - 1.0, d, 1.0);
+    return p.xyz / p.w;
+}
+
+void main() {
+    ivec2 out_size = imageSize(target);
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= out_size.x || at.y >= out_size.y) {
+        return;
+    }
+    ivec2 size = textureSize(depth, 0);
+    ivec2 texel = min(at * 2, size - 1);
+    float raw = texelFetch(depth, texel, 0).r;
+    if (pc.strength <= 0.0 || raw >= 1.0) {
+        imageStore(target, at, vec4(1.0));
+        return;
+    }
+    vec3 p = view_position(texel, size);
+    vec3 right = view_position(texel + ivec2(2, 0), size) - p;
+    vec3 left = p - view_position(texel - ivec2(2, 0), size);
+    vec3 down = view_position(texel + ivec2(0, 2), size) - p;
+    vec3 up = p - view_position(texel - ivec2(0, 2), size);
+    vec3 dx = abs(right.z) < abs(left.z) ? right : left;
+    vec3 dy = abs(down.z) < abs(up.z) ? down : up;
+    vec3 n = normalize(cross(dy, dx));
+    if (dot(n, p) > 0.0) {
+        n = -n;
+    }
+    // the radius on screen, in texels of the depth image
+    float pixels = pc.radius * abs(pc.frame.projection[1][1]) * 0.5 * float(size.y) / max(-p.z, 0.01);
+    pixels = clamp(pixels, 2.0, 96.0);
+    float noise = fract(52.9829189 * fract(0.06711056 * float(at.x) + 0.00583715 * float(at.y)));
+    float occlusion = 0.0;
+    float r2 = pc.radius * pc.radius;
+    const int directions = 6;
+    const int steps = 4;
+    for (int i = 0; i < directions; i++) {
+        float angle = (float(i) + noise) * (6.2831853 / float(directions));
+        vec2 dir = vec2(cos(angle), sin(angle));
+        for (int s = 1; s <= steps; s++) {
+            float t = (float(s) - 0.5 + fract(noise * 7.0 + float(i) * 0.37)) / float(steps);
+            ivec2 sample_at = texel + ivec2(dir * pixels * t);
+            vec3 q = view_position(sample_at, size) - p;
+            float d2 = dot(q, q);
+            float above = dot(n, q) * inversesqrt(max(d2, 1e-6));
+            occlusion += max(above - 0.05, 0.0) * clamp(1.0 - d2 / r2, 0.0, 1.0);
+        }
+    }
+    occlusion /= float(directions * steps);
+    float ao = clamp(1.0 - pc.strength * occlusion * 3.2, 0.0, 1.0);
+    imageStore(target, at, vec4(ao));
+}

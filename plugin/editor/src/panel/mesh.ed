@@ -1,7 +1,15 @@
 
 import std;
+import engine::render::scene;
+import engine::render::mesh;
+import engine::render::material;
+import engine::render::mesh_processing;
+import engine::plugin_system::i_renderer;
+import engine::game::services;
 import app::state;
+import app::keymap;
 import ui::skin;
+import ui::widgets;
 
 
 
@@ -11,9 +19,51 @@ namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
 
+    private compile_time f32 mesh_label_width = 150.0;
+
+    // The rendering analysis's bins: sizes on screen (half-octave ranges from 4.0 down) and directions (8 sectors × 3
+    // heights), per detail system (levels of detail, virtual geometry)
+    private compile_time usize analysis_sizes = 18;
+
+    private compile_time usize analysis_directions = 24;
+
+    private compile_time u32 analysis_settle = 4;                   // frames after a change before a sample
+
+    // The flight: seconds per size bin, in which the camera goes once around the mesh while it climbs and sinks
+    private compile_time f32 flight_seconds_per_size = 3.0;
+
+    private compile_time f32 preview_fov_degrees = 40.0;            // the preview camera's (make_preview_world)
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
+
+    // A number in a tile of the outliner's summary: the value big, what it is under it
+    private struct stat_tile {
+
+        std::string                                 value = default;
+        std::string                                 label = default;
+        bool                                        warn = false;
+    }
+
+
+    // What the analysis measured at one size for one system, over every direction: the frames, the mean GPU time,
+    // triangles and draws
+    private struct size_means {
+
+        u32                                         samples = 0;
+        f64                                         gpu_ms = 0.0;
+        f64                                         triangles = 0.0;
+        f64                                         draws = 0.0;
+    }
+
+
+    // A vertex of the bounds' lines
+    private struct bounds_vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec4                             color = default;
+    }
 
     // STATIC VARIABLES ================================================================================================
 
@@ -25,41 +75,1977 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The last part of a content-relative path ("rock.gmesh")
+    private std::str mesh_file_name(std::str path) {
+
+        mut usize i = path.length();
+        while (i > 0) {
+            if (path.byte(i - 1) == 47) { return path.slice(i, path.length()); }
+            i -= 1;
+        }
+        return path;
+    }
+
+
+    // The positions of `g` (its "position" field), as vectors
+    private std::darray<std::math::vec3> positions_of(GLT::render::geometry_data& g) {
+
+        GLT::render::found_field found = match (g.find_field("position")) {
+            std::some(f) => f,
+            std::none => return std::darray<std::math::vec3>{},
+        };
+        GLT::render::stream& s = g.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(found.field.offset);
+        mut std::darray<std::math::vec3> out = std::darray<std::math::vec3>::with_capacity(s.count);
+        for (usize i : 0..s.count) {
+            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(
+                i * stride + offset)) };
+            out.push(unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) });
+        }
+        return out;
+    }
+
+
+    // What the shown mesh is now: its counts, the triangle checks and the processor's statistics
+    private void measure(mut GLT::editor::mesh_document& m, mut GLT::game::services& services) {
+
+        m.stale = false;
+        std::shared_ptr<GLT::render::geometry_data> data = match (services.assets.get(m.asset)) {
+            std::some(a) => a.data.clone(),
+            std::none => return,
+        };
+        GLT::render::geometry_data& g = *data;
+        m.lod = g.get_detail().lod.clone();
+        m.clustering = g.get_detail().clustering;
+        m.level_sizes = std::darray<f32>{};
+        for (GLT::render::lod_level& l : g.get_detail().levels) { m.level_sizes.push(l.screen_size); }
+        m.vertices = g.get_element_count();
+        m.vertex_size = 0;
+        for (GLT::render::stream& s : g.get_streams()) { m.vertex_size += cast<usize>(s.layout.size); }
+        m.report = std::geometry::triangle_report{};
+        if (g.get_topology() == GLT::render::topology::triangles) {
+            std::darray<std::math::vec3> positions = GLT::editor::positions_of(g);
+            auto position = [](std::math::vec3& p) { return p; };
+            if (g.get_indices().is_empty()) {
+                mut std::darray<u32> order = std::darray<u32>::with_capacity(positions.length());
+                for (usize i : 0..positions.length()) { order.push(cast::truncate<u32>(i)); }
+                m.report = std::geometry::check_triangles(positions.as_span(), order.as_span(), position);
+            } else {
+                m.report = std::geometry::check_triangles(positions.as_span(), g.get_indices(), position);
+            }
+        }
+        m.statistics = std::none;
+        match (services.mesh_processing) {
+            std::some(p) => {
+                match ((*p).analyze(g)) {
+                    std::ok(found) => {
+                        m.statistics = std::some(found);
+                        m.statistics_note = std::string{};
+                    },
+                    std::error(why) => { m.statistics_note = move why; },
+                }
+            },
+            std::none => { m.statistics_note = std::string::from("the mesh_optimizer plugin isn't active"); },
+        }
+    }
+
+
+    // Undo (`undo`) or Redo of the shown mesh's last edit: its value then goes to the other list
+    private void step_history(mut GLT::editor::state& st, mut std::asset::registry& assets, bool undo) {
+
+        if (st.mesh.open.is_empty()) { return; }
+        usize at = st.mesh.active;
+        std::option<GLT::render::mesh_asset> target =
+            if (undo) { st.mesh.open[at].undo.pop() } else { st.mesh.open[at].redo.pop() };
+        if (target.is_none()) {
+            GLT::editor::notify(mut st, if (undo) { "Nothing to undo" } else { "Nothing to redo" }, false);
+            return;
+        }
+        GLT::render::mesh_asset value = (move target).expect("an edit");
+        std::option<GLT::render::mesh_asset> now = match (assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => std::some(a.clone()),
+            std::none => std::none,
+        };
+        match (move now) {
+            std::some(current) => {
+                if (undo) { st.mesh.open[at].redo.push(move current); }
+                else { st.mesh.open[at].undo.push(move current); }
+            },
+            std::none => return,
+        }
+        _ = assets.replace(st.mesh.open[at].asset, move value);
+        st.mesh.open[at].stale = true;
+        st.mesh.open[at].before = std::none;
+        GLT::editor::notify(mut st, if (undo) { "Undone" } else { "Redone" }, false);
+    }
+
+
+    // The shown mesh optimized with st.mesh.options: the new geometry as an edit of the asset, the old value to undo
+    private void optimize_shown(mut GLT::editor::state& st, mut GLT::game::services& services) {
+
+        if (st.mesh.open.is_empty()) { return; }
+        usize at = st.mesh.active;
+        GLT::render::mesh_asset current = match (services.assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => a.clone(),
+            std::none => return,
+        };
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> made = match (services.mesh_processing) {
+            std::some(p) => (*p).optimize(*current.data, st.mesh.options),
+            std::none => std::error(std::string::from("the mesh_optimizer plugin isn't active")),
+        };
+        std::shared_ptr<GLT::render::geometry_data> better = match (move made) {
+            std::ok(g) => move g,
+            std::error(why) => {
+                GLT::editor::notify(mut st, std::format(f"Not optimized: {why.as_str()}").as_str(), true);
+                return;
+            },
+        };
+        GLT::render::mesh_asset next = GLT::render::mesh_asset{ .data = better.clone(), .slots = current.slots.clone(),
+            .bounds = GLT::render::bounds_of(*better) };
+        mut GLT::editor::mesh_document& m = st.mesh.open[at];
+        m.before = m.statistics;
+        m.vertices_before = m.vertices;
+        m.undo.push(move current);
+        m.redo.clear();
+        _ = services.assets.replace(m.asset, move next);
+        m.stale = true;
+        GLT::editor::notify(mut st, "Optimized: Save writes it, Undo takes it back", false);
+    }
+
+
+    // A row of the details: a label and a value, the value in `tone`
+    private void value_row(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str label, std::str value,
+        std::ui::color tone) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 24.0 });
+        mut std::ui::painter p = w.painter();
+        p.list.push_clip(r);
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(13.0, t.muted));
+        _ = p.text(std::ui::vec2{ .x = r.x + GLT::editor::mesh_label_width, .y = r.y + 4.0 }, value,
+            GLT::editor::ui_mono(12.5, tone));
+        p.list.pop_clip();
+    }
+
+
+    // A heading over a group of rows
+    private void mesh_heading(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str text) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::gap(mut w, 8.0);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
+        mut std::ui::painter p = w.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, std::ui::upper(text).as_str(),
+            std::ui::styled::caps(t.muted));
+        GLT::editor::hairline(mut p, t, r);
+        std::ui::styled::gap(mut w, 2.0);
+    }
+
+
+    // A count of the checks: muted when 0, a warning otherwise
+    private void check_row(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str label, usize count) {
+
+        std::string text = std::format(f"{count}");
+        std::ui::color tone = if (count == 0) { st.tokens.muted } else { st.tokens.warn };
+        GLT::editor::value_row(mut w, st, label, text.as_str(), tone);
+    }
+
+
+    // A statistic: its value now, and the value before the last optimization when there was one
+    private void statistic_row(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str label, f32 now,
+        f32 before, bool has_before) {
+
+        std::string text =
+            if (has_before) { std::format(f"{before:.3}  →  {now:.3}") } else { std::format(f"{now:.3}") };
+        std::ui::color tone = if (has_before && now < before - 0.0005) { st.tokens.accent } else { st.tokens.text };
+        GLT::editor::value_row(mut w, st, label, text.as_str(), tone);
+    }
+
+
+    // The bytes a size reads as ("1.2 MiB")
+    private std::string byte_text(usize bytes) {
+
+        f64 b = cast::round<f64>(bytes);
+        if (b >= 1048576.0) { return std::format(f"{b / 1048576.0:.1} MiB"); }
+        if (b >= 1024.0) { return std::format(f"{b / 1024.0:.1} KiB"); }
+        return std::format(f"{bytes} B");
+    }
+
+
+    // A transform at `eye` looking at `target` (y up): a camera's or a light's, which look along their -z
+    private std::math::mat4x3 looking(std::math::vec3 eye, std::math::vec3 target) {
+
+        std::math::vec3 forward = std::math::normalize_or_zero(target - eye);
+        mut std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
+        if (std::math::dot(forward, up).abs() > 0.999) { up = std::math::vec3::make(0.0, 0.0, 1.0); }
+        std::math::vec3 right = std::math::normalize_or_zero(std::math::cross(forward, up));
+        std::math::vec3 true_up = std::math::cross(right, forward);
+        return std::math::mat4x3::from_columns(right, true_up, forward * -1.0, eye);
+    }
+
+
+    // The twelve edges of `box` as a line list
+    private std::shared_ptr<GLT::render::geometry_data> box_lines(std::math::aabb<f32> box) {
+
+        std::math::vec4 tone = std::math::vec4::make(1.0, 0.75, 0.2, 1.0);
+        mut std::darray<GLT::editor::bounds_vertex> corners = default;
+        for (u32 i : 0..8) {
+            f32 x = if ((i & 1) != 0) { box.max.x } else { box.min.x };
+            f32 y = if ((i & 2) != 0) { box.max.y } else { box.min.y };
+            f32 z = if ((i & 4) != 0) { box.max.z } else { box.min.z };
+            corners.push(GLT::editor::bounds_vertex{ .position = std::math::vec3::make(x, y, z), .color = tone });
+        }
+        std::array<u32, 24> edges = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7];
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::lines, corners.as_span(),
+            edges.as_span());
+    }
+
+
+    // Shows or hides `e` in the preview
+    private void show_entity(mut std::ecs::world& world, std::ecs::entity e, bool shown) {
+
+        if (!world.alive(e)) { return; }
+        bool hidden = world.has<GLT::render::hidden>(e);
+        if (shown && hidden) { world.remove<GLT::render::hidden>(e); }
+        if (!shown && !hidden) { world.add(e, GLT::render::hidden{}); }
+    }
+
+
+    // The preview's world made: a camera, a key, a fill and a rim light, the ground, the bounds and the mesh's entity
+    private void make_preview_world(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview) {
+
+        std::math::vec3 origin = std::math::vec3::make(0.0, 0.0, 0.0);
+        preview.camera = world.spawn(GLT::render::transform{ .world = GLT::editor::looking(
+            std::math::vec3::make(0.0, 1.0, 3.0), origin) }, GLT::render::camera{ .vertical_fov = std::math::deg(40.0),
+            .clear_color = std::math::vec4::make(0.03, 0.033, 0.04, 1.0) });
+        std::array<std::math::vec3, 3> from = [std::math::vec3::make(1.0, 1.4, 1.2),
+            std::math::vec3::make(-1.3, 0.5, 0.6), std::math::vec3::make(-0.3, 0.9, -1.5)];
+        std::array<std::math::vec3, 3> colors = [std::math::vec3::make(1.0, 0.96, 0.9),
+            std::math::vec3::make(0.6, 0.7, 0.9), std::math::vec3::make(0.9, 0.9, 1.0)];
+        std::array<f32, 3> strength = [1.9, 0.5, 0.8];
+        for (usize i : 0..3) {
+            _ = world.spawn(GLT::render::transform{ .world = GLT::editor::looking(from[i], origin) },
+                GLT::render::light{ .kind = GLT::render::light_kind::directional, .color = colors[i],
+                .intensity = strength[i] });
+        }
+        mut GLT::render::material floor = GLT::render::material{};
+        floor.overrides.push(GLT::render::parameter_override{ .name = std::string::from("base_color"),
+            .value = GLT::render::parameter_value::vector(std::math::vec4::make(0.16, 0.17, 0.18, 1.0)) });
+        floor.overrides.push(GLT::render::parameter_override{ .name = std::string::from("roughness"),
+            .value = GLT::render::parameter_value::number(0.95) });
+        preview.ground = world.spawn(GLT::render::mesh::at(GLT::render::plane_mesh), GLT::render::transform{},
+            move floor);
+        preview.bounds = world.spawn(GLT::render::geometry{ .data = GLT::editor::box_lines(
+            std::math::aabb<f32>::from_center_extents(origin, std::math::vec3::make(0.5, 0.5, 0.5))) },
+            GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+        preview.mesh = world.spawn(GLT::render::transform{}, GLT::render::material{});
+        preview.shown = std::string{};
+        preview.placed = GLT::render::mesh_bounds{};
+    }
+
+
+
+    // DETAIL AND ANALYSIS ---------------------------------------------------------------------------------------------
+
+    // The projection scale of the preview camera (cot of half its vertical field of view)
+    private f32 preview_scale() {
+
+        std::math::radians half = std::math::deg(GLT::editor::preview_fov_degrees * 0.5);
+        return std::math::cos(half) / std::math::sin(half);
+    }
+
+
+    // The middle of a size bin (a fraction of the screen's height): ranges [4 / 2^((k + 1) / 2), 4 / 2^(k / 2))
+    private f32 bin_size(usize k) {
+
+        return 4.0 / std::math::pow(2.0, (cast::round<f32>(k) + 0.5) * 0.5);
+    }
+
+
+    private usize size_bin(f32 size) {
+
+        if (size >= 4.0) { return 0; }
+        f32 k = 2.0 * std::math::log2(4.0 / size.max(0.000001));
+        return cast::saturate<usize>(k).min(GLT::editor::analysis_sizes - 1);
+    }
+
+
+    private usize direction_bin(f32 yaw, f32 pitch) {
+
+        f32 turn = 6.2831853;
+        f32 wrapped = yaw - std::math::floor(yaw / turn) * turn;
+        usize sector = cast::saturate<usize>(wrapped / (turn / 8.0)).min(7);
+        usize height = if (pitch < -0.2) { 0 } else if (pitch < 0.45) { 1 } else { 2 };
+        return sector * 3 + height;
+    }
+
+
+    private usize bin_at(usize system, usize size, usize direction) {
+
+        return (system * GLT::editor::analysis_sizes + size) * GLT::editor::analysis_directions + direction;
+    }
+
+
+    // What names the mesh data samples were measured with: they are dropped when it changes
+    private u64 source_key(GLT::render::geometry_data& g) {
+
+        GLT::render::mesh_detail& d = g.get_detail();
+        mut std::string text = std::format(f"{g.get_element_count()}:{g.get_indices().length()}:{d.levels.length()}:{d.clusters.length()}:{d.lod_indices.length()}");
+        for (GLT::render::lod_level& l : d.levels) { text.push_str(std::format(f":{l.triangles}").as_str()); }
+        return std::archive::name_hash(text.as_str());
+    }
+
+
+    // The file the analysis of `id` is saved in: the project's cache (it can be measured again)
+    private std::filesystem::path analysis_file(std::filesystem::path& project, std::uuid id) {
+
+        return project / "cache" / "asset_stats" / id.to_text().as_str();
+    }
+
+
+    private void save_analysis(GLT::editor::state& st, GLT::editor::mesh_document& m) {
+
+        std::filesystem::path file = GLT::editor::analysis_file(st.project_root, m.asset.asset());
+        _ = std::filesystem::create_directories(file.parent());
+        std::darray<u8> bytes = std::archive::save(m.analysis.record);
+        match (std::filesystem::write_bytes(file, bytes.as_span())) {
+            std::ok(_) => {},
+            std::error(e) => std::log::warn(f"editor: the rendering analysis of {m.path.as_str()} isn't saved"),
+        }
+    }
+
+
+    // The samples of a mesh: read from the project the first time, emptied when they were measured with other data
+    private void prepare_analysis(std::filesystem::path& project, mut GLT::editor::mesh_document& m, GLT::render::geometry_data& g) {
+
+        u64 key = GLT::editor::source_key(g);
+        usize count = 2 * GLT::editor::analysis_sizes * GLT::editor::analysis_directions;
+        if (!m.analysis.loaded) {
+            m.analysis.loaded = true;
+            match (std::filesystem::read_bytes(GLT::editor::analysis_file(project, m.asset.asset()))) {
+                std::ok(bytes) => {
+                    mut GLT::editor::analysis_record found = default;
+                    if (std::archive::load(bytes.as_span(), mut found).is_ok()) { m.analysis.record = move found; }
+                },
+                std::error(_) => {},
+            }
+        }
+        if (m.analysis.record.source != key || m.analysis.record.bins.length() != count) {
+            m.analysis.record = GLT::editor::analysis_record{ .source = key };
+            m.analysis.record.bins.resize(count, GLT::editor::analysis_bin{});
+            m.analysis.estimate = std::darray<std::geometry::cut_cluster>{};
+        }
+    }
+
+
+    // The clusters of a detail as the cut sees them
+    private std::darray<std::geometry::cut_cluster> cut_of(GLT::render::mesh_detail& d) {
+
+        mut std::darray<std::geometry::cut_cluster> out = std::darray<std::geometry::cut_cluster>::with_capacity(d.clusters.length());
+        for (GLT::render::cluster& c : d.clusters) {
+            out.push(std::geometry::cut_cluster{
+                .own = std::math::sphere<f32>::make(std::math::vec3::make(c.own.x, c.own.y, c.own.z), c.own.w),
+                .own_error = c.own_error * d.clustering.error_scale,
+                .parent = std::math::sphere<f32>::make(std::math::vec3::make(c.parent.x, c.parent.y, c.parent.z), c.parent.w),
+                .parent_error = if (c.parent_error >= f32::max) { f32::max } else { c.parent_error * d.clustering.error_scale },
+                .triangles = (c.packed & 0xffff) / 3
+            });
+        }
+        return out;
+    }
+
+
+    // A copy of `g` with `detail` (the same vertices and indices): a change of mode or of drawing settings
+    private std::shared_ptr<GLT::render::geometry_data> with_detail(GLT::render::geometry_data& g, GLT::render::mesh_detail detail) {
+
+        mut GLT::render::geometry_data made = GLT::render::geometry_data::build(g.get_topology());
+        for (GLT::render::stream& s : g.get_streams()) { made.add_raw_stream(s.clone()); }
+        made.set_indices(g.get_indices());
+        made.set_submeshes(g.get_submeshes());
+        made.set_detail(move detail);
+        return made.share();
+    }
+
+
+    // `data` as an edit of the shown mesh (its slots and bounds kept): the old value to undo
+    private void edit_shown(mut GLT::editor::state& st, mut std::asset::registry& assets, usize at, std::shared_ptr<GLT::render::geometry_data> data) {
+
+        GLT::render::mesh_asset current = match (assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => a.clone(),
+            std::none => return,
+        };
+        GLT::render::mesh_asset next = GLT::render::mesh_asset{ .data = move data, .slots = current.slots.clone(), .bounds = current.bounds };
+        mut GLT::editor::mesh_document& m = st.mesh.open[at];
+        m.undo.push(move current);
+        m.redo.clear();
+        _ = assets.replace(m.asset, move next);
+        m.stale = true;
+    }
+
+
+    // A build of the shown mesh on a thread of its own
+    private void start_job(mut GLT::editor::state& st, mut GLT::game::services& services, GLT::editor::mesh_job_kind kind) {
+
+        if (st.mesh.open.is_empty()) { return; }
+        usize at = st.mesh.active;
+        std::uuid id = st.mesh.open[at].asset.asset();
+        mut bool busy = false;
+        for (GLT::editor::mesh_job& j : st.mesh.jobs) { if (j.asset == id) { busy = true; } }
+        if (busy) {
+            GLT::editor::notify(mut st, "A build of this mesh is running", true);
+            return;
+        }
+        std::shared_ptr<GLT::render::mesh_processor> processor = match (services.mesh_processing) {
+            std::some(p) => p.clone(),
+            std::none => {
+                GLT::editor::notify(mut st, "Building needs the mesh_optimizer plugin", true);
+                return;
+            },
+        };
+        std::shared_ptr<GLT::render::geometry_data> data = match (services.assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => a.data.clone(),
+            std::none => return,
+        };
+        GLT::render::shared_processor shared = GLT::render::shared_processor{ .inner = move processor };
+        GLT::render::lod_settings lod = st.mesh.open[at].lod.clone();
+        GLT::render::cluster_settings clustering = st.mesh.open[at].clustering;
+        std::channel<GLT::editor::mesh_job_result> channel = std::channel<GLT::editor::mesh_job_result>::unbounded();
+        std::channel_sender<GLT::editor::mesh_job_result> sender = channel.sender();
+        std::channel_receiver<GLT::editor::mesh_job_result> receiver = channel.receiver();
+        std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "mesh build" },
+            [move shared, move data, move lod, clustering, kind, id, move sender]() {
+            std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> made = match (kind) {
+                GLT::editor::mesh_job_kind::levels => (*shared.inner).build_lods(*data, lod.clone()),
+                _ => (*shared.inner).build_clusters(*data, clustering),
+            };
+            _ = sender.send(GLT::editor::mesh_job_result{ .asset = id, .kind = kind, .made = move made });
+        });
+        st.mesh.jobs.push(GLT::editor::mesh_job{
+            .asset = id,
+            .kind = kind,
+            .started = st.clock,
+            .channel = std::some(move channel),
+            .results = std::some(move receiver),
+            .thread = std::some(move thread)
+        });
+    }
+
+
+    // Finished builds applied to their meshes (an edit each; an estimate goes to the analysis)
+    private void finish_jobs(mut GLT::editor::state& st, mut std::asset::registry& assets) {
+
+        mut usize i = 0;
+        while (i < st.mesh.jobs.length()) {
+            mut std::option<GLT::editor::mesh_job_result> done = std::none;
+            match (mut st.mesh.jobs[i].results) {
+                std::some(r) => {
+                    match (r.try_receive()) {
+                        std::ok(value) => { done = std::some(move value); },
+                        std::error(_) => {},
+                    }
+                },
+                std::none => {},
+            }
+            if (done.is_none()) {
+                i += 1;
+                continue;
+            }
+            f64 took = st.clock - st.mesh.jobs[i].started;
+            mut GLT::editor::mesh_job job = st.mesh.jobs.remove(i);
+            match (std::take(mut job.thread)) {
+                std::some(t) => (move t).join(),
+                std::none => {},
+            }
+            GLT::editor::mesh_job_result result = (move done).expect("a result");
+            mut std::option<usize> at = std::none;
+            for (usize k : 0..st.mesh.open.length()) { if (st.mesh.open[k].asset.asset() == result.asset) { at = std::some(k); } }
+            usize doc = match (at) {
+                std::some(k) => k,
+                std::none => continue,
+            };
+            match (result.made) {
+                std::ok(data) => {
+                    match (result.kind) {
+                        GLT::editor::mesh_job_kind::estimate => {
+                            st.mesh.open[doc].analysis.estimate = GLT::editor::cut_of((*data).get_detail());
+                            GLT::editor::notify(mut st, std::format(f"Cluster estimate built in {took:.1} s").as_str(), false);
+                        },
+                        GLT::editor::mesh_job_kind::levels => {
+                            GLT::editor::edit_shown(mut st, mut assets, doc, data.clone());
+                            GLT::editor::notify(mut st, std::format(f"Levels of detail built in {took:.1} s: Save writes them, Undo takes them back").as_str(), false);
+                        },
+                        GLT::editor::mesh_job_kind::clusters => {
+                            GLT::editor::edit_shown(mut st, mut assets, doc, data.clone());
+                            GLT::editor::notify(mut st, std::format(f"Clusters built in {took:.1} s: Save writes them, Undo takes them back").as_str(), false);
+                        },
+                    }
+                },
+                std::error(why) => {
+                    GLT::editor::notify(mut st, std::format(f"Not built: {why.as_str()}").as_str(), true);
+                },
+            }
+        }
+    }
+
+
+    // The detail system the preview draws the shown mesh with: 0 levels of detail, 1 virtual geometry
+    private usize drawn_system(GLT::editor::state& st, GLT::render::geometry_data& g) {
+
+        GLT::render::detail_mode mode = st.mesh.forced_mode.value_or(g.get_detail().mode);
+        return if (mode == GLT::render::detail_mode::virtual_geometry && g.get_detail().has_clusters()) { 1 } else { 0 };
+    }
+
+
+    // Where the flight at `place` (size bins flown) puts the camera: the system, the continuous size bin (0 nearest),
+    // the yaw and the pitch; none past the last system. Even systems fly in from far away (the whole mesh first), odd
+    // ones back out, so the camera never jumps between them; it turns once around the mesh per size bin and climbs and sinks slowly through the heights
+    private std::option<(usize, f32, f32, f32)> flight_pose(f32 place, usize systems, f32 first) {
+
+        f32 sizes = cast::round<f32>(GLT::editor::analysis_sizes);
+        f32 span = (sizes - first).max(0.001);
+        usize system = cast::saturate<usize>(place / span);
+        if (system >= systems) { return std::none; }
+        f32 local = place - cast::round<f32>(system) * span;
+        f32 bin = if (system % 2 == 0) { sizes - 0.001 - local } else { first + local };
+        f32 yaw = place * 6.2831853 + 0.6;
+        f32 pitch = 0.17 + 0.62 * (place * 2.3).sin();
+        return std::some((system, bin, yaw, pitch));
+    }
+
+
+    // The screen size of the continuous size bin `bin` (bin_size between the bins)
+    private f32 size_at(f32 bin) {
+
+        return 4.0 / std::math::pow(2.0, (bin.max(0.0) + 0.5) * 0.5);
+    }
+
+
+    // One frame of the analysis: the flight steers the preview; a new frame of the preview's statistics is a sample of
+    // its size and direction (not while a level is forced or while the setup just changed)
+    private void analysis_frame(mut GLT::editor::state& st, mut std::asset::registry& assets) {
+
+        if (st.mesh.open.is_empty() || st.mesh.active >= st.mesh.open.length()) { return; }
+        usize at = st.mesh.active;
+        std::shared_ptr<GLT::render::geometry_data> data = match (assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => a.data.clone(),
+            std::none => return,
+        };
+        GLT::render::geometry_data& g = *data;
+        std::filesystem::path project = st.project_root.clone();
+        GLT::editor::prepare_analysis(project, mut st.mesh.open[at], g);
+        usize systems = if (g.get_detail().has_clusters()) { 2 } else { 1 };
+        f32 scale = GLT::editor::preview_scale();
+
+        // the flight: every size of every system, the camera moving steadily (no jumps between samples)
+        mut bool flying = false;
+        match (st.mesh.open[at].analysis.flight) {
+            std::some(place) => {
+                flying = true;
+                // the nearest size the camera can reach from outside the sphere
+                mut f32 first = 0.0;
+                while (first < cast::round<f32>(GLT::editor::analysis_sizes) && scale / GLT::editor::size_at(first) < 1.05) {
+                    first += 0.25;
+                }
+                f32 dt = cast::round<f32>((st.clock - st.mesh.open[at].analysis.flight_clock).clamp(0.0, 0.1));
+                st.mesh.open[at].analysis.flight_clock = st.clock;
+                f32 next = if (st.mesh.open[at].analysis.settle > 0) { place }
+                    else { place + dt / GLT::editor::flight_seconds_per_size };
+                match (GLT::editor::flight_pose(next, systems, first)) {
+                    std::some(pose) => {
+                        (usize system, f32 bin, f32 yaw, f32 pitch) = pose;
+                        mut bool switched = false;
+                        match (GLT::editor::flight_pose(place, systems, first)) {
+                            std::some(before) => { switched = before.0 != system; },
+                            std::none => {},
+                        }
+                        st.mesh.forced_mode = std::some(if (system == 1) { GLT::render::detail_mode::virtual_geometry } else { GLT::render::detail_mode::discrete_lods });
+                        st.mesh.forced_level = std::none;
+                        st.mesh.preview.distance = scale / GLT::editor::size_at(bin);
+                        st.mesh.preview.yaw = yaw;
+                        st.mesh.preview.pitch = pitch;
+                        st.mesh.open[at].analysis.flight = std::some(next);
+                        // another system draws now: what is in flight was drawn by the one before
+                        if (switched) { st.mesh.open[at].analysis.settle = GLT::editor::analysis_settle; }
+                    },
+                    std::none => {
+                        st.mesh.open[at].analysis.flight = std::none;
+                        st.mesh.forced_mode = std::none;
+                        GLT::editor::save_analysis(st, st.mesh.open[at]);
+                        st.mesh.open[at].analysis.dirty = false;
+                        GLT::editor::notify(mut st, "Rendering data collected", false);
+                        return;
+                    },
+                }
+            },
+            std::none => {},
+        }
+
+        // a new frame of statistics?
+        GLT::api::render_statistics stats = match (st.mesh.preview.statistics) {
+            std::some(found) => found,
+            std::none => return,
+        };
+        mut GLT::editor::mesh_analysis& an = st.mesh.open[at].analysis;
+        if (stats.frame <= an.last_frame) { return; }
+        an.last_frame = stats.frame;
+        usize system = GLT::editor::drawn_system(st, g);
+        std::array<f32, 4> setup = [st.mesh.preview.yaw, st.mesh.preview.pitch, st.mesh.preview.distance, cast::round<f32>(system)];
+        mut bool changed = false;
+        for (usize k : 0..4) { if (setup[k] != an.setup[k]) { changed = true; } }
+        an.setup = setup;
+        if (changed) { an.skip = GLT::editor::analysis_settle; }
+        if (flying && an.settle > 0) {
+            an.settle -= 1;
+            return;
+        }
+        if (an.skip > 0) {
+            an.skip -= 1;
+            if (!flying) { return; }
+        }
+        // no sample while the preview is drawn otherwise than the mesh says, or without a GPU time yet
+        if (st.mesh.forced_level.is_some() || (!an.sampling && !flying) || st.mesh.error_scale != 1.0 || stats.geometry_ms <= 0.0) { return; }
+        f32 size = scale / st.mesh.preview.distance.max(0.0001);
+        usize index = GLT::editor::bin_at(system, GLT::editor::size_bin(size), GLT::editor::direction_bin(st.mesh.preview.yaw, st.mesh.preview.pitch));
+        mut GLT::editor::analysis_bin& bin = an.record.bins[index];
+        bin.samples += 1;
+        bin.gpu_ms += cast<f64>(stats.geometry_ms);
+        bin.triangles += cast::round<f64>(stats.triangles);
+        bin.draws += cast<f64>(stats.drawn);
+        an.dirty = true;
+    }
+
+
+    // The measured GPU time of a system at a size (over every direction with samples); none without samples
+    private std::option<f64> measured(GLT::editor::mesh_analysis& an, usize system, usize size) {
+
+        mut f64 ms = 0.0;
+        mut u32 samples = 0;
+        for (usize d : 0..GLT::editor::analysis_directions) {
+            GLT::editor::analysis_bin b = an.record.bins[GLT::editor::bin_at(system, size, d)];
+            ms += b.gpu_ms;
+            samples += b.samples;
+        }
+        if (samples == 0) { return std::none; }
+        return std::some(ms / cast<f64>(samples));
+    }
+
+
+    // What the analysis recommends: rules of thumb while there are no numbers of both systems, measured GPU time once
+    // there are (differences under 10 percent are a tie), near / far when each wins at another distance. The mode it
+    // names (none: either)
+    private (std::string, std::option<GLT::render::detail_mode>) recommendation(GLT::editor::mesh_analysis& an, usize triangles) {
+
+        mut usize lod_wins_near = 0;
+        mut usize lod_wins_far = 0;
+        mut usize vg_wins_near = 0;
+        mut usize vg_wins_far = 0;
+        mut usize compared = 0;
+        for (usize k : 0..GLT::editor::analysis_sizes) {
+            match ((GLT::editor::measured(an, 0, k), GLT::editor::measured(an, 1, k))) {
+                (std::some(lod), std::some(vg)) => {
+                    compared += 1;
+                    bool near = k < GLT::editor::analysis_sizes / 2;
+                    if (lod < vg * 0.9) { if (near) { lod_wins_near += 1; } else { lod_wins_far += 1; } }
+                    else if (vg < lod * 0.9) { if (near) { vg_wins_near += 1; } else { vg_wins_far += 1; } }
+                },
+                _ => {},
+            }
+        }
+        if (compared == 0) {
+            if (triangles < 10000) { return (std::string::from("Levels of detail: under 10,000 triangles clusters can't pay off"), std::some(GLT::render::detail_mode::discrete_lods)); }
+            if (triangles > 250000) { return (std::string::from("Virtual geometry: over 250,000 triangles clusters usually pay off"), std::some(GLT::render::detail_mode::virtual_geometry)); }
+            return (std::string::from("Either: collect data to compare them on this mesh"), std::none);
+        }
+        usize lod = lod_wins_near + lod_wins_far;
+        usize vg = vg_wins_near + vg_wins_far;
+        if (lod_wins_near > vg_wins_near && vg_wins_far > lod_wins_far) {
+            return (std::string::from("Near: levels of detail, far: virtual geometry (measured)"), std::none);
+        }
+        if (vg_wins_near > lod_wins_near && lod_wins_far > vg_wins_far) {
+            return (std::string::from("Near: virtual geometry, far: levels of detail (measured)"), std::none);
+        }
+        if (lod > vg) { return (std::format(f"Levels of detail: faster at {lod} of {compared} sizes (measured)"), std::some(GLT::render::detail_mode::discrete_lods)); }
+        if (vg > lod) { return (std::format(f"Virtual geometry: faster at {vg} of {compared} sizes (measured)"), std::some(GLT::render::detail_mode::virtual_geometry)); }
+        return (std::format(f"A tie: within 10 percent at {compared} sizes (measured)"), std::none);
+    }
+
+
+    // The triangles the levels of detail draw at a size: the level std::geometry::select_level picks (none: culled)
+    private usize lod_triangles(GLT::render::geometry_data& g, f32 size) {
+
+        GLT::render::mesh_detail& d = g.get_detail();
+        usize all = g.get_indices().length() / 3;
+        mut std::darray<f32> sizes = default;
+        sizes.push(1.0);
+        for (GLT::render::lod_level& l : d.levels) { sizes.push(l.screen_size); }
+        return match (std::geometry::select_level(sizes.as_span(), size, d.lod.cull_screen_size)) {
+            std::some(0) => all,
+            std::some(level) => cast<usize>(d.levels[level - 1].triangles),
+            std::none => 0,
+        };
+    }
+
+
+    // The switching distances of the levels, under the preview: a band per level (its colour in the Detail level
+    // view) along the distance in sphere radii, and where the camera is
+    private void switching_strip(mut std::ui::painter& p, std::ui::rect r, GLT::editor::state& st, std::span<f32> sizes) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (sizes.is_empty()) { return; }
+        f32 scale = GLT::editor::preview_scale();
+        // distance (in radii) at which level i takes over: size = scale / distance
+        f32 last = scale / sizes[sizes.length() - 1].max(0.0001);
+        f32 reach = (last * 1.6).max(st.mesh.preview.distance * 1.1).max(4.0);
+        p.list.fill(r, t.base.with_alpha(0.6), 3.0);
+        mut f32 from = 0.0;
+        for (usize i : 0..sizes.length() + 1) {
+            f32 to = if (i < sizes.length()) { scale / sizes[i].max(0.0001) } else { reach };
+            f32 x0 = r.x + r.width * (from / reach).min(1.0);
+            f32 x1 = r.x + r.width * (to / reach).min(1.0);
+            std::math::vec3 c = std::geometry::level_color(cast::truncate<u32>(i));
+            if (x1 > x0) {
+                p.list.fill(std::ui::rect{ .x = x0, .y = r.y, .width = x1 - x0, .height = r.height }, std::ui::color::from_vec4(std::math::vec4::make(c.x, c.y, c.z, 0.8)), 0.0);
+                std::string label = std::format(f"{i}");
+                if (x1 - x0 > 14.0) { _ = p.text(std::ui::vec2{ .x = x0 + 4.0, .y = r.y + 1.0 }, label.as_str(), GLT::editor::ui_text(11.0, std::ui::color::black().with_alpha(0.85))); }
+            }
+            from = to;
+        }
+        f32 cam = r.x + r.width * (st.mesh.preview.distance / reach).min(1.0);
+        p.list.fill(std::ui::rect{ .x = cam - 1.0, .y = r.y - 3.0, .width = 2.0, .height = r.height + 6.0 }, t.text, 0.0);
+    }
+
+
+    // The colour of the level `i` (as in the view Detail level), at `alpha`
+    private std::ui::color level_tint(usize i, f32 alpha) {
+
+        std::math::vec3 c = std::geometry::level_color(cast::truncate<u32>(i));
+        return std::ui::color::from_vec4(std::math::vec4::make(c.x, c.y, c.z, alpha));
+    }
+
+
+    // Tiles with a big number each, three to a row (two when narrow)
+    private void stat_tiles(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::span<GLT::editor::stat_tile> tiles) {
+
+        std::ui::styled::tokens t = st.tokens;
+        usize per_row = if (w.available_width() > 420.0) { 3 } else { 2 };
+        mut usize first = 0;
+        while (first < tiles.length()) {
+            f32 wide = w.available_width();
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = wide, .y = 48.0 });
+            mut std::ui::painter p = w.painter();
+            f32 cell = ((wide - 6.0 * cast::round<f32>(per_row - 1)) / cast::round<f32>(per_row)).floor();
+            for (usize c : 0..per_row) {
+                if (first + c < tiles.length()) {
+                    GLT::editor::stat_tile tile = tiles[first + c].clone();
+                    std::ui::rect cr = std::ui::rect{ .x = r.x + cast::round<f32>(c) * (cell + 6.0), .y = r.y, .width = cell, .height = 44.0 };
+                    p.list.fill(cr, t.panel, 6.0);
+                    p.list.push_clip(cr);
+                    _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 5.0 }, tile.value.as_str(),
+                        GLT::editor::ui_mono(15.0, if (tile.warn) { t.warn } else { t.text }));
+                    _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 26.0 }, tile.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
+                    p.list.pop_clip();
+                }
+            }
+            first += per_row;
+        }
+        std::ui::styled::gap(mut w, 2.0);
+    }
+
+
+    // A row with a label, a bar filled to `share` (0 to 1) in `tint` and a value after it
+    private void share_row(mut std::ui::immediate::scope& w, GLT::editor::state& st, std::str label, std::str value,
+        f32 share, std::ui::color tint) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 24.0 });
+        mut std::ui::painter p = w.painter();
+        f32 label_w = (r.width * 0.34).min(130.0);
+        f32 value_w = (r.width * 0.30).min(150.0);
+        std::ui::rect bar = std::ui::rect{ .x = r.x + label_w + 4.0, .y = r.y + 8.0, .width = (r.width - label_w - value_w - 12.0).max(10.0), .height = 8.0 };
+        p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = label_w, .height = r.height });
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(12.5, t.muted));
+        p.list.pop_clip();
+        p.list.fill(bar, t.sunken, 2.0);
+        p.list.fill(std::ui::rect{ .x = bar.x, .y = bar.y, .width = (bar.width * share.clamp(0.0, 1.0)).max(2.0).round(), .height = bar.height }, tint, 2.0);
+        p.list.push_clip(std::ui::rect{ .x = r.right() - value_w, .y = r.y, .width = value_w, .height = r.height });
+        _ = p.text(std::ui::vec2{ .x = r.right() - value_w + 4.0, .y = r.y + 4.0 }, value, GLT::editor::ui_mono(12.0, t.text));
+        p.list.pop_clip();
+    }
+
+
+    // A thin bar filled to `fraction` with a caption under it
+    private void progress_row(mut std::ui::immediate::scope& w, GLT::editor::state& st, f32 fraction, std::str caption,
+        std::ui::color tint) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 30.0 });
+        mut std::ui::painter p = w.painter();
+        std::ui::rect track = std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = r.width, .height = 5.0 };
+        p.list.fill(track, t.sunken, 2.5);
+        p.list.fill(std::ui::rect{ .x = track.x, .y = track.y, .width = (track.width * fraction.clamp(0.0, 1.0)).round(), .height = track.height }, tint, 2.5);
+        p.list.push_clip(r);
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 13.0 }, caption, GLT::editor::ui_mono(11.0, t.muted));
+        p.list.pop_clip();
+    }
+
+
+    // What the analysis measured at the size `k` for `system`, over every direction
+    private GLT::editor::size_means means_at(GLT::editor::mesh_analysis& an, usize system, usize k) {
+
+        mut GLT::editor::size_means m = default;
+        for (usize d : 0..GLT::editor::analysis_directions) {
+            GLT::editor::analysis_bin b = an.record.bins[GLT::editor::bin_at(system, k, d)];
+            m.samples += b.samples;
+            m.gpu_ms += b.gpu_ms;
+            m.triangles += b.triangles;
+            m.draws += b.draws;
+        }
+        if (m.samples > 0) {
+            f64 n = cast<f64>(m.samples);
+            m.gpu_ms = m.gpu_ms / n;
+            m.triangles = m.triangles / n;
+            m.draws = m.draws / n;
+        }
+        return m;
+    }
+
+
+    // A distance in sphere radii as the graphs' x: its base-2 logarithm (each step twice as far)
+    private f64 distance_x(f32 radii) {
+
+        return cast<f64>(std::math::log2(radii.max(0.0001)));
+    }
+
+
+    // The view directions seen (8 sectors around, 3 heights) for the system drawn now: a cell per direction, brighter
+    // with more samples, the camera's outlined
+    private void directions_grid(mut std::ui::immediate::scope& w, GLT::editor::state& st, GLT::editor::mesh_analysis& an,
+        usize system) {
+
+        std::ui::styled::tokens t = st.tokens;
+        mut std::array<u32, 24> counts = default;
+        mut u32 most = 1;
+        for (usize d : 0..GLT::editor::analysis_directions) {
+            for (usize k : 0..GLT::editor::analysis_sizes) { counts[d] += an.record.bins[GLT::editor::bin_at(system, k, d)].samples; }
+            most = most.max(counts[d]);
+        }
+        usize current = GLT::editor::direction_bin(st.mesh.preview.yaw, st.mesh.preview.pitch);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 86.0 });
+        mut std::ui::painter p = w.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, "Sides seen (above, level, below)", GLT::editor::ui_text(11.5, t.muted));
+        f32 cell = 15.0;
+        mut usize seen = 0;
+        for (usize height : 0..3) {
+            for (usize sector : 0..8) {
+                usize d = sector * 3 + height;
+                if (counts[d] > 0) { seen += 1; }
+                std::ui::rect c = std::ui::rect{ .x = r.x + cast::round<f32>(sector) * (cell + 2.0),
+                    .y = r.y + 16.0 + cast::round<f32>(2 - height) * (cell + 2.0), .width = cell, .height = cell };
+                f32 level = if (counts[d] == 0) { 0.0 } else { 0.25 + 0.75 * cast::round<f32>(counts[d]) / cast::round<f32>(most) };
+                p.list.fill(c, if (counts[d] == 0) { t.line } else { t.accent.with_alpha(level) }, 2.0);
+                if (d == current) { std::ui::styled::outline(mut p, c, t.warn, 2.0, 1.5); }
+            }
+        }
+        std::string text = std::format(f"{seen} of 24 directions, the camera's outlined");
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 16.0 + 3.0 * (cell + 2.0) + 4.0 }, text.as_str(), GLT::editor::ui_text(11.5, t.muted));
+    }
+
+
+    // The preview's newest statistics pushed to the live graphs (once per renderer frame)
+    private void record_history(mut GLT::editor::state& st) {
+
+        match (st.mesh.preview.statistics) {
+            std::some(s) => {
+                if (s.frame > st.mesh.history_frame) {
+                    st.mesh.history_frame = s.frame;
+                    if (s.geometry_ms > 0.0) { st.mesh.gpu_ms.push(s.geometry_ms); }
+                    st.mesh.drawn.push(cast::round<f32>(s.triangles));
+                }
+            },
+            std::none => {},
+        }
+    }
+
+
+    // THE OUTLINER: the summary as tiles, the parts with their share of the triangles, the checks, the GPU statistics
+    // and the preview's live graphs
+    private void outliner_view(mut std::ui::immediate::scope& body, mut GLT::editor::state& st, GLT::render::mesh_asset& a) {
+
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.mesh.active;
+        GLT::editor::mesh_document& m = st.mesh.open[at];
+        GLT::render::geometry_data& g = *a.data;
+        usize index_count = g.get_indices().length();
+        std::math::vec3 extent = a.bounds.box.size();
+        {
+            mut std::darray<GLT::editor::stat_tile> tiles = default;
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::grouped_count(m.report.triangles), .label = std::string::from("triangles") });
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::grouped_count(m.vertices), .label = std::string::from("vertices") });
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::byte_text(m.vertices * m.vertex_size + index_count * 4), .label = std::string::from("on the GPU") });
+            tiles.push(GLT::editor::stat_tile{ .value = std::format(f"{m.vertex_size} B"), .label = std::format(f"vertex, {g.get_streams().length()} stream(s)") });
+            tiles.push(GLT::editor::stat_tile{ .value = std::format(f"{extent.x:.1}×{extent.y:.1}×{extent.z:.1}"), .label = std::string::from("bounds") });
+            tiles.push(GLT::editor::stat_tile{ .value = std::format(f"{a.bounds.sphere.radius:.3}"), .label = std::string::from("sphere radius") });
+            GLT::editor::stat_tiles(mut body, st, tiles.as_span());
+        }
+
+        // PARTS: each with its slot and its share of the triangles
+        GLT::editor::mesh_heading(mut body, st, "Parts and material slots");
+        std::span<GLT::render::submesh> parts = g.get_submeshes();
+        f32 all = cast::round<f32>(m.report.triangles.max(1));
+        if (parts.is_empty()) {
+            std::str slot = if (a.slots.is_empty()) { "default" } else { a.slots[0].name.as_str() };
+            std::string label = std::format(f"0 · {slot}");
+            std::string value = GLT::editor::grouped_count(m.report.triangles);
+            GLT::editor::share_row(mut body, st, label.as_str(), value.as_str(), 1.0, t.accent);
+        }
+        for (usize i : 0..parts.length()) {
+            usize slot_index = cast<usize>(parts[i].material_slot);
+            std::str slot = if (slot_index < a.slots.length()) { a.slots[slot_index].name.as_str() } else { "?" };
+            std::string label = std::format(f"{i} · {slot}");
+            usize count = cast<usize>(parts[i].index_count / 3);
+            std::string value = std::format(f"{GLT::editor::grouped_count(count).as_str()}  {cast::round<f32>(count) / all * 100.0:.0}%");
+            GLT::editor::share_row(mut body, st, label.as_str(), value.as_str(), cast::round<f32>(count) / all, GLT::editor::level_tint(i + 1, 0.9));
+        }
+
+        // CHECKS
+        GLT::editor::mesh_heading(mut body, st, "Checks");
+        mut usize problems = m.report.open_edges + m.report.non_manifold_edges + m.report.degenerate + m.report.duplicate + m.report.unused_vertices;
+        if (problems == 0) {
+            GLT::editor::value_row(mut body, st, "All fine", "no problems", t.accent);
+            body.muted(f"No open or non-manifold edges, no degenerate or duplicate triangles, no unused vertices.");
+        } else {
+            GLT::editor::check_row(mut body, st, "Open edges", m.report.open_edges);
+            GLT::editor::check_row(mut body, st, "Non-manifold edges", m.report.non_manifold_edges);
+            GLT::editor::check_row(mut body, st, "Degenerate triangles", m.report.degenerate);
+            GLT::editor::check_row(mut body, st, "Duplicate triangles", m.report.duplicate);
+            GLT::editor::check_row(mut body, st, "Unused vertices", m.report.unused_vertices);
+        }
+        std::string split = std::format(f"{m.report.split_vertices}");
+        GLT::editor::value_row(mut body, st, "Split vertices", split.as_str(), t.muted);
+
+        // THE PREVIEW, LIVE
+        GLT::editor::mesh_heading(mut body, st, "In the preview");
+        if (st.mesh.gpu_ms.is_empty()) {
+            body.muted(f"No GPU times yet (the renderer measures them once the preview is drawn).");
+        } else {
+            mut std::ui::plot::scope pl = body.plot("GPU time of the geometry (ms)", 110.0);
+            pl.legend(false);
+            pl.axis_y(std::ui::plot::axis{ .min = std::some(0.0) });
+            pl.color(t.accent);
+            pl.area("ms", st.mesh.gpu_ms.as_span());
+        }
+        if (!st.mesh.drawn.is_empty()) {
+            mut std::ui::plot::scope pl = body.plot("Triangles drawn", 90.0);
+            pl.legend(false);
+            pl.axis_y(std::ui::plot::axis{ .min = std::some(0.0) });
+            pl.color(GLT::editor::level_tint(1, 1.0));
+            pl.line("triangles", st.mesh.drawn.as_span());
+        }
+
+        // STATISTICS of the processor (before → after an optimization)
+        GLT::editor::mesh_heading(mut body, st, "GPU statistics");
+        match (m.statistics) {
+            std::some(s) => {
+                GLT::render::mesh_statistics b = m.before.value_or(s);
+                bool was = m.before.is_some();
+                GLT::editor::statistic_row(mut body, st, "ACMR (cache 16)", s.acmr_16, b.acmr_16, was);
+                GLT::editor::statistic_row(mut body, st, "ACMR (cache 32)", s.acmr_32, b.acmr_32, was);
+                GLT::editor::statistic_row(mut body, st, "ATVR (cache 16)", s.atvr_16, b.atvr_16, was);
+                GLT::editor::statistic_row(mut body, st, "ATVR (cache 32)", s.atvr_32, b.atvr_32, was);
+                GLT::editor::statistic_row(mut body, st, "Overfetch", s.overfetch, b.overfetch, was);
+                GLT::editor::statistic_row(mut body, st, "Overdraw", s.overdraw, b.overdraw, was);
+                if (m.before.is_some()) {
+                    std::string count = std::format(f"{m.vertices_before}  →  {m.vertices}");
+                    GLT::editor::value_row(mut body, st, "Vertices", count.as_str(),
+                        if (m.vertices < m.vertices_before) { t.accent } else { t.text });
+                }
+                body.muted(f"ACMR: vertices shaded per triangle (0.5 best). ATVR: per vertex (1 best). Overfetch: vertex bytes read per byte (1 best). Overdraw: shaded per pixel (1 best).");
+            },
+            std::none => {
+                body.muted(f"No statistics: {m.statistics_note.as_str()}");
+            },
+        }
+    }
+
+
+    // A count with its thousands apart: 102,400
+    private std::string grouped_count(usize n) {
+
+        std::string digits = std::format(f"{n}");
+        mut std::string out = default;
+        usize length = digits.length();
+        for (usize i : 0..length) {
+            if (i > 0 && (length - i) % 3 == 0) { out.push(','); }
+            out.push_str(digits.as_str().slice(i, i + 1));
+        }
+        return out;
+    }
+
+
+    // GEOMETRY DETAIL in Mesh details: the mode, the levels with their settings and build, the clusters with theirs,
+    // and how the preview draws them
+    private void detail_section(mut std::ui::immediate::scope& body, mut GLT::editor::state& st, mut GLT::game::services& services,
+        GLT::render::mesh_asset& a) {
+
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.mesh.active;
+        GLT::render::geometry_data& g = *a.data;
+        GLT::render::mesh_detail& d = g.get_detail();
+        std::uuid id = st.mesh.open[at].asset.asset();
+        mut std::option<GLT::editor::mesh_job_kind> running = std::none;
+        mut f64 running_for = 0.0;
+        for (GLT::editor::mesh_job& j : st.mesh.jobs) {
+            if (j.asset == id) {
+                running = std::some(j.kind);
+                running_for = st.clock - j.started;
+            }
+        }
+        bool can_build = services.mesh_processing.is_some() && g.get_topology() == GLT::render::topology::triangles
+            && !g.get_indices().is_empty() && running.is_none();
+        usize triangles = g.get_indices().length() / 3;
+
+        GLT::editor::mesh_heading(mut body, st, "Geometry detail");
+        {
+            mut GLT::render::detail_mode mode = d.mode;
+            if (body.segmented("Mode", mut mode)) {
+                mut GLT::render::mesh_detail changed = d.clone();
+                changed.mode = mode;
+                GLT::editor::edit_shown(mut st, mut services.assets, at, GLT::editor::with_detail(g, move changed));
+                GLT::editor::notify(mut st, "Detail mode changed: Save writes it", false);
+            }
+        }
+        if (d.mode == GLT::render::detail_mode::virtual_geometry && !d.has_clusters()) {
+            body.muted(f"Virtual geometry without clusters: build them below (until then the mesh draws its levels).");
+        }
+        match (running) {
+            std::some(kind) => {
+                std::str what = match (kind) {
+                    GLT::editor::mesh_job_kind::levels => "levels of detail",
+                    GLT::editor::mesh_job_kind::clusters => "clusters",
+                    GLT::editor::mesh_job_kind::estimate => "the cluster estimate",
+                };
+                std::string text = std::format(f"Building {what} … {running_for:.1} s");
+                GLT::editor::value_row(mut body, st, "Background", text.as_str(), t.warn);
+            },
+            std::none => {},
+        }
+
+        // LEVELS OF DETAIL
+        GLT::editor::mesh_heading(mut body, st, "Levels of detail");
+        {
+            // a bar per level, its share of the triangles, and from how far away (sphere radii) it is drawn
+            f32 scale = GLT::editor::preview_scale();
+            f32 whole = cast::round<f32>(triangles.max(1));
+            std::string base = std::format(f"{GLT::editor::grouped_count(triangles).as_str()}");
+            GLT::editor::share_row(mut body, st, "Level 0", base.as_str(), 1.0, GLT::editor::level_tint(0, 0.9));
+            for (usize i : 0..d.levels.length()) {
+                GLT::render::lod_level l = d.levels[i];
+                std::string label = std::format(f"Level {i + 1}");
+                f32 share = cast::round<f32>(l.triangles) / whole;
+                std::string text = std::format(f"{GLT::editor::grouped_count(cast<usize>(l.triangles)).as_str()} · {share * 100.0:.0}% · {scale / l.screen_size.max(0.0001):.1} r");
+                GLT::editor::share_row(mut body, st, label.as_str(), text.as_str(), share, GLT::editor::level_tint(i + 1, 0.9));
+            }
+            if (d.levels.is_empty()) { body.muted(f"No levels built: the mesh is drawn whole at every distance."); }
+            else { body.muted(f"r: from how many sphere radii away a level is drawn (the strip under the preview shows the same)."); }
+        }
+        mut GLT::editor::mesh_document& m = st.mesh.open[at];
+        _ = body.number("Levels (with level 0)", mut m.lod.level_count, 2, GLT::render::max_lods);
+        _ = body.toggle("Screen sizes from the errors", mut m.lod.auto_screen_sizes);
+        _ = body.slider("Pixel error at 1080 p", mut m.lod.pixel_error, 0.25, 8.0);
+        _ = body.slider("Cull below screen size", mut m.lod.cull_screen_size, 0.0, 0.05);
+        _ = body.choice("Normals of the levels", mut m.lod.normals);
+        if (m.lod.normals == GLT::render::lod_normals::auto_smooth) { _ = body.slider("Smoothing angle", mut m.lod.smooth_angle, 1.0, 180.0); }
+        _ = body.toggle("Lock open borders", mut m.lod.lock_borders);
+        _ = body.toggle("Prune small pieces", mut m.lod.prune);
+        _ = body.toggle("Keep every part", mut m.lod.keep_parts);
+        _ = body.slider("Normal weight", mut m.lod.normal_weight, 0.0, 2.0);
+        _ = body.slider("UV weight", mut m.lod.uv_weight, 0.0, 2.0);
+        {
+            mut std::ui::immediate::scope row = body.row();
+            if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Build levels", can_build, std::hash("mesh build levels"))) {
+                if (can_build) { GLT::editor::start_job(mut st, mut services, GLT::editor::mesh_job_kind::levels); }
+                else { GLT::editor::notify(mut st, "Building needs the mesh_optimizer plugin, an indexed triangle mesh and no other build running", true); }
+            }
+        }
+
+        // VIRTUAL GEOMETRY
+        GLT::editor::mesh_heading(mut body, st, "Virtual geometry");
+        if (d.has_clusters()) {
+            mut usize source = 0;
+            mut usize coarsest = 0;
+            u32 top = d.cluster_levels.max(1) - 1;
+            for (GLT::render::cluster& c : d.clusters) {
+                u32 count = (c.packed & 0xffff) / 3;
+                if (c.own_error == 0.0) { source += cast<usize>(count); }
+                if ((c.packed >> 16) == top) { coarsest += cast<usize>(count); }
+            }
+            std::string count = std::format(f"{d.clusters.length()} in {d.cluster_levels} levels · {d.clustering.cluster_size} triangles each at most");
+            GLT::editor::value_row(mut body, st, "Clusters", count.as_str(), t.text);
+            std::string range = std::format(f"{source} source · {coarsest} in the coarsest level");
+            GLT::editor::value_row(mut body, st, "Triangles", range.as_str(), t.text);
+        } else {
+            body.muted(f"No clusters built.");
+        }
+        st.mesh.open[at].clustering.cluster_size = st.mesh.open[at].clustering.cluster_size.clamp(32, 256);
+        _ = body.number("Cluster size (triangles)", mut st.mesh.open[at].clustering.cluster_size, 32, 256);
+        _ = body.slider("Cluster pixel error", mut st.mesh.open[at].clustering.pixel_error, 0.25, 8.0);
+        _ = body.slider("Error scale", mut st.mesh.open[at].clustering.error_scale, 0.25, 4.0);
+        {
+            mut std::ui::immediate::scope row = body.row();
+            if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Build clusters", can_build, std::hash("mesh build clusters"))) {
+                if (can_build) { GLT::editor::start_job(mut st, mut services, GLT::editor::mesh_job_kind::clusters); }
+                else { GLT::editor::notify(mut st, "Building needs the mesh_optimizer plugin, an indexed triangle mesh and no other build running", true); }
+            }
+            bool drawing_changed = d.has_clusters() && (st.mesh.open[at].clustering.pixel_error != d.clustering.pixel_error
+                || st.mesh.open[at].clustering.error_scale != d.clustering.error_scale);
+            if (GLT::editor::button(mut row, t, std::ui::icon::checkmark, "Apply error", drawing_changed, std::hash("mesh apply cluster error"))) {
+                if (drawing_changed) {
+                    mut GLT::render::mesh_detail changed = d.clone();
+                    changed.clustering.pixel_error = st.mesh.open[at].clustering.pixel_error;
+                    changed.clustering.error_scale = st.mesh.open[at].clustering.error_scale;
+                    GLT::editor::edit_shown(mut st, mut services.assets, at, GLT::editor::with_detail(g, move changed));
+                }
+            }
+        }
+        body.muted(f"The error the cut may show and its scale apply without a rebuild; the cluster size needs one.");
+
+        // THE PREVIEW
+        GLT::editor::mesh_heading(mut body, st, "Preview detail");
+        {
+            mut std::ui::immediate::scope row = body.row();
+            bool auto_level = st.mesh.forced_level.is_none();
+            if (GLT::editor::button(mut row, t, std::ui::icon::eye, "By size", auto_level, std::hash("mesh level auto"))) { st.mesh.forced_level = std::none; }
+            for (usize i : 0..d.levels.length() + 1) {
+                std::string label = std::format(f"{i}");
+                bool on = st.mesh.forced_level.value_or(u32::max) == cast::truncate<u32>(i);
+                if (GLT::editor::button(mut row, t, std::ui::icon::cube, label.as_str(), on, std::hash(label.as_str()) ^ std::hash("mesh level"))) {
+                    st.mesh.forced_level = std::some(cast::truncate<u32>(i));
+                }
+            }
+        }
+        {
+            mut usize shown_as = match (st.mesh.forced_mode) {
+                std::some(GLT::render::detail_mode::discrete_lods) => 1,
+                std::some(GLT::render::detail_mode::virtual_geometry) => 2,
+                std::none => 0,
+            };
+            std::array<std::str, 3> ways = ["Its own mode", "Levels of detail", "Virtual geometry"];
+            if (body.combo("Draw as", mut shown_as, ways.as_span())) {
+                st.mesh.forced_mode = match (shown_as) {
+                    1 => std::some(GLT::render::detail_mode::discrete_lods),
+                    2 => std::some(GLT::render::detail_mode::virtual_geometry),
+                    _ => std::none,
+                };
+            }
+        }
+        _ = body.slider("Error × (preview)", mut st.mesh.error_scale, 0.25, 8.0);
+        body.muted(f"The views Detail level and Clusters colour what the renderer picked.");
+    }
+
+
+    // RENDERING ANALYSIS in Mesh details: what each system draws over distance (CPU), what it cost (measured in the
+    // preview), the recommendation and the flight that collects the data
+    private void analysis_section(mut std::ui::immediate::scope& body, mut GLT::editor::state& st, mut GLT::game::services& services,
+        GLT::render::mesh_asset& a) {
+
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.mesh.active;
+        GLT::render::geometry_data& g = *a.data;
+        GLT::render::mesh_detail& d = g.get_detail();
+        usize triangles = g.get_indices().length() / 3;
+
+        (std::string advice, std::option<GLT::render::detail_mode> wanted) = GLT::editor::recommendation(st.mesh.open[at].analysis, triangles);
+        GLT::editor::mesh_heading(mut body, st, "Recommendation");
+        body.text(f"{advice.as_str()}");
+        {
+            mut std::ui::immediate::scope row = body.row();
+            match (wanted) {
+                std::some(mode) => {
+                    bool differs = mode != d.mode;
+                    std::str label = if (mode == GLT::render::detail_mode::virtual_geometry) { "Use virtual geometry" } else { "Use levels of detail" };
+                    if (GLT::editor::button(mut row, t, std::ui::icon::checkmark, label, differs, std::hash("mesh use recommended"))) {
+                        if (differs) {
+                            mut GLT::render::mesh_detail changed = d.clone();
+                            changed.mode = mode;
+                            GLT::editor::edit_shown(mut st, mut services.assets, at, GLT::editor::with_detail(g, move changed));
+                        }
+                    }
+                },
+                std::none => {},
+            }
+            bool flying = st.mesh.open[at].analysis.flight.is_some();
+            if (GLT::editor::button(mut row, t, std::ui::icon::play, if (flying) { "Stop" } else { "Collect data" }, !flying, std::hash("mesh collect data"))) {
+                if (flying) {
+                    st.mesh.open[at].analysis.flight = std::none;
+                    st.mesh.forced_mode = std::none;
+                } else {
+                    st.mesh.open[at].analysis.flight = std::some(0.0);
+                    st.mesh.open[at].analysis.flight_clock = st.clock;
+                    st.mesh.open[at].analysis.settle = GLT::editor::analysis_settle;
+                }
+            }
+            if (GLT::editor::button(mut row, t, std::ui::icon::close, "Clear", false, std::hash("mesh clear analysis"))) {
+                st.mesh.open[at].analysis.record.source = 0;
+                st.mesh.open[at].analysis.dirty = true;
+            }
+            if (!d.has_clusters() && st.mesh.open[at].analysis.estimate.is_empty()) {
+                bool can = services.mesh_processing.is_some() && triangles > 0;
+                if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Estimate clusters", false, std::hash("mesh estimate clusters")) && can) {
+                    GLT::editor::start_job(mut st, mut services, GLT::editor::mesh_job_kind::estimate);
+                }
+            }
+        }
+        match (st.mesh.open[at].analysis.flight) {
+            std::some(place) => {
+                usize systems = if (d.has_clusters()) { 2 } else { 1 };
+                mut f32 first = 0.0;
+                while (first < cast::round<f32>(GLT::editor::analysis_sizes) && GLT::editor::preview_scale() / GLT::editor::size_at(first) < 1.05) { first += 0.25; }
+                f32 total = (cast::round<f32>(GLT::editor::analysis_sizes) - first) * cast::round<f32>(systems);
+                f32 left = ((total - place) * GLT::editor::flight_seconds_per_size).max(0.0);
+                std::str system = match (st.mesh.forced_mode) {
+                    std::some(GLT::render::detail_mode::virtual_geometry) => "clusters",
+                    _ => "levels",
+                };
+                std::string text = std::format(f"{system} · {(place / total * 100.0).min(100.0):.0}% · {left:.0} s left");
+                GLT::editor::progress_row(mut body, st, place / total, text.as_str(), t.accent);
+            },
+            std::none => {},
+        }
+        _ = body.toggle("Sample while I look around", mut st.mesh.open[at].analysis.sampling);
+
+        // THE GRAPHS over distance (log2 of sphere radii): what each system draws (worked out here), what the preview
+        // measured, and where the camera is
+        std::darray<std::geometry::cut_cluster> cut = if (d.has_clusters()) { GLT::editor::cut_of(d) } else { st.mesh.open[at].analysis.estimate.clone() };
+        f32 threshold = d.clustering.pixel_error / std::geometry::reference_height;
+        f32 scale = GLT::editor::preview_scale();
+        f32 radius = a.bounds.sphere.radius.max(0.000001);
+        mut std::darray<f64> lod_x = default;
+        mut std::darray<f64> lod_tris = default;
+        mut std::darray<f64> vg_x = default;
+        mut std::darray<f64> vg_tris = default;
+        mut std::darray<f64> vg_clusters = default;
+        for (usize step : 0..GLT::editor::analysis_sizes * 8) {
+            f32 bin = cast::round<f32>(step) / 8.0;
+            f32 size = GLT::editor::size_at(bin);
+            f32 radii = scale / size;
+            if (radii >= 1.05) {
+                lod_x.push(GLT::editor::distance_x(radii));
+                lod_tris.push(cast::round<f64>(GLT::editor::lod_triangles(g, size)));
+                if (!cut.is_empty() && step % 4 == 0) {
+                    f32 distance = radii * radius;
+                    std::math::vec3 eye = a.bounds.sphere.center + std::math::vec3::make(0.0, 0.0, distance);
+                    std::geometry::view_metrics view = std::geometry::view_metrics::perspective(eye, std::math::deg(GLT::editor::preview_fov_degrees), (distance * 0.01).max(0.0001), std::geometry::reference_height);
+                    std::geometry::cut_measure cm = std::geometry::measure_cut(cut.as_span(), view, threshold);
+                    vg_x.push(GLT::editor::distance_x(radii));
+                    vg_tris.push(cast::round<f64>(cm.triangles));
+                    vg_clusters.push(cast::round<f64>(cm.clusters));
+                }
+            }
+        }
+        // what was measured: per size, over every direction
+        mut std::array<std::darray<f64>, 2> m_x = default;
+        mut std::array<std::darray<f64>, 2> m_ms = default;
+        mut std::array<std::darray<f64>, 2> m_tris = default;
+        mut std::array<std::darray<f64>, 2> m_draws = default;
+        for (usize system : 0..2) {
+            for (usize k : 0..GLT::editor::analysis_sizes) {
+                GLT::editor::size_means mm = GLT::editor::means_at(st.mesh.open[at].analysis, system, k);
+                if (mm.samples == 0) { continue; }
+                m_x[system].push(GLT::editor::distance_x(scale / GLT::editor::bin_size(k)));
+                m_ms[system].push(mm.gpu_ms);
+                m_tris[system].push(mm.triangles);
+                m_draws[system].push(mm.draws);
+            }
+        }
+        f64 camera = GLT::editor::distance_x(st.mesh.preview.distance);
+        std::ui::color lod_tint = t.accent;
+        std::ui::color vg_tint = GLT::editor::level_tint(1, 1.0);
+        std::ui::color cam_tint = t.warn;
+        // every graph over the same distances: from the nearest the camera gets to the farthest size
+        f64 near_x = if (lod_x.is_empty()) { 0.0 } else { lod_x[0] };
+        f64 far_x = GLT::editor::distance_x(scale / GLT::editor::bin_size(GLT::editor::analysis_sizes - 1));
+        std::ui::plot::axis along = std::ui::plot::axis{ .min = std::some(near_x), .max = std::some(far_x) };
+        // one legend for the graphs (a legend in each would cover them in a narrow panel)
+        {
+            std::ui::rect r = body.allocate(std::ui::vec2{ .x = body.available_width(), .y = 34.0 });
+            mut std::ui::painter p = body.painter();
+            p.list.push_clip(r);
+            mut f32 x = r.x;
+            p.list.fill(std::ui::rect{ .x = x, .y = r.y + 7.0, .width = 14.0, .height = 3.0 }, lod_tint, 1.0);
+            x += 18.0 + p.text(std::ui::vec2{ .x = x + 18.0, .y = r.y + 1.0 }, "Levels of detail", GLT::editor::ui_text(11.5, t.muted)) + 10.0;
+            p.list.fill(std::ui::rect{ .x = x, .y = r.y + 7.0, .width = 14.0, .height = 3.0 }, vg_tint, 1.0);
+            _ = p.text(std::ui::vec2{ .x = x + 18.0, .y = r.y + 1.0 }, if (d.has_clusters()) { "Virtual geometry" } else { "Virtual geometry (estimate)" }, GLT::editor::ui_text(11.5, t.muted));
+            mut f32 x2 = r.x;
+            p.list.fill(std::ui::rect{ .x = x2 + 4.0, .y = r.y + 22.0, .width = 6.0, .height = 6.0 }, t.text, 3.0);
+            x2 += 18.0 + p.text(std::ui::vec2{ .x = x2 + 18.0, .y = r.y + 17.0 }, "dots: measured", GLT::editor::ui_text(11.5, t.muted)) + 10.0;
+            p.list.fill(std::ui::rect{ .x = x2 + 6.0, .y = r.y + 17.0, .width = 2.0, .height = 14.0 }, cam_tint, 0.0);
+            _ = p.text(std::ui::vec2{ .x = x2 + 18.0, .y = r.y + 17.0 }, "the camera", GLT::editor::ui_text(11.5, t.muted));
+            p.list.pop_clip();
+        }
+        {
+            mut std::ui::plot::scope pl = body.plot("Triangles drawn", 150.0);
+            pl.legend(false);
+            pl.link_x("mesh analysis");
+            pl.axis_x(along);
+            pl.axis_y(std::ui::plot::axis{ .min = std::some(0.0) });
+            pl.color(lod_tint);
+            pl.line("Levels of detail", lod_x.as_span(), lod_tris.as_span());
+            if (!vg_x.is_empty()) {
+                pl.color(vg_tint);
+                pl.line(if (d.has_clusters()) { "Virtual geometry" } else { "Virtual geometry (estimate)" }, vg_x.as_span(), vg_tris.as_span());
+            }
+            if (!m_x[0].is_empty()) {
+                pl.color(lod_tint);
+                pl.scatter("measured, levels", m_x[0].as_span(), m_tris[0].as_span());
+            }
+            if (!m_x[1].is_empty()) {
+                pl.color(vg_tint);
+                pl.scatter("measured, clusters", m_x[1].as_span(), m_tris[1].as_span());
+            }
+            pl.vline("camera", camera, cam_tint);
+        }
+        {
+            mut std::ui::plot::scope pl = body.plot("GPU time of the geometry (ms), measured", 130.0);
+            pl.legend(false);
+            pl.link_x("mesh analysis");
+            pl.axis_x(along);
+            pl.axis_y(std::ui::plot::axis{ .min = std::some(0.0) });
+            if (m_x[0].is_empty() && m_x[1].is_empty()) {
+                pl.vline("camera", camera, cam_tint);
+            } else {
+                if (!m_x[0].is_empty()) {
+                    pl.color(lod_tint);
+                    pl.line("Levels of detail", m_x[0].as_span(), m_ms[0].as_span());
+                }
+                if (!m_x[1].is_empty()) {
+                    pl.color(vg_tint);
+                    pl.line("Virtual geometry", m_x[1].as_span(), m_ms[1].as_span());
+                }
+                pl.vline("camera", camera, cam_tint);
+            }
+        }
+        if (m_x[0].is_empty() && m_x[1].is_empty()) {
+            body.muted(f"Nothing measured yet: Collect data flies the camera around the mesh at every distance.");
+        }
+        {
+            mut std::ui::plot::scope pl = body.plot("Draws (levels, measured) and clusters drawn", 110.0);
+            pl.legend(false);
+            pl.link_x("mesh analysis");
+            pl.axis_x(along);
+            pl.axis_y(std::ui::plot::axis{ .min = std::some(0.0) });
+            if (!m_x[0].is_empty()) {
+                pl.color(lod_tint);
+                pl.line("draws, levels (measured)", m_x[0].as_span(), m_draws[0].as_span());
+            }
+            if (!vg_x.is_empty()) {
+                pl.color(vg_tint);
+                pl.line("clusters drawn", vg_x.as_span(), vg_clusters.as_span());
+            }
+            pl.vline("camera", camera, cam_tint);
+        }
+        GLT::editor::directions_grid(mut body, st, st.mesh.open[at].analysis, GLT::editor::drawn_system(st, g));
+        body.muted(f"x: the camera's distance from the sphere's middle as log2 of sphere radii (0 = 1 r, 3 = 8 r, 6 = 64 r). ms: the measured GPU time of culling, the depth prepass and the forward pass.");
+    }
+
+
+
+    // MESH REPORT -----------------------------------------------------------------------------------------------------
+
+    // Every mesh of the project with its triangles, mode, levels, clusters and recommendation (its saved samples, else
+    // the rules of thumb)
+    private void build_report(mut GLT::editor::state& st, mut std::asset::registry& assets) {
+
+        u64 mesh_kind = std::asset::key_of<GLT::render::mesh_asset>();
+        mut std::darray<std::string> paths = default;
+        {
+            for (std::asset::entry& e : assets.catalog()) {
+                if (e.kind == mesh_kind && !e.path.is_empty() && !e.path.as_str().contains(":")) { paths.push(e.path.clone()); }
+            }
+        }
+        mut GLT::editor::mesh_report report = default;
+        std::filesystem::path project = st.project_root.clone();
+        for (std::string& path : paths) {
+            mut std::asset::ref<GLT::render::mesh_asset> r = match (assets.load<GLT::render::mesh_asset>(path.as_str())) {
+                std::ok(found) => move found,
+                std::error(_) => {
+                    report.failed += 1;
+                    continue;
+                },
+            };
+            std::shared_ptr<GLT::render::geometry_data> data = match (assets.get(r)) {
+                std::some(a) => a.data.clone(),
+                std::none => {
+                    report.failed += 1;
+                    continue;
+                },
+            };
+            GLT::render::geometry_data& g = *data;
+            usize triangles = g.get_indices().length() / 3;
+            mut GLT::editor::mesh_document probe = GLT::editor::mesh_document{ .path = path.clone(), .asset = r.clone() };
+            GLT::editor::prepare_analysis(project, mut probe, g);
+            (std::string advice, std::option<GLT::render::detail_mode> wanted) = GLT::editor::recommendation(probe.analysis, triangles);
+            report.rows.push(GLT::editor::report_row{
+                .path = path.clone(),
+                .triangles = triangles,
+                .vertices = g.get_element_count(),
+                .mode = g.get_detail().mode,
+                .levels = g.get_detail().levels.length(),
+                .clusters = g.get_detail().clusters.length(),
+                .measured = advice.as_str().ends_with("(measured)"),
+                .recommendation = move advice,
+            });
+        }
+        GLT::editor::sort_report(mut report);
+        st.mesh.report = std::some(move report);
+        GLT::editor::notify(mut st, "Meshes analyzed: the report is in Mesh details", false);
+    }
+
+
+    private void sort_report(mut GLT::editor::mesh_report& report) {
+
+        GLT::editor::report_order order = report.order;
+        bool descending = report.descending;
+        report.rows.sort_by([order, descending](GLT::editor::report_row& a, GLT::editor::report_row& b) {
+            bool before = match (order) {
+                GLT::editor::report_order::path => a.path.as_str() < b.path.as_str(),
+                GLT::editor::report_order::triangles => a.triangles < b.triangles,
+                GLT::editor::report_order::mode => cast<u8>(a.mode) < cast<u8>(b.mode),
+                GLT::editor::report_order::levels => a.levels < b.levels,
+                GLT::editor::report_order::clusters => a.clusters < b.clusters,
+                GLT::editor::report_order::recommendation => a.recommendation.as_str() < b.recommendation.as_str(),
+            };
+            return if (descending) { !before } else { before };
+        });
+    }
+
+
+    // The report in Mesh details: sorted by the order chosen, a row opens its mesh
+    private void report_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            bar.heading("All meshes");
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::refresh, "Again", false, std::hash("mesh report again"))) { st.mesh.report_request = true; }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Close report", false, std::hash("mesh report close"))) {
+                st.mesh.report = std::none;
+                return;
+            }
+        }
+        mut GLT::editor::mesh_report report = match (std::take(mut st.mesh.report)) {
+            std::some(r) => move r,
+            std::none => return,
+        };
+        mut GLT::editor::report_order order = report.order;
+        if (w.choice("Sort by", mut order)) {
+            report.order = order;
+            GLT::editor::sort_report(mut report);
+        }
+        if (w.toggle("Largest first", mut report.descending)) { GLT::editor::sort_report(mut report); }
+        std::string meshes = if (report.rows.length() == 1) { std::string::from("1 mesh") } else { std::format(f"{report.rows.length()} meshes") };
+        std::string count = std::format(f"{meshes.as_str()}{if (report.failed > 0) { std::format(f", {report.failed} couldn't be loaded") } else { std::string{} }}");
+        w.muted(f"{count.as_str()} · click a mesh to open it");
+        mut std::option<std::string> opened = std::none;
+        mut std::ui::immediate::scope body = w.scroll(w.available_height().max(160.0));
+        for (usize i : 0..report.rows.length()) {
+            GLT::editor::report_row& row = report.rows[i];
+            std::ui::rect r = body.allocate(std::ui::vec2{ .x = body.available_width(), .y = 44.0 });
+            std::ui::immediate::response over = body.interact(std::hash_combine(std::hash("mesh report row"), cast<u64>(i)), r);
+            mut std::ui::painter p = body.painter();
+            if (over.state.hovered) { std::ui::styled::box(mut p, r, t.text.with_alpha(0.05), 4.0); }
+            p.list.push_clip(r);
+            std::str mode = if (row.mode == GLT::render::detail_mode::virtual_geometry) { "virtual geometry" } else { "levels of detail" };
+            std::string line = std::format(f"{row.triangles} triangles · {row.vertices} vertices · {mode} · {row.levels} levels · {row.clusters} clusters");
+            _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, row.path.as_str(), GLT::editor::ui_strong(13.0, t.text));
+            _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 23.0 }, line.as_str(), GLT::editor::ui_mono(11.5, t.muted));
+            f32 rw = p.measure(row.recommendation.as_str(), GLT::editor::ui_text(12.0, t.accent)).x;
+            _ = p.text(std::ui::vec2{ .x = (r.right() - rw - 6.0).max(r.x + r.width * 0.45), .y = r.y + 4.0 }, row.recommendation.as_str(),
+                GLT::editor::ui_text(12.0, if (row.measured) { t.accent } else { t.muted }));
+            p.list.pop_clip();
+            if (over.clicked) { opened = std::some(row.path.clone()); }
+        }
+        st.mesh.report = std::some(move report);
+        match (opened) {
+            std::some(path) => {
+                st.mesh.report = std::none;
+                GLT::editor::open_mesh(mut st, path.as_str());
+            },
+            std::none => {},
+        }
+    }
+
+
+    // RE-IMPORT -------------------------------------------------------------------------------------------------------
+
+    std::option<GLT::render::mesh_detail> authored_detail(mut std::asset::registry& assets, std::str target) {
+
+        if (!target.ends_with(".gmesh")) { return std::none; }
+        mut bool known = false;
+        {
+            for (std::asset::entry& e : assets.catalog()) { if (e.path.as_str() == target) { known = true; } }
+        }
+        if (!known) { return std::none; }
+        std::asset::ref<GLT::render::mesh_asset> r = match (assets.load<GLT::render::mesh_asset>(target)) {
+            std::ok(found) => move found,
+            std::error(_) => return std::none,
+        };
+        return match (assets.get(r)) {
+            std::some(a) => {
+                GLT::render::mesh_detail& d = (*a.data).get_detail();
+                if (d.has_lods() || d.has_clusters() || d.mode == GLT::render::detail_mode::virtual_geometry) { std::some(d.clone()) }
+                else { std::none }
+            },
+            std::none => std::none,
+        };
+    }
+
+
+    void restore_detail(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str target, GLT::render::mesh_detail authored) {
+
+        std::shared_ptr<GLT::render::mesh_processor> p = match (st.mesh.processor) {
+            std::some(found) => found.clone(),
+            std::none => {
+                GLT::editor::notify(mut st, "Imported again without its levels and clusters: rebuilding them needs the mesh_optimizer plugin", true);
+                return;
+            },
+        };
+        std::asset::ref<GLT::render::mesh_asset> r = match (assets.load<GLT::render::mesh_asset>(target)) {
+            std::ok(found) => move found,
+            std::error(_) => return,
+        };
+        GLT::render::mesh_asset current = match (assets.get(r)) {
+            std::some(a) => a.clone(),
+            std::none => return,
+        };
+        mut std::shared_ptr<GLT::render::geometry_data> data = current.data.clone();
+        // what was built before is built again with its settings (the factory's own detail options give way to them)
+        bool had_levels = authored.has_lods();
+        bool had_clusters = authored.has_clusters();
+        if (had_levels) {
+            match ((*p).build_lods(*data, authored.lod.clone())) {
+                std::ok(made) => { data = made.clone(); },
+                std::error(why) => GLT::editor::notify(mut st, std::format(f"Levels not rebuilt: {why.as_str()}").as_str(), true),
+            }
+        }
+        if (had_clusters) {
+            match ((*p).build_clusters(*data, authored.clustering)) {
+                std::ok(made) => { data = made.clone(); },
+                std::error(why) => GLT::editor::notify(mut st, std::format(f"Clusters not rebuilt: {why.as_str()}").as_str(), true),
+            }
+        }
+        mut GLT::render::mesh_detail detail = (*data).get_detail().clone();
+        detail.mode = authored.mode;
+        detail.lod = authored.lod.clone();
+        detail.clustering = authored.clustering;
+        std::shared_ptr<GLT::render::geometry_data> kept = GLT::editor::with_detail(*data, move detail);
+        _ = assets.replace(r, GLT::render::mesh_asset{ .data = move kept, .slots = current.slots.clone(), .bounds = current.bounds });
+        match (assets.save(r.asset())) {
+            std::ok(_) => {},
+            std::error(e) => GLT::editor::notify(mut st, std::format(f"Not saved: {e.to_text().as_str()}").as_str(), true),
+        }
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    void mesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, std::ui::texture image) {
+    void open_mesh(mut GLT::editor::state& st, std::str path) {
 
-        std::ui::styled::tokens t = st.tokens;
-        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(80.0) });
-        mut std::ui::painter p = w.painter();
-        std::ui::styled::box(mut p, r, t.sunken, 8.0);
-        std::ui::styled::backdrop(mut p, r);
-        std::ui::rect shown = r.shrunk(12.0);
-        p.list.image(image, shown, std::ui::rect{ .width = 1.0, .height = 1.0 }, std::ui::color::white(), 8.0);
-        std::ui::color glass = t.chrome.with_alpha(0.88);
-        mut f32 x = shown.x + 12.0;
-        x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = shown.y + 12.0 }, "Mesh view", t.text.with_alpha(0.9),
-            glass) + 6.0;
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = shown.y + 12.0 }, "Preview", t.warn, glass);
+        st.mesh.open_request = std::some(std::string::from(path));
     }
 
 
-    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+    void mesh_requests(mut GLT::editor::state& st, mut GLT::game::services& services) {
+
+        match (std::take(mut st.mesh.open_request)) {
+            std::some(path) => {
+                mut std::option<usize> found = std::none;
+                for (usize i : 0..st.mesh.open.length()) {
+                    if (st.mesh.open[i].path == path) { found = std::some(i); }
+                }
+                match (found) {
+                    std::some(i) => { st.mesh.active = i; },
+                    std::none => {
+                        match (services.assets.load<GLT::render::mesh_asset>(path.as_str())) {
+                            std::ok(r) => {
+                                st.mesh.open.push(GLT::editor::mesh_document{ .path = path.clone(),
+                                    .asset = move r });
+                                st.mesh.active = st.mesh.open.length() - 1;
+                            },
+                            std::error(e) => {
+                                std::string why = e.to_text();
+                                std::string text = std::format(f"{path.as_str()} can't be opened: {why.as_str()}");
+                                GLT::editor::notify(mut st, text.as_str(), true);
+                            },
+                        }
+                    },
+                }
+                GLT::editor::request(mut st, GLT::editor::action::open_mesh_editor);
+            },
+            std::none => {},
+        }
+        // a mesh reloaded from its file (or replaced by an edit) is measured again
+        u64 mesh_kind = std::asset::key_of<GLT::render::mesh_asset>();
+        for (std::asset::change& c : services.asset_changes) {
+            if (c.kind != mesh_kind) { continue; }
+            for (mut GLT::editor::mesh_document& m : st.mesh.open) {
+                if (m.asset.asset() == c.asset) { m.stale = true; }
+            }
+        }
+        if (std::take(mut st.mesh.undo_request)) { GLT::editor::step_history(mut st, mut services.assets, true); }
+        if (std::take(mut st.mesh.redo_request)) { GLT::editor::step_history(mut st, mut services.assets, false); }
+        if (st.mesh.active < st.mesh.open.length() && st.mesh.open[st.mesh.active].stale) {
+            GLT::editor::measure(mut st.mesh.open[st.mesh.active], mut services);
+        }
+        st.mesh.processor = match (services.mesh_processing) {
+            std::some(p) => std::some(p.clone()),
+            std::none => std::none,
+        };
+        if (std::take(mut st.mesh.report_request)) {
+            GLT::editor::build_report(mut st, mut services.assets);
+            GLT::editor::request(mut st, GLT::editor::action::open_mesh_editor);
+        }
+        GLT::editor::finish_jobs(mut st, mut services.assets);
+        GLT::editor::record_history(mut st);
+        GLT::editor::analysis_frame(mut st, mut services.assets);
+        // samples are written now and then (and when the flight ends)
+        if (st.mesh.active < st.mesh.open.length() && st.mesh.open[st.mesh.active].analysis.dirty
+            && st.mesh.open[st.mesh.active].analysis.flight.is_none() && (st.mesh.open[st.mesh.active].analysis.last_frame % 300) == 0) {
+            GLT::editor::save_analysis(st, st.mesh.open[st.mesh.active]);
+            st.mesh.open[st.mesh.active].analysis.dirty = false;
+        }
+    }
+
+
+    void mesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
 
         std::ui::styled::tokens t = st.tokens;
-        {
-            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 30.0 });
+        f32 k = t.density;
+        st.mesh.preview.drawn = true;
+        if (st.mesh.open.is_empty()) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(),
+                .y = w.available_height().max(80.0) });
             mut std::ui::painter p = w.painter();
-            _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, "Mesh editor", GLT::editor::ui_strong(15.0, t.text));
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + 100.0, .y = r.y + 4.0 }, "preview", t.warn,
-                t.warn.with_alpha(0.14));
+            std::ui::styled::box(mut p, r, t.sunken, 8.0);
+            std::ui::styled::backdrop(mut p, r);
+            std::str note = "Double-click a mesh (.gmesh) in Content to open it here";
+            f32 nw = p.measure(note, GLT::editor::ui_text(13.0, t.muted)).x;
+            _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
+                note, GLT::editor::ui_text(13.0, t.muted));
+            return;
         }
-        w.muted(f"A stand-in for a future mesh editor: a window with a dockspace of its own.");
+        if (st.mesh.active >= st.mesh.open.length()) { st.mesh.active = 0; }
+
+        // a tab per open mesh
+        {
+            mut std::ui::immediate::scope tabs = w.row();
+            for (usize i : 0..st.mesh.open.length()) {
+                std::str name = GLT::editor::mesh_file_name(st.mesh.open[i].path.as_str());
+                f32 width = {
+                    mut std::ui::painter p = tabs.painter();
+                    (p.measure(name, GLT::editor::ui_strong(12.0, t.text)).x + 26.0).round()
+                };
+                std::ui::rect r = tabs.allocate(std::ui::vec2{ .x = width, .y = (26.0 * k).round() });
+                if (GLT::editor::chip(mut tabs, t, r, name, i == st.mesh.active,
+                    std::hash_combine(std::hash("mesh tab"), cast<u64>(i)))) {
+                    st.mesh.active = i;
+                    st.mesh.open[i].stale = true;
+                }
+            }
+        }
         std::ui::styled::gap(mut w, 6.0);
-        w.muted(
-            f"Mesh view and Mesh details dock only in here; dragged anywhere else they find no target and float. World, Inspector, Content and Console can be docked in here too.");
+
+        // the renderer's views, the ground and the bounds, framing
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::darray<std::string> views = match (st.mesh.preview.target) {
+                std::some(target) => (*target).views(),
+                std::none => std::darray<std::string>{},
+            };
+            if (!views.is_empty()) {
+                mut std::darray<std::str> names = default;
+                for (std::string& v : views) { names.push(v.as_str()); }
+                mut usize chosen = st.mesh.preview.view_mode.min(names.length() - 1);
+                if (bar.width(std::ui::px((170.0 * k).round())).combo("", mut chosen, names.as_span())) {
+                    st.mesh.preview.view_mode = chosen;
+                }
+            }
+            f32 chip_height = (26.0 * k).round();
+            std::ui::rect ground = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+            if (GLT::editor::chip(mut bar, t, ground, "Ground", st.mesh.preview.show_ground,
+                std::hash("mesh ground"))) {
+                st.mesh.preview.show_ground = !st.mesh.preview.show_ground;
+            }
+            std::ui::rect bounds = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+            if (GLT::editor::chip(mut bar, t, bounds, "Bounds", st.mesh.preview.show_bounds,
+                std::hash("mesh bounds"))) {
+                st.mesh.preview.show_bounds = !st.mesh.preview.show_bounds;
+            }
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::refresh, "Frame", false, std::hash("mesh frame"))) {
+                st.mesh.preview.yaw = 0.6;
+                st.mesh.preview.pitch = 0.35;
+                st.mesh.preview.distance = 2.6;
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+
+        // the preview: drag to turn around the mesh, the wheel to come closer
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(120.0) });
+        st.mesh.preview.wanted = std::windowing::size{
+            .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
+            .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0)) };
+        std::ui::immediate::response over = w.interact(std::hash("mesh preview"), r);
+        mut GLT::editor::mesh_preview& view = st.mesh.preview;
+        if (over.state.pressed) {
+            if (view.dragging) {
+                view.yaw -= (over.cursor.x - view.drag_at.x) * 0.008;
+                view.pitch = (view.pitch + (over.cursor.y - view.drag_at.y) * 0.008).clamp(-1.5, 1.5);
+            }
+            view.dragging = true;
+            view.drag_at = over.cursor;
+        } else {
+            view.dragging = false;
+        }
+        if (over.state.hovered && w.ctx.in.scroll != 0.0) {
+            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.4, 400.0);
+        }
+        f32 radius = (6.0 * k).round();
+        mut std::ui::painter p = w.painter();
+        match (view.texture) {
+            std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 },
+                std::ui::color::white(), radius),
+            std::none => {
+                std::ui::styled::box(mut p, r, t.sunken, radius);
+                std::ui::styled::backdrop(mut p, r);
+                std::str note = if (st.scene.renderer.is_empty() || st.scene.texture.is_none()) {
+                    "The preview needs the renderer drawing the View"
+                } else { "Starting the preview…" };
+                f32 nw = p.measure(note, GLT::editor::ui_text(13.0, t.muted)).x;
+                _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
+                    note, GLT::editor::ui_text(13.0, t.muted));
+            },
+        }
+        std::ui::color glass = t.base.with_alpha(0.55);
+        GLT::editor::mesh_document& m = st.mesh.open[st.mesh.active];
+        std::str file = GLT::editor::mesh_file_name(m.path.as_str());
+        std::string label = std::format(f"{file} · {m.vertices} vertices · {m.report.triangles} triangles");
+        f32 pad = (8.0 * k).round();
+        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(),
+            t.text.with_alpha(0.9), glass);
+        match (view.statistics) {
+            std::some(stats) => {
+                std::string drawn = GLT::editor::statistics_text(stats);
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.bottom() - pad - 20.0 },
+                    drawn.as_str(), t.muted, glass);
+            },
+            std::none => {},
+        }
+        std::str hint = "Drag to turn · wheel to zoom";
+        f32 hw = GLT::editor::pill_width(mut p, hint);
+        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - hw, .y = r.bottom() - pad - 20.0 }, hint,
+            t.muted, glass);
+        // where the levels switch over the distance, and the camera
+        if (!m.level_sizes.is_empty()) {
+            std::ui::rect strip = std::ui::rect{ .x = r.x + pad, .y = r.bottom() - pad - 44.0, .width = (r.width - pad * 2.0).min(420.0), .height = 14.0 };
+            GLT::editor::switching_strip(mut p, strip, st, m.level_sizes.as_span());
+        }
+        match (st.mesh.forced_level) {
+            std::some(level) => {
+                std::string forced = std::format(f"Level {level} forced");
+                f32 fw = GLT::editor::pill_width(mut p, forced.as_str());
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - fw, .y = r.y + pad }, forced.as_str(), t.warn, glass);
+            },
+            std::none => {},
+        }
+    }
+
+
+    void mesh_outliner(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::game::services& services) {
+
+        if (st.mesh.open.is_empty() || st.mesh.active >= st.mesh.open.length()) {
+            w.muted(f"No mesh is open. Its parts, checks and how it renders over distance show here.");
+            return;
+        }
+        _ = w.segmented("", mut st.mesh.outliner_view);
+        std::ui::styled::gap(mut w, 4.0);
+        usize at = st.mesh.active;
+        std::option<GLT::render::mesh_asset> shown = match (services.assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => std::some(a.clone()),
+            std::none => std::none,
+        };
+        mut std::ui::immediate::scope body = w.scroll(w.available_height().max(160.0));
+        GLT::render::mesh_asset a = match (move shown) {
+            std::some(v) => move v,
+            std::none => {
+                body.muted(f"The mesh isn't loaded.");
+                return;
+            },
+        };
+        match (st.mesh.outliner_view) {
+            GLT::editor::mesh_outliner_view::outliner => GLT::editor::outliner_view(mut body, mut st, a),
+            GLT::editor::mesh_outliner_view::rendering => GLT::editor::analysis_section(mut body, mut st, mut services, a),
+        }
+    }
+
+
+    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::game::services& services) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (st.mesh.report.is_some()) {
+            GLT::editor::report_view(mut w, mut st);
+            return;
+        }
+        if (st.mesh.open.is_empty() || st.mesh.active >= st.mesh.open.length()) {
+            w.muted(f"No mesh is open. Double-click a .gmesh in Content, or import a model there (OBJ, FBX, glTF).");
+            if (GLT::editor::button(mut w, t, std::ui::icon::chart, "Analyze all meshes", false, std::hash("mesh analyze all"))) { st.mesh.report_request = true; }
+            return;
+        }
+        usize at = st.mesh.active;
+        std::uuid id = st.mesh.open[at].asset.asset();
+        bool edited = services.assets.is_edited(id);
+        std::option<GLT::render::mesh_asset> shown = match (services.assets.get(st.mesh.open[at].asset)) {
+            std::some(a) => std::some(a.clone()),
+            std::none => std::none,
+        };
+
+        // the header: the file, its state and the buttons
+        {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 52.0 });
+            mut std::ui::painter p = w.painter();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 40.0, .height = 40.0 },
+                std::ui::icon::cube, true);
+            p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 4.0, .height = r.height });
+            _ = p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
+                GLT::editor::mesh_file_name(st.mesh.open[at].path.as_str()), GLT::editor::ui_strong(17.0, t.text));
+            mut f32 x = r.x + 52.0;
+            x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, st.mesh.open[at].path.as_str(),
+                t.muted, t.text.with_alpha(0.06)) + 6.0;
+            if (edited) {
+                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, "not saved", t.warn,
+                    t.warn.with_alpha(0.14));
+            }
+            p.list.pop_clip();
+        }
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", edited, std::hash("mesh save"))) {
+                match (services.assets.save(id)) {
+                    std::ok(_) => GLT::editor::notify(mut st, "Mesh saved", false),
+                    std::error(e) => {
+                        std::string text = std::format(f"Mesh not saved: {e.to_text().as_str()}");
+                        GLT::editor::notify(mut st, text.as_str(), true);
+                    },
+                }
+            }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::undo, "Undo", false, std::hash("mesh undo"))) {
+                st.mesh.undo_request = true;
+            }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::redo, "Redo", false, std::hash("mesh redo"))) {
+                st.mesh.redo_request = true;
+            }
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Close", false, std::hash("mesh close"))) {
+                if (edited) {
+                    GLT::editor::notify(mut st, "The mesh has edits that aren't saved: Save or Undo them first", true);
+                } else {
+                    _ = st.mesh.open.remove(at);
+                    st.mesh.active = if (at > 0) { at - 1 } else { 0 };
+                    if (st.mesh.active < st.mesh.open.length()) { st.mesh.open[st.mesh.active].stale = true; }
+                    return;
+                }
+            }
+        }
+
+        mut std::ui::immediate::scope body = w.scroll(w.available_height().max(160.0));
+        GLT::editor::mesh_document& m = st.mesh.open[at];
+        GLT::render::mesh_asset a = match (move shown) {
+            std::some(v) => move v,
+            std::none => {
+                body.muted(f"The mesh isn't loaded.");
+                return;
+            },
+        };
+        GLT::render::geometry_data& g = *a.data;
+
+        usize index_count = g.get_indices().length();
+        {
+            mut std::darray<GLT::editor::stat_tile> tiles = default;
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::grouped_count(m.report.triangles), .label = std::string::from("triangles") });
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::grouped_count(m.vertices), .label = std::string::from("vertices") });
+            tiles.push(GLT::editor::stat_tile{ .value = GLT::editor::byte_text(m.vertices * m.vertex_size + index_count * 4), .label = std::string::from("on the GPU") });
+            GLT::editor::stat_tiles(mut body, st, tiles.as_span());
+        }
+
+        GLT::editor::detail_section(mut body, mut st, mut services, a);
+
+        // OPTIMIZE
+        // -------------------------------------------------------------------------------------------------------------
+        GLT::editor::mesh_heading(mut body, st, "Optimize");
+        _ = body.toggle("Merge duplicate vertices", mut st.mesh.options.deduplicate);
+        _ = body.toggle("Order triangles for the vertex cache", mut st.mesh.options.vertex_cache);
+        _ = body.toggle("Order triangles for less overdraw", mut st.mesh.options.overdraw);
+        _ = body.toggle("Order vertices for fetching", mut st.mesh.options.vertex_fetch);
+        std::ui::styled::gap(mut body, 4.0);
+        bool can = services.mesh_processing.is_some() && g.get_topology() == GLT::render::topology::triangles
+            && index_count > 0;
+        {
+            mut std::ui::immediate::scope row = body.row();
+            if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Optimize", can, std::hash("mesh optimize"))) {
+                if (can) { GLT::editor::optimize_shown(mut st, mut services); }
+                else if (services.mesh_processing.is_none()) {
+                    GLT::editor::notify(mut st, "Optimizing needs the mesh_optimizer plugin", true);
+                } else {
+                    GLT::editor::notify(mut st, "Only indexed triangle meshes are optimized", true);
+                }
+            }
+        }
+        body.muted(f"The triangles stay the same and in their parts; only their order and the vertices' change.");
+    }
+
+
+    void update_preview_world(mut std::ecs::world& world, mut GLT::editor::state& st,
+        mut std::asset::registry& assets) {
+
+        if (st.mesh.open.is_empty()) { return; }
+        if (st.mesh.active >= st.mesh.open.length()) { st.mesh.active = 0; }
+        mut GLT::editor::mesh_preview& preview = st.mesh.preview;
+        if (!world.alive(preview.camera)) { GLT::editor::make_preview_world(mut world, mut preview); }
+        GLT::editor::mesh_document& m = st.mesh.open[st.mesh.active];
+        if (!(preview.shown == m.path)) {
+            world.add(preview.mesh, GLT::render::mesh::at(m.path.as_str()));
+            preview.shown = m.path.clone();
+        }
+        GLT::render::mesh_bounds bounds = match (assets.get(m.asset)) {
+            std::some(a) => a.bounds,
+            std::none => return,
+        };
+        f32 radius = bounds.sphere.radius.max(0.001);
+        std::math::vec3 center = bounds.sphere.center;
+        if (!(bounds.box == preview.placed.box) || !(bounds.sphere == preview.placed.sphere)) {
+            // the ground just under the mesh, wide around it; the bounds' lines around it
+            f32 side = radius * 8.0;
+            std::math::vec3 floor = std::math::vec3::make(center.x, bounds.box.min.y - radius * 0.002, center.z);
+            world.get_mut<GLT::render::transform>(preview.ground).world = std::math::mat4x3::trs(floor,
+                std::math::quat::identity(), std::math::vec3::make(side, 1.0, side));
+            world.add(preview.bounds, GLT::render::geometry{ .data = GLT::editor::box_lines(bounds.box) });
+            preview.placed = bounds;
+        }
+        GLT::editor::show_entity(mut world, preview.ground, preview.show_ground);
+        GLT::editor::show_entity(mut world, preview.bounds, preview.show_bounds);
+
+        // the camera on its orbit
+        f32 reach = radius * preview.distance;
+        std::math::vec3 eye = center + std::math::vec3::make(preview.pitch.cos() * preview.yaw.sin(),
+            preview.pitch.sin(), preview.pitch.cos() * preview.yaw.cos()) * reach;
+        world.get_mut<GLT::render::transform>(preview.camera).world = GLT::editor::looking(eye, center);
+        mut GLT::render::camera& lens = world.get_mut<GLT::render::camera>(preview.camera);
+        lens.near = (reach * 0.01).max(radius * 0.002);
+        lens.far = reach + radius * 12.0;
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

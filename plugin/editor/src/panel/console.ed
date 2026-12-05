@@ -101,8 +101,7 @@ namespace GLT::editor {
             if (drawn % 2 == 0) { std::ui::styled::box(mut p, r, t.text.with_alpha(0.02), 5.0); }
             p.list.push_clip(r);
             mut f32 x = r.x + 8.0;
-            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 6.0 }, line.time.as_str(),
-                GLT::editor::ui_mono(11.5, t.faint)) + 12.0;
+            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 6.0 }, line.time.as_str(), GLT::editor::ui_mono(11.5, t.faint)) + 12.0;
             std::ui::color c = GLT::editor::level_color(t, line.level);
             std::string level = std::ui::upper(std::meta::name_of(line.level));
             f32 lw = p.measure(level.as_str(), GLT::editor::ui_strong(10.5, c)).x + 14.0;
@@ -112,10 +111,8 @@ namespace GLT::editor {
             x += lw.max(52.0) + 12.0;
             std::ui::color msg = if (cast<u8>(line.level) >= cast<u8>(std::log::level::warn)) { c.mix(t.text,
                 0.45) } else { t.text.mix(t.muted, 0.1) };
-            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 5.5 }, line.message.as_str(),
-                GLT::editor::ui_mono(12.0, msg)) + 14.0;
-            _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 6.5 }, line.source.as_str(),
-                GLT::editor::ui_text(11.5, t.faint));
+            x += p.text(std::ui::vec2{ .x = x, .y = r.y + 5.5 }, line.message.as_str(), GLT::editor::ui_mono(12.0, msg)) + 14.0;
+            _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 6.5 }, line.source.as_str(), GLT::editor::ui_text(11.5, t.faint));
             p.list.pop_clip();
         }
         if (drawn == 0) { list.muted(f"No lines match."); }

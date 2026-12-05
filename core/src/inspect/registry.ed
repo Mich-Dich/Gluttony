@@ -46,8 +46,7 @@ namespace GLT::inspect {
     private std::math::vec3 euler_degrees(std::math::quat q) {
 
         std::math::euler_angles e = q.to_euler();
-        return std::math::vec3::make(GLT::inspect::to_deg(e.pitch), GLT::inspect::to_deg(e.yaw),
-            GLT::inspect::to_deg(e.roll));
+        return std::math::vec3::make(GLT::inspect::to_deg(e.pitch), GLT::inspect::to_deg(e.yaw), GLT::inspect::to_deg(e.roll));
     }
 
 
@@ -57,6 +56,18 @@ namespace GLT::inspect {
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // The name C's values are saved under: its @std::ecs::persist name, else its full name (as std::ecs does)
+    private template<type C>
+    std::static_str persist_name_of() {
+
+        if compile_time (std::meta::has_annotation<std::ecs::persist, C>()) {
+            std::static_str given = std::meta::annotation<std::ecs::persist, C>().expect("checked").name;
+            if (!given.is_empty()) { return given; }
+        }
+        return std::type_name<C>();
+    }
+
 
     // C's entry: its label, `draw`, `add` (none: managed) and removing it, made in the caller's code
     private template<type C>
@@ -72,6 +83,8 @@ namespace GLT::inspect {
         return GLT::inspect::component_entry{
             .id = std::meta::type_id<C>(),
             .type_name = std::type_name<C>(),
+            .persist_name = GLT::inspect::persist_name_of<C>(),
+            .world_only = std::meta::has_annotation<GLT::inspect::world_only, C>(),
             .label = move label,
             .draw = draw,
             .add = add,
@@ -91,8 +104,7 @@ namespace GLT::inspect {
     std::ui::edit draw_fields(std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
 
         unsafe {
-            mut std::ui::immediate::scope& s =
-                *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
+            mut std::ui::immediate::scope& s = *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
             mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
             if (!w.has<C>(e)) { return std::ui::edit{}; }
             // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
@@ -136,8 +148,7 @@ namespace GLT::inspect {
     void register_component_with(mut GLT::inspect::registry& registry,
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
 
-        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> add = [](std::raw_ptr<mut u8> world_at,
-            std::ecs::entity e) {
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> add = [](std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
 
             unsafe {
                 mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);

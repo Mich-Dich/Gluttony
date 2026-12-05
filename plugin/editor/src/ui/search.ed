@@ -47,8 +47,7 @@ namespace GLT::editor {
     }
 
 
-    void match_text(mut std::ui::painter& p, std::ui::vec2 at, std::str title, std::str query,
-        std::ui::styled::tokens& t) {
+    void match_text(mut std::ui::painter& p, std::ui::vec2 at, std::str title, std::str query, std::ui::styled::tokens& t) {
 
         std::ui::text_style plain = GLT::editor::ui_strong(13.5, t.text);
         if (query.is_empty()) {

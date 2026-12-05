@@ -80,8 +80,7 @@ namespace GLT::launcher::pages {
     }
 
 
-    private void engine_card(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, usize index,
-        std::ui::rect r) {
+    private void engine_card(mut std::ui::immediate::scope& s, mut GLT::launcher::state& st, usize index, std::ui::rect r) {
 
         std::ui::styled::tokens t = st.tokens;
         std::ui::immediate::response resp = s.interact(std::hash_combine(std::hash("engine card"), cast<u64>(index)), r);
@@ -165,14 +164,20 @@ namespace GLT::launcher::pages {
         f32 cols = cast::round<f32>(columns);
         f32 card_width = ((width - gap * (cols - 1.0)) / cols).round();
         usize rows = (st.engines.length() + columns - 1) / columns;
-        std::ui::rect area = s.allocate(std::ui::vec2{ .x = width,
-            .y = cast::round<f32>(rows) * (engine_card_height + gap) - gap });
+        std::ui::rect area = s.allocate(std::ui::vec2{
+            .x = width,
+            .y = cast::round<f32>(rows) * (engine_card_height + gap) - gap
+        });
         for (usize i : 0..st.engines.length()) {
             f32 col = cast::round<f32>(i % columns);
             f32 row = cast::round<f32>(i / columns);
             engine_card(mut s, mut st, i,
-                std::ui::rect{ .x = area.x + col * (card_width + gap), .y = area.y + row * (engine_card_height + gap),
-                .width = card_width, .height = engine_card_height });
+                std::ui::rect{
+                    .x = area.x + col * (card_width + gap),
+                    .y = area.y + row * (engine_card_height + gap),
+                    .width = card_width,
+                    .height = engine_card_height
+                });
         }
         std::ui::styled::gap(mut s, 14.0);
         {
@@ -201,8 +206,10 @@ namespace GLT::launcher::pages {
         // the plugin table
         usize e = st.selected_engine;
         usize count = st.engines[e].plugins.length();
-        std::ui::rect table = s.allocate(std::ui::vec2{ .x = width,
-            .y = 30.0 + row_height * cast::round<f32>(count.max(1)) });
+        std::ui::rect table = s.allocate(std::ui::vec2{
+            .x = width,
+            .y = 30.0 + row_height * cast::round<f32>(count.max(1))
+        });
         {
         mut std::ui::painter p = s.painter();
         p.list.fill(table, t.panel, 0.0);
@@ -226,8 +233,7 @@ namespace GLT::launcher::pages {
             std::string mono = std::ui::upper(f.name.as_str().slice(0, f.name.length().min(2)));
             p.centered_text(badge, mono.as_str(), std::ui::styled::mono(9.0, t.muted));
             f32 cw = width - 32.0;
-            _ = p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(),
-                std::ui::styled::mono(12.5, t.text));
+            _ = p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(), std::ui::styled::mono(12.5, t.text));
             std::string size = size_text(f.size);
             _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[1] * cw, .y = y + 14.0 }, size.as_str(),
                 std::ui::styled::mono(11.0, t.muted));

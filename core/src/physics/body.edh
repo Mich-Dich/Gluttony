@@ -1,0 +1,246 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Physics: the contract between the physics plugin (which simulates), game code and tools. Core keeps the description
+// of what collides as components; the plugin owns the simulation and keeps the bodies in step with them, so another
+// physics plugin can take its place.
+//
+// An entity collides when it has a `collider` and a GLT::render::transform. Without a `rigid_body` it is still (level
+// geometry); with one it is moved by the simulation (dynamic), or moves where its transform says and pushes what is in
+// the way (kinematic). Bodies live in world space (GLT::world::world_point, f64), so entities of different regions
+// collide; the simulation writes each dynamic entity's transform back in its region's frame.
+//
+// Game code reaches the simulation of its session through the `scene` resource:
+//
+//     match (GLT::physics::find_mut(mut ctx.world)) {
+//         std::some(sim) => sim.add_impulse(e, std::math::vec3::make(0.0, 5.0, 0.0)),
+//         std::none => {},                                                   // no physics plugin is active
+//     }
+//
+// Contacts are posted to the session's router as contact_began and contact_ended
+
+namespace GLT::physics {
+
+    // CONSTANTS =======================================================================================================
+
+    // The collision layers: a collider's `layer` is below it. Every layer collides with every other one
+    compile_time u16 layer_count = 16;
+
+    // Every layer, for a query's `layers`
+    compile_time u64 all_layers = 0xffffffffffffffff;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The shape of a collider, around the entity's origin (moved by the collider's `offset`) and scaled with its
+    // transform
+    enum shape_kind : u8 {
+
+        box,                                                        // half_extent
+        sphere,                                                     // radius
+        capsule,                                                    // along y: half_height and radius
+        cylinder,                                                   // along y: half_height and radius
+        mesh,                                                       // the triangles of the entity's geometry (still)
+    }
+
+
+    // How a body moves
+    enum motion : u8 {
+
+        still,                                                      // never moves (walls, floors)
+        kinematic,                                                  // where its transform says, pushing others away
+        dynamic,                                                    // moved by forces, gravity and contacts
+    }
+
+
+    // A ray through the world: from `origin` along `direction`, as far as `direction` is long
+    struct ray {
+
+        std::math::vec3<f64>                        origin = default;       // world space
+        std::math::vec3                             direction = default;
+        u64                                         layers = GLT::physics::all_layers;
+        std::ecs::entity                            ignore = std::ecs::entity::null();
+    }
+
+
+    // Where a ray or a swept shape hit an entity
+    struct hit {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        f32                                         fraction = 0.0;         // of the way: 0 at the start, 1 at the end
+        std::math::vec3<f64>                        point = default;        // world space
+        std::math::vec3                             normal = default;
+    }
+
+
+    // How fast a body moves: m/s and rad/s, world space
+    struct velocity {
+
+        std::math::vec3                             linear = default;
+        std::math::vec3                             angular = default;
+    }
+
+
+    // A line of the simulation's own drawing (debug_lines), world space
+    struct debug_line {
+
+        std::math::vec3<f64>                        from = default;
+        std::math::vec3<f64>                        to = default;
+        std::math::color                            color = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code (see render::register_components)
+    void register_components(mut std::ecs::world& world);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // What an entity collides with: a shape and its surface. Changing it rebuilds the body
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.collider" }
+    struct collider {
+
+        GLT::physics::shape_kind                    shape = GLT::physics::shape_kind::box;
+        std::math::vec3                             half_extent = std::math::vec3::make(0.5, 0.5, 0.5);
+        @std::ui::unit{ .text = "m" }
+        f32                                         radius = 0.5;
+        @std::ui::unit{ .text = "m" }
+        f32                                         half_height = 0.5;
+        std::math::vec3                             offset = default;    // from the entity's origin, before scaling
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        f32                                         friction = 0.5;
+        // bounciness: 0 stops, 1 bounces back as fast
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         restitution = 0.0;
+        u16                                         layer = 0;           // below layer_count
+        bool                                        sensor = false;      // a trigger: only reports contacts
+
+        bool operator==(GLT::physics::collider& other) = default;
+    }
+
+
+    // Makes a colliding entity move: dynamic (simulated) or kinematic (follows its transform). Changing it rebuilds the
+    // body, keeping its velocity
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.rigid_body" }
+    struct rigid_body {
+
+        GLT::physics::motion                        motion = GLT::physics::motion::dynamic;
+        // kg; 0: from the shape's volume at 1000 kg/m³
+        @std::ui::unit{ .text = "kg" }
+        f32                                         mass = 0.0;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         linear_damping = 0.05;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         angular_damping = 0.05;
+        f32                                         gravity_factor = 1.0;
+        bool                                        continuous = false;    // fast bodies don't pass thin walls (costs more)
+        bool                                        allow_sleeping = true;
+
+        bool operator==(GLT::physics::rigid_body& other) = default;
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // How a session's simulation steps; read by the physics plugin every pass (defaults without it)
+    @std::ecs::resource
+    struct settings {
+
+        std::math::vec3                             gravity = std::math::vec3::make(0.0, -9.81, 0.0);
+        f32                                         fixed_step = 1.0 / 60.0;    // seconds per step, whatever the frame rate
+        u32                                         max_steps = 4;              // per pass; time beyond is dropped
+    }
+
+    // EVENTS ==========================================================================================================
+
+    // On the session's router: two entities started touching (`a` is the one with the lower body id)
+    struct contact_began {
+
+        std::ecs::entity                            a = std::ecs::entity::null();
+        std::ecs::entity                            b = std::ecs::entity::null();
+        std::math::vec3<f64>                        point = default;        // world space, on a's surface
+        std::math::vec3                             normal = default;       // from a towards b
+        bool                                        sensor = false;         // one of them is a sensor
+    }
+
+
+    // On the session's router: two entities stopped touching (also when one of them lost its body)
+    struct contact_ended {
+
+        std::ecs::entity                            a = std::ecs::entity::null();
+        std::ecs::entity                            b = std::ecs::entity::null();
+    }
+
+    // INTERFACES ======================================================================================================
+
+    // A session's simulation, made by the physics plugin. Requests for entities without a body (no collider, or
+    // made this pass: bodies are made in the plugin's pass) do nothing
+    interface simulation {
+
+        // The plugin's pass: bodies made, rebuilt, moved and removed to match the components, then (`running`) the
+        // world stepped by `seconds` and the dynamic entities' transforms written. Game code doesn't call it
+        void update(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut;
+
+        // The session ends or the plugin is deactivated: every body is removed
+        void stop(mut std::ecs::world& world) mut;
+
+        // The nearest entity the ray hits
+        std::option<GLT::physics::hit> cast_ray(GLT::physics::ray r);
+
+        // Every entity the ray hits (the nearest hit on each), nearest first, added to `out`
+        void cast_ray_all(GLT::physics::ray r, mut std::darray<GLT::physics::hit>& out);
+
+        // The entities a sphere at `center` overlaps, added to `out`
+        void overlap_sphere(std::math::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out);
+
+        // Whether `e` has a body
+        bool has_body(std::ecs::entity e);
+
+        u32 body_count();
+
+        // The bodies that aren't asleep
+        u32 active_body_count();
+
+        // How fast `e` moves; none without a body
+        std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e);
+
+        void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut;
+
+        // An impulse changes the velocity at once; a force acts during the next step
+        void add_impulse(std::ecs::entity e, std::math::vec3 impulse) mut;
+
+        void add_force(std::ecs::entity e, std::math::vec3 force) mut;
+
+        void wake_up(std::ecs::entity e) mut;
+
+        // The bodies' shapes as lines (wireframe), added to `out`
+        void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The session's simulation, set by the physics plugin when the session starts and taken away when it ends
+    @std::ecs::resource
+    struct scene {
+
+        std::unique_ptr<GLT::physics::simulation>   simulation;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The simulation of `world`'s session; none when no physics plugin is active
+    std::option<GLT::physics::simulation&> find(std::ecs::world& world);
+
+    std::option<mut GLT::physics::simulation&> find_mut(mut std::ecs::world& world);
+
+}

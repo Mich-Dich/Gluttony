@@ -2,6 +2,7 @@
 import std;
 import app::state;
 import ui::icons;
+import engine::asset::templates;
 
 
 
@@ -31,7 +32,7 @@ namespace GLT::editor {
     // into it. Renames, moves and deletes go through `assets`, so assets keep their ids. The icons are the editor's
     // pictures (`icons`)
     void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
-        mut std::asset::registry& assets);
+        mut std::asset::registry& assets, GLT::asset::template_registry& templates);
 
     // TEMPLATE DECLARATION ============================================================================================
 

@@ -25,8 +25,7 @@ namespace GLT::editor {
 
     // The entries of `dir` down to `max_depth` (0: its own), folders before files, each group by name. Hidden entries
     // and the build output are left out
-    private std::darray<GLT::editor::asset_entry> read_dir(std::filesystem::path& dir, u32 max_depth,
-        bool folders_only) {
+    private std::darray<GLT::editor::asset_entry> read_dir(std::filesystem::path& dir, u32 max_depth, bool folders_only) {
 
         mut std::darray<GLT::editor::asset_entry> folders = default;
         mut std::darray<GLT::editor::asset_entry> files = default;
@@ -37,23 +36,27 @@ namespace GLT::editor {
                 for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
                     if (entry.depth == 0 && entry.name() == "build") { continue; }
                     if (entry.is_directory()) {
-                        folders.push(GLT::editor::asset_entry{ .name = std::string::from(entry.name()),
+                        folders.push(GLT::editor::asset_entry{
+                            .name = std::string::from(entry.name()),
                             .path = entry.path.clone(),
-                            .kind = GLT::editor::asset_kind::folder, .depth = entry.depth });
+                            .kind = GLT::editor::asset_kind::folder,
+                            .depth = entry.depth
+                        });
                     } else if (!folders_only) {
-                        files.push(GLT::editor::asset_entry{ .name = std::string::from(entry.name()),
+                        files.push(GLT::editor::asset_entry{
+                            .name = std::string::from(entry.name()),
                             .path = entry.path.clone(),
-                            .kind = GLT::editor::kind_of(entry.path), .depth = entry.depth });
+                            .kind = GLT::editor::kind_of(entry.path),
+                            .depth = entry.depth
+                        });
                     }
                 }
             },
             std::error(e) => std::log::warn(f"content browser: [{dir.as_str()}] can't be read ({e})"),
         }
         if (max_depth == 0) {
-            folders.sort_by([](GLT::editor::asset_entry& a,
-                GLT::editor::asset_entry& b) { return a.name.as_str() < b.name.as_str(); });
-            files.sort_by([](GLT::editor::asset_entry& a,
-                GLT::editor::asset_entry& b) { return a.name.as_str() < b.name.as_str(); });
+            folders.sort_by([](GLT::editor::asset_entry& a, GLT::editor::asset_entry& b) { return a.name.as_str() < b.name.as_str(); });
+            files.sort_by([](GLT::editor::asset_entry& a, GLT::editor::asset_entry& b) { return a.name.as_str() < b.name.as_str(); });
         }
         for (GLT::editor::asset_entry f : files.drain()) { folders.push(move f); }
         return folders;
@@ -85,7 +88,8 @@ namespace GLT::editor {
     GLT::editor::asset_kind kind_of(std::filesystem::path& file) {
 
         std::str ext = file.extension();
-        if (ext == "world" || ext == "region") { return GLT::editor::asset_kind::world; }
+        if (ext == "world") { return GLT::editor::asset_kind::world; }
+        if (ext == "region") { return GLT::editor::asset_kind::region; }
         if (ext == "gmesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "dae"
             || ext == "3ds" || ext == "blend" || ext == "ply" || ext == "stl") {
             return GLT::editor::asset_kind::mesh;
@@ -107,11 +111,41 @@ namespace GLT::editor {
     }
 
 
+    std::static_str label_of(GLT::editor::asset_kind kind) {
+
+        return match (kind) {
+            GLT::editor::asset_kind::folder => "Folders",
+            GLT::editor::asset_kind::world => "Worlds",
+            GLT::editor::asset_kind::region => "Regions",
+            GLT::editor::asset_kind::mesh => "Meshes and models",
+            GLT::editor::asset_kind::material => "Materials",
+            GLT::editor::asset_kind::material_instance => "Material instances",
+            GLT::editor::asset_kind::image => "Textures and images",
+            GLT::editor::asset_kind::audio => "Audio",
+            GLT::editor::asset_kind::code => "Code",
+            GLT::editor::asset_kind::shader => "Shaders",
+            GLT::editor::asset_kind::config => "Settings files",
+            GLT::editor::asset_kind::other => "Other files",
+        };
+    }
+
+
+    bool shows_kind(GLT::editor::content_browser& browser, GLT::editor::asset_kind kind) {
+
+        if (kind == GLT::editor::asset_kind::folder) { return true; }
+        for (GLT::editor::asset_kind k : browser.hidden) {
+            if (k == kind) { return false; }
+        }
+        return true;
+    }
+
+
     std::ui::icon icon_of(GLT::editor::asset_kind kind) {
 
         return match (kind) {
             GLT::editor::asset_kind::folder => std::ui::icon::folder,
             GLT::editor::asset_kind::world => std::ui::icon::globe,
+            GLT::editor::asset_kind::region => std::ui::icon::globe,
             GLT::editor::asset_kind::mesh => std::ui::icon::cube,
             GLT::editor::asset_kind::material => std::ui::icon::layers,
             GLT::editor::asset_kind::material_instance => std::ui::icon::layers,
@@ -130,6 +164,7 @@ namespace GLT::editor {
         return match (kind) {
             GLT::editor::asset_kind::folder => std::ui::color::hex(0xE6EAE7),
             GLT::editor::asset_kind::world => std::ui::color::hex(0xFFAC59),
+            GLT::editor::asset_kind::region => std::ui::color::hex(0x8FD96B),
             GLT::editor::asset_kind::mesh => std::ui::color::hex(0x73F3FF),
             GLT::editor::asset_kind::material => std::ui::color::hex(0xD580FF),
             GLT::editor::asset_kind::material_instance => std::ui::color::hex(0xF0B3FF),
@@ -173,8 +208,10 @@ namespace GLT::editor {
             std::string big = GLT::editor::upper(b.extension.as_str());
             every.push_str(std::format(f"*.{b.extension.as_str()} *.{big.as_str()}").as_str());
         }
-        out.push(GLT::editor::import_filter{ .name = std::string::from("Everything that can be imported"),
-            .patterns = move every });
+        out.push(GLT::editor::import_filter{
+            .name = std::string::from("Everything that can be imported"),
+            .patterns = move every
+        });
         for (std::string& kind : order) {
             mut std::string patterns = default;
             for (std::asset::binding& b : bindings) {
@@ -189,12 +226,14 @@ namespace GLT::editor {
             }
             std::string label = GLT::editor::kind_label(kind.as_str());
             out.push(GLT::editor::import_filter{
-                .name = if (extension.is_empty()) { label.clone() }
-                    else { std::format(f"{label.as_str()} (.{extension.as_str()})") },
-                .patterns = move patterns });
+                .name = if (extension.is_empty()) { label.clone() } else { std::format(f"{label.as_str()} (.{extension.as_str()})") },
+                .patterns = move patterns
+            });
         }
-        out.push(GLT::editor::import_filter{ .name = std::string::from("All files"),
-            .patterns = std::string::from("*") });
+        out.push(GLT::editor::import_filter{
+            .name = std::string::from("All files"),
+            .patterns = std::string::from("*")
+        });
         return out;
     }
 
@@ -221,8 +260,10 @@ namespace GLT::editor {
 
         static GLT::editor::content_browser make(std::filesystem::path root) {
 
-            mut GLT::editor::content_browser browser = GLT::editor::content_browser{ .current = root.clone(),
-                .root = root.clone() };
+            mut GLT::editor::content_browser browser = GLT::editor::content_browser{
+                .current = root.clone(),
+                .root = root.clone()
+            };
             browser.history.push(move root);
             browser.expanded.push(std::string::from(browser.root.as_str()));
             browser.refresh();

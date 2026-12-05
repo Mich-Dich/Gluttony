@@ -8,6 +8,7 @@ import world::naming;
 import inspect::registry;
 import input::action;
 import game::spectator;
+import physics::body;
 
 
 
@@ -39,10 +40,9 @@ namespace GLT::game {
 
     struct services {
 
-        static GLT::game::services make(std::filesystem::path project) {
+        static GLT::game::services make(std::filesystem::path content) {
 
-            std::filesystem::path bindings = project / "config" / "input.cfg";
-            std::filesystem::path content = project / "asset";
+            std::filesystem::path bindings = content / "config" / "input.cfg";
             _ = std::filesystem::create_directories(content);
             std::asset::registry assets = match (std::asset::registry::make(content.clone(), true)) {
                 std::ok(r) => move r,
@@ -52,10 +52,12 @@ namespace GLT::game {
                 },
             };
             mut GLT::game::services out = GLT::game::services{
-                .assets     = move assets,
-                .materials  = GLT::render::material_library::make(),
+                .assets = move assets,
+                .materials = GLT::render::material_library::make(),
                 .inspectors = GLT::inspect::registry::make(),
-                .actions    = GLT::input::action_registry::make(),
+                .actions = GLT::input::action_registry::make(),
+                .templates = GLT::asset::template_registry::make(),
+                .settings = GLT::settings::settings_registry::make(),
             };
             GLT::render::register_meshes(mut out.assets);
             GLT::render::register_materials(mut out.assets);
@@ -66,8 +68,7 @@ namespace GLT::game {
             GLT::inspect::register_component_with<GLT::render::mesh>(mut out.inspectors, [](
                 std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s =
-                    unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
                 std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
                 match (world.find<GLT::render::mesh>(e)) {
                     std::some(m) => s.muted(f"{m.asset.path()}"),
@@ -77,21 +78,25 @@ namespace GLT::game {
             });
             GLT::inspect::register_component<GLT::render::light>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::camera>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::post_process>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::environment>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::world::member>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::observer>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::hidden>(mut out.inspectors);
             GLT::inspect::register_component<GLT::input::possessed>(mut out.inspectors);
             GLT::inspect::register_component<GLT::game::spectator>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::physics::collider>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::physics::rigid_body>(mut out.inspectors);
             GLT::inspect::register_managed_component_with<GLT::render::geometry>(mut out.inspectors, [](
                 std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s =
-                    unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
                 s.muted(f"Made by the engine from the mesh (not saved)");
                 return std::ui::edit{};
             });
             // the engine's action structs, as the project rebound them
             out.actions.load(move bindings);
+            out.settings.load(content / "config" / "settings.cfg");
             GLT::input::register_actions<GLT::game::spectator_actions>(mut out.actions);
             return out;
         }

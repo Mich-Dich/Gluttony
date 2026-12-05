@@ -1,6 +1,6 @@
 # Roadmap: mesh editor, discrete LODs and virtual geometry
 
-> **Status:** M0 and M1 done (2026-12-03); M2 next. See [Progress](#progress).
+> **Status:** M0 to M8 done (2026-12-04); M9 and M10 in progress: worker-thread building, the GPU hierarchy traversal and two-pass occlusion culling done. See [Progress](#progress).
 > **Based on:** the C++ engine (`Gluttony_cpp_old`: `core/src/asset/mesh.h`, `mesh_lod.*`, `mesh_cluster.*`, the editor's `mesh_editor*` and the rasteriser's `cull.comp` / `virtual_geometry_cull.comp`), the Edax engine as of 2026-12-03 (`.gmesh` v1, `forward_plus`, `assimp_factory`) and a probe build of meshoptimizer v1.3 through `edaxc`'s package system (section 4).
 
 ---
@@ -48,7 +48,7 @@ M0 and M1 can run side by side; M2's preview and statistics don't need M3, its "
 
 - **Discrete LODs:** up to 8 levels (`MAX_LODS`), each simplified from LOD 0 directly (its error is exact, not accumulated), per submesh so material borders survive. Settings per level: screen size, triangle ratio, maximum error. Options: lock borders, auto screen sizes from the achieved error and a pixel error at 1080p, prune small parts, keep a submesh from vanishing, normals of the levels (keep, flat, auto-smooth by angle, smooth). The renderer picks a level by the bounding sphere's projected diameter (`r · |P11| / d`).
 - **Virtual geometry:** a mesh uses either discrete LODs or virtual geometry (`detail_mode`), never both. Clusters of 32-256 triangles (128 by default) built with `clodBuild`; each cluster keeps its own bounds, the sphere and error of the group it was simplified from and of the group that replaces it, and a backface cone (80-byte `cluster`). A cluster is drawn when its own error is at most the threshold on screen and its replacement's is not: exactly one version of every piece of surface passes. The GPU tests every cluster (work items of 64 clusters per workgroup, no hierarchy traversal), culls by frustum and cone and emits one indexed indirect draw per cluster into its material's range. Shadows and translucent submeshes keep using the discrete levels.
-- **Rendering analysis:** while the mesh is looked at in the preview, GPU statistics (geometry time, GPU time, triangles, draws) are sampled and sorted by the mesh's size on screen (18 half-octave ranges from 4.0 down) and by view direction (8 sectors × 3 heights). Frames drawn with LODs and frames drawn as clusters are kept apart, CPU curves show what each system selects over distance, a "Collect Data" flight samples every distance and direction, the data is saved per asset (`<project>/metadata/asset_stats/<uuid>`) and a recommendation says which system suits the mesh: rules of thumb while no numbers exist (below 10,000 triangles clusters can't pay off, above 250,000 they usually do), measured GPU time once it does (differences under 10% are a tie), and "near / far" when each system wins at another distance.
+- **Rendering analysis:** while the mesh is looked at in the preview, GPU statistics (geometry time, GPU time, triangles, draws) are sampled and sorted by the mesh's size on screen (18 half-octave ranges from 4.0 down) and by view direction (8 sectors × 3 heights). Frames drawn with LODs and frames drawn as clusters are kept apart, CPU curves show what each system selects over distance, a "Collect Data" flight samples every distance and direction, the data is saved per asset (`<project>/cache/asset_stats/<uuid>`) and a recommendation says which system suits the mesh: rules of thumb while no numbers exist (below 10,000 triangles clusters can't pay off, above 250,000 they usually do), measured GPU time once it does (differences under 10% are a tie), and "near / far" when each system wins at another distance.
 
 ---
 
@@ -88,8 +88,9 @@ A new module `std::geometry` (engine-agnostic: it works on strided views, not on
 | Positions through an accessor | `std::geometry` | Every function takes a span of any vertex type and a callable that gives a vertex's position, so meshes are used where they are | M1 (done) |
 | Bounds | `std::geometry` (on `std::math`) | AABB and bounding sphere (Ritter's) of a mesh or of the vertices a part's indices name | M1 (done) |
 | Cones | `std::geometry` | Backface cone of a cluster | M5 |
-| Indexing | `std::geometry` | Remove duplicate vertices (exact, or by position only for a position remap), compact unused ones | M2 |
-| Statistics | `std::geometry` | Vertex cache (ACMR, ATVR for a given cache size), vertex fetch (bytes per vertex fetched), overdraw (rasterizes the mesh from several directions in software), triangle area and aspect histograms, degenerate and duplicate triangles, open edges | M2 |
+| Indexing | `mesh_optimizer` (M2), `std::geometry` with the native port (M9) | Remove duplicate vertices (exact, or by position only for a position remap), compact unused ones | M2 (done, in the plugin) |
+| Triangle checks | `std::geometry` | `check_triangles`: open and non-manifold edges, degenerate and duplicate triangles, unused and split vertices, with vertices welded by position | M2 (done) |
+| Statistics | `mesh_optimizer` through `GLT::render::mesh_processor` | Vertex cache (ACMR, ATVR at cache sizes 16 and 32), vertex fetch (overfetch), overdraw (meshoptimizer rasterizes from several directions); triangle area and aspect histograms later | M2 (done, histograms not) |
 | Screen metrics | `std::geometry` | Projected sphere diameter as a fraction of the viewport (`r · |P11| / d`), projected error of a sphere and an error, the LOD reference height (1080) | M4 |
 | Cluster selection | `std::geometry` | `in_cut(cluster, view)`, `measure_cut`, `collect_cut`: the CPU twin of the cluster shader; colour of a cluster and of a level for debug views | M5 |
 | Indirect drawing | `std::graphics` | `draw_indexed_indirect` command struct with C layout, count buffers, helpers that record `vkCmdDrawIndexedIndirectCount`, the graph's indirect buffer usage wired to it | M3 |
@@ -190,7 +191,7 @@ The left panel of the mesh editor switches between Outliner and Rendering, as in
 - "Collect data": the camera flight through every distance and direction, then back in with the fallback levels.
 - A virtual geometry estimate for meshes in LOD mode: a cluster build only the panel uses.
 - The recommendation (rules of thumb, then measured GPU time with the 10% tie, the near / far split) with a button that switches the mode.
-- Persistence: `<project>/metadata/asset_stats/<uuid>` through `std::archive`, cleared when the mesh data the samples were measured with changes.
+- Persistence: `<project>/cache/asset_stats/<uuid>` through `std::archive`, cleared when the mesh data the samples were measured with changes.
 
 **Done when:** the panel gives the same recommendation as the C++ editor for the reference models (section 6), and its numbers survive closing the editor.
 
@@ -219,11 +220,75 @@ The left panel of the mesh editor switches between Outliner and Rendering, as in
 
 ## Progress
 
+### M9, M10 (in progress)
+
+- **Hierarchy traversal (M9, done):** `mesh_optimizer` builds per part the hierarchy over its cluster groups with `clodBuildHierarchy` (up to 8 children a node, one tree per level) under a root of the part's own and stores it in the detail (`cluster_nodes`: `GLT::render::cluster_node`, 32 bytes; `cluster_roots`; `.gmesh` chunks `cluster_nodes` and `cluster_roots`, optional, so older files still load and draw as before). `forward_plus` goes down it on the GPU, one compute pass per depth (`shader/nodes.comp`), each dispatched indirectly with what the pass before queued; leaves reached become the cluster culling's work items. std: `std::geometry::cut_node` and `traverse_cut`, the CPU twin (test `action/run/geometry_detail`); `mesh_optimizer_test` checks that going down the hierarchy finds the same cut as testing every cluster at eight distances. In the editor, a 102,400-triangle mesh (1,671 clusters) draws the same 467 clusters as before close by with 108 nodes tested, and 115 farther away with 32. The statistics count the nodes tested.
+- **Two-pass occlusion culling (M9, done):** instances and clusters. Phase 0 draws what was seen last frame, a depth pyramid is made of its depth, phase 1 tests the rest against it, draws what it sees and keeps it for the next frame (`forward_plus`: `shader/pyramid.comp`, a second command range per group, a second depth prepass). The pyramid's layout and test are in std as the CPU twin (`std::geometry::depth_pyramid`: `build`, `hides`; test `action/run/geometry_depth_pyramid`), not in `std::graphics` as planned: the shaders are the renderer's, the math is engine-agnostic. In the sample dungeon 6 of 56 draws are hidden behind walls, with nothing missing. Not done: the hierarchy's nodes aren't tested against the pyramid (their clusters are), and devices without `drawIndirectCount` don't cull by occlusion.
+- Done of them: the processor is safe on any thread and `GLT::render::shared_processor` hands it to a worker, so a game builds levels or clusters of procedural meshes in the background and gives the renderer a geometry with its detail, no asset needed (`mesh_optimizer_test` builds levels on a worker thread).
+- Open: streaming cluster pages, a mesh shader path, virtual geometry in shadow views, a native Edax port of the simplifier and the cluster builder, GPU generators writing clusters, and the CPU / GPU build benchmark.
+
 ### M0 (done)
 
 - `plugin/mesh_optimizer`: meshoptimizer v1.3 as a package, `clusterlod.h` compiled in a C++ target of the plugin with a C entry point (`glt_clod_build`) whose callback takes the group by pointer, both imported as `meshoptimizer_c`. `process.edh` wraps them for Edax: `analyze`, `optimize_vertex_cache`, `simplify`, `build_meshlets`, `build_cluster_lod`. The test runs them on a subdivided icosahedron (20,480 triangles: ACMR 0.91 to 0.69 after reordering, 211 meshlets, 333 clusters in 9 levels).
 - `edaxc`: `import_c_headers` reads struct and enum tags used as type names (C++ spelling of C interfaces); a declaration that uses a type it can't translate is left out with it (`clodBuild`, whose callback takes a struct by value, is reported instead of breaking the build); C++ targets are compiled with their C++ standard (the `c17` default gives C++20); the CMake reader writes `file(WRITE/APPEND/MAKE_DIRECTORY)` inside the package's binary directory. Tests: `action/build/c_import_cpp`, `packages_cmake_reader`.
 - Not done: a callback type taking a struct by value is still not translatable (the plugin's C entry point is the way around it).
+
+### M8 (done)
+
+- `assimp_factory` options (group Detail, needing `mesh_optimizer`): `optimize` (merged and reordered on import), `lods` (levels built after level 0), `pixel_error`, `detail_mode` (by triangle count: virtual geometry from 250,000 triangles with its clusters built; levels of detail; virtual geometry). The factory gets the services' processor through a cell its plugin keeps current every pass; without one it imports the mesh as it is and says so in the log.
+- *Analyze all meshes* (Content's chart button, or Mesh details without a mesh): every mesh of the project with triangles, vertices, mode, levels, clusters and the recommendation (its saved samples, else the rules of thumb; measured ones in the accent colour), sorted by any column; a click opens the mesh.
+- Importing again to the same file keeps the authored detail: the editor reads the old mesh's detail before the import and, after it, builds its levels and clusters again with the settings they had, sets its mode and saves (`authored_detail`, `restore_detail` in `panel/mesh`).
+
+### M7 (done)
+
+- In Mesh details (the UI stays a stand-in): per size bin (18 half-octave ranges from 4.0 down) the triangles each system draws on the CPU (`std::geometry::select_level` for the levels, `measure_cut` for the clusters) and the measured GPU time of the geometry (culling, depth prepass, forward pass: `render_statistics.geometry_ms`) per system, size and direction (8 × 3), sampled from the preview's statistics while it is looked at; no sample while a level is forced, the preview's error is scaled, a few frames after the setup changed, or before a GPU time exists.
+- *Collect data*: the flight through every size the camera reaches from outside the sphere and every direction, per system (levels of detail, and virtual geometry when the mesh has clusters), four frames each.
+- *Estimate clusters*: a cluster build only the analysis uses, for a mesh without clusters (CPU curve of the cut).
+- The recommendation: rules of thumb without measurements of both systems, measured GPU time once there are (under 10 percent a tie), near / far when each wins at another distance; a button switches the mode.
+- Persistence: `<project>/cache/asset_stats/<uuid>` through `std::archive` (`analysis_record`), dropped when the mesh data it was measured with changes (a key of vertex, index, level and cluster counts).
+- Not done: CPU curves drawn as plots (they are a table), the flight's second pass "back in with the fallback levels" for virtual geometry meshes (their levels are measured in the levels system's pass).
+
+### M6 (done)
+
+- `forward_plus` cluster culling (`shader/clusters.comp`): work items of up to 64 clusters of a record, one workgroup each; the cut test (`in_cut` with the instance's scale on spheres and errors, the cluster's error scale, the threshold `pixel_error / 1080` times the view's error scale), the frustum and, for rigid instances with uniform scale and one-sided materials, the backface cone; one indexed indirect command per drawn cluster into the record's group, in the same passes as the levels. Translucent parts and renderers without `drawIndirectCount` draw the levels.
+- Debug views Detail level (the level, or the cluster's level) and Clusters (a colour per cluster); the error threshold and scale apply live (an edit of the settings, no rebuild) and the preview scales the error of its own (`detail_controls.error_scale`).
+- Checked in the editor: a 102,400-triangle mesh draws 467 clusters (57 k triangles) close by and 214 (25 k) farther away, without holes.
+- Not done: a projected-error debug view, hierarchy traversal (M9).
+
+### M5 (done)
+
+- Data in core (`render/scene.edh`): `detail_mode`, `cluster_settings`, `cluster` (80 bytes, the layout the shaders read), `cluster_part`, the detail's `clusters`, `cluster_parts`, `cluster_indices`, `cluster_levels`; `.gmesh` version 3 chunks `detail`, `clusters`, `cluster_parts`, `cluster_indices`, checked by `validate_detail` when read.
+- `mesh_processor::build_clusters`: `clodBuild` per part with normal and uv weights, vertices shared by parts locked (seams stay closed), the cone of each cluster (`std::geometry::cone_of`).
+- std: `std::geometry` `cut_cluster`, `in_cut`, `measure_cut`, `collect_cut`, `cone`, `cone_of`, `facing_away`, `level_color`, `cluster_color` (test `action/run/geometry_detail`).
+- Mesh editor: the mode, cluster settings, *Build clusters* on a thread of its own, the cluster statistics.
+- Not done: normals methods for clusters, `clodBuildHierarchy` stored (M9 would use it).
+
+### M4 (done)
+
+- Data in core: `lod_settings` (levels, auto screen sizes from the pixel error, cull size, normals keep / flat / smooth / auto-smooth with an angle, borders, pruning, parts kept, weights, per-level ratio, error and screen size), `lod_level`, `lod_ranges`, `lod_indices`, `lod_vertex_start` (vertices the levels made for their normals, after level 0's), chunks `lod_levels`, `lod_ranges`, `lod_indices`.
+- `mesh_processor::build_lods`: every level from level 0 per part with `meshopt_simplifyWithAttributes`, the error relative to the sphere turned into the screen size (`std::geometry::screen_size_for_error`), sizes kept falling.
+- Renderer: the instance culling picks the level by the projected sphere (`select_level`), culls below the cull size; the Detail level view; `detail_controls.forced_level` locks a view to one level.
+- std: `view_metrics`, `projected_size`, `projected_error`, `select_level`, `screen_size_for_error`, `reference_height`.
+- Mesh editor: the Geometry detail card, the levels with triangles, error and screen size, the settings and *Build levels* in the background, the preview locked to a level, the switching distances drawn on a strip under the preview.
+- Not done: the frame-time measure on a field of copies (the analysis measures one mesh), levels in an outliner panel (they are in Mesh details).
+
+### M3 (done)
+
+- GPU instance culling and command packing: records per instance part (`draw_record`, 160 bytes: sphere, instance, group, levels or clusters), instances (`gpu_instance`: model matrix, material, flags), groups (one per pipeline and pool chunk; one per blended draw so they stay back to front) with an atomic count each; one `vkCmdDrawIndexedIndirectCount` per group. The vertex shader finds a draw's instance through its info at `gl_InstanceIndex` (the command's first instance).
+- Shared vertex and index buffers: pools per vertex input, chunks suballocated first fit, ranges freed once the frames in flight are done with them.
+- Statistics: records, commands drawn, triangles, clusters, draws at a lower level, the GPU time of the frame and of its geometry (`render_statistics`), per view.
+- std: `gpu_info.multi_draw_indirect`, `indirect_first_instance`, `indirect_count`, `max_draw_indirect_count`, `draw_indexed_command`, `indexed_command_size`.
+- Not done: timestamps per pass beyond the graph's own (the Profiler shows those), the material previews culled (they are drawn directly).
+
+### M2 (done)
+
+- Mesh editor (`plugin/editor/src/panel/mesh.ed`): a double-click on a `.gmesh` in Content opens it, several meshes as tabs of the Mesh view. The preview is a session of its own (`GLT::game::session_role::preview`: nothing simulates, the world plugin leaves it alone) with the mesh, a ground, three directional lights, the bounds' lines and an orbit camera (drag, wheel, Frame), drawn by a view of the renderer (`view_requested`) like the other players' views. The view list is the renderer's own; Ground and Bounds switch on and off.
+- `forward_plus` views: Wireframe (the lit image with the edges drawn over it: a pipeline per variant with `VK_POLYGON_MODE_LINE` and a depth bias, when the GPU has `fillModeNonSolid`), UV checker (eight squares per unit, unit lines, magenta without UVs), Triangles (a colour per `gl_PrimitiveID` when the GPU has geometry shaders, per plane otherwise). `std::graphics::vulkan`: `gpu_info.wireframe`, `gpu_info.geometry_shader`, `graphics_pipeline_desc.depth_bias` and `depth_bias_slope`.
+- Mesh details: summary (vertices, triangles, vertex size and streams, size on the GPU, bounds), parts with their slots, checks (`std::geometry::check_triangles`), GPU statistics and Optimize with before → after.
+- `GLT::render::mesh_processor` (core, `render/mesh_processing.edh`): `analyze` and `optimize` of whole geometries, every stream kept together; `GLT::game::services.mesh_processing` holds the one of the active `mesh_optimizer` plugin (`processor.edh`), so games reach the same code. Optimize keeps every part's range: duplicates merged over all streams, vertex cache and overdraw order per part, fetch order over the whole.
+- Edits: `std::asset::registry::replace` puts the optimized mesh in place (edited, and a change `reloaded`, so every entity with the mesh gets the new geometry); Undo and Redo (Edit menu, Ctrl+Z, Ctrl+Shift+Z) step through the mesh's edits; Save writes the file.
+- Tests: `action/run/geometry_triangles`, `asset_registry` (replace), `mesh_optimizer_test` (a 61,440-vertex sphere of two parts merged to 10,242 vertices, parts kept, ACMR 3.0 to 0.70), `session_test` (a preview session doesn't simulate).
+- Not done: a Triangle density heatmap in triangles per pixel area (the Triangles view shows sizes as noise), Normals as lines, a headlight switch, the Outliner and Inspector panels of the mesh editor (parts are listed in Mesh details), the source and Import again, per-part statistics, background jobs for large meshes (the work runs on the main thread), Revert of an unsaved mesh.
 
 ### M1 (done)
 

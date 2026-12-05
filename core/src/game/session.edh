@@ -41,6 +41,8 @@ namespace GLT::game {
         standalone,                     // a game on its own (the engine without an editor, or Play in the editor)
         server,                         // the authority of a networked game (later)
         client,                         // a player of a networked game (later)
+        // a tool's own small world (the mesh window's preview): nothing simulates, and no world is loaded into it
+        preview,
     }
 
 
@@ -71,13 +73,11 @@ namespace GLT::game {
         GLT::game::session_role                     role = GLT::game::session_role::standalone;
         std::ecs::world                             world = std::ecs::world::make();
         std::event::router                          events = std::event::router::make();
-        // the session it was made as a copy of (its world's entities were copied when it was made)
-        std::option<GLT::game::session_id>          copy_of = std::none;
-        // player 0 controls the active camera as a spectator while it controls nothing else (GLT::game::spectator)
-        bool                                        spectate_by_default = true;
-        bool                                        started = false;        // the plugins' on_session_start ran
-        bool                                        ending = false;         // ended at the start of the next pass
-        u64                                         passes = 0;             // passes since it started
+        std::option<GLT::game::session_id>          copy_of = std::none;           // its world's entities were copied when it was made
+        bool                                        spectate_by_default = true;    // player 0 is a spectator while it controls nothing else
+        bool                                        started = false;               // the plugins' on_session_start ran
+        bool                                        ending = false;                // ended at the start of the next pass
+        u64                                         passes = 0;                    // passes since it started
     }
 
     // EVENTS ==========================================================================================================

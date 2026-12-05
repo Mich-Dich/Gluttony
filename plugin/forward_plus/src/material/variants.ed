@@ -4,6 +4,7 @@ import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
 import frame::state;
+import engine::plugin_system::i_renderer;
 import mesh::upload;
 
 
@@ -50,21 +51,18 @@ namespace forward_plus {
 
     // A draw shader's whole text: the header, the stage's and the material's #defines, the contract, the renderer's
     // common code and texture functions, the material, the push constants, surface.glsl (`surface`) and `body`
-    private std::string compose(bool vertex, std::str defines, std::str material, bool surface, std::str body,
-        std::str body_name) {
+    private std::string compose(bool vertex, std::str defines, std::str material, bool surface, std::str body, std::str body_name) {
 
         mut std::string source = std::string::from(forward_plus::shader_header);
         source.push_str(if (vertex) { "#define STAGE_VERTEX 1\n" } else { "#define STAGE_FRAGMENT 1\n" });
         source.push_str(defines);
         forward_plus::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
         forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
-        forward_plus::append_file(mut source, "forward_plus/textures.glsl",
-            std::embed_text("../../shader/textures.glsl"));
+        forward_plus::append_file(mut source, "forward_plus/textures.glsl", std::embed_text("../../shader/textures.glsl"));
         source.push_str(material);
         forward_plus::append_file(mut source, "forward_plus/draw.glsl", std::embed_text("../../shader/draw.glsl"));
         if (surface) {
-            forward_plus::append_file(mut source, "forward_plus/surface.glsl",
-                std::embed_text("../../shader/surface.glsl"));
+            forward_plus::append_file(mut source, "forward_plus/surface.glsl", std::embed_text("../../shader/surface.glsl"));
         }
         forward_plus::append_file(mut source, body_name, body);
         return source;
@@ -108,8 +106,7 @@ namespace forward_plus {
             },
             std::none => {},
         }
-        std::string defines =
-            std::format(f"{forward_plus::attribute_defines(attributes).as_str()}{m.defines().as_str()}");
+        std::string defines = std::format(f"{forward_plus::attribute_defines(attributes).as_str()}{s.device_defines.as_str()}{m.defines().as_str()}");
         std::string material = m.glsl();
         std::str name = m.base().name();
         bool masked = m.settings().blend == GLT::render::blend_mode::masked;
@@ -149,11 +146,13 @@ namespace forward_plus {
         if (masked) {
             std::string depth_text = forward_plus::compose(false, defines, material, true,
                 std::embed_text("../../shader/depth.frag"), "forward_plus/depth.frag");
-            depth = std::some(forward_plus::compile_text(g, mut c, depth_text.as_str(), name,
-                shaders::stage::fragment)?);
+            depth = std::some(forward_plus::compile_text(g, mut c, depth_text.as_str(), name, shaders::stage::fragment)?);
         }
-        return std::ok(forward_plus::variant_shaders{ .vertex = move vertex, .forward = move forward,
-            .depth = move depth });
+        return std::ok(forward_plus::variant_shaders{
+            .vertex = move vertex,
+            .forward = move forward,
+            .depth = move depth
+        });
     }
 
 
@@ -174,14 +173,21 @@ namespace forward_plus {
             if (t.usage() == GLT::render::texture_usage::color) { vk::VK_FORMAT_R8G8B8A8_SRGB }
             else { vk::VK_FORMAT_R8G8B8A8_UNORM };
         mut vk::gpu_image<GLT::platform::vulkan> image = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
-            .format = format, .width = t.width(), .height = t.height(), .mips = t.mip_count(),
+            .format = format,
+            .width = t.width(),
+            .height = t.height(),
+            .mips = t.mip_count(),
             .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-            .name = "forward+ texture" })?;
+            .name = "forward+ texture"
+        })?;
         for (u32 level : 0..t.mip_count()) { ctx.uploads.copy_to_image(image, t.mip(level), level, 0); }
         uploaded = true;
         u32 index = s.table.add_sampled_image(image.view());
-        _ = s.textures.insert(t.serial(),
-            forward_plus::gpu_texture{ .image = move image, .index = index, .used = ctx.frame });
+        _ = s.textures.insert(t.serial(), forward_plus::gpu_texture{
+            .image = move image,
+            .index = index,
+            .used = ctx.frame
+        });
         return std::ok(index);
     }
 
@@ -239,14 +245,13 @@ namespace forward_plus {
         GLT::render::material_settings settings = m.settings();
         usize pipelines = forward_plus::pipelines_for(g, mut s, key, v, settings)?;
         u64 offset = forward_plus::append_block(g, mut s, mut ctx, m, mut arena, mut uploaded)?;
-        bool blended =
-            settings.blend == GLT::render::blend_mode::translucent
-            || settings.blend == GLT::render::blend_mode::additive;
+        bool blended = settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive;
         return std::ok(std::some(forward_plus::draw_item{
             .pipelines = pipelines,
             .material = offset,
             .flags = if (lit) { 0 } else { 1 },
             .alpha_cutoff = settings.alpha_cutoff,
+            .two_sided = settings.two_sided,
             .order = if (blended) { forward_plus::draw_order::blended } else { forward_plus::draw_order::surface },
         }));
     }
@@ -271,8 +276,7 @@ namespace forward_plus {
 
         std::string source = forward_plus::compose(false, "", forward_plus::no_material, false,
             std::embed_text("../../shader/depth.frag"), "forward_plus/depth.frag");
-        return forward_plus::compile_text(g, mut c, source.as_str(), "forward_plus/depth.frag",
-            shaders::stage::fragment);
+        return forward_plus::compile_text(g, mut c, source.as_str(), "forward_plus/depth.frag", shaders::stage::fragment);
     }
 
 
@@ -306,7 +310,8 @@ namespace forward_plus {
             if (!drawable || p.materials.is_empty()) { continue; }
             // one draw per part, with its slot's material (a mesh without parts: one draw of everything)
             if (parts.is_empty()) { parts.push(GLT::render::submesh{}); }
-            for (GLT::render::submesh& part : parts) {
+            for (usize part_index : 0..parts.length()) {
+                GLT::render::submesh part = parts[part_index];
                 usize slot = if (cast<usize>(part.material_slot) < p.materials.length()) {
                     cast<usize>(part.material_slot) } else { 0 };
                 match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit, p.materials[slot].clone(),
@@ -317,6 +322,7 @@ namespace forward_plus {
                         d.model = p.model;
                         d.first_index = part.first_index;
                         d.index_count = part.index_count;
+                        d.part = cast::truncate<u32>(part_index);
                         std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
                         d.distance = std::math::length(at - eye);
                         if (d.order == forward_plus::draw_order::blended) { blended.push(d); }
@@ -360,8 +366,11 @@ namespace forward_plus {
             mut usize capacity = s.slots[at].parameter_capacity.max(4096);
             while (capacity < arena.length()) { capacity *= 2; }
             s.slots[at].parameters = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
-                .size = cast<u64>(capacity), .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                .memory = vk::memory_usage::gpu_upload, .name = "forward+ parameters" })?;
+                .size = cast<u64>(capacity),
+                .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ parameters"
+            })?;
             s.slots[at].parameter_capacity = capacity;
         }
         if (!arena.is_empty()) { s.slots[at].parameters.write(0, arena.as_span()); }
@@ -371,6 +380,288 @@ namespace forward_plus {
             std::some(frame) => { for (mut forward_plus::draw_item& d : frame.draws) { d.material += base; } },
             std::none => {},
         }
+        return std::ok();
+    }
+
+
+    std::result<forward_plus::draw_counters, std::string> prepare_instances(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s) {
+
+        usize at = cast<usize>(s.slot);
+        // what the slot's last frame counted: it has finished
+        std::darray<forward_plus::draw_counters> before = s.slots[at].counters.read<forward_plus::draw_counters>(0, 1);
+        std::array<forward_plus::draw_counters, 1> zero = [forward_plus::draw_counters{}];
+        s.slots[at].counters.write(0, zero.as_span());
+
+        mut std::darray<forward_plus::gpu_instance> instances = std::darray<forward_plus::gpu_instance>::with_capacity(s.draws.length());
+        mut std::darray<forward_plus::draw_record> records = std::darray<forward_plus::draw_record>::with_capacity(s.draws.length());
+        mut std::darray<forward_plus::draw_group> groups = default;
+        mut std::darray<forward_plus::cluster_work> work = default;
+        // the parts drawn through their cluster hierarchy: their roots (the first node pass's queue), the room each
+        // depth's queue needs and the work items their leaves may make
+        mut std::darray<forward_plus::node_work> seeds = default;
+        mut std::array<u32, 16> depth_capacity = default;
+        mut u32 leaf_work = 0;
+        mut u32 depths_used = 0;
+        mut std::darray<u32> cluster_counts = default;      // per record: its clusters (their visibility entries)
+        mut std::darray<forward_plus::draw_info> direct = default;
+        mut std::hash_map<u64, u32> group_of = std::hash_map<u64, u32>::with_capacity(64);
+        GLT::api::detail_controls controls = s.detail;
+
+        for (usize k : 0..s.draws.length()) {
+            forward_plus::draw_item d = s.draws[k];
+            u32 instance = cast::truncate<u32>(instances.length());
+            instances.push(forward_plus::gpu_instance{ .model = d.model, .material = d.material, .flags = d.flags, .alpha_cutoff = d.alpha_cutoff });
+            s.draws[k].instance = instance;
+            s.draws[k].group = u32::max;
+            std::ecs::entity e = match (d.mesh) {
+                forward_plus::mesh_ref::entity(found) => found,
+                forward_plus::mesh_ref::shape(_) => {
+                    s.draws[k].info = cast::truncate<u32>(direct.length());
+                    direct.push(forward_plus::draw_info{ .instance = instance });
+                    continue;
+                },
+            };
+            // what the draw needs of its mesh: its record (group and capacity left to fill) and its clusters
+            mut bool found = false;
+            mut bool direct_draw = false;
+            mut bool clusters = false;
+            mut forward_plus::draw_record r = default;
+            mut GLT::render::cluster_part part = default;
+            mut std::option<(std::array<u32, 16>, u32)> tree = std::none;
+            mut usize pool = 0;
+            mut usize chunk = 0;
+            usize p = cast<usize>(d.part);
+            if (s.meshes.get(e) is std::some(m)) {
+                found = true;
+                direct_draw = m.index_range.count == 0 || !m.lit;
+                pool = m.pool;
+                chunk = m.chunk;
+                GLT::render::detail_mode mode = controls.forced_mode.value_or(m.mode);
+                clusters = mode == GLT::render::detail_mode::virtual_geometry && m.clusters.is_some() && p < m.cluster_parts.length()
+                    && s.indirect_count && d.order == forward_plus::draw_order::surface;
+                if (clusters) { clusters = m.cluster_parts[p].cluster_count > 0; }
+                r.sphere = m.sphere;
+                r.instance = instance;
+                r.vertex_offset = cast::truncate<i32>(m.vertices.start);
+                r.cull_size = m.cull_size;
+                u32 base = m.index_range.start;
+                if (clusters) {
+                    part = m.cluster_parts[p];
+                    u64 address = match (m.clusters) {
+                        std::some(b) => b.address(),
+                        std::none => 0,
+                    };
+                    r.mode = forward_plus::record_clusters | (if (d.two_sided) { 0 } else { forward_plus::record_cone });
+                    r.clusters = address + cast<u64>(part.first_cluster) * cast<u64>(std::size_of<GLT::render::cluster>());
+                    r.first_index[0] = base + m.cluster_base;
+                    r.threshold = m.clustering.pixel_error / std::geometry::reference_height;
+                    r.error_scale = m.clustering.error_scale;
+                    r.debug_base = part.first_cluster;
+                    r.shadow_first = base + d.first_index;
+                    r.shadow_count = if (d.index_count > 0) { d.index_count } else { m.count };
+                    if (p < m.cluster_roots.length() && p < m.node_depths.length()) {
+                        match (m.nodes) {
+                            std::some(b) => {
+                                r.nodes = b.address();
+                                r.root = m.cluster_roots[p];
+                                tree = std::some((m.node_depths[p], m.leaf_items[p]));
+                            },
+                            std::none => {},
+                        }
+                    }
+                } else {
+                    r.first_index[0] = base + d.first_index;
+                    r.index_count[0] = if (d.index_count > 0) { d.index_count } else { m.count };
+                    r.screen_size[0] = 1.0;
+                    mut u32 levels = 1;
+                    for (GLT::render::lod_level& l : m.levels) {
+                        usize range_at = cast<usize>(l.first_range) + p;
+                        if (levels >= 8 || range_at >= m.lod_ranges.length()) { break; }
+                        GLT::render::submesh range = m.lod_ranges[range_at];
+                        r.first_index[cast<usize>(levels)] = base + m.lod_base + range.first_index;
+                        r.index_count[cast<usize>(levels)] = range.index_count;
+                        r.screen_size[cast<usize>(levels)] = l.screen_size;
+                        levels += 1;
+                    }
+                    r.level_count = levels;
+                    if (!s.indirect_count) { r.mode = forward_plus::record_fixed; }
+                }
+            }
+            if (!found) { continue; }
+            if (direct_draw) {
+                s.draws[k].info = cast::truncate<u32>(direct.length());
+                direct.push(forward_plus::draw_info{ .instance = instance });
+                continue;
+            }
+
+            // its group: one per pipeline and chunk for surfaces, one each for blended draws (they keep their order)
+            u64 key = (cast<u64>(d.pipelines) << 40) | (cast<u64>(pool) << 20) | cast<u64>(chunk);
+            mut u32 group = cast::truncate<u32>(groups.length());
+            if (d.order == forward_plus::draw_order::surface) {
+                match (group_of.get(key)) {
+                    std::some(found_group) => { group = found_group; },
+                    std::none => {
+                        _ = group_of.insert(key, group);
+                        groups.push(forward_plus::draw_group{ .pipelines = d.pipelines, .pool = pool, .chunk = chunk, .order = d.order });
+                    },
+                }
+            } else {
+                groups.push(forward_plus::draw_group{ .pipelines = d.pipelines, .pool = pool, .chunk = chunk, .order = d.order });
+            }
+            s.draws[k].group = group;
+            r.group = group;
+            if (d.order == forward_plus::draw_order::blended) { r.mode = r.mode | forward_plus::record_no_shadow; }
+            u32 record_index = cast::truncate<u32>(records.length());
+            cluster_counts.push(if (clusters) { part.cluster_count } else { 0 });
+            if (clusters && tree.is_some()) {
+                groups[cast<usize>(group)].capacity += part.cluster_count;
+                (std::array<u32, 16> depths, u32 items) = tree.expect("a hierarchy");
+                seeds.push(forward_plus::node_work{ .record = record_index, .node = r.root });
+                for (usize level : 0..16) {
+                    depth_capacity[level] += depths[level];
+                    if (depths[level] > 0) { depths_used = depths_used.max(cast::truncate<u32>(level) + 1); }
+                }
+                leaf_work += items;
+            } else if (clusters) {
+                groups[cast<usize>(group)].capacity += part.cluster_count;
+                mut u32 first = 0;
+                while (first < part.cluster_count) {
+                    u32 count = (part.cluster_count - first).min(forward_plus::clusters_per_group);
+                    work.push(forward_plus::cluster_work{ .record = record_index, .first = first, .count = count });
+                    first += count;
+                }
+            } else {
+                r.slot = groups[cast<usize>(group)].capacity;
+                groups[cast<usize>(group)].capacity += 1;
+            }
+            records.push(r);
+        }
+        // the preview's draws: instances, drawn directly
+        match (mut s.preview) {
+            std::some(frame) => {
+                for (mut forward_plus::draw_item& d : frame.draws) {
+                    u32 instance = cast::truncate<u32>(instances.length());
+                    instances.push(forward_plus::gpu_instance{ .model = d.model, .material = d.material, .flags = d.flags, .alpha_cutoff = d.alpha_cutoff });
+                    d.instance = instance;
+                    d.group = u32::max;
+                    d.info = cast::truncate<u32>(direct.length());
+                    direct.push(forward_plus::draw_info{ .instance = instance });
+                }
+            },
+            std::none => {},
+        }
+
+        // the visibility: an entry per record, then per cluster of the cluster records
+        mut u32 visible = cast::truncate<u32>(records.length());
+        for (usize i : 0..records.length()) {
+            if (cluster_counts[i] > 0) {
+                records[i].visible_base = visible;
+                visible += cluster_counts[i];
+            }
+        }
+        // the groups' commands one after another (twice with occlusion culling: a range per phase; then a range per
+        // shadow view); the direct draws' infos after them all
+        u32 phases = forward_plus::main_phases(s) + s.shadow_count;
+        mut u32 commands = 0;
+        mut std::darray<forward_plus::group_info> infos_of_groups = std::darray<forward_plus::group_info>::with_capacity(groups.length());
+        for (mut forward_plus::draw_group& group : groups) {
+            group.base = commands;
+            commands += group.capacity * phases;
+            infos_of_groups.push(forward_plus::group_info{ .base = group.base, .capacity = group.capacity });
+        }
+        for (mut forward_plus::draw_item& d : s.draws) { if (d.group == u32::max) { d.info += commands; } }
+        match (mut s.preview) {
+            std::some(frame) => { for (mut forward_plus::draw_item& d : frame.draws) { d.info += commands; } },
+            std::none => {},
+        }
+
+        mut forward_plus::frame_slot& slot = s.slots[at];
+        forward_plus::ensure(g, mut slot.instances, instances.length())?;
+        forward_plus::ensure(g, mut slot.records, records.length())?;
+        forward_plus::ensure(g, mut slot.groups, groups.length())?;
+        forward_plus::ensure(g, mut slot.counts, groups.length() * cast<usize>(phases))?;
+        forward_plus::ensure(g, mut slot.visibility, cast<usize>(visible))?;
+        // the hierarchy's head: each depth's queue after the one before, the roots in the first; the cluster culling's
+        // work items: the flat parts' (written here) and room for the leaves the node passes reach
+        mut forward_plus::hierarchy_header head = default;
+        mut u32 entries = 0;
+        for (usize d : 0..16) {
+            head.segments[d * 2] = entries;
+            head.segments[d * 2 + 1] = depth_capacity[d];
+            entries += depth_capacity[d];
+            head.dispatch[d * 4 + 1] = 1;
+            head.dispatch[d * 4 + 2] = 1;
+        }
+        u32 roots = cast::truncate<u32>(seeds.length());
+        head.dispatch[0] = (roots + 63) / 64;
+        head.dispatch[3] = roots;
+        u32 flat = cast::truncate<u32>(work.length());
+        head.work_dispatch = [flat, 1, 1, 0];
+        head.work_capacity = flat + leaf_work;
+        forward_plus::ensure(g, mut slot.hierarchy, forward_plus::hierarchy_head_entries + cast<usize>(entries))?;
+        forward_plus::ensure(g, mut slot.work, cast<usize>(head.work_capacity))?;
+        std::array<forward_plus::hierarchy_header, 1> heads = [head];
+        slot.hierarchy.buffer.write(0, heads.as_span());
+        if (!seeds.is_empty()) {
+            slot.hierarchy.buffer.write(cast<u64>(forward_plus::hierarchy_head_entries * 8), seeds.as_span());
+        }
+        slot.hierarchy_depths = depths_used;
+        forward_plus::ensure(g, mut slot.commands, cast<usize>(commands))?;
+        forward_plus::ensure(g, mut slot.infos, cast<usize>(commands) + direct.length())?;
+        if (!instances.is_empty()) { slot.instances.buffer.write(0, instances.as_span()); }
+        if (!records.is_empty()) { slot.records.buffer.write(0, records.as_span()); }
+        if (!infos_of_groups.is_empty()) { slot.groups.buffer.write(0, infos_of_groups.as_span()); }
+        if (!groups.is_empty()) {
+            mut std::darray<u32> counts = default;
+            counts.resize(groups.length() * cast<usize>(phases), 0);
+            slot.counts.buffer.write(0, counts.as_span());
+        }
+        if (!work.is_empty()) { slot.work.buffer.write(0, work.as_span()); }
+        if (!direct.is_empty()) { slot.infos.buffer.write(cast<u64>(commands) * cast<u64>(std::size_of<forward_plus::draw_info>()), direct.as_span()); }
+        slot.record_count = cast::truncate<u32>(records.length());
+        slot.work_count = head.work_capacity;
+        slot.command_count = commands;
+        s.groups = move groups;
+        return std::ok(if (before.is_empty()) { forward_plus::draw_counters{} } else { before[0] });
+    }
+
+
+    u32 main_phases(forward_plus::render_state& s) {
+
+        return if (s.occlusion) { 2 } else { 1 };
+    }
+
+
+    std::result<forward_plus::slot_buffer, std::string> make_slot_buffer(vk::device<GLT::platform::vulkan>& g, usize size, u32 usage, vk::memory_usage memory) {
+
+        return std::ok(forward_plus::slot_buffer{
+            .buffer = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(256 * size),
+                .usage = usage,
+                .memory = memory,
+                .name = "forward+ frame slot"
+            })?,
+            .capacity = 256,
+            .size = size,
+            .usage = usage,
+            .memory = memory
+        });
+    }
+
+
+    std::result<void, std::string> ensure(vk::device<GLT::platform::vulkan>& g, mut forward_plus::slot_buffer& b, usize count) {
+
+        if (count <= b.capacity) { return std::ok(); }
+        mut usize capacity = b.capacity.max(256);
+        while (capacity < count) { capacity *= 2; }
+        b.buffer = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+            .size = cast<u64>(capacity * b.size),
+            .usage = b.usage,
+            .memory = b.memory,
+            .name = "forward+ frame slot"
+        })?;
+        b.capacity = capacity;
         return std::ok();
     }
 

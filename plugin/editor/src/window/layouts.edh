@@ -12,10 +12,16 @@ namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
 
-    compile_time std::str scene_name = "Scene";
+    compile_time std::str scene_name = "View";
+    compile_time std::str editor_settings_name = "Editor settings";
+    compile_time std::str game_settings_name = "Game settings";
 
 
     compile_time std::str mesh_editor_name = "Mesh editor";
+    // The mesh editor's panels: its preview and its details, docked only in its own dockspace
+    compile_time std::str mesh_view_name = "Mesh view";
+    compile_time std::str mesh_details_name = "Mesh details";
+    compile_time std::str mesh_outliner_name = "Mesh outliner";
 
 
     // The profiler: a window of the main dockspace, like the settings (closed until opened)
@@ -57,6 +63,10 @@ namespace GLT::editor {
     void open_player_window(mut std::ui::dock::workspace& ws, u32 number);
 
     void close_player_window(mut std::ui::dock::workspace& ws, u32 number);
+
+    // The view of player `number` in a window of its own beside the editor's (Play in simulation windows), at
+    // `desktop` (desktop coordinates)
+    void open_player_outside(mut std::ui::dock::workspace& ws, u32 number, std::ui::rect desktop);
 
     // TEMPLATE DECLARATION ============================================================================================
 

@@ -176,8 +176,7 @@ namespace world_plugin {
     }
 
 
-    private std::result<std::str, world_plugin::file_problem> expect_word(mut world_plugin::scanner& s,
-        std::static_str what) {
+    private std::result<std::str, world_plugin::file_problem> expect_word(mut world_plugin::scanner& s, std::static_str what) {
 
         match (world_plugin::word(mut s)) {
             std::some(w) => return std::ok(w),
@@ -194,9 +193,7 @@ namespace world_plugin {
             u8 b = s.text.byte(s.at);
             bool sign = b == world_plugin::byte_minus || b == world_plugin::byte_plus;
             bool exponent_sign = sign && s.at > from && (s.text.byte(s.at - 1) == 101 || s.text.byte(s.at - 1) == 69);
-            if ((b >= 48
-                && b <= 57) || b == world_plugin::byte_dot || b == 101 || b == 69 || exponent_sign || (s.at == from
-                && sign)) {
+            if ((b >= 48 && b <= 57) || b == world_plugin::byte_dot || b == 101 || b == 69 || exponent_sign || (s.at == from && sign)) {
                 s.at += 1;
             } else {
                 break;
@@ -205,8 +202,7 @@ namespace world_plugin {
         std::str digits = s.text.slice(from, s.at);
         match (digits.parse<f64>()) {
             std::some(v) => return std::ok(v),
-            std::none => return std::error(world_plugin::problem_at(s.line,
-                std::format(f"\"{digits}\" isn't a number").as_str())),
+            std::none => return std::error(world_plugin::problem_at(s.line, std::format(f"\"{digits}\" isn't a number").as_str())),
         }
     }
 
@@ -265,8 +261,7 @@ namespace world_plugin {
 
 
     // `{ key = value; ... }`
-    private std::result<std::darray<world_plugin::setting>, world_plugin::file_problem> settings_block(
-        mut world_plugin::scanner& s) {
+    private std::result<std::darray<world_plugin::setting>, world_plugin::file_problem> settings_block(mut world_plugin::scanner& s) {
 
         world_plugin::expect(mut s, world_plugin::byte_open_brace, "'{'")?;
         mut std::darray<world_plugin::setting> out = default;
@@ -289,8 +284,7 @@ namespace world_plugin {
 
         match (s.value) {
             world_plugin::raw_value::number(n) => return std::ok(n),
-            _ => return std::error(world_plugin::problem_at(s.line,
-                std::format(f"{s.key.as_str()} takes a number").as_str())),
+            _ => return std::error(world_plugin::problem_at(s.line, std::format(f"{s.key.as_str()} takes a number").as_str())),
         }
     }
 
@@ -303,8 +297,7 @@ namespace world_plugin {
             },
             _ => {},
         }
-        return std::error(world_plugin::problem_at(s.line,
-            std::format(f"{s.key.as_str()} takes three numbers: (x, y, z)").as_str()));
+        return std::error(world_plugin::problem_at(s.line, std::format(f"{s.key.as_str()} takes three numbers: (x, y, z)").as_str()));
     }
 
 
@@ -318,8 +311,7 @@ namespace world_plugin {
             },
             _ => {},
         }
-        return std::error(world_plugin::problem_at(s.line,
-            std::format(f"{s.key.as_str()} takes two numbers: (x, y)").as_str()));
+        return std::error(world_plugin::problem_at(s.line, std::format(f"{s.key.as_str()} takes two numbers: (x, y)").as_str()));
     }
 
 
@@ -328,8 +320,7 @@ namespace world_plugin {
         match (s.value) {
             world_plugin::raw_value::word(w) => return std::ok(w.clone()),
             world_plugin::raw_value::text(t) => return std::ok(t.clone()),
-            _ => return std::error(world_plugin::problem_at(s.line,
-                std::format(f"{s.key.as_str()} takes a name").as_str())),
+            _ => return std::error(world_plugin::problem_at(s.line, std::format(f"{s.key.as_str()} takes a name").as_str())),
         }
     }
 
@@ -341,8 +332,7 @@ namespace world_plugin {
 
         f64 n = world_plugin::number_of(s)?;
         if (n < 0.0 || n > 1000000.0) {
-            return std::error(world_plugin::problem_at(s.line,
-                std::format(f"{s.key.as_str()} is out of range").as_str()));
+            return std::error(world_plugin::problem_at(s.line, std::format(f"{s.key.as_str()} is out of range").as_str()));
         }
         return std::ok(cast::saturate<u32>(n));
     }
@@ -365,8 +355,7 @@ namespace world_plugin {
                 into.folders.push(GLT::world::clean_folder(world_plugin::name_of(k)?.as_str()));
             }
             else {
-                return std::error(world_plugin::problem_at(k.line,
-                    std::format(f"the world block has no setting {key}").as_str()));
+                return std::error(world_plugin::problem_at(k.line, std::format(f"the world block has no setting {key}").as_str()));
             }
         }
         return std::ok();
@@ -384,8 +373,11 @@ namespace world_plugin {
         for (world_plugin::setting& k : world_plugin::settings_block(mut s)?) {
             std::str key = k.key.as_str();
             if (key == "parent") {
-                parents.push(world_plugin::pending_parent{ .region = map.regions.length(),
-                    .parent = world_plugin::name_of(k)?, .line = k.line });
+                parents.push(world_plugin::pending_parent{
+                    .region = map.regions.length(),
+                    .parent = world_plugin::name_of(k)?,
+                    .line = k.line
+                });
             }
             else if (key == "origin") { region.offset = world_plugin::vector_of(k)?; }
             else if (key == "rotation") { region.turn = world_plugin::narrow(world_plugin::vector_of(k)?); }
@@ -397,15 +389,15 @@ namespace world_plugin {
             }
             else if (key == "file") { region.file = world_plugin::name_of(k)?; }
             else if (key == "folder") {
-                GLT::world::region_id id =
-                    GLT::world::region_id{ .value = cast::truncate<u32>(map.regions.length() + 1) };
-                map.folders.push(GLT::world::folder_entry{ .region = id,
-                    .path = GLT::world::clean_folder(world_plugin::name_of(k)?.as_str()) });
+                GLT::world::region_id id = GLT::world::region_id{ .value = cast::truncate<u32>(map.regions.length() + 1) };
+                map.folders.push(GLT::world::folder_entry{
+                    .region = id,
+                    .path = GLT::world::clean_folder(world_plugin::name_of(k)?.as_str())
+                });
             }
             else if (key == "lods") { region.lods = cast::saturate<u8>(world_plugin::count_of(k)?.max(1)); }
             else {
-                return std::error(world_plugin::problem_at(k.line,
-                    std::format(f"a region has no setting {key}").as_str()));
+                return std::error(world_plugin::problem_at(k.line, std::format(f"a region has no setting {key}").as_str()));
             }
         }
         _ = map.add_region(move region);
@@ -419,8 +411,11 @@ namespace world_plugin {
         u32 line = s.line;
         std::str from = world_plugin::expect_word(mut s, "the region the link starts in")?;
         std::str to = world_plugin::expect_word(mut s, "the region the link leads to")?;
-        mut world_plugin::pending_link pending = world_plugin::pending_link{ .from = std::string::from(from),
-            .to = std::string::from(to), .line = line };
+        mut world_plugin::pending_link pending = world_plugin::pending_link{
+            .from = std::string::from(from),
+            .to = std::string::from(to),
+            .line = line
+        };
         for (world_plugin::setting& k : world_plugin::settings_block(mut s)?) {
             std::str key = k.key.as_str();
             if (key == "at") { pending.link.at = world_plugin::narrow(world_plugin::vector_of(k)?); }
@@ -429,8 +424,7 @@ namespace world_plugin {
             }
             else if (key == "size") { pending.link.half_size = world_plugin::pair_of(k)? * 0.5; }
             else {
-                return std::error(world_plugin::problem_at(k.line,
-                    std::format(f"a link has no setting {key}").as_str()));
+                return std::error(world_plugin::problem_at(k.line, std::format(f"a link has no setting {key}").as_str()));
             }
         }
         links.push(move pending);
@@ -449,14 +443,12 @@ namespace world_plugin {
             else if (key == "count") {
                 std::math::vec3<f64> c = world_plugin::vector_of(k)?;
                 if (c.x < 1.0 || c.y < 1.0 || c.z < 1.0 || c.x * c.y * c.z > 4096.0) {
-                    return std::error(world_plugin::problem_at(k.line,
-                        "a grid has 1 to 4096 cells, at least one along each axis"));
+                    return std::error(world_plugin::problem_at(k.line, "a grid has 1 to 4096 cells, at least one along each axis"));
                 }
                 grid.count = [cast::saturate<u32>(c.x), cast::saturate<u32>(c.y), cast::saturate<u32>(c.z)];
             }
             else {
-                return std::error(world_plugin::problem_at(k.line,
-                    std::format(f"a grid has no setting {key}").as_str()));
+                return std::error(world_plugin::problem_at(k.line, std::format(f"a grid has no setting {key}").as_str()));
             }
         }
         return std::ok(move grid);
@@ -522,8 +514,7 @@ namespace world_plugin {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text,
-        mut GLT::world::world_map& map) {
+    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text, mut GLT::world::world_map& map) {
 
         map.clear();
         mut world_plugin::world_document doc = world_plugin::world_document{};
@@ -585,8 +576,7 @@ namespace world_plugin {
         doc.settings.folders = std::darray<std::string>{};
         doc.authored = map.regions.length();
         map.name = doc.settings.name.clone();
-        map.layout =
-            if (doc.settings.layout.is_empty()) { std::string::from("cells") } else { doc.settings.layout.clone() };
+        map.layout = if (doc.settings.layout.is_empty()) { std::string::from("cells") } else { doc.settings.layout.clone() };
         map.place_regions();
         if (doc.grid is std::some(grid)) {
             if (!grid.parent.is_empty() && map.named(grid.parent.as_str()).is_none()) {
@@ -604,8 +594,7 @@ namespace world_plugin {
         mut std::string out =
             std::string::from(
             "// The world: how it streams, its regions and the links between them. Each region's entities are in its own\n");
-        out.push_str(
-            "// file next to this one (<name>.region unless a region says `file`). Written by the world plugin\n\n");
+        out.push_str("// file next to this one (<name>.region unless a region says `file`). Written by the world plugin\n\n");
         world_plugin::world_settings& w = doc.settings;
         out.push_str("world {\n");
         world_plugin::line(mut out, "name", world_plugin::quote(map.name.as_str()).as_str());
@@ -631,8 +620,7 @@ namespace world_plugin {
                 world_plugin::line(mut out, "rotation", world_plugin::small_vector_text(r.turn).as_str());
             }
             match (r.shape) {
-                GLT::world::region_shape::box(half) => world_plugin::line(mut out, "box",
-                    world_plugin::small_vector_text(half).as_str()),
+                GLT::world::region_shape::box(half) => world_plugin::line(mut out, "box", world_plugin::small_vector_text(half).as_str()),
                 GLT::world::region_shape::sphere(radius) => world_plugin::line(mut out, "sphere",
                     world_plugin::short_text(radius).as_str()),
             }
@@ -664,8 +652,7 @@ namespace world_plugin {
             if (!grid.parent.is_empty()) { world_plugin::line(mut out, "parent", grid.parent.as_str()); }
             world_plugin::line(mut out, "origin", world_plugin::vector_text(grid.origin).as_str());
             world_plugin::line(mut out, "cell", world_plugin::small_vector_text(grid.cell).as_str());
-            world_plugin::line(mut out, "count",
-                std::format(f"({grid.count[0]}, {grid.count[1]}, {grid.count[2]})").as_str());
+            world_plugin::line(mut out, "count", std::format(f"({grid.count[0]}, {grid.count[1]}, {grid.count[2]})").as_str());
             out.push_str("}\n");
         }
         return out;

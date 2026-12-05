@@ -4,6 +4,7 @@ import assimp;
 import engine::render::scene;
 import engine::render::shapes;
 import engine::render::mesh;
+import engine::render::mesh_processing;
 
 
 
@@ -13,20 +14,15 @@ namespace assimp_factory {
 
     // CONSTANTS =======================================================================================================
 
-    // What assimp does to a scene before it is read: faces split into triangles, smooth normals and tangents where the
-    // file has none, shared corners joined, the node tree applied to the vertices (one mesh in the root's space), lines
-    // and points sorted out of the triangle meshes, and v flipped (the engine's images go top to bottom)
-    private compile_time u32 steps = cast<u32>(ai::aiPostProcessSteps::aiProcess_Triangulate)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_GenSmoothNormals)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_CalcTangentSpace)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_JoinIdenticalVertices)
+    // What assimp always does to a scene before it is read: faces split into triangles, the node tree applied to the
+    // vertices (one mesh in the root's space), lines and points sorted out of the triangle meshes, degenerate faces
+    // found, invalid data removed. The options add the rest (steps_of)
+    private compile_time u32 base_steps = cast<u32>(ai::aiPostProcessSteps::aiProcess_Triangulate)
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_PreTransformVertices)
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_SortByPType)
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindDegenerates)
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindInvalidData)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ImproveCacheLocality)
-        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FlipUVs);
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure);
 
     // Extensions assimp lists that aren't bound: names too general to mean a model (any XML file, raw bytes), a game
     // archive, and formats of animations only (no meshes to import)
@@ -35,6 +31,28 @@ namespace assimp_factory {
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
+
+    // The import options read back (default_options describes them)
+    private struct mesh_settings {
+
+        f32                                         scale = 1.0;
+        usize                                       up_axis = 0;            // 0 y, 1 z, 2 x
+        bool                                        flip_winding = false;
+        // 0 the file's else smooth, 1 the file's else flat, 2 smooth, 3 flat
+        usize                                       normals = 0;
+        bool                                        tangents = true;
+        bool                                        flip_uvs = true;
+        bool                                        merge_vertices = true;
+        bool                                        cache_order = true;
+        // the detail made on import (GLT::render::mesh_processor, when the mesh_optimizer plugin is active)
+        bool                                        optimize = false;       // merged and reordered for the GPU
+        usize                                       lods = 0;               // levels of detail after level 0 (0: none)
+        f32                                         pixel_error = 1.0;
+        usize                                       detail_mode = 0;        // 0 by triangle count, 1 levels of detail, 2 virtual geometry
+    }
+
+    // From how many triangles the detail mode "by triangle count" picks virtual geometry (the roadmap's rule of thumb)
+    private compile_time usize clusters_from = 250000;
 
     // STATIC VARIABLES ================================================================================================
 
@@ -167,9 +185,200 @@ namespace assimp_factory {
     }
 
 
+    private assimp_factory::mesh_settings settings_of(std::span<u8> options) {
+
+        std::asset::option_set o = std::asset::option_set::from_bytes(options);
+        assimp_factory::mesh_settings d = assimp_factory::mesh_settings{};
+        return assimp_factory::mesh_settings{
+            .scale = cast::round<f32>(o.number("scale", 1.0)),
+            .up_axis = o.choice("up_axis", d.up_axis),
+            .flip_winding = o.flag("flip_winding", d.flip_winding),
+            .normals = o.choice("normals", d.normals),
+            .tangents = o.flag("tangents", d.tangents),
+            .flip_uvs = o.flag("flip_uvs", d.flip_uvs),
+            .merge_vertices = o.flag("merge_vertices", d.merge_vertices),
+            .cache_order = o.flag("cache_order", d.cache_order),
+            .optimize = o.flag("optimize", d.optimize),
+            .lods = cast::saturate<usize>(o.number("lods", 0.0)),
+            .pixel_error = cast::round<f32>(o.number("pixel_error", 1.0)),
+            .detail_mode = o.choice("detail_mode", d.detail_mode),
+        };
+    }
+
+
+    // `source` read by assimp with the post-processing `steps`; release it with aiReleaseImport
+    private std::result<std::raw_ptr<ai::aiScene>, std::asset::failure> read_scene(std::filesystem::path& source,
+        u32 steps) {
+
+        mut std::raw_ptr<ai::aiScene> scene = nullptr;
+        match (std::filesystem::os_path(source)) {
+            std::some(on_disk) => {
+                std::string name = assimp_factory::c_text(on_disk.as_str());
+                std::str name_text = name;
+                unsafe {
+                    scene = ai::aiImportFile(cast::reinterpret<std::raw_ptr<i8>>(name_text.as_ptr()), steps);
+                }
+            },
+            std::none => {
+                std::darray<u8> bytes = match (std::filesystem::read_bytes(source)) {
+                    std::ok(b) => move b,
+                    std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, source.as_str())),
+                };
+                u32 length = match (cast::checked<u32>(bytes.length())) {
+                    std::some(l) => l,
+                    std::none => return std::error(std::asset::failure::of(std::asset::error::handler,
+                        std::format(f"{source.as_str()} is larger than assimp reads from memory").as_str())),
+                };
+                std::string hint = assimp_factory::c_text(source.extension());
+                std::str hint_text = hint;
+                unsafe {
+                    scene = ai::aiImportFileFromMemory(cast::reinterpret<std::raw_ptr<i8>>(bytes.as_span().as_ptr()),
+                        length, steps, cast::reinterpret<std::raw_ptr<i8>>(hint_text.as_ptr()));
+                }
+            },
+        }
+        if (scene == nullptr) {
+            std::string why = assimp_factory::text_of(unsafe { ai::aiGetErrorString() });
+            return std::error(std::asset::failure::of(std::asset::error::handler,
+                std::format(f"{source.as_str()}: {why.as_str()}").as_str()));
+        }
+        return std::ok(scene);
+    }
+
+
+    // A count as text with thousands separated ("102,400")
+    private std::string grouped(u64 n) {
+
+        std::string digits = std::format(f"{n}");
+        mut std::string out = default;
+        usize length = digits.length();
+        for (usize i : 0..length) {
+            if (i > 0 && (length - i) % 3 == 0) { out.push(','); }
+            out.push_str(digits.as_str().slice(i, i + 1));
+        }
+        return out;
+    }
+
+
+    private std::asset::source_fact fact(std::str group, std::str label, std::str value, bool notable) {
+
+        return std::asset::source_fact{ .label = std::string::from(label), .value = std::string::from(value),
+            .group = std::string::from(group), .notable = notable };
+    }
+
+
+    // What an import dialog shows of `scene`: the geometry, what the vertices carry, its size and what isn't imported
+    private std::darray<std::asset::source_fact> facts_of(std::raw_ptr<ai::aiScene> scene) {
+
+        ai::aiScene& sc = unsafe { *scene };
+        mut u64 triangles = 0;
+        mut u64 vertices = 0;
+        mut u32 meshes = 0;
+        mut u32 with_normals = 0;
+        mut u32 with_tangents = 0;
+        mut u32 with_colors = 0;
+        mut u32 uv_sets = 0;
+        mut u32 bones = 0;
+        mut std::darray<u32> materials = default;
+        mut std::math::vec3 low = std::math::vec3::make(f32::max, f32::max, f32::max);
+        mut std::math::vec3 high = std::math::vec3::make(-f32::max, -f32::max, -f32::max);
+        for (u32 m : 0..sc.mNumMeshes) {
+            std::raw_ptr<ai::aiMesh> at = assimp_factory::triangle_mesh(scene, m);
+            if (at == nullptr) { continue; }
+            ai::aiMesh& mesh = unsafe { *at };
+            meshes += 1;
+            triangles += cast<u64>(mesh.mNumFaces);
+            vertices += cast<u64>(mesh.mNumVertices);
+            if (mesh.mNormals != nullptr) { with_normals += 1; }
+            if (mesh.mTangents != nullptr) { with_tangents += 1; }
+            if (mesh.mColors[0] != nullptr) { with_colors += 1; }
+            mut u32 sets = 0;
+            for (usize k : 0..8) { if (mesh.mTextureCoords[k] != nullptr) { sets += 1; } }
+            uv_sets = uv_sets.max(sets);
+            bones += mesh.mNumBones;
+            if (!materials.contains(mesh.mMaterialIndex)) { materials.push(mesh.mMaterialIndex); }
+            for (u32 i : 0..mesh.mNumVertices) {
+                std::math::vec3 p = assimp_factory::vec3_of(unsafe { *mesh.mVertices.offset(cast<usize>(i)) });
+                low = std::math::vec3::make(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
+                high = std::math::vec3::make(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
+            }
+        }
+        mut std::darray<std::asset::source_fact> out = default;
+        out.push(assimp_factory::fact("Geometry", "Triangles", assimp_factory::grouped(triangles).as_str(), triangles == 0));
+        out.push(assimp_factory::fact("Geometry", "Vertices", assimp_factory::grouped(vertices).as_str(), false));
+        out.push(assimp_factory::fact("Geometry", "Meshes", std::format(f"{meshes}").as_str(), false));
+        out.push(assimp_factory::fact("Geometry", "Parts", std::format(f"{materials.length()} (one per material)").as_str(), false));
+        std::str normals = if (with_normals == meshes) { "yes" } else if (with_normals == 0) { "no, computed" } else { "some meshes" };
+        out.push(assimp_factory::fact("Vertices", "Normals", normals, with_normals != meshes));
+        std::str tangents = if (meshes > 0 && with_tangents == meshes) { "yes" } else if (with_tangents == 0) { "no" } else { "some meshes" };
+        out.push(assimp_factory::fact("Vertices", "Tangents", tangents, with_tangents != meshes));
+        out.push(assimp_factory::fact("Vertices", "UV sets", std::format(f"{uv_sets}").as_str(), uv_sets == 0));
+        out.push(assimp_factory::fact("Vertices", "Vertex colors", if (with_colors > 0) { "yes, not imported" } else { "no" },
+            with_colors > 0));
+        if (meshes > 0) {
+            std::math::vec3 size = high - low;
+            f32 largest = size.x.max(size.y).max(size.z);
+            out.push(assimp_factory::fact("Size", "Bounds", std::format(f"{size.x:.2} × {size.y:.2} × {size.z:.2}").as_str(), false));
+            std::str hint = if (largest > 200.0) { "probably centimeters: scale 0.01" }
+                else if (largest < 0.05) { "very small: check the scale" } else { "plausible in meters" };
+            out.push(assimp_factory::fact("Size", "Units", hint, largest > 200.0 || largest < 0.05));
+        }
+        out.push(assimp_factory::fact("Not imported", "Materials", std::format(f"{sc.mNumMaterials} (slots by name)").as_str(), false));
+        if (sc.mNumTextures > 0) {
+            out.push(assimp_factory::fact("Not imported", "Embedded textures", std::format(f"{sc.mNumTextures}").as_str(), true));
+        }
+        if (sc.mNumAnimations > 0 || bones > 0) {
+            out.push(assimp_factory::fact("Not imported", "Animations / bones", std::format(f"{sc.mNumAnimations} / {bones}").as_str(), true));
+        }
+        return out;
+    }
+
+
+    // The post-processing steps of `s`
+    private u32 steps_of(assimp_factory::mesh_settings s) {
+
+        mut u32 steps = assimp_factory::base_steps;
+        bool smooth = s.normals == 0 || s.normals == 2;
+        steps = steps | if (smooth) { cast<u32>(ai::aiPostProcessSteps::aiProcess_GenSmoothNormals) }
+            else { cast<u32>(ai::aiPostProcessSteps::aiProcess_GenNormals) };
+        if (s.normals >= 2) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_ForceGenNormals); }
+        if (s.tangents) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_CalcTangentSpace); }
+        if (s.flip_uvs) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_FlipUVs); }
+        if (s.merge_vertices) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_JoinIdenticalVertices); }
+        if (s.cache_order) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_ImproveCacheLocality); }
+        if (s.flip_winding) { steps = steps | cast<u32>(ai::aiPostProcessSteps::aiProcess_FlipWindingOrder); }
+        return steps;
+    }
+
+
+    // `v` turned so the file's up axis is the engine's y
+    private std::math::vec3 to_y_up(std::math::vec3 v, usize up_axis) {
+
+        if (up_axis == 1) { return std::math::vec3::make(v.x, v.z, -v.y); }
+        if (up_axis == 2) { return std::math::vec3::make(-v.y, v.x, v.z); }
+        return v;
+    }
+
+
+    // The vertices scaled and turned to y up as `s` says
+    private void place_vertices(mut std::darray<GLT::render::shapes::vertex>& vertices,
+        assimp_factory::mesh_settings s) {
+
+        if (s.scale == 1.0 && s.up_axis == 0) { return; }
+        for (mut GLT::render::shapes::vertex& v : vertices) {
+            v.position = assimp_factory::to_y_up(v.position * s.scale, s.up_axis);
+            v.normal = assimp_factory::to_y_up(v.normal, s.up_axis);
+            std::math::vec3 t = assimp_factory::to_y_up(std::math::vec3::make(v.tangent.x, v.tangent.y, v.tangent.z),
+                s.up_axis);
+            v.tangent = std::math::vec4::make(t.x, t.y, t.z, v.tangent.w);
+        }
+    }
+
+
     // The triangle meshes of `scene` as one mesh: the meshes of one material make one part, with a slot named after
     // the material, the materials in the order the file first uses them
-    private std::result<GLT::render::mesh_asset, std::string> mesh_of(std::raw_ptr<ai::aiScene> scene) {
+    private std::result<GLT::render::mesh_asset, std::string> mesh_of(std::raw_ptr<ai::aiScene> scene,
+        assimp_factory::mesh_settings settings) {
 
         mut std::darray<GLT::render::shapes::vertex> vertices = default;
         mut std::darray<u32> indices = default;
@@ -192,13 +401,71 @@ namespace assimp_factory {
             }
             u32 added = cast::truncate<u32>(indices.length()) - first;
             if (added == 0) { continue; }
-            parts.push(GLT::render::submesh{ .first_index = first, .index_count = added,
-                .material_slot = cast::truncate<u32>(slots.length()) });
+            parts.push(GLT::render::submesh{
+                .first_index = first,
+                .index_count = added,
+                .material_slot = cast::truncate<u32>(slots.length())
+            });
             slots.push(GLT::render::material_slot{ .name = assimp_factory::material_name(scene, material) });
         }
         if (indices.is_empty()) { return std::error(std::string::from("no triangles")); }
+        assimp_factory::place_vertices(mut vertices, settings);
         return std::ok(GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(),
             indices.as_span(), parts.as_span(), slots.as_span()));
+    }
+
+    // The detail `settings` ask for, made with `processor`: optimized, levels of detail built, the mode chosen (and its
+    // clusters built). Without a processor the mesh stays as it is (told once in the log)
+    private GLT::render::mesh_asset with_detail(GLT::render::mesh_asset mesh, assimp_factory::mesh_settings settings,
+        std::option<std::shared_ptr<GLT::render::mesh_processor>> processor, mut std::asset::writer& out) {
+
+        bool wanted = settings.optimize || settings.lods > 0 || settings.detail_mode != 0;
+        usize triangles = (*mesh.data).get_indices().length() / 3;
+        bool clusters = settings.detail_mode == 2 || (settings.detail_mode == 0 && triangles >= assimp_factory::clusters_from);
+        if (!wanted && !clusters) { return mesh; }
+        std::shared_ptr<GLT::render::mesh_processor> p = match (processor) {
+            std::some(found) => found.clone(),
+            std::none => {
+                std::log::warn("assimp_factory: the detail options need the mesh_optimizer plugin; the mesh is imported without them");
+                return mesh;
+            },
+        };
+        mut std::shared_ptr<GLT::render::geometry_data> data = mesh.data.clone();
+        if (settings.optimize) {
+            out.report(0.4, "Optimizing for the GPU");
+            match ((*p).optimize(*data, GLT::render::mesh_optimize_options{})) {
+                std::ok(better) => { data = better.clone(); },
+                std::error(why) => std::log::warn(f"assimp_factory: not optimized: {why.as_str()}"),
+            }
+        }
+        if (settings.lods > 0) {
+            out.report(0.5, "Building levels of detail");
+            GLT::render::lod_settings lod = GLT::render::lod_settings{
+                .level_count = cast::truncate<u32>(settings.lods + 1).min(GLT::render::max_lods),
+                .pixel_error = settings.pixel_error
+            };
+            match ((*p).build_lods(*data, lod.clone())) {
+                std::ok(made) => { data = made.clone(); },
+                std::error(why) => std::log::warn(f"assimp_factory: no levels of detail: {why.as_str()}"),
+            }
+        }
+        if (clusters) {
+            out.report(if (settings.lods > 0) { 0.7 } else { 0.5 }, "Building clusters");
+            GLT::render::cluster_settings c = GLT::render::cluster_settings{ .pixel_error = settings.pixel_error };
+            match ((*p).build_clusters(*data, c)) {
+                std::ok(made) => { data = made.clone(); },
+                std::error(why) => std::log::warn(f"assimp_factory: no clusters: {why.as_str()}"),
+            }
+        }
+        // the mode on a copy of the detail (the geometry's own isn't changed once shared)
+        mut GLT::render::geometry_data copy = GLT::render::geometry_data::build((*data).get_topology());
+        for (GLT::render::stream& st : (*data).get_streams()) { copy.add_raw_stream(st.clone()); }
+        copy.set_indices((*data).get_indices());
+        copy.set_submeshes((*data).get_submeshes());
+        mut GLT::render::mesh_detail detail = (*data).get_detail().clone();
+        detail.mode = if (clusters && detail.has_clusters()) { GLT::render::detail_mode::virtual_geometry } else { GLT::render::detail_mode::discrete_lods };
+        copy.set_detail(move detail);
+        return GLT::render::mesh_asset{ .data = copy.share(), .slots = mesh.slots.clone(), .bounds = mesh.bounds };
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -213,8 +480,7 @@ namespace assimp_factory {
 
             mut ai::aiString list = default;
             unsafe { ai::aiGetExtensionList(mut &list); }
-            std::str text = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&list.data),
-                cast<usize>(list.length)) };
+            std::str text = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&list.data), cast<usize>(list.length)) };
             mut std::darray<std::asset::binding> out = default;
             for (std::str entry : text.split(';')) {
                 // "*.obj"
@@ -224,63 +490,90 @@ namespace assimp_factory {
                     std::none => pattern,
                 };
                 if (extension.is_empty() || assimp_factory::is_left_out(extension)) { continue; }
-                out.push(std::asset::binding{ .extension = std::string::from(extension),
-                    .kind = std::string::from("glt.mesh") });
+                out.push(std::asset::binding{
+                    .extension = std::string::from(extension),
+                    .kind = std::string::from("glt.mesh")
+                });
             }
             return out;
         }
 
 
-        std::darray<u8> default_options(std::str kind) override { return std::darray<u8>{}; }
+        std::darray<u8> default_options(std::str kind) override {
+
+            assimp_factory::mesh_settings d = assimp_factory::mesh_settings{};
+            mut std::asset::option_set o = std::asset::option_set::make();
+            o.set_group("Placement");
+            o.add_number("scale", "Scale", "Multiplies every position: the file's units to meters (0.01: centimeters)",
+                cast<f64>(d.scale), 0.0001, 10000.0);
+            std::array<std::str, 3> axes = ["Y up", "Z up", "X up"];
+            o.add_choice("up_axis", "Up axis", "The file's up axis, turned to the engine's y", axes.as_span(),
+                d.up_axis);
+            o.add_flag("flip_winding", "Flip winding", "Turns every triangle the other way (inside out)",
+                d.flip_winding);
+            o.set_group("Vertices");
+            std::array<std::str, 4> normals = ["From the file, else smooth", "From the file, else flat", "Smooth",
+                "Flat"];
+            o.add_choice("normals", "Normals", "Where the normals come from; smooth and flat are computed",
+                normals.as_span(), d.normals);
+            o.add_flag("tangents", "Tangents", "Computed from the texture coordinates, for normal maps", d.tangents);
+            o.add_flag("flip_uvs", "Flip V", "Texture coordinates from the file's bottom-up to the engine's top-down",
+                d.flip_uvs);
+            o.add_flag("merge_vertices", "Merge vertices", "Equal corners become one vertex", d.merge_vertices);
+            o.set_group("Optimize");
+            o.add_flag("cache_order", "Vertex cache order", "Triangles reordered so shaded vertices are used again",
+                d.cache_order);
+            o.add_flag("optimize", "Optimize for the GPU", "Duplicates merged; triangles and vertices reordered for the cache, overdraw and fetching (mesh_optimizer)", d.optimize);
+            o.set_group("Detail");
+            o.add_number("lods", "Levels of detail", "Levels built after level 0 on import (0: none; mesh_optimizer)", cast::round<f64>(d.lods), 0.0, 7.0);
+            o.add_number("pixel_error", "Pixel error", "The error a level or a cluster cut may show, in pixels at 1080 p", cast<f64>(d.pixel_error), 0.25, 8.0);
+            std::array<std::str, 3> modes = ["By triangle count", "Levels of detail", "Virtual geometry"];
+            o.add_choice("detail_mode", "Detail mode", "How the mesh keeps detail at a distance; by triangle count: virtual geometry from 250,000 triangles (its clusters built)", modes.as_span(), d.detail_mode);
+            return o.to_bytes();
+        }
 
 
         std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
             std::span<u8> options, mut std::asset::writer& out) mut override {
 
-            mut std::raw_ptr<ai::aiScene> scene = nullptr;
-            match (std::filesystem::os_path(source)) {
-                std::some(on_disk) => {
-                    std::string name = assimp_factory::c_text(on_disk.as_str());
-                    std::str name_text = name;
-                    unsafe {
-                        scene = ai::aiImportFile(cast::reinterpret<std::raw_ptr<i8>>(name_text.as_ptr()),
-                            assimp_factory::steps);
-                    }
-                },
-                std::none => {
-                    std::darray<u8> bytes = match (std::filesystem::read_bytes(source)) {
-                        std::ok(b) => move b,
-                        std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io,
-                            source.as_str())),
-                    };
-                    u32 length = match (cast::checked<u32>(bytes.length())) {
-                        std::some(l) => l,
-                        std::none => return std::error(std::asset::failure::of(std::asset::error::handler,
-                            std::format(f"{source.as_str()} is larger than assimp reads from memory").as_str())),
-                    };
-                    std::string hint = assimp_factory::c_text(source.extension());
-                    std::str hint_text = hint;
-                    unsafe {
-                        scene = ai::aiImportFileFromMemory(cast::reinterpret<std::raw_ptr<i8>>(bytes.as_span().as_ptr()),
-                            length, assimp_factory::steps, cast::reinterpret<std::raw_ptr<i8>>(hint_text.as_ptr()));
-                    }
-                },
-            }
-            if (scene == nullptr) {
-                std::string why = assimp_factory::text_of(unsafe { ai::aiGetErrorString() });
-                return std::error(std::asset::failure::of(std::asset::error::handler,
-                    std::format(f"{source.as_str()}: {why.as_str()}").as_str()));
-            }
-
-            std::result<GLT::render::mesh_asset, std::string> made = assimp_factory::mesh_of(scene);
+            assimp_factory::mesh_settings settings = assimp_factory::settings_of(options);
+            u32 steps = assimp_factory::steps_of(settings);
+            out.report(0.05, "Reading the file");
+            std::raw_ptr<ai::aiScene> scene = assimp_factory::read_scene(source, steps)?;
+            out.report(0.3, "Building the mesh");
+            std::result<GLT::render::mesh_asset, std::string> made = assimp_factory::mesh_of(scene, settings);
             unsafe { ai::aiReleaseImport(scene); }
             GLT::render::mesh_asset mesh = match (move made) {
                 std::ok(m) => move m,
                 std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
                     std::format(f"{source.as_str()}: {why.as_str()}").as_str())),
             };
+            std::option<std::shared_ptr<GLT::render::mesh_processor>> processor = {
+                std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> found = (*processing).lock();
+                (*found).clone()
+            };
+            GLT::render::mesh_asset detailed = assimp_factory::with_detail(move mesh, settings, move processor, mut out);
+            out.report(0.95, "Writing");
             mut GLT::render::mesh_handler handler = GLT::render::mesh_handler{};
-            return handler.save(mesh, mut out);
+            return handler.save(detailed, mut out);
+        }
+
+
+        std::darray<std::asset::source_fact> inspect(std::filesystem::path& source, std::str kind) mut override {
+
+            u32 steps = cast<u32>(ai::aiPostProcessSteps::aiProcess_Triangulate)
+                | cast<u32>(ai::aiPostProcessSteps::aiProcess_SortByPType);
+            std::raw_ptr<ai::aiScene> scene = match (assimp_factory::read_scene(source, steps)) {
+                std::ok(found) => found,
+                std::error(e) => {
+                    mut std::darray<std::asset::source_fact> out = default;
+                    out.push(assimp_factory::fact("File", "Can't be read", e.to_text().as_str(), true));
+                    return out;
+                },
+            };
+            std::darray<std::asset::source_fact> facts = assimp_factory::facts_of(scene);
+            unsafe { ai::aiReleaseImport(scene); }
+            return facts;
         }
     }
 

@@ -2,6 +2,7 @@
 import std;
 import app::keymap;
 import app::state;
+import asset::content;
 
 
 
@@ -47,9 +48,14 @@ namespace GLT::editor {
     std::darray<std::string> load_collapsed();
 
 
-    // Writes editor.cfg: the key bindings, how windows open, the gizmo's settings and the Inspector's closed sections
+    // The kinds of files the Content browser doesn't show (editor.cfg: `content.hidden = region, config`)
+    std::darray<GLT::editor::asset_kind> load_hidden_kinds();
+
+
+    // Writes editor.cfg: the key bindings, how windows open, the gizmo's settings, the Inspector's closed sections and the
+    // kinds of files the Content browser hides
     std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating,
-        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed);
+        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden);
 
 
     // Where every window is, in the main dockspace and the ones inside windows (editor.layout); none when there is no
@@ -58,6 +64,14 @@ namespace GLT::editor {
 
 
     std::result<void, std::io_error> save_layout(std::ui::dock::workspace& ws);
+
+
+    // The value of `key = value` in the project file `file` (project.edp); "" when it isn't there
+    std::string project_value(std::filesystem::path& file, std::str key);
+
+
+    // Sets `key = value` in the project file `file`: its line changed, else added at the end
+    std::result<void, std::io_error> set_project_value(std::filesystem::path& file, std::str key, std::str value);
 
     // TEMPLATE DECLARATION ============================================================================================
 

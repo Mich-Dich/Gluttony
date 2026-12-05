@@ -37,8 +37,7 @@ namespace world_plugin {
     // What the store knows about a region
     private struct region_record {
 
-        // its entities while unloaded, when they differ from its file
-        std::option<std::darray<u8>>                parked = std::none;
+        std::option<std::darray<u8>>                parked = std::none;    // its entities while unloaded, if they differ from its file
         bool                                        reading = false;
     }
 
@@ -57,8 +56,10 @@ namespace world_plugin {
         std::channel_sender<world_plugin::read_answer>& output) {
 
         while (input.receive() is std::some(request)) {
-            mut world_plugin::read_answer answer = world_plugin::read_answer{ .region = request.region,
-                .serial = request.serial };
+            mut world_plugin::read_answer answer = world_plugin::read_answer{
+                .region = request.region,
+                .serial = request.serial
+            };
             if (std::filesystem::exists(request.file)) {
                 match (std::filesystem::read_bytes(request.file)) {
                     std::ok(bytes) => { answer.bytes = move bytes; },
@@ -120,11 +121,16 @@ namespace world_plugin {
                 std::some(sender) => {
                     records[i].reading = true;
                     std::filesystem::path file = files / world_plugin::region_file_name(region).as_str();
-                    _ = sender.send(world_plugin::read_request{ .region = region.id.value, .serial = serial,
-                        .file = move file });
+                    _ = sender.send(world_plugin::read_request{
+                        .region = region.id.value,
+                        .serial = serial,
+                        .file = move file
+                    });
                 },
-                std::none => ready.push(world_plugin::ready_region{ .region = region.id,
-                    .error = std::string::from("the store was stopped") }),
+                std::none => ready.push(world_plugin::ready_region{
+                    .region = region.id,
+                    .error = std::string::from("the store was stopped")
+                }),
             }
         }
 
@@ -152,8 +158,7 @@ namespace world_plugin {
         }
 
 
-        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region,
-            std::darray<u8> bytes) mut {
+        std::result<usize, std::string> load(mut std::ecs::world& world, GLT::world::region_id region, std::darray<u8> bytes) mut {
 
             usize i = cast<usize>(region.value) - 1;
             if (i < records.length()) { records[i].parked = std::none; }
@@ -199,8 +204,7 @@ namespace world_plugin {
             std::ecs::save_report report = world.save_entities(list.as_span(), mut out);
             if (!report.skipped.is_empty() && !warned) {
                 warned = true;
-                std::println(
-                    f"world: some components can't be saved and are left out of region files: {report.skipped[0]}");
+                std::println(f"world: some components can't be saved and are left out of region files: {report.skipped[0]}");
             }
             return out.finish();
         }
@@ -260,8 +264,7 @@ namespace world_plugin {
         u64                                                             serial = 0;
         std::darray<world_plugin::region_record>                        records = default;
         std::darray<world_plugin::ready_region>                         ready = default;
-        // about components that can't be saved
-        bool                                                            warned = false;
+        bool                                                            warned = false;    // about components that can't be saved
     }
 
     // CLASS PUBLIC ====================================================================================================

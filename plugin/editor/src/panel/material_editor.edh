@@ -30,8 +30,7 @@ namespace GLT::editor {
 
 
     // Before a frame: what other panels asked of the Material window (open a material, make a file)
-    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library,
-        mut std::asset::registry& assets);
+    void material_requests(mut GLT::editor::state& st, mut GLT::render::material_library& library, mut std::asset::registry& assets);
 
 
     // Asks the Material window to show `name` (and to be opened)

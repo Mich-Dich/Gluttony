@@ -79,8 +79,7 @@ namespace GLT::editor {
         }
         if (std::trace::enabled()) {                            // recording a trace: a red dot and REC
             p.list.circle(std::ui::vec2{ .x = x - 2.0, .y = mid }, 4.0, t.danger);
-            x += 8.0 + p.text(std::ui::vec2{ .x = x + 8.0, .y = y }, "REC",
-                GLT::editor::ui_strong((11.0 * k).round(), t.danger)) + 22.0;
+            x += 8.0 + p.text(std::ui::vec2{ .x = x + 8.0, .y = y }, "REC", GLT::editor::ui_strong((11.0 * k).round(), t.danger)) + 22.0;
         }
 
         // the maximize keys and the tool, on the right

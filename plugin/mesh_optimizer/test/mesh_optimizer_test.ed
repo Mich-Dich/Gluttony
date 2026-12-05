@@ -1,11 +1,17 @@
 
 import std;
 import process;
+import processor;
+import engine::render::scene;
+import engine::render::mesh_processing;
+import engine::render::mesh;
 
 
 
 // The processing functions without a window, on a closed sphere the test makes (an icosahedron subdivided five times,
-// 20,480 triangles): statistics before and after reordering, simplification, meshlets and the cluster hierarchy.
+// 20,480 triangles): statistics before and after reordering, simplification, meshlets and the cluster hierarchy; then
+// the plugin's GLT::render::mesh_processor on the same sphere as a geometry of two parts with every corner a vertex of
+// its own.
 // `edaxc test` in plugin/mesh_optimizer runs it
 
 struct sphere_mesh {
@@ -38,8 +44,7 @@ sphere_mesh icosphere(u32 levels) {
     std::array<f32, 36> corners = [-1.0, t, 0.0, 1.0, t, 0.0, -1.0, -t, 0.0, 1.0, -t, 0.0, 0.0, -1.0, t, 0.0, 1.0, t,
         0.0, -1.0, -t, 0.0, 1.0, -t, t, 0.0, -1.0, t, 0.0, 1.0, -t, 0.0, -1.0, -t, 0.0, 1.0];
     for (usize i : 0..12) {
-        m.positions.push(std::math::normalize_or_zero(std::math::vec3::make(corners[i * 3], corners[i * 3 + 1],
-            corners[i * 3 + 2])));
+        m.positions.push(std::math::normalize_or_zero(std::math::vec3::make(corners[i * 3], corners[i * 3 + 1], corners[i * 3 + 2])));
     }
     std::array<u32, 60> faces = [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7,
         6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1];
@@ -62,6 +67,28 @@ sphere_mesh icosphere(u32 levels) {
         m.indices = move finer;
     }
     return m;
+}
+
+
+// A vertex of the geometry the processor gets: its normal is its position, so corners at one point are the same bytes
+struct split_vertex {
+    std::math::vec3 position = default;
+    std::math::vec3 normal = default;
+}
+
+
+// The sum of the positions the indices of `part` name: the same after reordering
+std::math::vec3 part_sum(GLT::render::geometry_data& g, GLT::render::submesh part) {
+
+    GLT::render::stream& s = g.get_streams()[0];
+    std::span<u32> indices = g.get_indices();
+    mut std::math::vec3 sum = std::math::vec3::make(0.0, 0.0, 0.0);
+    for (usize i : cast<usize>(part.first_index)..cast<usize>(part.first_index + part.index_count)) {
+        std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(
+            cast<usize>(indices[i]) * cast<usize>(s.layout.size))) };
+        sum = sum + unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) };
+    }
+    return sum;
 }
 
 
@@ -98,8 +125,7 @@ i32 main() {
     run_time check (all_below(coarse.indices.as_span(), m.positions.length())) else "simplified indices are vertices";
 
     // meshlets: every triangle in exactly one, none larger than asked
-    mesh_optimizer::meshlet_set lets = mesh_optimizer::build_meshlets(m.indices.as_span(), m.positions.as_span(), 64,
-        124);
+    mesh_optimizer::meshlet_set lets = mesh_optimizer::build_meshlets(m.indices.as_span(), m.positions.as_span(), 64, 124);
     mut usize in_meshlets = 0;
     for (mesh_optimizer::meshlet& l : lets.meshlets) {
         in_meshlets += cast<usize>(l.triangle_count);
@@ -109,8 +135,7 @@ i32 main() {
         else "the meshlets hold every triangle";
 
     // the cluster hierarchy: the source triangles once in level 0, coarser levels above, terminal groups at the top
-    mesh_optimizer::cluster_lod lod = mesh_optimizer::build_cluster_lod(m.indices.as_span(), m.positions.as_span(),
-        128);
+    mesh_optimizer::cluster_lod lod = mesh_optimizer::build_cluster_lod(m.indices.as_span(), m.positions.as_span(), 128);
     mut usize source = 0;
     mut u32 deepest = 0;
     for (mesh_optimizer::lod_cluster& c : lod.clusters) {
@@ -130,7 +155,137 @@ i32 main() {
     run_time check (deepest >= 2 && all_below(lod.indices.as_span(), m.positions.length()))
         else "a hierarchy of several levels over the mesh's vertices";
 
+    // the processor: two parts, every corner a vertex of its own; deduplicated, reordered, the parts kept
+    mut std::darray<split_vertex> corners = default;
+    mut std::darray<u32> corner_indices = default;
+    for (u32 i : m.indices) {
+        std::math::vec3 p = m.positions[cast<usize>(i)];
+        corner_indices.push(cast::truncate<u32>(corners.length()));
+        corners.push(split_vertex{ .position = p, .normal = p });
+    }
+    u32 half = cast::truncate<u32>(triangles / 2) * 3;
+    std::array<GLT::render::submesh, 2> halves = [
+        GLT::render::submesh{ .first_index = 0, .index_count = half, .material_slot = 0 },
+        GLT::render::submesh{ .first_index = half, .index_count = cast::truncate<u32>(corner_indices.length()) - half,
+            .material_slot = 1 },
+    ];
+    mut GLT::render::geometry_data building = GLT::render::geometry_data::build(GLT::render::topology::triangles);
+    building.add_stream("elements", corners.as_span());
+    building.set_indices(corner_indices.as_span());
+    building.set_submeshes(halves.as_span());
+    std::shared_ptr<GLT::render::geometry_data> split = building.share();
+    mesh_optimizer::processor p = mesh_optimizer::processor{};
+    GLT::render::mesh_statistics loose = p.analyze(*split).expect("analyzed");
+    std::shared_ptr<GLT::render::geometry_data> tight = p.optimize(*split, GLT::render::mesh_optimize_options{})
+        .expect("optimized");
+    GLT::render::mesh_statistics better = p.analyze(*tight).expect("analyzed");
+    run_time check ((*tight).get_element_count() == m.positions.length()
+        && (*tight).get_indices().length() == corner_indices.length()) else "duplicate corners become one vertex";
+    run_time check ((*tight).get_submeshes().length() == 2 && (*tight).get_submeshes()[1].first_index == half
+        && (*tight).get_submeshes()[1].material_slot == 1) else "the parts stay where they were";
+    for (usize part : 0..2) {
+        std::math::vec3 was = part_sum(*split, halves[part]);
+        std::math::vec3 now = part_sum(*tight, halves[part]);
+        // summed in another order: equal up to rounding
+        run_time check (std::math::length(was - now) <= std::math::length(was) * 0.0001 + 0.01) else "every part keeps its triangles";
+    }
+    run_time check (better.acmr_16 < loose.acmr_16 && better.acmr_32 <= better.acmr_16 && better.overfetch < 1.5
+        && loose.vertex_size == 24) else "the optimized geometry suits the GPU better";
+    run_time check (p.analyze(*GLT::render::geometry_data::make(GLT::render::topology::points, corners.as_span()))
+        .is_error()) else "points are not processed";
+
+
+    // levels of detail of the two-part sphere: fewer triangles per level, screen sizes falling, every part in every
+    // level, and normals of their own when asked
+    GLT::render::lod_settings lod_wanted = GLT::render::lod_settings{ .level_count = 4, .normals = GLT::render::lod_normals::smooth };
+    std::shared_ptr<GLT::render::geometry_data> leveled = p.build_lods(*tight, lod_wanted.clone()).expect("levels built");
+    GLT::render::mesh_detail& detail = (*leveled).get_detail();
+    run_time check (detail.levels.length() == 3 && detail.lod_ranges.length() == 6) else "three levels after level 0, two parts each";
+    mut u32 previous_triangles = cast::truncate<u32>((*tight).get_indices().length() / 3);
+    mut f32 previous_size = 2.0;
+    for (GLT::render::lod_level& l : detail.levels) {
+        run_time check (l.triangles < previous_triangles && l.triangles > 0) else "every level has fewer triangles";
+        run_time check (l.screen_size < previous_size) else "screen sizes fall";
+        previous_triangles = l.triangles;
+        previous_size = l.screen_size;
+    }
+    run_time check (detail.lod_vertex_start == cast::truncate<u32>((*tight).get_element_count())
+        && (*leveled).get_element_count() > (*tight).get_element_count()) else "smooth normals: vertices of their own after level 0's";
+    run_time check (all_below(detail.lod_indices.as_span(), (*leveled).get_element_count())) else "levels inside the vertices";
+    run_time check (GLT::render::validate_detail(detail, (*leveled).get_element_count(), 2).is_none()) else "the detail is valid";
+    // built again: the old levels' vertices go first
+    std::shared_ptr<GLT::render::geometry_data> again = p.build_lods(*leveled, lod_wanted.clone()).expect("levels built again");
+    run_time check ((*again).get_element_count() == (*leveled).get_element_count()) else "rebuilding doesn't pile up vertices";
+
+    // the cluster hierarchy per part: clusters of both parts, the cut draws one version of the surface
+    std::shared_ptr<GLT::render::geometry_data> clustered = p.build_clusters(*leveled, GLT::render::cluster_settings{ .cluster_size = 128 }).expect("clusters built");
+    GLT::render::mesh_detail& cd = (*clustered).get_detail();
+    run_time check (cd.cluster_parts.length() == 2 && cd.cluster_levels > 1 && cd.has_lods()) else "clusters per part, the levels kept";
+    run_time check (GLT::render::validate_detail(cd, (*clustered).get_element_count(), 2).is_none()) else "the clusters are valid";
+    mut std::darray<std::geometry::cut_cluster> cut = default;
+    mut usize source_triangles = 0;
+    for (GLT::render::cluster& c : cd.clusters) {
+        u32 count = c.packed & 0xffff;
+        if (c.own_error == 0.0) { source_triangles += cast<usize>(count / 3); }
+        cut.push(std::geometry::cut_cluster{
+            .own = std::math::sphere<f32>::make(std::math::vec3::make(c.own.x, c.own.y, c.own.z), c.own.w),
+            .own_error = c.own_error,
+            .parent = std::math::sphere<f32>::make(std::math::vec3::make(c.parent.x, c.parent.y, c.parent.z), c.parent.w),
+            .parent_error = c.parent_error,
+            .triangles = count / 3
+        });
+    }
+    run_time check (source_triangles == triangles) else "level 0 clusters hold every source triangle";
+    std::geometry::view_metrics close = std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, 1.5), std::math::deg(60.0), 0.01, 1080.0);
+    std::geometry::view_metrics far = std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, 400.0), std::math::deg(60.0), 0.01, 1080.0);
+    std::geometry::cut_measure near_cut = std::geometry::measure_cut(cut.as_span(), close, 1.0 / 1080.0);
+    std::geometry::cut_measure far_cut = std::geometry::measure_cut(cut.as_span(), far, 1.0 / 1080.0);
+    run_time check (far_cut.triangles < near_cut.triangles && far_cut.clusters > 0) else "farther away the cut is coarser";
+    // the hierarchy: a root per part; going down it finds the cut collect_cut finds, at every distance
+    run_time check (cd.cluster_roots.length() == cd.cluster_parts.length() && cd.cluster_nodes.length() > cd.cluster_parts.length()) else "a hierarchy per part";
+    mut std::darray<std::geometry::cut_node> tree = default;
+    for (GLT::render::cluster_node& n : cd.cluster_nodes) {
+        tree.push(std::geometry::cut_node{ .bounds = std::math::sphere<f32>::make(std::math::vec3::make(n.sphere.x, n.sphere.y, n.sphere.z), n.sphere.w),
+            .error = n.error, .first = n.first, .count = n.count, .leaf = n.leaf != 0 });
+    }
+    mut usize visited_far = 0;
+    for (u32 step : 0..8) {
+        f32 distance = 1.5 * std::math::pow(2.6, cast::round<f32>(step));
+        std::geometry::view_metrics view = std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, distance), std::math::deg(60.0), 0.01, 1080.0);
+        std::darray<usize> all = std::geometry::collect_cut(cut.as_span(), view, 1.0 / 1080.0);
+        mut std::darray<usize> down = default;
+        for (u32 root : cd.cluster_roots) {
+            for (usize i : std::geometry::traverse_cut(tree.as_span(), cut.as_span(), root, view, 1.0 / 1080.0)) { down.push(i); }
+        }
+        down.sort();
+        mut bool same = all.length() == down.length();
+        for (usize i : 0..all.length().min(down.length())) { if (all[i] != down[i]) { same = false; } }
+        run_time check (same) else "the hierarchy finds the cut";
+        visited_far = down.length();
+    }
+    // a game's background build: the processor and the geometry handed to a worker thread (GLT::render::shared_processor),
+    // the result back through a channel, the same levels as on this thread
+    {
+        std::shared_ptr<GLT::render::mesh_processor> shared_p = std::shared_ptr<mesh_optimizer::processor>::make(mesh_optimizer::processor{});
+        GLT::render::shared_processor handed = GLT::render::shared_processor{ .inner = move shared_p };
+        std::shared_ptr<GLT::render::geometry_data> chunk = tight.clone();
+        std::channel<usize> results = std::channel<usize>::unbounded();
+        std::channel_sender<usize> sender = results.sender();
+        std::thread::handle<void> worker = std::thread::spawn(std::thread::options{ .name = "chunk lods" }, [move handed, move chunk, move sender]() {
+            std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> made = (*handed.inner).build_lods(*chunk, GLT::render::lod_settings{ .level_count = 4 });
+            _ = sender.send(match (made) {
+                std::ok(g) => (*g).get_detail().levels.length(),
+                std::error(_) => 0,
+            });
+        });
+        (move worker).join();
+        run_time check (results.receiver().receive().value_or(0) == 3) else "levels built on a worker thread";
+    }
+    std::println(f"mesh_optimizer: levels {detail.levels[0].triangles} / {detail.levels[1].triangles} / {detail.levels[2].triangles} triangles, sizes {detail.levels[0].screen_size} / {detail.levels[2].screen_size}");
+    std::println(f"mesh_optimizer: {cd.clusters.length()} clusters in {cd.cluster_levels} levels, cut near {near_cut.triangles} far {far_cut.triangles} triangles, {cd.cluster_nodes.length()} nodes");
+
     std::println(f"mesh_optimizer: acmr {before.acmr} -> {after.acmr}, simplified to {kept} triangles");
+    std::println(f"mesh_optimizer: geometry acmr {loose.acmr_16} -> {better.acmr_16}, {corners.length()} -> {(*tight).get_element_count()} vertices");
     usize levels = cast<usize>(deepest) + 1;
     usize clusters = lod.clusters.length();
     std::println(f"mesh_optimizer: {lets.meshlets.length()} meshlets, {clusters} clusters in {levels} levels");

@@ -22,34 +22,40 @@ namespace GLT {
     // TYPES ===========================================================================================================
 
     // The command line: one field per argument (std::args reads it, `--help` prints it)
-    @std::args::program{ .name = "engine", .about = "The Gluttony engine" }
+    @std::args::program{
+        .name = "engine",
+        .about = "The Gluttony engine"
+    }
     struct options {
 
         @std::args::positional{
-            .required = false, .value_name = "project", .help = "The project folder [default: next to the executable]"
+            .required = false,
+            .value_name = "project.edp",
+            .help = "The absolute path to the project's project.edp (the launcher passes it)"
         }
         std::option<std::filesystem::path>      project = std::none;
 
         @std::args::option{
-            .short_name = "l", .value_name = "level",
-                .help = "The lowest level the console shows (the log file gets everything)"
+            .short_name = "l",
+            .value_name = "level",
+            .help = "The lowest level the console shows (the log file gets everything)"
         }
         std::log::level                         log_level = std::log::level::info;
 
         @std::args::option{
             .value_name = "n",
-                .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window"
+            .help = "Stop after n passes of the loop (0: until asked to quit); for tests until there is a window"
         }
         u64                                     frames = 0;
 
-        @std::args::flag{ .help = "Run without a window (servers, tests)" }
-        bool                                    headless = false;
-
         @std::args::option{
             .value_name = "name",
-                .help = "The renderer plugin [default: the one with the highest priority]; 'none' for none"
+            .help = "The renderer plugin [default: the one with the highest priority]; 'none' for none"
         }
         std::option<std::string>                renderer = std::none;
+
+        @std::args::flag{ .help                 = "Run without a window (servers, tests)" }
+        bool                                    headless = false;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -69,7 +75,10 @@ namespace GLT {
         // Reads the command line, starts the log, the worker pool and the dedicated threads, and finds the plugins.
         // The error is what main returns: `--help` / `--version` (success), a wrong command line or a project folder
         // that isn't there (failure)
-        static std::result<GLT::application, std::exit_code> make(std::span<std::str> args);
+        static std::result<GLT::application, std::exit_code> make(GLT::options opts);
+
+
+        ~application();
 
 
         // The loop: runs until request_quit() (or the `--frames` limit), then the run phases end
@@ -117,8 +126,6 @@ namespace GLT {
         mut GLT::platform::window_system& get_windows() mut;    // every window of the engine (main thread only)
 
         GLT::platform::window_handle get_main_window();     // invalid when headless; closing it ends the loop
-
-        ~application();
     }
 
 }

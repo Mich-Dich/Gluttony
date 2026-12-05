@@ -1,0 +1,407 @@
+import std;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::catalog {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time std::array<GLT::catalog::target, 3> known_targets = [
+        GLT::catalog::target{
+            .name = "renderer",
+            .display_name = "Renderer",
+            .description = "Draws the sessions' worlds into the windows"
+        },
+        GLT::catalog::target{
+            .name = "world",
+            .display_name = "World",
+            .description = "Opens world files and streams their regions"
+        },
+        GLT::catalog::target{
+            .name = "physics",
+            .display_name = "Physics",
+            .description = "Moves bodies and resolves their collisions"
+        },
+    ];
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether `names` holds `name`
+    private bool holds(std::span<std::string> names, std::str name) {
+
+        for (std::string& n : names) {
+            if (n.as_str() == name) { return true; }
+        }
+        return false;
+    }
+
+
+    // The target `p` fills: its own word, or "renderer" for a renderer that names none
+    private std::str target_of(GLT::catalog::plugin_entry& p) {
+
+        if (p.target.is_empty() && p.renderer) { return "renderer"; }
+        return p.target.as_str();
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::array<GLT::catalog::target, 3> targets() {
+
+        return GLT::catalog::known_targets;
+    }
+
+
+    std::option<GLT::catalog::plugin_entry> read_plugin(std::filesystem::path& path) {
+
+        mut std::plugin_library library = match (std::plugin_library::open(path)) {
+            std::ok(opened) => move opened,
+            std::error(e) => {
+                std::log::warn(f"[{path.as_str()}] can't be opened as a plugin ({e})");
+                return std::none;
+            },
+        };
+        if (!library.provides<GLT::api::module>()) {
+            std::log::warn(f"[{path.as_str()}] is not a plugin of this engine: its entry class doesn't implement GLT::api::module");
+            return std::none;
+        }
+        GLT::api::plugin_info info = match (library.value<GLT::api::plugin_info>("info")) {
+            std::ok(found) => found,
+            std::error(e) => {
+                std::log::warn(f"[{path.as_str()}] is not a plugin of this engine: no 'info' it can read [{e}]");
+                return std::none;
+            },
+        };
+        mut GLT::catalog::plugin_entry plugin = GLT::catalog::plugin_entry{
+            .name = std::string::from(info.name),
+            .display_name = std::string::from(if (info.display_name.is_empty()) { info.name } else { info.display_name }),
+            .description = std::string::from(info.description),
+            .category = std::string::from(info.category),
+            .author = std::string::from(info.author),
+            .version = info.version,
+            .load_phase = info.load_phase,
+            .ticks = info.ticks,
+            .path = path.clone(),
+            .target = std::string::from(info.target),
+            .renderer = library.provides<GLT::api::renderer>(),
+        };
+        if (plugin.renderer) {
+            match (library.value<GLT::api::renderer_info>("renderer")) {
+                std::ok(about) => {
+                    plugin.renderer_priority = about.priority;
+                    plugin.renderer_graphics = about.graphics;
+                },
+                std::error(e) => {
+                    std::log::warn(f"renderer [{plugin.name.as_str()}] exports no 'renderer' it can read [{e}]: priority 0");
+                },
+            }
+            if (plugin.target.is_empty()) { plugin.target = std::string::from("renderer"); }
+        }
+        for (std::str dependency : info.dependencies) { plugin.dependencies.push(std::string::from(dependency)); }
+        std::log::trace(f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] (target [{plugin.target.as_str()}]) with [{plugin.dependencies.length()}] dependencies");
+        return std::some(move plugin);
+    }
+
+
+    std::darray<GLT::catalog::plugin_entry> scan(std::filesystem::path& folder) {
+
+        mut std::darray<GLT::catalog::plugin_entry> found = default;
+        if (!std::filesystem::exists(folder)) {
+            std::log::warn(f"plugin folder [{folder.as_str()}] is not there");
+            return found;
+        }
+        mut std::filesystem::walker<std::filesystem::path> walker = match (std::filesystem::walk(folder,
+            std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(started) => move started,
+            std::error(e) => {
+                std::log::error(f"plugin folder [{folder.as_str()}] can't be read ({e})");
+                return found;
+            },
+        };
+        for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+            if (!entry.path.has_extension(std::filesystem::dynamic_library_extension())) { continue; }
+            GLT::catalog::plugin_entry plugin = match (GLT::catalog::read_plugin(entry.path)) {
+                std::some(read) => move read,
+                std::none => continue,
+            };
+            if (GLT::catalog::find(found.as_span(), plugin.name.as_str()).is_some()) {
+                std::log::error(f"two plugins are called '{plugin.name.as_str()}': [{entry.path.as_str()}] is left out");
+                continue;
+            }
+            found.push(move plugin);
+        }
+        found.sort_by([](GLT::catalog::plugin_entry& a, GLT::catalog::plugin_entry& b) { return a.name < b.name; });
+        return found;
+    }
+
+
+    std::option<usize> find(std::span<GLT::catalog::plugin_entry> plugins, std::str name) {
+
+        for (usize i : 0..plugins.length()) {
+            if (plugins[i].name.as_str() == name) { return std::some(i); }
+        }
+        return std::none;
+    }
+
+
+    std::option<usize> automatic(std::span<GLT::catalog::plugin_entry> plugins, std::str target) {
+
+        mut std::option<usize> best = std::none;
+        for (usize i : 0..plugins.length()) {
+            if (GLT::catalog::target_of(plugins[i]) != target) { continue; }
+            match (best) {
+                std::some(b) => {
+                    if (plugins[i].renderer_priority > plugins[b].renderer_priority) { best = std::some(i); }
+                },
+                std::none => { best = std::some(i); },
+            }
+        }
+        return best;
+    }
+
+
+    GLT::catalog::selection resolve(std::span<GLT::catalog::plugin_entry> plugins, std::span<std::string> wanted) {
+
+        mut GLT::catalog::selection out = default;
+        for (std::string& name : wanted) {
+            if (GLT::catalog::find(plugins, name.as_str()).is_none()) {
+                out.notes.push(std::format(f"'{name.as_str()}' isn't in this engine: left out"));
+            }
+        }
+
+        // one plugin per target: the first named, else the automatic one
+        std::array<GLT::catalog::target, 3> all = GLT::catalog::targets();
+        for (GLT::catalog::target& t : all) {
+            mut std::option<usize> chosen = std::none;
+            for (std::string& name : wanted) {
+                match (GLT::catalog::find(plugins, name.as_str())) {
+                    std::some(i) => {
+                        if (GLT::catalog::target_of(plugins[i]) != t.name) { continue; }
+                        match (chosen) {
+                            std::some(c) => {
+                                out.notes.push(std::format(f"'{name.as_str()}' is a second {t.name}: '{plugins[c].name.as_str()}' runs, it is left out"));
+                            },
+                            std::none => { chosen = std::some(i); },
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+            if (chosen.is_none()) {
+                chosen = GLT::catalog::automatic(plugins, t.name);
+                match (chosen) {
+                    std::some(i) => out.notes.push(std::format(f"{t.name}: '{plugins[i].name.as_str()}' picked automatically")),
+                    std::none => {},
+                }
+            }
+            match (chosen) {
+                std::some(i) => {
+                    out.picked.push(plugins[i].name.clone());
+                    out.plugins.push(plugins[i].name.clone());
+                },
+                std::none => out.picked.push(std::string{}),
+            }
+        }
+
+        // the extensions named
+        for (std::string& name : wanted) {
+            match (GLT::catalog::find(plugins, name.as_str())) {
+                std::some(i) => {
+                    if (GLT::catalog::target_of(plugins[i]).is_empty() && !GLT::catalog::holds(out.plugins.as_span(), name.as_str())) {
+                        out.plugins.push(name.clone());
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        // their dependencies, until nothing changes; a plugin whose dependency can't run is taken out again (and then
+        // its dependents)
+        mut std::darray<std::string> left_out = default;
+        mut bool changed = true;
+        while (changed) {
+            changed = false;
+            mut usize at = 0;
+            while (at < out.plugins.length()) {
+                usize i = GLT::catalog::find(plugins, out.plugins[at].as_str()).expect("only plugins that are there");
+                mut std::option<std::string> problem = std::none;
+                for (std::string& dependency : plugins[i].dependencies) {
+                    if (GLT::catalog::holds(out.plugins.as_span(), dependency.as_str())) { continue; }
+                    if (GLT::catalog::holds(left_out.as_span(), dependency.as_str())) {
+                        problem = std::some(std::format(f"'{plugins[i].name.as_str()}' needs '{dependency.as_str()}', which is left out: left out too"));
+                        break;
+                    }
+                    match (GLT::catalog::find(plugins, dependency.as_str())) {
+                        std::some(d) => {
+                            std::str t = GLT::catalog::target_of(plugins[d]);
+                            if (!t.is_empty()) {
+                                problem = std::some(std::format(f"'{plugins[i].name.as_str()}' needs the {t} '{dependency.as_str()}', but another one runs: left out"));
+                                break;
+                            }
+                            out.plugins.push(dependency.clone());
+                            changed = true;
+                        },
+                        std::none => {
+                            problem = std::some(std::format(f"'{plugins[i].name.as_str()}' needs '{dependency.as_str()}', which isn't there: left out"));
+                            break;
+                        },
+                    }
+                }
+                match (move problem) {
+                    std::some(why) => {
+                        out.notes.push(move why);
+                        for (mut std::string& p : out.picked) {
+                            if (p == out.plugins[at]) { p = std::string{}; }
+                        }
+                        left_out.push(out.plugins[at].clone());
+                        _ = out.plugins.remove(at);
+                        changed = true;
+                    },
+                    std::none => { at += 1; },
+                }
+            }
+        }
+        return out;
+    }
+
+
+    std::option<std::string> project_value(std::str text, std::str key) {
+
+        for (std::str raw : text.split('\n')) {
+            std::str line = raw.trim();
+            if (!line.starts_with(key)) { continue; }
+            std::str rest = line.slice(key.length(), line.length()).trim();
+            if (!rest.starts_with("=")) { continue; }
+            return std::some(std::string::from(rest.slice(1, rest.length()).trim()));
+        }
+        return std::none;
+    }
+
+
+    std::darray<GLT::catalog::plugin_feature> read_features(std::filesystem::path& cache) {
+
+        mut std::darray<GLT::catalog::plugin_feature> out = default;
+        std::string text = match (std::filesystem::read_text(cache / "plugin_features.cfg")) {
+            std::ok(t) => move t,
+            std::error(_) => return out,
+        };
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            if (line.is_empty() || line.starts_with("#")) { continue; }
+            mut std::darray<std::str> words = default;
+            for (std::str w : line.split(' ')) { if (!w.is_empty()) { words.push(w); } }
+            if (words.length() != 3) { continue; }
+            match (std::meta::from_name<GLT::catalog::feature_kind>(words[1])) {
+                std::some(kind) => out.push(GLT::catalog::plugin_feature{
+                    .plugin = std::string::from(words[0]),
+                    .kind = kind,
+                    .name = std::string::from(words[2])
+                }),
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+
+    std::result<void, std::string> record_features(std::filesystem::path& cache, std::str plugin,
+        std::span<GLT::catalog::plugin_feature> features) {
+
+        mut std::darray<GLT::catalog::plugin_feature> all = GLT::catalog::read_features(cache);
+        all.retain([plugin](GLT::catalog::plugin_feature& f) { return f.plugin.as_str() != plugin; });
+        mut std::string text = std::string::from(
+            "# What each plugin brings that content can use, written by the engine when it activates the plugin;\n# the launcher names the content that needs a plugin before it is turned off. Safe to delete.\n");
+        // a marker, so a plugin without features is known to have run
+        text.push_str(std::format(f"{plugin} component -\n").as_str());
+        for (GLT::catalog::plugin_feature& f : features) {
+            text.push_str(std::format(f"{plugin} {std::meta::name_of(f.kind)} {f.name.as_str()}\n").as_str());
+        }
+        for (GLT::catalog::plugin_feature& f : all) {
+            text.push_str(std::format(f"{f.plugin.as_str()} {std::meta::name_of(f.kind)} {f.name.as_str()}\n").as_str());
+        }
+        match (std::filesystem::create_directories(cache)) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(std::format(f"{cache.as_str()} can't be made ({e})")),
+        }
+        match (std::filesystem::write_text(cache / "plugin_features.cfg", text.as_str())) {
+            std::ok(_) => return std::ok(),
+            std::error(e) => return std::error(std::format(f"plugin_features.cfg can't be written ({e})")),
+        }
+    }
+
+
+    bool features_known(std::span<GLT::catalog::plugin_feature> features, std::str plugin) {
+
+        for (GLT::catalog::plugin_feature& f : features) { if (f.plugin.as_str() == plugin) { return true; } }
+        return false;
+    }
+
+
+    std::darray<std::string> content_using(std::span<GLT::catalog::plugin_feature> features, std::str plugin,
+        std::filesystem::path& content) {
+
+        mut std::hash_map<u64, bool> hashes = default;
+        mut std::darray<std::string> extensions = default;
+        for (GLT::catalog::plugin_feature& f : features) {
+            if (f.plugin.as_str() != plugin || f.name.as_str() == "-") { continue; }
+            match (f.kind) {
+                GLT::catalog::feature_kind::component => { hashes.insert(std::archive::name_hash(f.name.as_str()), true); },
+                GLT::catalog::feature_kind::extension => extensions.push(f.name.clone()),
+            }
+        }
+        mut std::darray<std::string> out = default;
+        if (hashes.is_empty() && extensions.is_empty()) { return out; }
+        std::str root = content.as_str();
+        match (std::filesystem::walk(content, std::filesystem::walk_options{ .max_depth = 16 })) {
+            std::ok(found) => {
+                mut std::filesystem::walker<std::filesystem::path> walker = move found;
+                for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+                    if (entry.is_directory()) { continue; }
+                    std::str name = entry.name();
+                    mut bool uses = false;
+                    for (std::string& e : extensions) {
+                        if (name.ends_with(std::format(f".{e.as_str()}").as_str())) { uses = true; }
+                    }
+                    if (!uses && !hashes.is_empty() && name.ends_with(".region")) {
+                        match (std::filesystem::read_bytes(entry.path)) {
+                            std::ok(bytes) => {
+                                usize n = bytes.length();
+                                mut usize i = 0;
+                                while (!uses && i + 8 <= n) {
+                                    mut u64 v = 0;
+                                    for (usize b : 0..8) { v = v | (cast<u64>(bytes[i + b]) << (cast<u64>(b) * 8)); }
+                                    if (hashes.get(v).is_some()) { uses = true; }
+                                    i += 1;
+                                }
+                            },
+                            std::error(_) => {},
+                        }
+                    }
+                    if (uses) {
+                        std::str full = entry.path.as_str();
+                        out.push(std::string::from(if (full.starts_with(root) && full.length() > root.length() + 1) {
+                            full.slice(root.length() + 1, full.length()) } else { full }));
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        out.sort();
+        return out;
+    }
+
+
+    std::darray<std::string> split_names(std::str text) {
+
+        mut std::darray<std::string> out = default;
+        for (std::str part : text.split(',')) {
+            std::str name = part.trim();
+            if (!name.is_empty()) { out.push(std::string::from(name)); }
+        }
+        return out;
+    }
+
+}

@@ -1,5 +1,6 @@
 
 import std;
+import asset::content;
 import app::keymap;
 import app::state;
 
@@ -52,6 +53,42 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::string project_value(std::filesystem::path& file, std::str key) {
+
+        std::string text = std::filesystem::read_text(file).value_or(std::string{});
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            if (!line.starts_with(key)) { continue; }
+            std::str rest = line.slice(key.length(), line.length()).trim();
+            if (rest.starts_with("=")) { return std::string::from(rest.slice(1, rest.length()).trim()); }
+        }
+        return std::string{};
+    }
+
+
+    std::result<void, std::io_error> set_project_value(std::filesystem::path& file, std::str key, std::str value) {
+
+        std::string text = std::filesystem::read_text(file).value_or(std::string{});
+        mut std::string out = default;
+        mut bool found = false;
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            bool this_key = line.starts_with(key) && line.slice(key.length(), line.length()).trim().starts_with("=");
+            if (this_key && !found) {
+                out.push_str(std::format(f"{key} = {value}\n").as_str());
+                found = true;
+            } else if (!(raw.is_empty() && out.is_empty())) {
+                out.push_str(raw);
+                out.push_str("\n");
+            }
+        }
+        // split leaves one empty piece after the last newline
+        while (out.as_str().ends_with("\n\n")) { out = std::string::from(out.as_str().slice(0, out.length() - 1)); }
+        if (!found) { out.push_str(std::format(f"{key} = {value}\n").as_str()); }
+        return std::filesystem::write_text(file, out.as_str());
+    }
+
+
     std::filesystem::absolute_path config_dir() { return std::filesystem::user_config_dir("gluttony"); }
 
 
@@ -92,17 +129,11 @@ namespace GLT::editor {
             for (usize i : 0..3) { step[i] = parts[i].trim().parse<f32>().value_or(step[i]).max(0.0); }
         }
         return GLT::editor::gizmo_settings{
-            .space          =
-                if (GLT::editor::config_value("gizmo.space")
-                .as_str() == "local") { GLT::editor::gizmo_space::local } else { GLT::editor::gizmo_space::world },
-            .snap           = GLT::editor::config_value("gizmo.snap").as_str() == "on",
+            .space = std::meta::from_name<GLT::editor::gizmo_space>(GLT::editor::config_value("gizmo.space").as_str()).value_or(GLT::editor::gizmo_space::world),
+            .snap = GLT::editor::config_value("gizmo.snap").as_str() == "on",
             .snap_translate = step,
-            .snap_rotate    =
-                GLT::editor::config_value("gizmo.snap_rotate").as_str().parse<f32>().value_or(fallback.snap_rotate)
-                .max(0.0),
-            .snap_scale     =
-                GLT::editor::config_value("gizmo.snap_scale").as_str().parse<f32>().value_or(fallback.snap_scale)
-                .max(0.0),
+            .snap_rotate = GLT::editor::config_value("gizmo.snap_rotate").as_str().parse<f32>().value_or(fallback.snap_rotate).max(0.0),
+            .snap_scale = GLT::editor::config_value("gizmo.snap_scale").as_str().parse<f32>().value_or(fallback.snap_scale).max(0.0),
         };
     }
 
@@ -119,18 +150,28 @@ namespace GLT::editor {
     }
 
 
+    std::darray<GLT::editor::asset_kind> load_hidden_kinds() {
+
+        mut std::darray<GLT::editor::asset_kind> out = default;
+        std::string listed = GLT::editor::config_value("content.hidden");
+        for (std::str part : listed.as_str().split(',')) {
+            std::str name = part.trim();
+            for (GLT::editor::asset_kind kind : GLT::editor::file_kinds) {
+                if (std::meta::name_of(kind) == name) { out.push(kind); }
+            }
+        }
+        return out;
+    }
+
+
     std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating,
-        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed) {
+        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden) {
 
         mut std::string text = std::string::from("# The Gluttony editor's settings, changed by its Settings window\n");
         text.push_str("# windows = docked | floating: where windows go when they open\n");
         text.push_str(if (open_floating) { "windows = floating\n" } else { "windows = docked\n" });
-        text.push_str(
-            "# the viewport's gizmo: space = world | local, snap = on | off, the snap steps (units per axis, degrees, scale)\n");
-        text.push_str(
-            std::format(
-            f"gizmo.space = {if (gizmo.space == GLT::editor::gizmo_space::local) { "local" } else { "world" }}\n")
-            .as_str());
+        text.push_str("# the viewport's gizmo: space = world | local, snap = on | off, the snap steps (units per axis, degrees, scale)\n");
+        text.push_str(std::format(f"gizmo.space = {std::meta::name_of(gizmo.space)}\n").as_str());
         text.push_str(std::format(f"gizmo.snap = {if (gizmo.snap) { "on" } else { "off" }}\n").as_str());
         text.push_str(
             std::format(
@@ -143,6 +184,13 @@ namespace GLT::editor {
         for (usize i : 0..collapsed.length()) {
             if (i > 0) { text.push_str(", "); }
             text.push_str(collapsed[i].as_str());
+        }
+        text.push_str("\n");
+        text.push_str("# the kinds of files the Content browser hides (world, region, mesh, material, material_instance, image, audio, code, shader, config, other)\n");
+        text.push_str("content.hidden = ");
+        for (usize i : 0..hidden.length()) {
+            if (i > 0) { text.push_str(", "); }
+            text.push_str(std::meta::name_of(hidden[i]));
         }
         text.push_str("\n");
         text.push_str(

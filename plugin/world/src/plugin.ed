@@ -1,34 +1,34 @@
 
 import std;
 import engine::plugin_system::i_plugin;
+import engine::game::session;
 import engine::render::scene;
 import engine::render::material;
 import engine::render::mesh;
 import engine::world::space;
 import engine::world::naming;
+import engine::asset::templates;
 import file::world_file;
 import region::store;
 import layout::cell;
 import layout::grid;
 import stream::streamer;
 import member::migration;
-import sample::dungeon;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// The world plugin: opens the project's world (`<project>/world/main.world`; a sample dungeon is written first when
-// there is none), keeps its regions in the GLT::world::world_map resource and streams them: each pass it finds the
+// The world plugin: opens the project's start world (project.edp's `world`, GLT::api::project_info::world; none: the
+// session starts without a world) and any world file an open_world_requested names (the editor: a .world dropped on
+// the Scene). Region files are next to their world file. It keeps the regions in the GLT::world::world_map resource and streams them: each pass it finds the
 // observers (entities with GLT::world::observer, else the active camera), asks the layout how much each region is
 // wanted, loads and unloads regions (their files are read on a thread of their own), moves roaming entities between
 // regions and tells what it did with region_loaded / region_unloaded. A save_requested writes the world file (its start
 // region becomes the observers' region, so the world opens where it was left) and every region that changed; unloaded
 // regions keep their changes in memory until then.
 //
-// Test hook: GLT_WORLD_TOUR=1 walks the camera (a roaming member) through the sample dungeon, from the hall to the well
-// room, waits there for the regions behind it to unload, then saves the world and quits; GLT_WORLD_VERBOSE=1 prints
-// what is loaded, unloaded and moved.
+// Test hook: GLT_WORLD_VERBOSE=1 prints what is loaded, unloaded and moved.
 //
 // Hot reloading the plugin keeps the regions that are loaded in the world; unsaved changes of unloaded regions are lost
 // (the log says how many)
@@ -39,26 +39,20 @@ namespace world_plugin {
 
     @std::plugin_export
     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
-        .name         = "world",
+        .name = "world",
         .display_name = "World",
-        .description  = "Regions streamed around the observers: the project's world file, its layouts and region files",
-        .category     = "world",
-        .version      = std::version{ .major = 0, .minor = 1 },
-        .load_phase   = GLT::api::phase::post_application_init,
-        .ticks        = true,
+        .description = "Regions streamed around the observers: the project's world file, its layouts and region files",
+        .category = "world",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
         .dependencies = [],
+        .target = "world",
     };
 
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
-
-    // The tour's way through the sample dungeon: a region and a point in it
-    private struct waypoint {
-
-        std::static_str                             region = "";
-        std::math::vec3                             at = default;
-    }
 
     // STATIC VARIABLES ================================================================================================
 
@@ -70,25 +64,48 @@ namespace world_plugin {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    private std::array<world_plugin::waypoint, 7> tour_path() {
+    // The Content browser's new world at `file`: one start region, named "start" unless a world next to it has that
+    // region file already ("start_2", ...): region files sit next to their world. Without a name it is called after
+    // its file
+    private std::result<void, std::string> create_world(std::str file) {
 
-        return [
-            world_plugin::waypoint{ .region = "hall_entrance", .at = std::math::vec3::make(0.0, 1.7, 4.5) },
-            world_plugin::waypoint{ .region = "hall_entrance", .at = std::math::vec3::make(0.0, 1.7, -5.0) },
-            world_plugin::waypoint{ .region = "corridor_a", .at = std::math::vec3::make(0.0, 1.7, 0.0) },
-            world_plugin::waypoint{ .region = "crypt", .at = std::math::vec3::make(0.0, 1.7, 6.0) },
-            world_plugin::waypoint{ .region = "crypt", .at = std::math::vec3::make(5.0, 1.7, 0.0) },
-            world_plugin::waypoint{ .region = "corridor_b", .at = std::math::vec3::make(0.0, 1.7, 0.0) },
-            world_plugin::waypoint{ .region = "well_room", .at = std::math::vec3::make(-1.5, 1.7, 2.5) },
-        ];
+        std::filesystem::path at = std::filesystem::path::from(file);
+        std::filesystem::path folder = at.parent();
+        // what the worlds next to it call their regions
+        mut std::string others = default;
+        match (std::filesystem::walk(folder, std::filesystem::walk_options{ .max_depth = 0 })) {
+            std::ok(found) => {
+                mut std::filesystem::walker<std::filesystem::path> walker = move found;
+                for (std::filesystem::walk_entry<std::filesystem::path> entry : walker) {
+                    if (entry.is_directory() || !entry.name().ends_with(".world")) { continue; }
+                    match (std::filesystem::read_text(entry.path)) {
+                        std::ok(t) => others.push_str(t.as_str()),
+                        std::error(_) => {},
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        mut std::string region = std::string::from("start");
+        mut u32 n = 2;
+        while (std::filesystem::exists(folder / std::format(f"{region.as_str()}.region").as_str())
+            || others.as_str().contains(std::format(f"region {region.as_str()} ").as_str())) {
+            region = std::format(f"start_{n}");
+            n += 1;
+        }
+        std::string text = std::format(f"world {{\n    layout = cells;\n    start = {region.as_str()};\n}}\n\nregion {region.as_str()} {{\n    origin = (0, 0, 0);\n    box = (32, 16, 32);\n}}\n");
+        match (std::filesystem::write_text(at, text.as_str())) {
+            std::ok(_) => return std::ok(),
+            std::error(e) => return std::error(std::format(f"{file} can't be written: {e}")),
+        }
     }
+
 
     // The layout a world file names (cells when it names none or one this plugin doesn't have)
     private std::unique_ptr<GLT::world::layout> layout_for(world_plugin::world_settings& settings) {
 
         if (settings.layout.as_str() == "grid") {
-            return std::unique_ptr<world_plugin::grid_layout>::make(
-                world_plugin::grid_layout::make(settings.stream_radius));
+            return std::unique_ptr<world_plugin::grid_layout>::make(world_plugin::grid_layout::make(settings.stream_radius));
         }
         if (!settings.layout.is_empty() && settings.layout.as_str() != "cells") {
             std::println(f"world: there is no layout {settings.layout.as_str()}; the world streams as cells");
@@ -108,34 +125,54 @@ namespace world_plugin {
     class session_world {
     public:
 
-        static world_plugin::session_world make(std::filesystem::path project, bool verbose, bool touring) {
+        static world_plugin::session_world make(std::filesystem::path file, bool verbose) {
 
             return world_plugin::session_world{
-                .store   = std::some(world_plugin::region_store::make()),
-                .project = project.clone(),
-                .folder  = project / "world",
+                .store = std::some(world_plugin::region_store::make()),
+                .world_file = file.clone(),
+                .folder = file.parent(),
                 .verbose = verbose,
-                .touring = touring,
             };
         }
 
 
-        // Listens for save_requested in the session's router and posts there and to the engine's router
+        // Listens for save_requested and open_world_requested in the session's router and posts there and to the
+        // engine's router
         void connect(mut std::event::router& session, mut std::event::router& engine) mut {
 
             match (session.claim<GLT::world::save_requested>(std::event::inbox_options{})) {
                 std::ok(inbox) => { saves = std::some(move inbox); },
                 std::error(_) => std::println("world: another plugin claims save_requested; this session can't save"),
             }
+            match (session.claim<GLT::world::open_world_requested>(std::event::inbox_options{})) {
+                std::ok(inbox) => { opens = std::some(move inbox); },
+                std::error(_) => std::println("world: another plugin claims open_world_requested; this session can't open worlds"),
+            }
             poster = std::some(session.poster());
             engine_poster = std::some(engine.poster());
         }
 
 
-        // One pass: saving (when asked), the regions read, the tour, migrations, changes and streaming. `seconds`: the
+        // One pass: another world (when asked), saving (when asked), the regions read, migrations, changes and streaming. `seconds`: the
         // pass's (also while the session doesn't simulate: an editor's world streams too)
         void update(mut std::ecs::world& world, f32 seconds) mut {
 
+            // another world asked for: the last request of the pass wins
+            mut std::option<std::filesystem::path> asked = std::none;
+            match (mut opens) {
+                std::some(inbox) => { while (inbox.next() is std::some(request)) { asked = std::some(request.file.clone()); } },
+                std::none => {},
+            }
+            match (move asked) {
+                std::some(next) => {
+                    if (!can_save) {
+                        std::println("world: a copy (Play) keeps the world it was made with");
+                    } else {
+                        switch_to(mut world, move next);
+                    }
+                },
+                std::none => {},
+            }
             if (!opened) { return; }
             std::trace::zone traced = std::trace::begin("world");
             // the map is taken out of its resource for the pass (the world changes while it is read) and put back at
@@ -150,22 +187,13 @@ namespace world_plugin {
                 std::none => {},
             }
             if (save && !can_save) {
-                std::println(
-                    "world: only the session the world was opened in saves it (a copy, such as Play, doesn't)");
+                std::println("world: only the session the world was opened in saves it (a copy, such as Play, doesn't)");
             } else if (save) {
                 save_world(mut world, mut map);
-                if (touring && tour_end == 1) {
-                    tour_end = 2;
-                    if (engine_poster is std::some(p)) {
-                        _ = p.post(GLT::api::quit_requested{ .reason = std::string::from("the world tour is over") });
-                    }
-                }
             }
 
             // regions whose files were read
             receive_regions(mut world, mut map);
-
-            if (touring) { tour(mut world, map, seconds); }
 
             // roaming entities that moved into another region
             u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
@@ -178,8 +206,7 @@ namespace world_plugin {
             std::darray<GLT::world::observer_view> observers = observers_of(mut world, map);
             match (mut layout) {
                 std::some(l) => {
-                    world_plugin::stream_plan plan = streams.plan(mut map, mut *l, observers.as_span(),
-                        document.settings, seconds);
+                    world_plugin::stream_plan plan = streams.plan(mut map, mut *l, observers.as_span(), document.settings, seconds);
                     for (GLT::world::region_id id : plan.loads) {
                         if (map.find(id) is std::some(r)) { request_region(r); }
                     }
@@ -227,6 +254,7 @@ namespace world_plugin {
             store = std::none;
             layout = std::none;
             saves = std::none;
+            opens = std::none;
             poster = std::none;
             engine_poster = std::none;
         }
@@ -235,49 +263,37 @@ namespace world_plugin {
         std::option<world_plugin::region_store>                         store = std::none;
         std::option<std::unique_ptr<GLT::world::layout>>                layout = std::none;
         std::option<std::event::inbox<GLT::world::save_requested>>      saves = std::none;
-        // the session's router (region_loaded, region_unloaded) and the engine's (world_saved, quit_requested)
+        std::option<std::event::inbox<GLT::world::open_world_requested>> opens = std::none;
+        // The session's router and the engine's
         std::option<std::event::poster>                                 poster = std::none;
         std::option<std::event::poster>                                 engine_poster = std::none;
-        // false in a copy of another session's world (Play): it never writes the files
-        bool                                                            can_save = true;
+        bool                                                            can_save = true;           // false in a copy (Play): it never writes files
         world_plugin::streamer                                          streams = world_plugin::streamer::make();
         world_plugin::world_document                                    document = default;
-        std::filesystem::path                                           project = default;
-        // the world file and region files
-        std::filesystem::path                                           folder = default;
+        std::filesystem::path                                           world_file = default;      // the world file ("": none open)
+        std::filesystem::path                                           folder = default;          // its folder: the region files
         bool                                                            opened = false;
-        // the world's tick at the last migration
-        u32                                                             seen_tick = 0;
-        // per region: the world's tick when it was loaded
-        std::darray<u32>                                                loaded_at = default;
-        // per region: its members the last pass
-        std::darray<usize>                                              known_counts = default;
-        // GLT_WORLD_VERBOSE=1: prints what it loads and unloads
-        bool                                                            verbose = false;
-        // GLT_WORLD_TOUR=1 (see above)
-        bool                                                            touring = false;
-        f32                                                             toured = 0.0;         // meters walked
-        // 1: saving asked, 2: quit asked
-        u32                                                             tour_end = 0;
+        u32                                                             seen_tick = 0;             // the world's tick at the last migration
+        std::darray<u32>                                                loaded_at = default;       // per region: the tick it was loaded
+        std::darray<usize>                                              known_counts = default;    // per region: its members last pass
+        bool                                                            verbose = false;           // GLT_WORLD_VERBOSE=1
 
 
-        // Reads the world file into the map (writing the sample first when the project has none). A map that already
-        // holds this world (the plugin was reloaded) keeps its regions and their states; a copy of another session
-        // (`copy_of`) takes their states from that session's map (the copied entities are those of its loaded regions)
+        // Reads the world file into the map; nothing without one. A map that already holds this world (the plugin was
+        // reloaded) keeps its regions and their states; a copy of another session (`copy_of`) takes their states from
+        // that session's map (the copied entities are those of its loaded regions). Tells the engine's router what came
+        // of it (world_opened)
         void open(mut std::ecs::world& world, std::option<std::ecs::world&> copy_of) mut {
 
-            std::filesystem::path main = folder / "main.world";
-            if (world_plugin::is_blank_file(main)) {
-                std::println(f"world: {project.as_str()} has no world yet; writing the sample dungeon");
-                if (world_plugin::write_sample(project.clone()) is std::error(problem)) {
-                    std::println(f"world: the sample can't be written: {problem.as_str()}");
-                    return;
-                }
+            if (world_file.as_str().is_empty()) {
+                if (verbose) { std::println("world: the project names no world to start with (project.edp: world = ...)"); }
+                return;
             }
+            std::filesystem::path main = world_file.clone();
             std::string text = match (std::filesystem::read_text(main)) {
                 std::ok(t) => move t,
                 std::error(e) => {
-                    std::println(f"world: {main.as_str()} can't be read [{e}]");
+                    tell(false, std::string{}, std::format(f"{main.as_str()} can't be read [{e}]"));
                     return;
                 },
             };
@@ -285,11 +301,12 @@ namespace world_plugin {
             document = match (world_plugin::read_world(text.as_str(), mut fresh)) {
                 std::ok(doc) => move doc,
                 std::error(problem) => {
-                    std::println(f"world: {main.as_str()}:{problem.line}: {problem.message.as_str()}");
+                    tell(false, std::string{}, std::format(f"{main.as_str()}:{problem.line}: {problem.message.as_str()}"));
                     return;
                 },
             };
             fresh.file = main.clone();
+            if (fresh.name.is_empty()) { fresh.name = std::string::from(main.stem()); }
             match (copy_of) {
                 std::some(original) => {
                     if (original.has_resource<GLT::world::world_map>()) {
@@ -337,8 +354,105 @@ namespace world_plugin {
             for (usize i : 0..map.regions.length()) { known_counts[i] = map.regions[i].entities; }
             layout = std::some(world_plugin::layout_for(document.settings));
             opened = true;
-            std::println(
-                f"world: {map.name.as_str()} ({map.regions.length()} regions, {map.links.length()} links, {map.layout.as_str()})");
+            ensure_world_entity(mut world);
+            std::println(f"world: {map.name.as_str()} ({map.regions.length()} regions, {map.links.length()} links, {map.layout.as_str()})");
+            if (copy_of.is_none()) { tell(true, map.name.clone(), std::string{}); }
+        }
+
+
+        // Posts world_opened on the engine's router (and prints a failure)
+        void tell(bool ok, std::string name, std::string message) mut {
+
+            if (!ok) { std::println(f"world: {message.as_str()}"); }
+            if (engine_poster is std::some(p)) {
+                _ = p.post(GLT::world::world_opened{ .ok = ok, .file = world_file.clone(), .name = move name, .message = move message });
+            }
+        }
+
+
+        // The file of the world's own entity: "<stem>.global" next to the world file
+        std::filesystem::path global_file() {
+
+            return folder / std::format(f"{world_file.stem()}.global").as_str();
+        }
+
+
+        // The world's own entity and its descendants
+        std::darray<std::ecs::entity> world_entities(mut std::ecs::world& world) {
+
+            mut std::darray<std::ecs::entity> roots = default;
+            world.each([mut &roots](std::ecs::entity e, GLT::world::world_entity& w) { roots.push(e); });
+            mut std::darray<std::ecs::entity> all = default;
+            for (std::ecs::entity root : roots) {
+                world.each_descendant(root, [mut &all](std::ecs::entity e) {
+                    if (!all.contains(e)) { all.push(e); }
+                });
+            }
+            return all;
+        }
+
+
+        // Gives the world its own entity: the one already there (a copy's, the plugin reloaded), else the one of its
+        // .global file, else a new one called "World". Never more than one
+        void ensure_world_entity(mut std::ecs::world& world) mut {
+
+            mut std::darray<std::ecs::entity> found = default;
+            world.each([mut &found](std::ecs::entity e, GLT::world::world_entity& w) { found.push(e); });
+            if (found.is_empty()) {
+                std::filesystem::path file = global_file();
+                match (std::filesystem::read_bytes(file)) {
+                    std::ok(bytes) => {
+                        mut std::archive::reader input = std::archive::reader::of(bytes.as_span());
+                        match (world.load_entities(mut input)) {
+                            std::ok(_) => {},
+                            std::error(e) => std::println(f"world: {file.as_str()} is damaged [{e}]: the world gets a new entity"),
+                        }
+                    },
+                    std::error(_) => {},
+                }
+                world.each([mut &found](std::ecs::entity e, GLT::world::world_entity& w) { found.push(e); });
+            }
+            if (found.is_empty()) {
+                found.push(world.spawn(GLT::world::world_entity{}, GLT::world::name{ .text = std::string::from("World") }));
+            }
+            // one only: the others lose the mark (their components stay)
+            for (usize i : 1..found.length()) { world.remove<GLT::world::world_entity>(found[i]); }
+        }
+
+
+        // Closes the open world (its entities leave the session; what it has unsaved is lost, told) and opens `next`
+        void switch_to(mut std::ecs::world& world, std::filesystem::path next) mut {
+
+            mut usize unsaved = 0;
+            if (world.has_resource<GLT::world::world_map>()) {
+                for (GLT::world::region_info& r : world.resource<GLT::world::world_map>().regions) {
+                    bool kept = match (store) {
+                        std::some(s) => s.kept(r.id).is_some(),
+                        std::none => false,
+                    };
+                    if (r.changed || kept) { unsaved += 1; }
+                }
+            }
+            if (unsaved > 0) { std::println(f"world: the unsaved changes of {unsaved} regions are dropped"); }
+            match (mut store) {
+                std::some(s) => s.stop(),
+                std::none => {},
+            }
+            mut std::darray<std::ecs::entity> members = default;
+            world.each([mut &members](std::ecs::entity e, GLT::world::member& m) { members.push(e); });
+            for (std::ecs::entity e : world_entities(mut world)) { members.push(e); }
+            world.destroy_all(members.as_span());
+            if (verbose) { std::println(f"world: closed ({members.length()} entities); opening {next.as_str()}"); }
+            world.resource_mut<GLT::world::world_map>() = GLT::world::world_map::make();
+            store = std::some(world_plugin::region_store::make());
+            layout = std::none;
+            streams = world_plugin::streamer::make();
+            document = default;
+            opened = false;
+            seen_tick = world.tick();
+            world_file = next.clone();
+            folder = next.parent();
+            open(mut world, std::none);
         }
 
 
@@ -348,26 +462,19 @@ namespace world_plugin {
 
             mut std::darray<u32> touched = default;
             std::ecs::filter moved = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
-            world.each(moved,
-                [mut &touched](GLT::world::member& m, GLT::render::transform& c) { touched.push(m.region.value); });
+            world.each(moved, [mut &touched](GLT::world::member& m, GLT::render::transform& c) { touched.push(m.region.value); });
             std::ecs::filter shown = std::ecs::filter::make().changed<GLT::render::mesh>().since(since);
-            world.each(shown,
-                [mut &touched](GLT::world::member& m, GLT::render::mesh& c) { touched.push(m.region.value); });
+            world.each(shown, [mut &touched](GLT::world::member& m, GLT::render::mesh& c) { touched.push(m.region.value); });
             std::ecs::filter looks = std::ecs::filter::make().changed<GLT::render::material>().since(since);
-            world.each(looks,
-                [mut &touched](GLT::world::member& m, GLT::render::material& c) { touched.push(m.region.value); });
+            world.each(looks, [mut &touched](GLT::world::member& m, GLT::render::material& c) { touched.push(m.region.value); });
             std::ecs::filter lit = std::ecs::filter::make().changed<GLT::render::light>().since(since);
-            world.each(lit,
-                [mut &touched](GLT::world::member& m, GLT::render::light& c) { touched.push(m.region.value); });
+            world.each(lit, [mut &touched](GLT::world::member& m, GLT::render::light& c) { touched.push(m.region.value); });
             std::ecs::filter seen = std::ecs::filter::make().changed<GLT::render::camera>().since(since);
-            world.each(seen,
-                [mut &touched](GLT::world::member& m, GLT::render::camera& c) { touched.push(m.region.value); });
+            world.each(seen, [mut &touched](GLT::world::member& m, GLT::render::camera& c) { touched.push(m.region.value); });
             std::ecs::filter named = std::ecs::filter::make().changed<GLT::world::name>().since(since);
-            world.each(named,
-                [mut &touched](GLT::world::member& m, GLT::world::name& c) { touched.push(m.region.value); });
+            world.each(named, [mut &touched](GLT::world::member& m, GLT::world::name& c) { touched.push(m.region.value); });
             std::ecs::filter filed = std::ecs::filter::make().changed<GLT::world::folder>().since(since);
-            world.each(filed,
-                [mut &touched](GLT::world::member& m, GLT::world::folder& c) { touched.push(m.region.value); });
+            world.each(filed, [mut &touched](GLT::world::member& m, GLT::world::folder& c) { touched.push(m.region.value); });
             std::ecs::filter joined = std::ecs::filter::make().changed<GLT::world::member>().since(since);
             world.each(joined, [mut &touched](GLT::world::member& m) { touched.push(m.region.value); });
             u32 now = world.tick();
@@ -380,70 +487,6 @@ namespace world_plugin {
                     r.changed = true;
                 }
             }
-        }
-
-
-        // GLT_WORLD_TOUR: the camera walks the tour's path at 4 m/s; at its end the world is saved
-        void tour(mut std::ecs::world& world, GLT::world::world_map& map, f32 seconds) mut {
-
-            if (tour_end > 0) { return; }
-            mut std::option<std::ecs::entity> camera = std::none;
-            world.each([mut &camera](std::ecs::entity e, GLT::render::camera& c,
-                GLT::world::member& m) { if (c.active) { camera = std::some(e); } });
-            std::ecs::entity walker = match (camera) {
-                std::some(e) => e,
-                std::none => return,
-            };
-            std::array<world_plugin::waypoint, 7> path = world_plugin::tour_path();
-            mut std::darray<GLT::world::world_point> points = default;
-            for (world_plugin::waypoint& w : path) {
-                match (map.named(w.region)) {
-                    std::some(id) => points.push(map.frame_of(id).to_world(w.at)),
-                    std::none => return,                                    // not the sample dungeon
-                }
-            }
-            toured += 4.0 * seconds;
-            mut f64 left = cast<f64>(toured);
-            mut std::option<GLT::world::world_point> at = std::none;
-            for (usize i : 0..points.length() - 1) {
-                f64 length = points[i + 1].distance(points[i]);
-                if (left <= length) {
-                    at = std::some(points[i] + (points[i + 1] - points[i]) * (left / length));
-                    break;
-                }
-                left -= length;
-            }
-            match (at) {
-                std::some(point) => {
-                    GLT::world::frame frame = map.frame_of(GLT::world::region_of(world, walker));
-                    mut GLT::render::transform& t = world.get_mut<GLT::render::transform>(walker);
-                    t.world.c3 = frame.to_local(point);
-                },
-                std::none => {
-                    // waits out the unload delay at the end, so the regions left behind unload before saving
-                    if (cast<f64>(toured) - cast<f64>(4.0 * (document.settings.unload_delay
-                        + 2.0)) < total_length(points.as_span())) { return; }
-                    tour_end = 1;
-                    if (verbose) {
-                        std::string ended = match (map.find(GLT::world::region_of(world, walker))) {
-                            std::some(r) => r.name.clone(),
-                            std::none => std::string::from("no region"),
-                        };
-                        std::println(f"world: the tour is over in {ended.as_str()}");
-                    }
-                    if (poster is std::some(p)) {
-                        _ = p.post(GLT::world::save_requested{ .reason = std::string::from("the world tour") });
-                    }
-                },
-            }
-        }
-
-
-        f64 total_length(std::span<GLT::world::world_point> points) {
-
-            mut f64 sum = 0.0;
-            for (usize i : 1..points.length()) { sum += points[i].distance(points[i - 1]); }
-            return sum;
         }
 
 
@@ -463,10 +506,10 @@ namespace world_plugin {
                     std::some(m) => m.region,
                     std::none => GLT::world::region_id::none(),
                 };
-                GLT::world::world_point at =
-                    map.frame_of(in).to_world(world.get<GLT::render::transform>(found[i]).world.c3);
-                GLT::world::region_id inside = map.locate(at, in,
-                    document.settings.margin).value_or(GLT::world::region_id::none());
+                GLT::world::world_point at = map.frame_of(in).to_world(world.get<GLT::render::transform>(found[i]).world.c3);
+                // outside every region: still in its own (it is a member there), which must stay loaded: unloading it
+                // would take the observer with it, and the world would load it again (it flickered every unload_delay)
+                GLT::world::region_id inside = map.locate(at, in, document.settings.margin).value_or(in);
                 out.push(GLT::world::observer_view{ .at = at, .region = inside, .weight = weights[i] });
             }
             if (out.is_empty()) {
@@ -485,11 +528,11 @@ namespace world_plugin {
                         std::some(m) => m.region,
                         std::none => GLT::world::region_id::none(),
                     };
-                    GLT::world::world_point at =
-                        map.frame_of(in).to_world(world.get<GLT::render::transform>(e).world.c3);
-                    out.push(GLT::world::observer_view{ .at = at,
-                        .region = map.locate(at, in,
-                        document.settings.margin).value_or(GLT::world::region_id::none()) });
+                    GLT::world::world_point at = map.frame_of(in).to_world(world.get<GLT::render::transform>(e).world.c3);
+                    out.push(GLT::world::observer_view{
+                        .at = at,
+                        .region = map.locate(at, in, document.settings.margin).value_or(in)
+                    });
                 }
             }
             if (out.is_empty() && !document.settings.start.is_empty()) {
@@ -541,8 +584,11 @@ namespace world_plugin {
                                 }
                                 if (verbose) { std::println(f"world: loaded {r.name.as_str()} ({count} entities)"); }
                                 if (poster is std::some(p)) {
-                                    _ = p.post(GLT::world::region_loaded{ .region = r.id, .name = r.name.clone(),
-                                        .entities = count });
+                                    _ = p.post(GLT::world::region_loaded{
+                                        .region = r.id,
+                                        .name = r.name.clone(),
+                                        .entities = count
+                                    });
                                 }
                             },
                             std::error(problem) => {
@@ -578,8 +624,11 @@ namespace world_plugin {
                             f"world: unloaded {r.name.as_str()} ({count} entities{if (changed) { ", kept in memory" } else { "" }})");
                     }
                     if (poster is std::some(p)) {
-                        _ = p.post(GLT::world::region_unloaded{ .region = id, .name = r.name.clone(),
-                            .entities = count });
+                        _ = p.post(GLT::world::region_unloaded{
+                            .region = id,
+                            .name = r.name.clone(),
+                            .entities = count
+                        });
                     }
                 },
                 std::none => {},
@@ -603,14 +652,23 @@ namespace world_plugin {
                     break;
                 }
             }
-            std::filesystem::path main = folder / "main.world";
+            std::filesystem::path main = world_file.clone();
             if (std::filesystem::write_text(main, world_plugin::write_world(map, document).as_str()).is_error()) {
                 failed.push(std::string::from(main.as_str()));
             }
+            // the world's own entity (and what hangs below it): always, it is small
+            std::darray<std::ecs::entity> own = world_entities(mut world);
+            if (!own.is_empty()) {
+                mut std::archive::writer out = std::archive::writer::make();
+                _ = world.save_entities(own.as_span(), mut out);
+                std::filesystem::path file = global_file();
+                if (std::filesystem::write_bytes(file, out.finish().as_span()).is_error()) {
+                    failed.push(std::string::from(file.as_str()));
+                }
+            }
             for (mut GLT::world::region_info& r : map.regions) {
                 std::filesystem::path file = folder / world_plugin::region_file_name(r).as_str();
-                bool loaded =
-                    r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading;
+                bool loaded = r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading;
                 std::darray<u8> bytes = if (loaded) {
                     // a loaded region: when its entities changed, or it has some and no file yet
                     if (!r.changed && (r.entities == 0 || std::filesystem::exists(file))) { continue; }
@@ -651,19 +709,17 @@ namespace world_plugin {
 
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
-            project = ctx.project.root.clone();
+            start = ctx.project.world.clone();
+            ctx.services.templates.add(GLT::asset::asset_template{
+                .label = std::string::from("World"),
+                .extension = std::string::from("world"),
+                .note = std::string::from("An empty world with a start region, to open and fill"),
+                .create = [](std::str file) -> std::result<void, std::string> { return world_plugin::create_world(file); },
+            });
             verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,
             };
-            touring = match (std::env::variable("GLT_WORLD_TOUR")) {
-                std::some(v) => v.as_str() == "1",
-                std::none => false,
-            };
-            // a project without a world gets the sample dungeon (its regions are written when a session opens it)
-            if (world_plugin::is_blank_file(project / "world" / "main.world")) {
-                world_plugin::write_sample_materials(mut ctx.services.materials, mut ctx.services.assets);
-            }
         }
 
 
@@ -675,9 +731,16 @@ namespace world_plugin {
 
         void on_session_start(mut GLT::api::session_context& ctx) mut override {
 
-            // the tour walks the session the engine starts with, not copies of it
-            mut world_plugin::session_world streaming =
-                world_plugin::session_world::make(project.clone(), verbose, touring && ctx.copy_of.is_none());
+            // a tool's preview fills its world itself
+            if (ctx.role == GLT::game::session_role::preview) { return; }
+            // the project's start world, or the one the original session has open (a copy: Play)
+            std::filesystem::path file = match (ctx.copy_of) {
+                std::some(original) => if (original.has_resource<GLT::world::world_map>()) {
+                    original.resource<GLT::world::world_map>().file.clone()
+                } else { start.clone() },
+                std::none => start.clone(),
+            };
+            mut world_plugin::session_world streaming = world_plugin::session_world::make(move file, verbose);
             streaming.connect(mut ctx.events, mut ctx.engine_events);
             if (!ctx.world.has_resource<GLT::world::world_map>()) {
                 ctx.world.set_resource(GLT::world::world_map::make());
@@ -713,11 +776,8 @@ namespace world_plugin {
         }
 
     private:
-        std::filesystem::path                                           project = default;
-        // GLT_WORLD_VERBOSE=1: prints what it loads and unloads
-        bool                                                            verbose = false;
-        // GLT_WORLD_TOUR=1 (see above)
-        bool                                                            touring = false;
+        std::filesystem::path                                           start = default;    // the project's start world ("": none)
+        bool                                                            verbose = false;    // GLT_WORLD_VERBOSE=1
     }
 
     // CLASS PUBLIC ====================================================================================================

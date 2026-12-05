@@ -9,6 +9,10 @@ namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
 
+    // How round (or how deeply cut) the editor's surfaces are (docked windows), before the theme's corner style
+    compile_time f32 surface_cut = 10.0;
+    compile_time f32 control_cut = 6.0;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -50,18 +54,15 @@ namespace GLT::editor {
 
 
     // An icon on a small tile: tinted with the accent when `lit`
-    void icon_tile(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r, std::ui::icon symbol,
-        bool lit);
+    void icon_tile(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r, std::ui::icon symbol, bool lit);
 
 
     // A rounded chip at `r` that can be clicked (filters); true in the frame it was clicked
-    bool chip(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r, std::str label, bool on,
-        u64 id);
+    bool chip(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r, std::str label, bool on, u64 id);
 
 
     // A segmented control in the flow: the chosen part raised; true in the frame `chosen` changed
-    bool segmented(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::span<std::str> labels,
-        mut usize& chosen, u64 id);
+    bool segmented(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::span<std::str> labels, mut usize& chosen, u64 id);
 
 
     // A divider line across `r`'s bottom

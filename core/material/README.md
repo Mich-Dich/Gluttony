@@ -19,7 +19,7 @@ The model is Unreal's, kept small:
 
 ## Files
 
-Materials, instances and textures are binary asset files of the project's content (`<project>/asset`), kept by the
+Materials, instances and textures are binary asset files of the project's content (`<project>/content`), kept by the
 registry every session shares (`ctx.services.assets`, std::asset): kinds `glt.material`, `glt.material_instance` and
 `glt.texture`. Their ids survive moves and renames, and a file changed on disk is reloaded.
 

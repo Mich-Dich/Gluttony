@@ -41,8 +41,7 @@ namespace GLT::platform {
 
 
         // Makes a window and posts window_opened with `token`
-        std::result<GLT::platform::window_handle, std::windowing::error> open(GLT::platform::window_attributes& wanted,
-            u64 token) mut;
+        std::result<GLT::platform::window_handle, std::windowing::error> open(GLT::platform::window_attributes& wanted, u64 token) mut;
 
 
         // Closes the window: its handle (and every copy) is invalid from now on. Posts window_closed

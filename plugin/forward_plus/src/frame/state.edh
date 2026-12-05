@@ -3,12 +3,14 @@ import std;
 import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
+import engine::plugin_system::i_renderer;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
 namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
 namespace shaders = std::graphics::shaders;
 
 namespace forward_plus {
@@ -20,9 +22,9 @@ namespace forward_plus {
 
     compile_time u32                                                depth_slices = 24;
 
-    compile_time u32                                                lights_per_cluster = 128;       // The most lights a cluster lists (shader/common.glsl says the same)
+    compile_time u32                                                lights_per_cluster = 128;                              // The most lights a cluster lists (shader/common.glsl says the same)
 
-    compile_time u32                                                frames_in_flight = 2;           // Frames the CPU records ahead of the GPU
+    compile_time u32                                                frames_in_flight = 2;                                  // Frames the CPU records ahead of the GPU
 
     // The formats of the frame's targets
     compile_time i32                                                hdr_format = vk::VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -31,10 +33,27 @@ namespace forward_plus {
 
     compile_time i32                                                offscreen_format = vk::VK_FORMAT_R8G8B8A8_UNORM;
 
-    // The views the renderer offers (GLT::api::offscreen_target::offer_views), in the order of frame_globals.view_mode
-    compile_time std::array<std::str, 4>            view_names = ["Lit", "Light complexity", "Base colour", "Normals"];
+    compile_time std::array<std::str, 10>           view_names = ["Lit", "Light complexity", "Base colour", "Normals", "Wireframe", "UV checker", "Triangles", "Detail level", "Clusters", "Ambient occlusion"];    // offered views, in frame_globals.view_mode order
+    compile_time u32                                wireframe_view = 4;     // the triangles' edges over the lit image (when the GPU draws polygons as lines)
 
-    compile_time u32                                                draw_constants_size = 96;       // The size of the draws' push constants (shader/draw.glsl)
+    compile_time u32                                                draw_constants_size = 32;                              // The size of the draws' push constants (shader/draw.glsl)
+
+    // A shared vertex and index buffer of a pool holds at least this many vertices and indices (a larger mesh gets a
+    // chunk of its own size)
+    compile_time u32                                                chunk_vertices = 262144;
+
+    compile_time u32                                                chunk_indices = 1048576;
+
+    compile_time u32                                                clusters_per_group = 64;                               // shader/clusters.comp's work items
+    compile_time usize                                              hierarchy_head_entries = 52;                           // hierarchy_header's 416 bytes as 8-byte entries; the queues follow
+    compile_time usize                                              hierarchy_depth_limit = 16;                            // depths below a root the node passes go
+
+    // draw_record.mode
+    compile_time u32                                                record_clusters = 1;                                   // drawn by the cluster culling
+
+    compile_time u32                                                record_cone = 2;                                       // backface cones may cull clusters
+
+    compile_time u32                                                record_fixed = 4;                                      // its command at group base + slot, written even when culled
 
     // The vertex attributes a mesh has, as bits of mesh_key.attributes (and of a shader variant)
     compile_time u32                                                has_normal = 1;
@@ -45,13 +64,33 @@ namespace forward_plus {
 
     compile_time u32                                                has_tangent = 8;
 
-    compile_time u64                                                texture_idle_frames = 240;      // A texture not used by any draw for this many frames is freed
+    compile_time u64                                                texture_idle_frames = 240;                             // A texture not used by any draw for this many frames is freed
+
+    compile_time u32                                                bloom_levels = 6;
+
+    // The shadow atlas: one depth image of shadow_atlas_size² cut into cells of shadow_cell pixels; a sun's cascade or
+    // an important spot light takes 2 x 2 cells, other spot lights one, a point light six (its cube's faces)
+    compile_time u32                                                shadow_atlas_size = 4096;
+
+    compile_time u32                                                shadow_cell = 512;
+
+    compile_time u32                                                shadow_cascades = 4;
+
+    compile_time usize                                              max_shadow_views = 32;
+
+    compile_time u32                                                record_no_shadow = 8;                                  // draw_record.mode: casts no shadow (blended)
+
+    compile_time u32                                                shadow_culling = 1;
+
+    compile_time u64                                                shadow_globals_stride = 512;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+
+    compile_time u64                                                exposure_bytes = 1040;                                 // shader/post.glsl's exposure_data
 
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 368 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 512 bytes, laid out as std430
     struct frame_globals {
 
         std::math::mat4                                             view = default;
@@ -72,7 +111,36 @@ namespace forward_plus {
         std::math::vec4                                             ambient = default;
         u64                                                         lights = 0;
         f32                                                         time = 0.0;
-        u32                                                         pad = 0;
+        u32                                                         forced_level = u32::max;    // every mesh at this level (u32::max: by size)
+        f32                                                         error_scale = 1.0;          // multiplies the errors clusters may show
+        u32                                                         use_occlusion = 0;          // 1: the forward pass reads the ambient occlusion (the camera's frame)
+        u64                                                         shadows = 0;                // the shadow views (shadow_view each)
+        u32                                                         shadow_count = 0;
+        u32                                                         shadow_pad = 0;
+        u32                                                         shadow_pad_1 = 0;           // the vec4s below start at 400 (std430: 16 bytes apart)
+        u32                                                         shadow_pad_2 = 0;
+        std::math::vec4                                             ambient_below = default;    // the ambient light from below (`ambient`: from above)
+        std::math::vec4                                             sky = default;              // x: 1 when the sky cube is drawn (0: the clear colour)
+        std::math::vec4                                             sky_pad_1 = default;
+        std::math::vec4                                             sky_pad_2 = default;
+        std::math::vec4                                             sun = default;              // cos of the disc's half size, its brightness, its light (-1: none)
+        std::math::vec4                                             fog_color = default;        // rgb, density
+        std::math::vec4                                             fog = default;              // height, falloff, start, scattering
+    }
+
+
+    // A view of the shadow atlas (shader/shadows.glsl, shadow_view): 112 bytes. Where in the atlas (uv), how a world
+    // position (camera relative) gets there, and for the normal offset how large a texel is: at distance 1 for a
+    // perspective view, everywhere for an orthographic one
+    struct shadow_view {
+
+        std::math::mat4                                             view_projection = default;
+        std::math::vec4                                             rect = default;             // x, y, width, height in the atlas (0 to 1)
+        std::math::vec4                                             position = default;         // xyz the light's position (perspective), w 1 for perspective
+        f32                                                         texel = 0.0;                // a texel's size in world units (at distance 1 when perspective)
+        f32                                                         split = 0.0;                // cascades: the view distance it covers up to
+        f32                                                         softness = 0.0;             // the filter's radius in texels
+        f32                                                         pad = 0.0;
     }
 
 
@@ -83,18 +151,149 @@ namespace forward_plus {
         std::math::vec4                                             color_intensity = default;
         std::math::vec4                                             direction_kind = default;
         std::math::vec4                                             cone = default;
+        std::math::vec4                                             shadow = std::math::vec4::make(-1.0, 0.0, 0.0, 0.0);    // its first shadow view (-1: none), how many
     }
 
 
-    // The push constants of every draw (shader/draw.glsl): 96 bytes
+    // The push constants of every draw (shader/draw.glsl): 32 bytes. What a draw is (its model matrix and material)
+    // is its instance; the vertex shader finds it through the draw's info, at gl_InstanceIndex (the first instance of
+    // its command)
     struct draw_constants {
 
-        std::math::mat4                                             model = default;
         u64                                                         frame = 0;
         u64                                                         clusters = 0;
-        u64                                                         material = 0;           // the address of the draw's parameter block
+        u64                                                         instances = 0;
+        u64                                                         infos = 0;
+    }
+
+
+    // A drawn object (shader/draw.glsl, draw_instance): 80 bytes
+    struct gpu_instance {
+
+        std::math::mat4                                             model = default;
+        u64                                                         material = 0;           // the address of its parameter block
         u32                                                         flags = 0;
         f32                                                         alpha_cutoff = 0.5;
+    }
+
+
+    // Which instance a command draws and what debug views colour it by (level << 24 | cluster or instance)
+    struct draw_info {
+
+        u32                                                         instance = 0;
+        u32                                                         debug = 0;
+    }
+
+
+    // A part of an instance as the culling reads it (shader/instances.comp, clusters.comp): 160 bytes. Its mesh's
+    // sphere in its own space (w < 0: never culled), the instance and the command group it draws into, and either its
+    // levels of detail (first index, count and screen size of each, `level_count` of them, culled below `cull_size`)
+    // or (mode record_clusters) its clusters at `clusters`, drawn from `first_index[0]` with the cut at `threshold`
+    struct draw_record {
+
+        std::math::vec4                                             sphere = default;
+        u32                                                         instance = 0;
+        u32                                                         group = 0;
+        u32                                                         level_count = 1;
+        u32                                                         mode = 0;
+        i32                                                         vertex_offset = 0;
+        f32                                                         cull_size = 0.0;
+        u64                                                         clusters = 0;
+        u32                                                         slot = 0;               // record_fixed: its command in the group
+        u32                                                         debug_base = 0;         // its first cluster's number (debug colours)
+        f32                                                         threshold = 0.0;        // the error the cut may show, a fraction of the height
+        f32                                                         error_scale = 1.0;
+        std::array<u32, 8>                                          first_index = [0, 0, 0, 0, 0, 0, 0, 0];
+        std::array<u32, 8>                                          index_count = [0, 0, 0, 0, 0, 0, 0, 0];
+        std::array<f32, 8>                                          screen_size = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        u64                                                         nodes = 0;              // its mesh's hierarchy (0: none)
+        u32                                                         root = 0;               // its part's root node
+        u32                                                         visible_base = 0;       // its first entry in the visibility (the record's own, then its clusters')
+        u32                                                         shadow_first = 0;       // cluster records: the indices shadow views draw (the part's level 0)
+        u32                                                         shadow_count = 0;
+        u32                                                         padding_0 = 0;
+        u32                                                         padding_1 = 0;
+    }
+
+
+    // An entry of the hierarchy's queues: the record and the node (of its mesh) to test
+    struct node_work {
+
+        u32                                                         record = 0;
+        u32                                                         node = 0;
+    }
+
+
+    // The head of the hierarchy buffer (shader/culling.glsl, hierarchy_data): 416 bytes, then the queues' entries.
+    // Per depth below the roots its queue's dispatch (workgroups x, y, z, entries) and where its entries are (first,
+    // capacity); the cluster culling's dispatch (work items, 1, 1, -) and how many work items fit; entries dropped
+    struct hierarchy_header {
+
+        std::array<u32, 64>                                         dispatch = default;
+        std::array<u32, 4>                                          work_dispatch = [0, 1, 1, 0];
+        std::array<u32, 32>                                         segments = default;
+        u32                                                         work_capacity = 0;
+        u32                                                         overflow = 0;
+        u32                                                         padding_0 = 0;
+        u32                                                         padding_1 = 0;
+    }
+
+
+    // A range of commands: where the group's commands start and how many it may have (its count is in the slot's counts)
+    struct group_info {
+
+        u32                                                         base = 0;
+        u32                                                         capacity = 0;
+    }
+
+
+    // Clusters of a record the cluster culling tests in one workgroup: `count` (at most clusters_per_group) from `first`
+    struct cluster_work {
+
+        u32                                                         record = 0;
+        u32                                                         first = 0;
+        u32                                                         count = 0;
+        u32                                                         padding = 0;
+    }
+
+
+    // What the culling counts in a frame (read back once the frame's slot comes round again)
+    struct draw_counters {
+
+        u32                                                         drawn = 0;
+        u32                                                         culled = 0;
+        u32                                                         triangles = 0;
+        u32                                                         records = 0;
+        u32                                                         clusters = 0;
+        u32                                                         lod_draws = 0;
+        u32                                                         nodes = 0;
+        u32                                                         occluded = 0;
+    }
+
+
+    // The push constants of the instance and the cluster culling (shader/instances.comp, clusters.comp)
+    struct instance_constants {
+
+        u64                                                         frame = 0;
+        u64                                                         records = 0;
+        u64                                                         instances = 0;
+        u64                                                         groups = 0;
+        u64                                                         counts = 0;
+        u64                                                         commands = 0;
+        u64                                                         infos = 0;
+        u64                                                         counters = 0;
+        u64                                                         work = 0;               // cluster culling: its work items
+        u64                                                         hierarchy = 0;          // the hierarchy's queues and dispatches
+        u64                                                         hzb = 0;                // the depth pyramid (phase 1, and the passes building it)
+        u64                                                         visibility = 0;         // what was seen last frame (0: no occlusion culling)
+        u32                                                         count = 0;              // records
+        u32                                                         compact = 1;            // commands packed by an atomic count per group
+        u32                                                         depth = 0;              // the node pass: the depth it reads; the pyramid pass: the level it makes
+        u32                                                         phase = 0;              // 0: what was seen last frame, 1: the rest, tested against the depth pyramid
+        u32                                                         hzb_width = 0;          // the pyramid's level 0 (the depth image)
+        u32                                                         hzb_height = 0;
+        u32                                                         hzb_levels = 0;
+        u32                                                         group_count = 0;        // phase 1's counts follow phase 0's
     }
 
 
@@ -106,11 +305,58 @@ namespace forward_plus {
     }
 
 
-    // The push constants of the tonemapping (shader/tonemap.frag)
+    // The push constants of the tonemapping (shader/tonemap.frag): 32 bytes
     struct tonemap_constants {
 
-        f32                                                         exposure = 1.0;
+        u64                                                         data = 0;               // the exposure (read when metered is 1)
+        f32                                                         exposure = 1.0;         // used when metered is 0
+        f32                                                         bloom = 0.0;            // how much of the image is bloom
         u32                                                         view_mode = 0;
+        u32                                                         tonemapper = 0;         // 0 ACES, 1 AgX, 2 PBR Neutral
+        f32                                                         vignette = 0.0;
+        u32                                                         metered = 0;
+    }
+
+
+    // The push constants of the exposure's adaptation (shader/adapt.comp; the histogram reads `data` only): 40 bytes
+    struct adapt_constants {
+
+        u64                                                         data = 0;
+        f32                                                         min_ev = -8.0;
+        f32                                                         max_ev = 10.0;
+        f32                                                         delta_time = 0.0;
+        f32                                                         compensation = 0.0;
+        f32                                                         adapt_brighter = 0.8;
+        f32                                                         adapt_darker = 3.0;
+        f32                                                         manual_ev = 0.0;
+        u32                                                         mode = 0;               // 0 automatic, 1 manual
+    }
+
+
+    // The push constants of the ambient occlusion and its blur (shader/ssao.comp, ssao_blur.comp): 16 bytes
+    struct occlusion_constants {
+
+        u64                                                         frame = 0;
+        f32                                                         radius = 0.8;
+        f32                                                         strength = 0.0;
+    }
+
+
+    // What the forward pass lights with besides the lights: the shadow atlas and the ambient occlusion
+    struct lighting_inputs {
+
+        rg::texture                                                 atlas = default;
+        rg::texture                                                 occlusion = default;
+    }
+
+
+    // The push constants of the bloom passes (shader/bloom_down.comp, bloom_up.comp): 16 bytes
+    struct bloom_constants {
+
+        f32                                                         source_texel_x = 0.0;
+        f32                                                         source_texel_y = 0.0;
+        u32                                                         first = 0;
+        f32                                                         radius = 0.7;
     }
 
 
@@ -156,27 +402,94 @@ namespace forward_plus {
     }
 
 
-    // The pipelines of a mesh key with a material variant: the forward pass's, and the depth prepass's (opaque and
-    // masked triangles)
+    // The pipelines of a mesh key with a material variant: the forward pass's, the depth prepass's (opaque and
+    // masked triangles) and the Wireframe view's
     struct mesh_pipelines {
 
         vk::pipeline<GLT::platform::vulkan>                         forward;
         std::option<vk::pipeline<GLT::platform::vulkan>>            depth = std::none;
+        // the Wireframe view's edges of the triangles (opaque and masked ones, when the GPU draws lines of polygons)
+        std::option<vk::pipeline<GLT::platform::vulkan>>            wire = std::none;
+        // the shadow views' depth (opaque and masked triangles): biased, both faces; clamped for a sun's cascades
+        // (casters between the sun and the view count), clipped for spot and point lights (what is behind a light's
+        // near plane, around the light itself, mustn't cover everything)
+        std::option<vk::pipeline<GLT::platform::vulkan>>            shadow = std::none;
+        std::option<vk::pipeline<GLT::platform::vulkan>>            shadow_clipped = std::none;
     }
 
 
-    // A geometry on the GPU: one vertex buffer per stream, its indices and which streams hold the attributes
-    struct gpu_mesh {
+    // A range of a pool chunk's vertices or indices
+    struct pool_range {
+
+        u32                                                         start = 0;
+        u32                                                         count = 0;
+    }
+
+
+    // One shared vertex buffer per stream and one index buffer, suballocated to meshes (first fit, freed ranges merged)
+    struct pool_chunk {
 
         std::darray<vk::buffer<GLT::platform::vulkan>>              streams = default;
-        std::option<vk::buffer<GLT::platform::vulkan>>              indices = std::none;
-        u32                                                         count = 0;              // indices, or elements without them
-        // the parts drawn with their own materials (index ranges); empty: one draw of everything
-        std::darray<GLT::render::submesh>                           parts = default;
+        vk::buffer<GLT::platform::vulkan>                           indices;
+        u32                                                         vertex_capacity = 0;
+        u32                                                         index_capacity = 0;
+        std::darray<forward_plus::pool_range>                       free_vertices = default;
+        std::darray<forward_plus::pool_range>                       free_indices = default;
+    }
+
+
+    // The meshes of one vertex input: the same mesh key and the same streams (strides, which stream holds which
+    // attribute), so a group of draws binds its buffers once
+    struct mesh_pool {
+
+        usize                                                       key = 0;
+        std::darray<u32>                                            strides = default;
+        std::array<i32, 5>                                          stream_of = [0, -1, -1, -1, -1];    // position, normal, colour, uv, tangent
+        std::darray<forward_plus::pool_chunk>                       chunks = default;
+    }
+
+
+    // Ranges freed while frames in flight may still read them, given back once they can't
+    struct pending_free {
+
+        usize                                                       pool = 0;
+        usize                                                       chunk = 0;
+        forward_plus::pool_range                                    vertices = default;
+        forward_plus::pool_range                                    indices = default;
+        u64                                                         pass = 0;
+    }
+
+
+    // A geometry on the GPU: its vertices and indices in a pool chunk (level 0's indices first, then its levels' and
+    // its clusters'), its parts, its levels and clusters, and which streams hold the attributes
+    struct gpu_mesh {
+
+        usize                                                       pool = 0;
+        usize                                                       chunk = 0;
+        forward_plus::pool_range                                    vertices = default;
+        forward_plus::pool_range                                    index_range = default;  // count 0: not indexed
+        u32                                                         count = 0;              // level 0's indices, or elements without them
+        u32                                                         lod_base = 0;           // its levels' indices, after level 0's
+        u32                                                         cluster_base = 0;       // its clusters' indices, after the levels'
+        std::darray<GLT::render::submesh>                           parts = default;        // index ranges with their own materials; empty: one draw
+        std::darray<GLT::render::lod_level>                         levels = default;       // levels 1..
+        std::darray<GLT::render::submesh>                           lod_ranges = default;   // per level, per part (into the levels' indices)
+        f32                                                         cull_size = 0.0;
+        std::option<vk::buffer<GLT::platform::vulkan>>              clusters = std::none;   // GLT::render::cluster each
+        std::darray<GLT::render::cluster_part>                      cluster_parts = default;
+        // the hierarchy over the clusters (none: every cluster of a part is tested): its nodes, per part its root, how
+        // many nodes each depth below the root has and how many work items its leaves can make
+        std::option<vk::buffer<GLT::platform::vulkan>>              nodes = std::none;      // GLT::render::cluster_node each
+        std::darray<u32>                                            cluster_roots = default;
+        std::darray<std::array<u32, 16>>                            node_depths = default;
+        std::darray<u32>                                            leaf_items = default;
+        GLT::render::detail_mode                                    mode = GLT::render::detail_mode::discrete_lods;
+        GLT::render::cluster_settings                               clustering = default;
         usize                                                       key = 0;                // an index into render_state.keys
-        // has_normal | has_color | has_uv | has_tangent
-        u32                                                         attributes = 0;
+        u32                                                         attributes = 0;         // has_normal | has_color | has_uv | has_tangent
         bool                                                        lit = true;             // triangles: in the depth prepass, shaded
+        // its bounding sphere in its own space (w < 0: unknown, never culled)
+        std::math::vec4                                             sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);
         usize                                                       position_stream = 0;
         std::option<usize>                                          normal_stream = std::none;
         std::option<usize>                                          color_stream = std::none;
@@ -233,8 +546,7 @@ namespace forward_plus {
 
         forward_plus::mesh_ref                                      mesh = forward_plus::mesh_ref::shape(0);
         std::math::mat4                                             model = default;
-        // the indices drawn (a part of an indexed mesh); count 0: the whole mesh
-        u32                                                         first_index = 0;
+        u32                                                         first_index = 0;        // count 0: the whole mesh
         u32                                                         index_count = 0;
         usize                                                       pipelines = 0;          // an index into render_state.pipelines
         u64                                                         material = 0;           // the parameter block's address
@@ -242,23 +554,72 @@ namespace forward_plus {
         f32                                                         alpha_cutoff = 0.5;
         forward_plus::draw_order                                    order = forward_plus::draw_order::surface;
         f32                                                         distance = 0.0;         // from the camera, for sorting blended draws
+        bool                                                        two_sided = false;
+        u32                                                         part = 0;               // which part of its mesh
+        u32                                                         instance = 0;           // its gpu_instance this frame
+        u32                                                         group = u32::max;       // its command group (u32::max: drawn directly)
+        u32                                                         info = 0;               // drawn directly: its draw_info
+    }
+
+
+    // Draws of one pipeline from one pool chunk, drawn with one indirect call: `capacity` commands from `base`
+    struct draw_group {
+
+        usize                                                       pipelines = 0;
+        usize                                                       pool = 0;
+        usize                                                       chunk = 0;
+        forward_plus::draw_order                                    order = forward_plus::draw_order::surface;
+        u32                                                         base = 0;
+        u32                                                         capacity = 0;
+    }
+
+
+    // A buffer of a frame slot that grows: `capacity` elements of `size` bytes
+    struct slot_buffer {
+
+        vk::buffer<GLT::platform::vulkan>                           buffer;
+        usize                                                       capacity = 0;
+        usize                                                       size = 4;
+        u32                                                         usage = 0;
+        vk::memory_usage                                            memory = vk::memory_usage::gpu_upload;
     }
 
 
     // What one frame in flight writes on the CPU: the frame's data, the lights, the parameter blocks, the preview's
-    // frame data and lights, and the tonemapping's descriptor sets. A slot is written again only after the GPU finished
-    // its last frame
+    // frame data and lights, the tonemapping's descriptor sets and the instance culling's records. A slot is written
+    // again only after the GPU finished its last frame
     struct frame_slot {
 
         vk::buffer<GLT::platform::vulkan>                           globals;
         vk::buffer<GLT::platform::vulkan>                           lights;
         usize                                                       light_capacity = 0;
         vk::buffer<GLT::platform::vulkan>                           parameters;
-        usize                                                       parameter_capacity = 0; // bytes
+        usize                                                       parameter_capacity = 0;    // bytes
         vk::buffer<GLT::platform::vulkan>                           preview_globals;
+        vk::buffer<GLT::platform::vulkan>                           shadow_globals;     // per shadow view its frame_globals (shadow_globals_stride apart)
+        vk::buffer<GLT::platform::vulkan>                           shadow_views;       // shadow_view each
         vk::buffer<GLT::platform::vulkan>                           preview_lights;
         vk::descriptor_arena<GLT::platform::vulkan>                 sets;
+        forward_plus::slot_buffer                                   hierarchy;          // hierarchy_header, then node_work entries
+        forward_plus::slot_buffer                                   visibility;         // per record and cluster: seen (GPU written; read in this slot's next frame)
+        u32                                                         hierarchy_depths = 0;   // node passes this frame
+        // the culling: instances, records, groups and cluster work (CPU written), commands (GPU written), their
+        // counts per group, the draws' infos (GPU written; the direct draws' after them, CPU written) and the counters
+        forward_plus::slot_buffer                                   instances;
+        forward_plus::slot_buffer                                   records;
+        forward_plus::slot_buffer                                   groups;
+        forward_plus::slot_buffer                                   counts;
+        forward_plus::slot_buffer                                   work;
+        forward_plus::slot_buffer                                   commands;
+        forward_plus::slot_buffer                                   infos;
+        vk::buffer<GLT::platform::vulkan>                           counters;
+        u32                                                         record_count = 0;
+        u32                                                         work_count = 0;
+        u32                                                         command_count = 0;      // indirect ones; the direct draws' infos follow
+        u64                                                         counted_frame = 0;      // the frame its counters are of
     }
+
+
 
 
     // The shader modules every material shares (handles of the plugin's vk::shader objects)
@@ -267,6 +628,11 @@ namespace forward_plus {
         u64                                                         depth = 0;              // the prepass of opaque materials
         u64                                                         tonemap_vertex = 0;
         u64                                                         tonemap_fragment = 0;
+        u64                                                         histogram = 0;          // the post-processing's compute shaders
+        u64                                                         adapt = 0;
+        u64                                                         bloom_down = 0;
+        u64                                                         bloom_up = 0;
+        u64                                                         wire = 0;               // the Wireframe view's edges (0: none)
     }
 
 
@@ -296,11 +662,44 @@ namespace forward_plus {
         vk::set_layout<GLT::platform::vulkan>                       tonemap_set;
         vk::pipeline_layout<GLT::platform::vulkan>                  tonemap_layout;
         vk::pipeline<GLT::platform::vulkan>                         cull;
-        vk::bindless<GLT::platform::vulkan>                         table;                  // every texture and the material samplers
+        vk::pipeline_layout<GLT::platform::vulkan>                  instance_layout;
+        vk::pipeline<GLT::platform::vulkan>                         instances;                          // the instance culling
+        vk::pipeline<GLT::platform::vulkan>                         cluster_cull;                       // the cluster culling (virtual geometry)
+        vk::pipeline<GLT::platform::vulkan>                         node_cull;                          // the cluster hierarchy's passes
+        vk::pipeline<GLT::platform::vulkan>                         pyramid;                            // the depth pyramid's levels
+        // post-processing: a set of a sampled image and a storage image, the layout of its compute passes, the
+        // exposure's histogram and adaptation, the bloom's down and up passes
+        vk::set_layout<GLT::platform::vulkan>                       filter_set;
+        vk::pipeline_layout<GLT::platform::vulkan>                  post_layout;
+        vk::pipeline<GLT::platform::vulkan>                         histogram;
+        vk::pipeline<GLT::platform::vulkan>                         adapt;
+        vk::pipeline<GLT::platform::vulkan>                         bloom_down;
+        vk::pipeline<GLT::platform::vulkan>                         bloom_up;
+        vk::pipeline<GLT::platform::vulkan>                         ssao;                               // the ambient occlusion and its blur
+        vk::pipeline<GLT::platform::vulkan>                         ssao_blur;
+        vk::sampler<GLT::platform::vulkan>                          nearest;                            // texel reads (depth: no filtering)
+        vk::buffer<GLT::platform::vulkan>                           exposure;                           // shader/post.glsl's exposure_data, kept from frame to frame
+        // the forward pass's set 1: the shadow atlas (read with a comparison sampler), the ambient occlusion and the sky
+        vk::set_layout<GLT::platform::vulkan>                       lighting_set;
+        vk::gpu_image<GLT::platform::vulkan>                        sky_cube;                           // the world's sky_cubemap (a black texel without one)
+        u64                                                         sky_version = 0;                    // the sky_cubemap's version in sky_cube
+        vk::sampler<GLT::platform::vulkan>                          shadow_sampler;
+        bool                                                        depth_clamp = false;                // the GPU clamps depth (shadow pipelines)
+        std::option<vk::pipeline<GLT::platform::vulkan>>            sky = std::none;                    // the sky behind the surfaces (shader/sky.frag)
+        u32                                                         shadow_count = 0;                   // this frame's shadow views (each a phase of the culling)
+        std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views
+        bool                                                        indirect_count = false;             // vkCmdDrawIndexedIndirectCount
+        bool                                                        multi_draw = false;                 // several commands per indirect call
+        // two-phase occlusion culling (with indirect counts): what was seen last frame is drawn first, a depth
+        // pyramid is made of it and the rest is tested against it; each group has a second range of commands
+        bool                                                        occlusion = false;
+        vk::bindless<GLT::platform::vulkan>                         table;                              // every texture and the material samplers
         vk::sampler<GLT::platform::vulkan>                          linear;
-        std::darray<vk::sampler<GLT::platform::vulkan>>             material_samplers = default;   // by wrap * 2 + filter
+        std::darray<vk::sampler<GLT::platform::vulkan>>             material_samplers = default;        // by wrap * 2 + filter
         std::darray<u32>                                            sampler_indices = default;          // their indices in the table
         forward_plus::shader_handles                                shaders = default;
+        // what every material variant is compiled with for this GPU ("#define HAS_PRIMITIVE_ID 1": gl_PrimitiveID)
+        std::string                                                 device_defines = default;
         std::darray<forward_plus::mesh_key>                         keys = default;
         std::hash_map<u64, forward_plus::variant_state>             variant_of =
             std::hash_map<u64, forward_plus::variant_state>::with_capacity(32);
@@ -311,17 +710,22 @@ namespace forward_plus {
         std::darray<vk::pipeline<GLT::platform::vulkan>>            tonemaps = default;
         std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>     meshes =
             std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
-        std::darray<forward_plus::gpu_mesh>                         shapes = default;       // the previews' sphere, cube and plane
+        std::darray<forward_plus::gpu_mesh>                         shapes = default;                   // the previews' sphere, cube and plane
         std::hash_map<u64, forward_plus::gpu_texture>               textures =
             std::hash_map<u64, forward_plus::gpu_texture>::with_capacity(32);
         std::darray<forward_plus::frame_slot>                       slots = default;
-        u32                                                         slot = 0;               // the frame being recorded
+        u32                                                         slot = 0;                           // the frame being recorded
         forward_plus::frame_globals                                 globals = default;
-        u64                                                         globals_address = 0;    // of the slot's globals buffer
-        u32                                                         clusters = 1;           // grid_x * grid_y * grid_z
+        u64                                                         globals_address = 0;                // of the slot's globals buffer
+        u32                                                         clusters = 1;                       // grid_x * grid_y * grid_z
         u64                                                         pass = 0;
-        // this frame's, surfaces first, then blended back to front
-        std::darray<forward_plus::draw_item>                        draws = default;
+        std::darray<forward_plus::draw_item>                        draws = default;                    // surfaces first, then blended back to front
+        std::darray<forward_plus::draw_group>                       groups = default;                   // this frame's indirect draws
+        std::darray<forward_plus::mesh_pool>                        pools = default;
+        std::darray<forward_plus::pending_free>                     freed = default;
+        GLT::api::detail_controls                                   detail = default;                   // what the view's host asked for
+        GLT::render::post_process                                   post = default;                     // the camera's exposure, bloom and finish
+        f32                                                         frame_seconds = 0.0;                // the pass's time (exposure adaptation)
         std::option<forward_plus::preview_frame>                    preview = std::none;
     }
 

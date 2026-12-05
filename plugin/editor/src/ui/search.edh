@@ -22,8 +22,7 @@ namespace GLT::editor {
 
 
     // A title with the part that matches the search in the accent
-    void match_text(mut std::ui::painter& p, std::ui::vec2 at, std::str title, std::str query,
-        std::ui::styled::tokens& t);
+    void match_text(mut std::ui::painter& p, std::ui::vec2 at, std::str title, std::str query, std::ui::styled::tokens& t);
 
     // TEMPLATE DECLARATION ============================================================================================
 

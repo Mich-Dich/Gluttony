@@ -1,0 +1,105 @@
+
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What tools ask of mesh processing: statistics of a geometry and an optimized copy of it. A plugin (mesh_optimizer)
+// puts its processor into GLT::game::services.mesh_processing while it is active; without one, a tool says which
+// plugin is missing. Core keeps the contract only, so meshes made while a game runs (procedural generation) and the
+// editor's mesh window use the same code
+//
+//     match (ctx.services.mesh_processing) {
+//         std::some(p) => { std::shared_ptr<GLT::render::geometry_data> better = p->optimize(*data, GLT::render::mesh_optimize_options{})?; },
+//         std::none => {},
+//     }
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How well a geometry's triangles suit the GPU, for a vertex cache of 16 and of 32 entries
+    struct mesh_statistics {
+
+        // vertices shaded per triangle: 0.5 best, 3 worst
+        f32                                         acmr_16 = 0.0;
+        f32                                         acmr_32 = 0.0;
+        // vertices shaded per vertex: 1 best
+        f32                                         atvr_16 = 0.0;
+        f32                                         atvr_32 = 0.0;
+        // vertex bytes read per byte of vertex data: 1 best
+        f32                                         overfetch = 0.0;
+        // pixels shaded per pixel covered, seen from many directions: 1 best
+        f32                                         overdraw = 0.0;
+        u32                                         vertex_size = 0;        // bytes of every stream of one vertex
+    }
+
+
+    // What GLT::render::mesh_processor::optimize does, in this order. The triangles stay the same (and in their part:
+    // every submesh keeps its range); only the order of triangles and vertices changes, and duplicates go
+    struct mesh_optimize_options {
+
+        // vertices with the same bytes in every stream become one
+        bool                                        deduplicate = true;
+        // triangles reordered within each part so vertices shaded once are used again while they are cached
+        bool                                        vertex_cache = true;
+        // triangles reordered within each part for less overdraw, the vertex cache allowed to get worse by
+        // `overdraw_threshold` (1.05: 5 percent)
+        bool                                        overdraw = true;
+        f32                                         overdraw_threshold = 1.05;
+        // vertices reordered in the order the triangles first use them, unused ones dropped
+        bool                                        vertex_fetch = true;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // A processor handed to a worker thread (a long build in the background). Processors promise to be safe on any
+    // thread (GLT::render::mesh_processor), which an interface can't say for its types, so this says it for them
+    struct shared_processor : unsafe std::sendable, unsafe std::shareable {
+
+        std::shared_ptr<GLT::render::mesh_processor> inner;
+    }
+
+    // INTERFACES ======================================================================================================
+
+    // Mesh processing for tools and games. The methods only read `data` and are safe to call from any thread: a tool
+    // or a game hands a clone of the shared processor to a worker thread for long builds
+    interface mesh_processor {
+
+        // The statistics of an indexed triangle geometry (every part together); an error for other topologies or a
+        // geometry without indices
+        std::result<GLT::render::mesh_statistics, std::string> analyze(GLT::render::geometry_data& data);
+
+
+        // A copy of an indexed triangle geometry, optimized as `options` say: the same streams, topology and parts.
+        // Vertices and indices change, so the copy keeps the detail's settings and mode, nothing built
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> optimize(
+            GLT::render::geometry_data& data, GLT::render::mesh_optimize_options options);
+
+
+        // A copy of an indexed triangle geometry with its levels of detail built as `settings` say (every level from
+        // level 0, per part); its clusters stay. Vertices the levels need for normals of their own are added after the
+        // geometry's (mesh_detail.lod_vertex_start)
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_lods(
+            GLT::render::geometry_data& data, GLT::render::lod_settings settings);
+
+
+        // A copy of an indexed triangle geometry with its cluster hierarchy built as `settings` say (per part, the
+        // part's borders kept); its levels of detail stay
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_clusters(
+            GLT::render::geometry_data& data, GLT::render::cluster_settings settings);
+    }
+
+}

@@ -3,6 +3,7 @@ import std;
 import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
+import engine::render::mesh;
 import frame::state;
 
 
@@ -96,6 +97,90 @@ namespace forward_plus {
             || topology == vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     }
 
+
+    // `count` from the first free range of `free` that holds them; none when none does
+    private std::option<u32> take_range(mut std::darray<forward_plus::pool_range>& free, u32 count) {
+
+        if (count == 0) { return std::some(0); }
+        for (usize i : 0..free.length()) {
+            if (free[i].count >= count) {
+                u32 start = free[i].start;
+                free[i].start += count;
+                free[i].count -= count;
+                if (free[i].count == 0) { _ = free.remove(i); }
+                return std::some(start);
+            }
+        }
+        return std::none;
+    }
+
+
+    // `r` back into `free` (kept sorted, neighbours merged)
+    private void give_range(mut std::darray<forward_plus::pool_range>& free, forward_plus::pool_range r) {
+
+        if (r.count == 0) { return; }
+        mut usize at = 0;
+        while (at < free.length() && free[at].start < r.start) { at += 1; }
+        free.insert(at, r);
+        if (at + 1 < free.length() && free[at].start + free[at].count == free[at + 1].start) {
+            free[at].count += free[at + 1].count;
+            _ = free.remove(at + 1);
+        }
+        if (at > 0 && free[at - 1].start + free[at - 1].count == free[at].start) {
+            free[at - 1].count += free[at].count;
+            _ = free.remove(at);
+        }
+    }
+
+
+    private bool same_strides(std::span<u32> a, std::span<u32> b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) { if (a[i] != b[i]) { return false; } }
+        return true;
+    }
+
+
+    private bool same_streams(std::array<i32, 5> a, std::array<i32, 5> b) {
+
+        for (usize i : 0..5) { if (a[i] != b[i]) { return false; } }
+        return true;
+    }
+
+
+    // A chunk of the pool's layout holding at least `vertices` and `indices`
+    private std::result<forward_plus::pool_chunk, std::string> make_chunk(vk::device<GLT::platform::vulkan>& g, forward_plus::mesh_pool& pool, u32 vertices, u32 indices) {
+
+        u32 vertex_capacity = vertices.max(forward_plus::chunk_vertices);
+        u32 index_capacity = indices.max(forward_plus::chunk_indices);
+        mut std::darray<vk::buffer<GLT::platform::vulkan>> streams = default;
+        for (u32 stride : pool.strides) {
+            streams.push(vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(vertex_capacity) * cast<u64>(stride.max(4)),
+                .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ vertices"
+            })?);
+        }
+        mut std::darray<forward_plus::pool_range> free_vertices = default;
+        free_vertices.push(forward_plus::pool_range{ .start = 0, .count = vertex_capacity });
+        mut std::darray<forward_plus::pool_range> free_indices = default;
+        free_indices.push(forward_plus::pool_range{ .start = 0, .count = index_capacity });
+        return std::ok(forward_plus::pool_chunk{
+            .streams = move streams,
+            .indices = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(index_capacity) * 4,
+                .usage = vk::VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ indices"
+            })?,
+            .vertex_capacity = vertex_capacity,
+            .index_capacity = index_capacity,
+            .free_vertices = move free_vertices,
+            .free_indices = move free_indices,
+        });
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -110,8 +195,7 @@ namespace forward_plus {
             GLT::render::topology::line_strip => vk::VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
             GLT::render::topology::triangles => vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             GLT::render::topology::triangle_strip => vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
-            GLT::render::topology::patches => { return std::error(
-                std::string::from("patches need a tessellation renderer")); },
+            GLT::render::topology::patches => { return std::error(std::string::from("patches need a tessellation renderer")); },
         };
         bool lit = forward_plus::is_triangles(topology);
         GLT::render::found_field position = match (data.find_field("position")) {
@@ -179,26 +263,6 @@ namespace forward_plus {
             }
         }
 
-        mut std::darray<vk::buffer<GLT::platform::vulkan>> buffers = default;
-        for (GLT::render::stream& st : streams) {
-            u64 size = cast<u64>(st.bytes.length().max(4));
-            mut vk::buffer<GLT::platform::vulkan> b = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
-                .size = size, .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload,
-                .name = "forward+ stream" })?;
-            b.write(0, st.bytes.as_span());
-            buffers.push(move b);
-        }
-        mut std::option<vk::buffer<GLT::platform::vulkan>> index_buffer = std::none;
-        std::span<u32> indices = data.get_indices();
-        mut u32 count = cast::truncate<u32>(data.get_element_count());
-        if (!indices.is_empty()) {
-            mut vk::buffer<GLT::platform::vulkan> b = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
-                .size = cast<u64>(indices.length() * 4), .usage = vk::VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                .memory = vk::memory_usage::gpu_upload, .name = "forward+ indices" })?;
-            b.write(0, indices);
-            index_buffer = std::some(move b);
-            count = cast::truncate<u32>(indices.length());
-        }
         mut usize key_index = s.keys.length();
         for (usize i : 0..s.keys.length()) {
             if (s.keys[i] == key) {
@@ -207,11 +271,142 @@ namespace forward_plus {
             }
         }
         if (key_index == s.keys.length()) { s.keys.push(key); }
+
+        // the pool of this vertex input: the same key, the same streams
+        mut std::darray<u32> strides = default;
+        for (GLT::render::stream& st : streams) { strides.push(cast::truncate<u32>(st.layout.size)); }
+        std::array<i32, 5> stream_of = [cast::truncate<i32>(position.stream),
+            match (normal_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
+            match (color_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
+            match (uv_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
+            match (tangent_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, }];
+        mut usize pool = s.pools.length();
+        for (usize i : 0..s.pools.length()) {
+            if (s.pools[i].key == key_index && forward_plus::same_strides(s.pools[i].strides.as_span(), strides.as_span()) && forward_plus::same_streams(s.pools[i].stream_of, stream_of)) {
+                pool = i;
+                break;
+            }
+        }
+        if (pool == s.pools.length()) {
+            s.pools.push(forward_plus::mesh_pool{ .key = key_index, .strides = strides.clone(), .stream_of = stream_of });
+        }
+
+        // level 0's indices, then the levels', then the clusters'
+        GLT::render::mesh_detail& detail = data.get_detail();
+        std::span<u32> indices = data.get_indices();
+        bool indexed = !indices.is_empty();
+        bool detailed = indexed && lit;
+        u32 lod_count = if (detailed) { cast::truncate<u32>(detail.lod_indices.length()) } else { 0 };
+        u32 cluster_count = if (detailed) { cast::truncate<u32>(detail.cluster_indices.length()) } else { 0 };
+        u32 vertex_count = cast::truncate<u32>(data.get_element_count());
+        u32 index_total = cast::truncate<u32>(indices.length()) + lod_count + cluster_count;
+
+        // room in a chunk: the first with enough, else a new one
+        mut std::option<(usize, u32, u32)> placed = std::none;
+        for (usize c : 0..s.pools[pool].chunks.length()) {
+            mut forward_plus::pool_chunk& chunk = s.pools[pool].chunks[c];
+            match (forward_plus::take_range(mut chunk.free_vertices, vertex_count)) {
+                std::some(v) => {
+                    match (forward_plus::take_range(mut chunk.free_indices, index_total)) {
+                        std::some(i) => {
+                            placed = std::some((c, v, i));
+                            break;
+                        },
+                        std::none => forward_plus::give_range(mut chunk.free_vertices, forward_plus::pool_range{ .start = v, .count = vertex_count }),
+                    }
+                },
+                std::none => {},
+            }
+        }
+        if (placed.is_none()) {
+            mut forward_plus::pool_chunk chunk = forward_plus::make_chunk(g, s.pools[pool], vertex_count, index_total)?;
+            u32 v = forward_plus::take_range(mut chunk.free_vertices, vertex_count).value_or(0);
+            u32 i = forward_plus::take_range(mut chunk.free_indices, index_total).value_or(0);
+            s.pools[pool].chunks.push(move chunk);
+            placed = std::some((s.pools[pool].chunks.length() - 1, v, i));
+        }
+        (usize chunk_at, u32 vertex_start, u32 index_start) = placed.expect("placed");
+        mut forward_plus::pool_chunk& chunk = s.pools[pool].chunks[chunk_at];
+        for (usize i : 0..streams.length()) {
+            u64 stride = cast<u64>(streams[i].layout.size);
+            if (!streams[i].bytes.is_empty()) { chunk.streams[i].write(cast<u64>(vertex_start) * stride, streams[i].bytes.as_span()); }
+        }
+        if (indexed) { chunk.indices.write(cast<u64>(index_start) * 4, indices); }
+        u32 lod_base = cast::truncate<u32>(indices.length());
+        if (lod_count > 0) { chunk.indices.write(cast<u64>(index_start + lod_base) * 4, detail.lod_indices.as_span()); }
+        u32 cluster_base = lod_base + lod_count;
+        if (cluster_count > 0) { chunk.indices.write(cast<u64>(index_start + cluster_base) * 4, detail.cluster_indices.as_span()); }
+        mut std::option<vk::buffer<GLT::platform::vulkan>> cluster_buffer = std::none;
+        if (cluster_count > 0 && !detail.clusters.is_empty()) {
+            mut vk::buffer<GLT::platform::vulkan> b = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(detail.clusters.length() * std::size_of<GLT::render::cluster>()),
+                .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ clusters"
+            })?;
+            b.write(0, detail.clusters.as_span());
+            cluster_buffer = std::some(move b);
+        }
+        // the hierarchy: its nodes, and per part how many nodes each depth has and how many work items its leaves make
+        mut std::option<vk::buffer<GLT::platform::vulkan>> node_buffer = std::none;
+        mut std::darray<std::array<u32, 16>> node_depths = default;
+        mut std::darray<u32> leaf_items = default;
+        bool hierarchy = cluster_buffer.is_some() && !detail.cluster_nodes.is_empty() && detail.cluster_roots.length() == detail.cluster_parts.length();
+        if (hierarchy) {
+            mut vk::buffer<GLT::platform::vulkan> b = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(detail.cluster_nodes.length() * std::size_of<GLT::render::cluster_node>()),
+                .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "forward+ cluster nodes"
+            })?;
+            b.write(0, detail.cluster_nodes.as_span());
+            node_buffer = std::some(move b);
+            for (u32 root : detail.cluster_roots) {
+                mut std::array<u32, 16> depths = default;
+                mut u32 items = 0;
+                mut std::darray<(u32, u32)> stack = default;
+                stack.push((root, 0));
+                while (stack.pop() is std::some(entry)) {
+                    (u32 at, u32 depth) = entry;
+                    if (depth < 16) { depths[cast<usize>(depth)] += 1; }
+                    GLT::render::cluster_node n = detail.cluster_nodes[cast<usize>(at)];
+                    if (n.leaf != 0) { items += (n.count + 63) / 64; }
+                    else { for (u32 k : 0..n.count) { stack.push((n.first + k, depth + 1)); } }
+                }
+                node_depths.push(depths);
+                leaf_items.push(items);
+            }
+        }
+        mut u32 count = vertex_count;
+        if (indexed) { count = cast::truncate<u32>(indices.length()); }
+
+        // the bounds the culling tests (triangles with 3D positions)
+        mut std::math::vec4 sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);
+        if (lit && forward_plus::float_format(position, 3, 3) != 0 && data.get_element_count() > 0) {
+            std::math::sphere<f32> around = GLT::render::bounds_of(data).sphere;
+            sphere = std::math::vec4::make(around.center.x, around.center.y, around.center.z, around.radius);
+        }
         return std::ok(forward_plus::gpu_mesh{
-            .streams = move buffers,
-            .indices = move index_buffer,
+            .pool = pool,
+            .chunk = chunk_at,
+            .vertices = forward_plus::pool_range{ .start = vertex_start, .count = vertex_count },
+            .index_range = forward_plus::pool_range{ .start = index_start, .count = index_total },
             .count = count,
+            .lod_base = lod_base,
+            .cluster_base = cluster_base,
+            .sphere = sphere,
             .parts = std::darray<GLT::render::submesh>::from(data.get_submeshes()),
+            .levels = if (lod_count > 0) { std::darray<GLT::render::lod_level>::from(detail.levels.as_span()) } else { std::darray<GLT::render::lod_level>{} },
+            .lod_ranges = if (lod_count > 0) { std::darray<GLT::render::submesh>::from(detail.lod_ranges.as_span()) } else { std::darray<GLT::render::submesh>{} },
+            .cull_size = detail.lod.cull_screen_size,
+            .clusters = move cluster_buffer,
+            .cluster_parts = if (cluster_count > 0) { std::darray<GLT::render::cluster_part>::from(detail.cluster_parts.as_span()) } else { std::darray<GLT::render::cluster_part>{} },
+            .nodes = move node_buffer,
+            .cluster_roots = if (hierarchy) { std::darray<u32>::from(detail.cluster_roots.as_span()) } else { std::darray<u32>{} },
+            .node_depths = move node_depths,
+            .leaf_items = move leaf_items,
+            .mode = detail.mode,
+            .clustering = detail.clustering,
             .key = key_index,
             .attributes = attributes,
             .lit = lit,
@@ -224,6 +419,35 @@ namespace forward_plus {
     }
 
 
+    void drop_mesh(mut forward_plus::render_state& s, forward_plus::gpu_mesh mesh) {
+
+        s.freed.push(forward_plus::pending_free{
+            .pool = mesh.pool,
+            .chunk = mesh.chunk,
+            .vertices = mesh.vertices,
+            .indices = mesh.index_range,
+            .pass = s.pass
+        });
+    }
+
+
+    void release_dropped(mut forward_plus::render_state& s) {
+
+        mut usize i = 0;
+        while (i < s.freed.length()) {
+            forward_plus::pending_free f = s.freed[i];
+            if (f.pass + cast<u64>(forward_plus::frames_in_flight) + 1 < s.pass) {
+                mut forward_plus::pool_chunk& chunk = s.pools[f.pool].chunks[f.chunk];
+                forward_plus::give_range(mut chunk.free_vertices, f.vertices);
+                forward_plus::give_range(mut chunk.free_indices, f.indices);
+                _ = s.freed.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+
     std::result<usize, std::string> pipelines_for(vk::device<GLT::platform::vulkan>& g,
         mut forward_plus::render_state& s, usize key,
         usize variant,
@@ -233,28 +457,30 @@ namespace forward_plus {
         if (s.pipeline_of.get(id) is std::some(found)) { return std::ok(found); }
         forward_plus::mesh_key k = s.keys[key];
         bool lit = forward_plus::is_triangles(k.topology);
-        bool blended =
-            settings.blend == GLT::render::blend_mode::translucent
-            || settings.blend == GLT::render::blend_mode::additive;
+        bool blended = settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive;
         u32 cull = if (lit && !settings.two_sided) { vk::VK_CULL_MODE_BACK_BIT } else { vk::VK_CULL_MODE_NONE };
 
         // opaque and masked surfaces: depth from the prepass, tested again (not written) in the forward pass; blended
         // ones test it and don't write; points and lines aren't in the prepass and write their depth here
         mut vk::graphics_pipeline_desc forward = vk::graphics_pipeline_desc{
-            .layout = s.draw_layout.handle(), .vertex = s.variants[variant].vertex.handle(),
-                .fragment = s.variants[variant].forward.handle(),
-            .topology = k.topology, .cull = cull, .depth_test = true, .depth_write = !lit && !blended,
+            .layout = s.draw_layout.handle(),
+            .vertex = s.variants[variant].vertex.handle(),
+            .fragment = s.variants[variant].forward.handle(),
+            .topology = k.topology,
+            .cull = cull,
+            .depth_test = true,
+            .depth_write = !lit && !blended,
             .depth_compare = if (lit && !blended) { vk::VK_COMPARE_OP_LESS_OR_EQUAL } else { vk::VK_COMPARE_OP_LESS },
             .depth_format = forward_plus::depth_format,
             .blend = match (settings.blend) {
                 GLT::render::blend_mode::translucent => vk::blend_mode::premultiplied,
                 GLT::render::blend_mode::additive => vk::blend_mode::additive,
                 _ => vk::blend_mode::none,
-            } };
+            }
+        };
         forward.add_color(forward_plus::hdr_format);
         forward_plus::add_inputs(mut forward, k);
-        vk::pipeline<GLT::platform::vulkan> forward_pipeline = vk::pipeline<GLT::platform::vulkan>::make_graphics(g,
-            forward, 0)?;
+        vk::pipeline<GLT::platform::vulkan> forward_pipeline = vk::pipeline<GLT::platform::vulkan>::make_graphics(g, forward, 0)?;
 
         mut std::option<vk::pipeline<GLT::platform::vulkan>> depth_pipeline = std::none;
         if (lit && !blended) {
@@ -263,29 +489,90 @@ namespace forward_plus {
                 std::none => s.shaders.depth,
             };
             mut vk::graphics_pipeline_desc depth = vk::graphics_pipeline_desc{
-                .layout = s.draw_layout.handle(), .vertex = s.variants[variant].vertex.handle(), .fragment = fragment,
-                    .topology = k.topology,
-                .cull = cull, .depth_test = true, .depth_write = true, .depth_compare = vk::VK_COMPARE_OP_LESS,
-                    .depth_format = forward_plus::depth_format };
+                .layout = s.draw_layout.handle(),
+                .vertex = s.variants[variant].vertex.handle(),
+                .fragment = fragment,
+                .topology = k.topology,
+                .cull = cull,
+                .depth_test = true,
+                .depth_write = true,
+                .depth_compare = vk::VK_COMPARE_OP_LESS,
+                .depth_format = forward_plus::depth_format
+            };
             forward_plus::add_inputs(mut depth, k);
             depth_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, depth, 0)?);
         }
-        s.pipelines.push(forward_plus::mesh_pipelines{ .forward = move forward_pipeline,
-            .depth = move depth_pipeline });
+        // the shadow views: the same depth, both faces (thin walls), pushed away from the light by a bias that grows
+        // with the slope, clamped to the view's depth range (casters between the light and the view still count)
+        mut std::option<vk::pipeline<GLT::platform::vulkan>> shadow_pipeline = std::none;
+        mut std::option<vk::pipeline<GLT::platform::vulkan>> clipped_pipeline = std::none;
+        if (lit && !blended) {
+            u64 fragment = match (s.variants[variant].depth) {
+                std::some(d) => d.handle(),
+                std::none => s.shaders.depth,
+            };
+            mut vk::graphics_pipeline_desc shadow = vk::graphics_pipeline_desc{
+                .layout = s.draw_layout.handle(),
+                .vertex = s.variants[variant].vertex.handle(),
+                .fragment = fragment,
+                .topology = k.topology,
+                .cull = vk::VK_CULL_MODE_NONE,
+                .depth_test = true,
+                .depth_write = true,
+                .depth_compare = vk::VK_COMPARE_OP_LESS,
+                .depth_clamp = s.depth_clamp,
+                .depth_format = forward_plus::depth_format,
+                .depth_bias = 1.5,
+                .depth_bias_slope = 2.0
+            };
+            forward_plus::add_inputs(mut shadow, k);
+            shadow_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, shadow, 0)?);
+            shadow.depth_clamp = false;
+            clipped_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, shadow, 0)?);
+        }
+        // the edges: the triangles as lines a little towards the camera, over what the forward pass drew
+        mut std::option<vk::pipeline<GLT::platform::vulkan>> wire_pipeline = std::none;
+        if (lit && !blended && s.shaders.wire != 0) {
+            mut vk::graphics_pipeline_desc wire = vk::graphics_pipeline_desc{
+                .layout = s.draw_layout.handle(),
+                .vertex = s.variants[variant].vertex.handle(),
+                .fragment = s.shaders.wire,
+                .topology = k.topology,
+                .polygon = vk::VK_POLYGON_MODE_LINE,
+                .cull = cull,
+                .depth_test = true,
+                .depth_write = false,
+                .depth_compare = vk::VK_COMPARE_OP_LESS_OR_EQUAL,
+                .depth_format = forward_plus::depth_format,
+                .depth_bias = -1.0,
+                .depth_bias_slope = -1.0
+            };
+            wire.add_color(forward_plus::hdr_format);
+            forward_plus::add_inputs(mut wire, k);
+            wire_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, wire, 0)?);
+        }
+        s.pipelines.push(forward_plus::mesh_pipelines{
+            .forward = move forward_pipeline,
+            .depth = move depth_pipeline,
+            .wire = move wire_pipeline,
+            .shadow = move shadow_pipeline,
+            .shadow_clipped = move clipped_pipeline
+        });
         _ = s.pipeline_of.insert(id, s.pipelines.length() - 1);
         return std::ok(s.pipelines.length() - 1);
     }
 
 
-    std::result<usize, std::string> tonemap_for(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
-        i32 format) {
+    std::result<usize, std::string> tonemap_for(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s, i32 format) {
 
         for (usize i : 0..s.tonemap_formats.length()) {
             if (s.tonemap_formats[i] == format) { return std::ok(i); }
         }
         mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{
-            .layout = s.tonemap_layout.handle(), .vertex = s.shaders.tonemap_vertex,
-                .fragment = s.shaders.tonemap_fragment };
+            .layout = s.tonemap_layout.handle(),
+            .vertex = s.shaders.tonemap_vertex,
+            .fragment = s.shaders.tonemap_fragment
+        };
         d.add_color(format);
         s.tonemaps.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, d, 0)?);
         s.tonemap_formats.push(format);

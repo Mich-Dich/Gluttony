@@ -1,0 +1,42 @@
+
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The import window: files chosen to import (one or several) with the options their factories describe
+// (std::asset::option_set). The options for all files of a kind are on the left's first row; with several files each
+// file can have its own options instead (Own options), shown with what differs from the options for all marked. It is
+// drawn over the editor and takes the mouse until it is closed
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the import window for `sources` (absolute paths of files anywhere) into the content folder `folder`
+    // (absolute): each file with the kinds the factories import it as, the options for all from the factories'
+    // defaults. Files nothing imports are left out (the status bar says how many)
+    void start_import(mut GLT::editor::state& st, mut std::asset::registry& assets, std::span<std::string> sources,
+        std::str folder);
+
+
+    // The import window over the editor's frame of `size`, while st.content.batch is there: Import brings the files in
+    // (each to `<folder>/<name>.<kind's extension>`, an existing asset imported again), Cancel or Escape closes it
+    void import_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, mut std::asset::registry& assets,
+        std::ui::vec2 size);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

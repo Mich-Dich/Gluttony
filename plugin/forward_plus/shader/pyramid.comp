@@ -1,0 +1,29 @@
+// The depth pyramid (std::geometry::depth_pyramid): one pass per level from 1 up, one invocation per texel of the
+// level `pc.depth`, the farthest depth of the texels under it in the level below (the last row and column of an odd
+// level take the one left over). Level 0 is the depth image, copied in before.
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint level = pc.depth;
+    uvec2 size = hzb_size(level);
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= size.x * size.y) {
+        return;
+    }
+    uint x = index % size.x;
+    uint y = index / size.x;
+    uvec2 below = hzb_size(level - 1u);
+    uint from = hzb_offset(level - 1u);
+    uint x0 = min(x * 2u, below.x - 1u);
+    uint y0 = min(y * 2u, below.y - 1u);
+    uint x1 = x == size.x - 1u ? below.x - 1u : min(x * 2u + 1u, below.x - 1u);
+    uint y1 = y == size.y - 1u ? below.y - 1u : min(y * 2u + 1u, below.y - 1u);
+    float far = 0.0;
+    for (uint sy = y0; sy <= y1; sy++) {
+        for (uint sx = x0; sx <= x1; sx++) {
+            far = max(far, pc.hzb.depths[from + sy * below.x + sx]);
+        }
+    }
+    pc.hzb.depths[hzb_offset(level) + y * size.x + x] = far;
+}

@@ -35,9 +35,7 @@ void remove_tree(std::filesystem::path& dir) {
 
 f32 float_at(std::span<u8> bytes, usize at) {
 
-    u32 bits =
-        cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at
-        + 2]) << 16) | (cast<u32>(bytes[at + 3]) << 24);
+    u32 bits = cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at + 2]) << 16) | (cast<u32>(bytes[at + 3]) << 24);
     return unsafe { cast::reinterpret<f32>(bits) };
 }
 
@@ -67,16 +65,12 @@ i32 main() {
         else "three numbers make a colour with an alpha of 1";
 
     // mistakes: the first one stops the file, with its line
-    match (
-        GLT::render::parse_material(
-        "material {\n  blend = shiny;\n}\nvoid surface(surface_input i, inout surface_output o) {}")) {
+    match (GLT::render::parse_material("material {\n  blend = shiny;\n}\nvoid surface(surface_input i, inout surface_output o) {}")) {
         std::ok(_) => std::panic("an unknown blend mode reads"),
         std::error(p) => { run_time check (p.line == 2 && p.message.as_str().contains("shiny"))
             else "the blend mode's line"; },
     }
-    match (
-        GLT::render::parse_material(
-        "parameters { float x = (1, 2); }\nvoid surface(surface_input i, inout surface_output o) {}")) {
+    match (GLT::render::parse_material("parameters { float x = (1, 2); }\nvoid surface(surface_input i, inout surface_output o) {}")) {
         std::ok(_) => std::panic("a tuple for a float reads"),
         std::error(p) => { run_time check (p.message.as_str().contains("isn't a float")) else "the kind's mistake"; },
     }
@@ -104,15 +98,15 @@ i32 main() {
         && (*base).defines().as_str().contains("MATERIAL_TWO_SIDED")) else "the defines";
 
     // instances: values, switches and settings from the parents, the nearest one winning
-    library.add_instance("test:child", GLT::render::instance_source{ .parent = std::string::from("test:base"),
-        .overrides = std::darray<GLT::render::parameter_override>::from([set("a",
-        GLT::render::parameter_value::number(0.75)), set("s", GLT::render::parameter_value::boolean(true)),
-            set("e", GLT::render::parameter_value::number(3.0)),
-            set("nope", GLT::render::parameter_value::number(1.0))]) });
-    library.add_instance("test:grandchild", GLT::render::instance_source{ .parent = std::string::from("test:child"),
+    library.add_instance("test:child", GLT::render::instance_source{
+        .parent = std::string::from("test:base"),
+        .overrides = std::darray<GLT::render::parameter_override>::from([set("a", GLT::render::parameter_value::number(0.75)), set("s", GLT::render::parameter_value::boolean(true)), set("e", GLT::render::parameter_value::number(3.0)), set("nope", GLT::render::parameter_value::number(1.0))])
+    });
+    library.add_instance("test:grandchild", GLT::render::instance_source{
+        .parent = std::string::from("test:child"),
         .settings = GLT::render::settings_override{ .blend = std::some(GLT::render::blend_mode::translucent) },
-        .overrides = std::darray<GLT::render::parameter_override>::from([set("a",
-        GLT::render::parameter_value::number(0.125))]) });
+        .overrides = std::darray<GLT::render::parameter_override>::from([set("a", GLT::render::parameter_value::number(0.125))])
+    });
     std::shared_ptr<GLT::render::material_instance> child = library.find("test:child");
     std::shared_ptr<GLT::render::material_instance> grandchild = library.find("test:grandchild");
     run_time check (float_at((*child).packed().bytes.as_span(),
@@ -141,12 +135,12 @@ i32 main() {
 
     // an instance's file is written with its parameters' kinds
     std::string instance_text =
-        GLT::render::write_instance(GLT::render::instance_source{ .parent = std::string::from("test:base"),
-        .overrides = std::darray<GLT::render::parameter_override>::from([set("c",
-        GLT::render::parameter_value::vector(std::math::vec4::make(4.0, 4.0, 0.0, 0.0)))]) }, asset.parameters());
+        GLT::render::write_instance(GLT::render::instance_source{
+            .parent = std::string::from("test:base"),
+            .overrides = std::darray<GLT::render::parameter_override>::from([set("c", GLT::render::parameter_value::vector(std::math::vec4::make(4.0, 4.0, 0.0, 0.0)))])
+        }, asset.parameters());
     run_time check (instance_text.as_str().contains("c = (4, 4);")) else "a vec2 is written with two numbers";
-    GLT::render::instance_source read_back =
-        GLT::render::parse_instance(instance_text.as_str()).expect("the instance reads");
+    GLT::render::instance_source read_back = GLT::render::parse_instance(instance_text.as_str()).expect("the instance reads");
     run_time check (read_back.parent.as_str() == "test:base" && read_back.overrides.length() == 1)
         else "the instance reads back";
 
@@ -179,8 +173,7 @@ i32 main() {
 
     // the compiler's messages
     std::darray<GLT::render::source_problem> found =
-        GLT::render::problems_of_compiler(
-        "asset/x.material:12: error: 'y' : undeclared identifier\nengine:contract:3: warning: z\n");
+        GLT::render::problems_of_compiler("asset/x.material:12: error: 'y' : undeclared identifier\nengine:contract:3: warning: z\n");
     run_time check (found.length() == 2 && found[0].file.as_str() == "asset/x.material" && found[0].line == 12
         && found[1].file.as_str() == "engine:contract") else "messages";
 
@@ -195,9 +188,12 @@ i32 main() {
         files.create_material(mut assets, "material/sample.gmat", GLT::render::parse_material(sample).expect("reads"))
             .expect("the material is written");
         mut GLT::render::instance_source red_source = GLT::render::instance_source{
-            .parent = std::string::from("material/sample.gmat") };
-        red_source.overrides.push(GLT::render::parameter_override{ .name = std::string::from("a"),
-            .value = GLT::render::parameter_value::number(0.75) });
+            .parent = std::string::from("material/sample.gmat")
+        };
+        red_source.overrides.push(GLT::render::parameter_override{
+            .name = std::string::from("a"),
+            .value = GLT::render::parameter_value::number(0.75)
+        });
         files.create_instance(mut assets, "material/sample_red.gminst", move red_source)
             .expect("the instance is written");
         run_time check (std::filesystem::exists(root / "material" / "sample.gmat")) else "a .gmat file";
@@ -243,12 +239,10 @@ i32 main() {
         _ = assets.add(GLT::render::texture_asset{ .image = std::image::rgba8::filled(2, 2, 255, 0, 0, 255) },
             "texture/red.gtex", "").expect("added");
         _ = assets.save_edited();
-        std::shared_ptr<GLT::render::texture_data> waiting =
-            later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
+        std::shared_ptr<GLT::render::texture_data> waiting = later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
         run_time check ((*waiting).mip(0)[0] == 255 && (*waiting).mip(0)[1] == 255) else "white until loaded";
         later.update(mut assets, no_changes.as_span());
-        std::shared_ptr<GLT::render::texture_data> red_texture =
-            later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
+        std::shared_ptr<GLT::render::texture_data> red_texture = later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
         run_time check ((*red_texture).mip(0)[0] == 255 && (*red_texture).mip(0)[1] == 0 && (*red_texture).width() == 2)
             else "the texture's pixels";
         run_time check (later.texture_names().contains(std::string::from("texture/red.gtex"))) else "listed";

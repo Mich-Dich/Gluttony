@@ -1,6 +1,9 @@
 {
     "edax.insights.enabled": false,
     "cSpell.words": [
+        "assimp",
+        "bitangent",
+        "Bitangents",
         "glsl",
         "prepass",
         "SFLOAT",

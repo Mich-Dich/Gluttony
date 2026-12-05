@@ -23,11 +23,11 @@ The C++ engine used one uniform grid of boxes for three questions. Here they are
 
 ## Files
 
-The world is `<project>/world/main.world`, text in the style of the material files. Each region's entities are in a file next to it, `<name>.region` unless the region says `file`, written by `std::ecs::world::save_entities` (std::archive: each component by its persist name, so the files survive renames and missing types).
+A world is a `.world` file anywhere in the project's content, text in the style of the material files. The session opens the project's start world (`world = ...` in project.edp, relative to `content/`; none: the session starts empty), and `GLT::world::open_world_requested` (posted on the session's router; the editor does when a `.world` is dropped on the Scene) closes the open world, its entities leaving the session, and opens another; `GLT::world::world_opened` on the engine's router says how it went. A copy (Play) keeps the world of the session it copies. Each region's entities are in a file next to it, `<name>.region` unless the region says `file`, written by `std::ecs::world::save_entities` (std::archive: each component by its persist name, so the files survive renames and missing types). The world's own entity (`GLT::world::world_entity`, called *World*: one per world, in no region, always there) holds what belongs to the whole world, such as the sky and the environment; it is kept in `<world file's stem>.global` next to the world file, written on every save and made when the world has none.
 
 ```
 world {
-    name = "Sample dungeon";
+    name = "Dungeon";
     layout = cells;             // cells: hops through links; grid: distance
     stream_depth = 2;           // cells: regions this many links away load too
     stream_radius = 48;         // grid: regions closer than this load
@@ -67,19 +67,17 @@ grid {                                  // regions made from a grid: cell_<x>_<y
 }
 ```
 
-A project without a world file (or with an empty one) gets the sample dungeon first: five rooms under a `dungeon` region a million meters out (an entrance hall, a corridor, a crypt, a corridor turned 90 degrees and a round well room as a sphere region), joined by links, lit by torches, with the camera in the hall. Its materials are instances of `engine:standard` in `asset/material/dungeon_*.gminst`, written through the material library when the plugin is activated. Files that exist and aren't empty are never overwritten.
+Entities are named and sorted into folders by two components of the engine (`core/src/world/naming.edh`), saved with them: `GLT::world::name` and `GLT::world::folder` (a path, `Lights/Torches`). The editor's World panel shows folders from them; the `folder` lines only keep folders nothing is in (`GLT::world::world_map::folders`).
 
-Entities are named and sorted into folders by two components of the engine (`core/src/world/naming.edh`), saved with them: `GLT::world::name` and `GLT::world::folder` (a path, `Lights/Torches`). The editor's World panel shows folders from them; the `folder` lines only keep folders nothing is in (`GLT::world::world_map::folders`). The sample dungeon names and files everything it makes.
-
-Meshes are saved as references to mesh assets (`GLT::render::mesh`: the asset's id and path, `engine:cube`, `engine:sphere`, `engine:plane` or a `.gmesh` file of the content); the engine gives each entity the matching `geometry`, which isn't saved. Region files written before meshes were assets don't read any more (*damaged*): delete them, and an empty world folder gets the sample again.
+Meshes are saved as references to mesh assets (`GLT::render::mesh`: the asset's id and path, `engine:cube`, `engine:sphere`, `engine:plane` or a `.gmesh` file of the content); the engine gives each entity the matching `geometry`, which isn't saved. Region files written before meshes were assets don't read any more (*damaged*): delete them.
 
 ## Sessions
 
-The plugin keeps what it holds per session in that session's world (`world_plugin::session_world`, a resource made in `on_session_start`): every session reads the world file into its own `world_map`, streams around its own observers with a reading thread of its own, and listens for `save_requested` in its own router. A session made as a copy of another (the editor's Play) takes the regions' states from the original's map, whose loaded regions' entities were copied; the others are read from their files when wanted, so changes the original keeps in memory for unloaded regions aren't in the copy. A copy never saves: only the session the world was opened in writes the files. `region_loaded` / `region_unloaded` go to the session's router, `world_saved` to the engine's.
+The plugin keeps what it holds per session in that session's world (`world_plugin::session_world`, a resource made in `on_session_start`): every session reads the world file into its own `world_map`, streams around its own observers with a reading thread of its own, and listens for `save_requested` in its own router. A session made as a copy of another (the editor's Play) takes the regions' states from the original's map, whose loaded regions' entities were copied; the others are read from their files when wanted, so changes the original keeps in memory for unloaded regions aren't in the copy. A copy never saves: only the session the world was opened in writes the files. A tool's preview session (`session_role::preview`, the editor's mesh view) gets nothing: its tool fills its world. `region_loaded` / `region_unloaded` go to the session's router, `world_saved` to the engine's.
 
 ## Each pass (of each session)
 
-1. **Saving**, when a `save_requested` came: the world file (its `start` becomes the observers' region, so the world opens where it was left) and every region that differs from its file: loaded ones that changed, and unloaded ones that keep changes in memory. Then `world_saved`.
+1. **Saving**, when a `save_requested` came: the world file, the world's own entity (its `start` becomes the observers' region, so the world opens where it was left) and every region that differs from its file: loaded ones that changed, and unloaded ones that keep changes in memory. Then `world_saved`.
 2. **Loading** the regions whose files were read (a thread of its own reads them): their entities go into the world in one step (`load_entities`) and become members of the region. `region_loaded`.
 3. **Migration:** roaming members whose transform changed are located again (`world_map.locate`: the deepest region that holds them; the region they are in wins while they are less than `margin` outside it). One that is inside another *loaded* region moves there: its transform is re-expressed in the new frame, so it doesn't jump. A member with no region yet is placed where its transform is.
 4. **Changes:** a loaded region whose members' transform, mesh, material, light, camera or membership changed, or whose members came or went, is marked *changed*.
@@ -106,13 +104,12 @@ Every file pair is a module named after its path below `src`; everything is in t
 
 | Folder | What is in it |
 | --- | --- |
-| `plugin.ed` | The plugin entry: opening the world, the pass, saving, the observers, the tour hook. |
+| `plugin.ed` | The plugin entry: opening a world and switching to another, the pass, saving, the observers. |
 | `file/` | `world_file`: reading and writing `.world` files, the grid's regions. |
 | `region/` | `store`: region files read on a thread, loading into and unloading from the world, what unloaded regions keep in memory. |
 | `layout/` | `cell` and `grid`: the two layouts. |
 | `stream/` | `streamer`: priorities, states, which regions to load and unload. |
 | `member/` | `migration`: roaming entities changing region, members counted. |
-| `sample/` | `dungeon`: the sample world. |
 
 `edaxc test` in `plugin/world` runs `test/world_test.ed`: world files, frames a million meters out, locating with a margin, the cell layout and the streamer's hysteresis, the grid layout, migration between turned regions and a region unloaded into memory and loaded back.
 
@@ -121,7 +118,6 @@ Every file pair is a module named after its path below `src`; everything is in t
 | Variable | Effect |
 | --- | --- |
 | `GLT_WORLD_VERBOSE=1` | Prints what is loaded, unloaded and moved. |
-| `GLT_WORLD_TOUR=1` | Walks the camera through the sample dungeon from the hall to the well room, waits there until the regions behind it unload, saves the world and quits. |
 
 ## Not yet
 

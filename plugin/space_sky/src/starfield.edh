@@ -1,0 +1,82 @@
+import std;
+import engine::inspect::registry;
+import engine::inspect::marks;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The space sky's settings and its picture. A starfield on the world's own entity (GLT::world::world_entity: the
+// Inspector adds it nowhere else; the first found) is painted into a
+// cube (space_sky::paint) on a thread of its own; the plugin sets the cube as the world's GLT::render::sky_cubemap,
+// which the renderer draws while the environment's sky is `provided`.
+//
+// The picture: stars in three layers (the second and third denser in a galactic band and fainter), dust lanes that dim
+// the band, nebulae of two colours, a faint glow along the band. Everything comes from the seed: the same settings
+// paint the same sky.
+
+namespace space_sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A sky of space
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "space_sky.starfield" }
+    @GLT::inspect::label{ .text = "Space sky" }
+    @GLT::inspect::world_only
+    struct starfield {
+
+        @std::ui::group{ .name = "Stars" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How many stars there are (about 25 000 at 0.5)" }
+        f32                                         star_density = 0.5;
+        @std::ui::group{ .name = "Stars" }
+        @std::ui::step{ .value = 0.05 }
+        f32                                         star_brightness = 4.0;
+        @std::ui::group{ .name = "Stars" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How strong the galactic band is: more stars, dust lanes and a glow along a great circle" }
+        f32                                         band = 1.0;
+        @std::ui::group{ .name = "Nebulae" }
+        std::math::vec3                             nebula_color = std::math::vec3::make(0.18, 0.32, 0.55);
+        @std::ui::group{ .name = "Nebulae" }
+        std::math::vec3                             nebula_tint = std::math::vec3::make(0.55, 0.22, 0.4);
+        @std::ui::group{ .name = "Nebulae" }
+        @std::ui::step{ .value = 0.01 }
+        @std::ui::tooltip{ .text = "How bright the nebulae are (0: none)" }
+        f32                                         nebula_brightness = 0.06;
+        @std::ui::group{ .name = "Picture" }
+        @std::ui::tooltip{ .text = "Another number, another sky" }
+        u32                                         seed = 1;
+        @std::ui::group{ .name = "Picture" }
+        @std::ui::tooltip{ .text = "Texels along a side of the cube's faces (256 to 2048; 1024 keeps stars about a pixel wide)" }
+        u32                                         resolution = 1024;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Whether two starfields paint the same picture
+    bool same_picture(space_sky::starfield& a, space_sky::starfield& b);
+
+    // The side of the faces `settings` asks for, kept in 256..2048
+    u32 face_size(space_sky::starfield& settings);
+
+    // The picture of `settings`: six faces `face_size` texels a side, in GLT::render::sky_cubemap's layout (rgb9e5
+    // texels, 4 bytes each)
+    std::darray<u8> paint(space_sky::starfield settings);
+
+    // The direction through the centre of texel (`x`, `y`) of `face` (0..5: +x, -x, +y, -y, +z, -z) of a cube `size`
+    // texels a side, as Vulkan samples cubes
+    std::math::vec3 texel_direction(u32 face, f32 x, f32 y, u32 size);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,37 @@
+
+import std;
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& graph) {
+
+        // the engine's modules (its plugin API, the scene, the world and the physics contract) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
+        // Jolt through Edax's package, with f64 positions: bodies live in world space, which is big
+        std::build::project jolt = graph.dependency(std::build::local{ .path = "../../../edax/packages/jolt" },
+            [("jolt_double_precision", "true")]);
+
+        std::build::target physics = graph.add_plugin(std::build::edax_target{
+            .name = "physics",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        graph.import_modules(physics, core, "engine");
+        graph.import_modules(physics, jolt, "jolt");
+        graph.link(physics, graph.target_of(jolt, "jolt"));
+        std::trace::add_options(mut graph, physics);            // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // `edaxc test`: bodies made from components, stepped, written back and queried, without a window
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "physics_test",
+            .root = "test/physics_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(tests, core, "engine");
+        graph.import_modules(tests, jolt, "jolt");
+        graph.link(tests, graph.target_of(jolt, "jolt"));
+
+        // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
+        graph.output_dir("../../build/engine/{mode}/plugin");
+    }
+}

@@ -144,8 +144,7 @@ namespace GLT::editor {
                             p.draw(mut win, g.ui.draw_data(), g.ui.fonts(), background);
                             return false;
                         }
-                        std::image::rgba8 shot = p.draw_and_capture(mut win, g.ui.draw_data(), g.ui.fonts(),
-                            background);
+                        std::image::rgba8 shot = p.draw_and_capture(mut win, g.ui.draw_data(), g.ui.fonts(), background);
                         GLT::editor::save_png(shot, screenshot);
                         return true;
                     },
@@ -163,15 +162,13 @@ namespace GLT::editor {
         GLT::editor::icon_images& pictures,
         std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared) {
 
-        mut GLT::editor::gpu_parts g =
-            GLT::editor::gpu_parts{ .ui = std::ui::immediate::context::create(look.theme()) };
+        mut GLT::editor::gpu_parts g = GLT::editor::gpu_parts{ .ui = std::ui::immediate::context::create(look.theme()) };
         if (graphics == "VULKAN") {
             g.vk = std::some(GLT::editor::vulkan_presenter(windows, window, capture, move shared)?);
         } else {
             g.gl = std::some(GLT::editor::opengl_presenter(mut windows, window)?);
         }
-        std::image::rgba8 logo =
-            std::image::decode_png(std::embed("../../../../launcher/asset/logo.png")).expect("the logo");
+        std::image::rgba8 logo = std::image::decode_png(std::embed("../../../../launcher/asset/logo.png")).expect("the logo");
         g.mark = GLT::editor::upload(mut g, logo.resized(128, 128));
         g.image = GLT::editor::upload(mut g, std::image::rgba8::filled(16, 9, 0, 0, 0, 255));
         for (std::option<std::image::rgba8>& picture : pictures.pictures) {

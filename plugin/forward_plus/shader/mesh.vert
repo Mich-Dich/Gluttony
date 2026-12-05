@@ -22,24 +22,31 @@ layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec4 v_color;
 layout(location = 3) out vec2 v_uv;
 layout(location = 4) out vec4 v_tangent;
+layout(location = 5) flat out uint v_instance;
+layout(location = 6) flat out uint v_debug;
 
 invariant gl_Position;
 
 void main() {
-    params = pc.material;
+    draw_info info = pc.infos.items[gl_InstanceIndex];
+    draw_instance self = pc.instances.items[info.instance];
+    mat4 model = self.model;
+    params = self.material;
+    v_instance = info.instance;
+    v_debug = info.debug;
     vertex_data v;
-    v.world_position = (pc.model * vec4(position, 1.0)).xyz;
+    v.world_position = (model * vec4(position, 1.0)).xyz;
     v.world_normal = vec3(0.0);
     v.world_tangent = vec4(0.0);
     v.uv = vec2(0.0);
     v.color = vec4(1.0);
     v.time = pc.frame.time;
 #ifdef HAS_NORMAL
-    vec3 n = transpose(inverse(mat3(pc.model))) * normal;
+    vec3 n = transpose(inverse(mat3(model))) * normal;
     v.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0);
 #endif
 #ifdef HAS_TANGENT
-    vec3 t = mat3(pc.model) * tangent.xyz;
+    vec3 t = mat3(model) * tangent.xyz;
     v.world_tangent = dot(t, t) > 1e-12 ? vec4(normalize(t), tangent.w < 0.0 ? -1.0 : 1.0) : vec4(0.0);
 #endif
 #ifdef HAS_UV

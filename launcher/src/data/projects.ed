@@ -84,8 +84,12 @@ namespace GLT::launcher {
             std::some(kv) => move kv,
             std::none => {
                 std::log::warn(f"project [{root}] has no [{GLT::launcher::project_file}]");
-                return GLT::launcher::project{ .root = std::string::from(root), .name = move fallback_name,
-                    .last_opened = last_opened, .missing = true };
+                return GLT::launcher::project{
+                    .root = std::string::from(root),
+                    .name = move fallback_name,
+                    .last_opened = last_opened,
+                    .missing = true
+                };
             },
         };
         GLT::launcher::project read = GLT::launcher::project{
@@ -99,6 +103,7 @@ namespace GLT::launcher {
             .args = file.get("args", ""),
             .thumbnail = file.get("thumbnail", ""),
             .plugins = GLT::launcher::split_list(file.get("plugins", "").as_str(), ','),
+            .world = file.get("world", ""),
             .last_opened = last_opened,
         };
         std::log::trace(f"project [{read.name}] v[{read.version}] in [{root}], [{read.plugins.length()}] plugins");
@@ -119,8 +124,7 @@ namespace GLT::launcher {
                 std::string name = std::format(f"thumbnail.{from.extension()}");
                 match (std::filesystem::read_bytes(from)) {
                     std::ok(bytes) => {
-                        match (std::filesystem::write_bytes(std::filesystem::path::from(root) / name.as_str(),
-                            bytes.as_span())) {
+                        match (std::filesystem::write_bytes(std::filesystem::path::from(root) / name.as_str(), bytes.as_span())) {
                             std::ok(_) => {
                                 std::log::trace(f"thumbnail [{thumbnail}] copied into [{root}] as [{name}]");
                                 thumbnail = move name;
@@ -145,6 +149,7 @@ namespace GLT::launcher {
         file.set("args", p.args.as_str());
         file.set("thumbnail", thumbnail.as_str());
         file.set("plugins", GLT::launcher::join_list(p.plugins.as_span(), ", ").as_str());
+        file.set("world", p.world.as_str());
         std::log::debug(f"saving project [{p.name}] to [{p.root}]");
         return file.save(std::filesystem::path::from(p.root.as_str()) / GLT::launcher::project_file);
     }
@@ -159,7 +164,8 @@ namespace GLT::launcher {
         if (std::filesystem::exists(root / GLT::launcher::project_file)) {
             return std::error(std::format(f"[{root.as_str()}] already is a project"));
         }
-        match (std::filesystem::create_directories(root)) {
+        // everything the project's people make goes into content/ (the engine's content browser shows it)
+        match (std::filesystem::create_directories(root / "content")) {
             std::ok(_) => {},
             std::error(e) => return std::error(std::format(f"can't make [{root.as_str()}]: {e}")),
         }
@@ -207,10 +213,19 @@ namespace GLT::launcher {
             mut std::darray<std::string> plugin_copy = default;
             for (std::string& p : plugins) { plugin_copy.push(p.clone()); }
             return GLT::launcher::project{
-                .root = root.clone(), .name = name.clone(), .description = description.clone(),
-                .version = version, .category = category.clone(), .tags = move tag_copy,
-                .engine = engine.clone(), .args = args.clone(), .thumbnail = thumbnail.clone(),
-                .plugins = move plugin_copy, .last_opened = last_opened, .missing = missing,
+                .root = root.clone(),
+                .name = name.clone(),
+                .description = description.clone(),
+                .version = version,
+                .category = category.clone(),
+                .tags = move tag_copy,
+                .engine = engine.clone(),
+                .args = args.clone(),
+                .thumbnail = thumbnail.clone(),
+                .plugins = move plugin_copy,
+                .world = world.clone(),
+                .last_opened = last_opened,
+                .missing = missing,
             };
         }
     }

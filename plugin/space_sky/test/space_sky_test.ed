@@ -1,0 +1,52 @@
+import std;
+import engine::render::scene;
+import starfield;
+
+
+
+// The space sky's picture without a window: texel directions match where stars are put, rgb9e5 texels, a small
+// picture's size, stars in it and the same settings painting the same picture. `edaxc test` in plugin/space_sky runs it
+
+
+// The colour of an rgb9e5 texel
+std::math::vec3 unpack(u32 v) {
+
+    f32 scale = std::math::exp2(cast::round<f32>(cast::truncate<i32>(v >> 27) - 24));
+    return std::math::vec3::make(cast::round<f32>(v & 511) * scale, cast::round<f32>((v >> 9) & 511) * scale,
+        cast::round<f32>((v >> 18) & 511) * scale);
+}
+
+
+i32 main() {
+
+    // packing keeps colours to about 1 part in 256 of the brightest channel
+    std::math::vec3 c = std::math::vec3::make(3.5, 0.25, 0.0);
+    std::math::vec3 back = unpack(GLT::render::pack_rgb9e5(c));
+    run_time check (std::math::abs(back.x - 3.5) < 0.02 && std::math::abs(back.y - 0.25) < 0.02 && back.z == 0.0)
+        else "rgb9e5 round trip";
+    run_time check (GLT::render::pack_rgb9e5(std::math::vec3::zero()) == 0) else "black is 0";
+
+    // the faces' centres look along the axes in Vulkan's order
+    run_time check (space_sky::texel_direction(0, 2.0, 2.0, 4).x > 0.99) else "+x";
+    run_time check (space_sky::texel_direction(3, 2.0, 2.0, 4).y < -0.99) else "-y";
+    run_time check (space_sky::texel_direction(5, 2.0, 2.0, 4).z < -0.99) else "-z";
+
+    space_sky::starfield small = space_sky::starfield{ .resolution = 256 };
+    std::time::instant began = std::time::instant::now();
+    std::darray<u8> picture = space_sky::paint(small);
+    std::println(f"painted 256² × 6 in {began.elapsed().as_seconds_f64()} s");
+    run_time check (picture.length() == 6 * 256 * 256 * 4) else "six faces of 4-byte texels";
+    mut usize bright = 0;
+    for (usize i : 0..(picture.length() / 4)) {
+        u32 v = cast<u32>(picture[i * 4]) | (cast<u32>(picture[i * 4 + 1]) << 8) | (cast<u32>(picture[i * 4 + 2]) << 16)
+            | (cast<u32>(picture[i * 4 + 3]) << 24);
+        if (unpack(v).x > 0.3) { bright += 1; }
+    }
+    std::println(f"{bright} bright texels");
+    run_time check (bright > 1000) else "stars";
+    std::darray<u8> again = space_sky::paint(small);
+    mut bool same = again.length() == picture.length();
+    for (usize i : 0..again.length().min(picture.length())) { if (again[i] != picture[i]) { same = false; } }
+    run_time check (same) else "the same settings paint the same picture";
+    return 0;
+}

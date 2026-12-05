@@ -1,0 +1,670 @@
+
+import std;
+import meshoptimizer_c;
+import engine::render::scene;
+import engine::render::mesh_processing;
+import process;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace mesh_optimizer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Where a geometry's positions are: a float3 at `offset` of every element of stream `stream`
+    private struct position_access {
+
+        usize                                       stream = 0;
+        usize                                       offset = 0;
+        usize                                       stride = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // What the processor needs of `data`: indexed triangles with a position field
+    private std::result<mesh_optimizer::position_access, std::string> check(GLT::render::geometry_data& data) {
+
+        if (data.get_topology() != GLT::render::topology::triangles) {
+            return std::error(std::string::from("only triangle lists are processed"));
+        }
+        if (data.get_indices().is_empty()) { return std::error(std::string::from("the geometry has no indices")); }
+        GLT::render::found_field found = match (data.find_field("position")) {
+            std::some(f) => f,
+            std::none => return std::error(std::string::from("the geometry has no position")),
+        };
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        return std::ok(mesh_optimizer::position_access{ .stream = found.stream,
+            .offset = cast<usize>(found.field.offset), .stride = cast<usize>(s.layout.size) });
+    }
+
+
+    private std::raw_ptr<f32> positions_of(GLT::render::geometry_data& data, mesh_optimizer::position_access at) {
+
+        std::span<u8> bytes = data.get_streams()[at.stream].bytes.as_span();
+        return unsafe { cast::reinterpret<std::raw_ptr<f32>>(bytes.as_ptr().offset(at.offset)) };
+    }
+
+
+    // Every stream of `streams` rearranged by `remap` (old element to new, ~0 for dropped ones) into `count` elements
+    private std::darray<GLT::render::stream> remapped(std::span<GLT::render::stream> streams, std::span<u32> remap,
+        usize count) {
+
+        mut std::darray<GLT::render::stream> out = std::darray<GLT::render::stream>::with_capacity(streams.length());
+        for (GLT::render::stream& s : streams) {
+            usize stride = cast<usize>(s.layout.size);
+            mut std::darray<u8> bytes = default;
+            bytes.resize(count * stride, 0);
+            unsafe {
+                mo::meshopt_remapVertexBuffer(cast::reinterpret<std::raw_ptr<mut u8>>(bytes.as_span().as_ptr()),
+                    s.bytes.as_span().as_ptr(), s.count, stride, remap.as_ptr());
+            }
+            out.push(GLT::render::stream{ .name = s.name.clone(), .layout = s.layout.clone(), .bytes = move bytes,
+                .count = count });
+        }
+        return out;
+    }
+
+
+    private std::darray<u32> remap_indices(std::span<u32> indices, std::span<u32> remap) {
+
+        mut std::darray<u32> out = default;
+        out.resize(indices.length(), 0);
+        unsafe {
+            mo::meshopt_remapIndexBuffer(cast::reinterpret<std::raw_ptr<mut u32>>(out.as_span().as_ptr()),
+                indices.as_ptr(), indices.length(), remap.as_ptr());
+        }
+        return out;
+    }
+
+
+    // A field of `count` f32s found by name: where it is in its stream
+    private std::option<mesh_optimizer::position_access> float_field(GLT::render::geometry_data& data, std::str name, u32 count) {
+
+        GLT::render::found_field found = match (data.find_field(name)) {
+            std::some(f) => f,
+            std::none => return std::none,
+        };
+        if (found.field.format.is_integer() || cast<u32>(found.field.format.count) != count || std::graphics::layout::vulkan_format(found.field.format) == 0) { return std::none; }
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        return std::some(mesh_optimizer::position_access{ .stream = found.stream, .offset = cast<usize>(found.field.offset), .stride = cast<usize>(s.layout.size) });
+    }
+
+
+    private f32 float_at(std::span<u8> bytes, usize offset) {
+
+        return unsafe { *cast::reinterpret<std::raw_ptr<f32>>(bytes.as_ptr().offset(offset)) };
+    }
+
+
+    // The vertices of level 0: every stream without the vertices levels of detail made for themselves
+    private std::darray<GLT::render::stream> level0_streams(GLT::render::geometry_data& data) {
+
+        usize count = mesh_optimizer::level0_count(data);
+        mut std::darray<GLT::render::stream> out = default;
+        for (GLT::render::stream& s : data.get_streams()) {
+            mut GLT::render::stream copy = s.clone();
+            if (count < copy.count) {
+                copy.bytes.truncate(count * cast<usize>(copy.layout.size));
+                copy.count = count;
+            }
+            out.push(move copy);
+        }
+        return out;
+    }
+
+
+    private usize level0_count(GLT::render::geometry_data& data) {
+
+        u32 start = data.get_detail().lod_vertex_start;
+        usize all = data.get_element_count();
+        return if (start > 0 && cast<usize>(start) < all) { cast<usize>(start) } else { all };
+    }
+
+
+    // The positions of the first `count` vertices
+    private std::darray<std::math::vec3> positions_list(GLT::render::geometry_data& data, mesh_optimizer::position_access at, usize count) {
+
+        std::span<u8> bytes = data.get_streams()[at.stream].bytes.as_span();
+        mut std::darray<std::math::vec3> out = std::darray<std::math::vec3>::with_capacity(count);
+        for (usize i : 0..count) {
+            usize o = i * at.stride + at.offset;
+            out.push(std::math::vec3::make(mesh_optimizer::float_at(bytes, o), mesh_optimizer::float_at(bytes, o + 4), mesh_optimizer::float_at(bytes, o + 8)));
+        }
+        return out;
+    }
+
+
+    // The attributes simplification weighs (normals and texture coordinates, when the geometry has them as floats) of
+    // the first `count` vertices, interleaved, and their weights
+    private std::darray<f32> attributes_of(GLT::render::geometry_data& data, usize count, f32 normal_weight, f32 uv_weight, mut std::darray<f32>& weights) {
+
+        std::option<mesh_optimizer::position_access> normal = if (normal_weight > 0.0) { mesh_optimizer::float_field(data, "normal", 3) } else { std::none };
+        std::option<mesh_optimizer::position_access> uv = if (uv_weight > 0.0) { mesh_optimizer::float_field(data, "uv", 2) } else { std::none };
+        if (normal.is_some()) { for (usize k : 0..3) { weights.push(normal_weight); } }
+        if (uv.is_some()) { for (usize k : 0..2) { weights.push(uv_weight); } }
+        mut std::darray<f32> out = std::darray<f32>::with_capacity(count * weights.length());
+        if (weights.is_empty()) { return out; }
+        for (usize i : 0..count) {
+            if (normal is std::some(n)) {
+                std::span<u8> bytes = data.get_streams()[n.stream].bytes.as_span();
+                for (usize k : 0..3) { out.push(mesh_optimizer::float_at(bytes, i * n.stride + n.offset + k * 4)); }
+            }
+            if (uv is std::some(t)) {
+                std::span<u8> bytes = data.get_streams()[t.stream].bytes.as_span();
+                for (usize k : 0..2) { out.push(mesh_optimizer::float_at(bytes, i * t.stride + t.offset + k * 4)); }
+            }
+        }
+        return out;
+    }
+
+
+    // The parts of a geometry (the whole as one part when it has none)
+    private std::darray<GLT::render::submesh> parts_of(GLT::render::geometry_data& data) {
+
+        mut std::darray<GLT::render::submesh> parts = std::darray<GLT::render::submesh>::from(data.get_submeshes());
+        if (parts.is_empty()) { parts.push(GLT::render::submesh{ .index_count = cast::truncate<u32>(data.get_indices().length()) }); }
+        return parts;
+    }
+
+
+    // An id per vertex, equal for vertices at the same position (sorted, not hashed)
+    private std::darray<u32> position_ids(std::span<std::math::vec3> positions) {
+
+        mut std::darray<u32> order = std::darray<u32>::with_capacity(positions.length());
+        for (usize i : 0..positions.length()) { order.push(cast::truncate<u32>(i)); }
+        order.sort_by([&positions](u32& a, u32& b) {
+            std::math::vec3 p = positions[cast<usize>(a)];
+            std::math::vec3 q = positions[cast<usize>(b)];
+            if (p.x != q.x) { return p.x < q.x; }
+            if (p.y != q.y) { return p.y < q.y; }
+            return p.z < q.z;
+        });
+        mut std::darray<u32> ids = default;
+        ids.resize(positions.length(), 0);
+        mut u32 next = 0;
+        for (usize k : 0..order.length()) {
+            if (k > 0) {
+                std::math::vec3 p = positions[cast<usize>(order[k - 1])];
+                std::math::vec3 q = positions[cast<usize>(order[k])];
+                if (p.x != q.x || p.y != q.y || p.z != q.z) { next += 1; }
+            }
+            ids[cast<usize>(order[k])] = next;
+        }
+        return ids;
+    }
+
+
+    // Vertices of its own for a level's triangles `indices` (into level 0's vertices) with normals made as `normals`
+    // says: copies of the source vertices appended to `streams` (their "normal" rewritten), and `indices` pointed at
+    // them. Unchanged when the geometry has no float3 normal
+    private void own_normals(mut std::darray<GLT::render::stream>& streams, mut std::darray<u32>& indices, std::span<std::math::vec3> positions,
+        std::span<u32> ids, std::option<mesh_optimizer::position_access> normal, GLT::render::lod_normals normals, f32 smooth_angle) {
+
+        mesh_optimizer::position_access n = match (normal) {
+            std::some(found) => found,
+            std::none => return,
+        };
+        usize triangles = indices.length() / 3;
+        if (triangles == 0) { return; }
+        // the triangles' normals, area weighted
+        mut std::darray<std::math::vec3> face = std::darray<std::math::vec3>::with_capacity(triangles);
+        for (usize t : 0..triangles) {
+            std::math::vec3 a = positions[cast<usize>(indices[t * 3])];
+            std::math::vec3 b = positions[cast<usize>(indices[t * 3 + 1])];
+            std::math::vec3 c = positions[cast<usize>(indices[t * 3 + 2])];
+            face.push(std::math::cross(b - a, c - a));
+        }
+        // the triangles at every position
+        mut std::hash_map<u32, std::darray<u32>> at_position = std::hash_map<u32, std::darray<u32>>::with_capacity(triangles * 2);
+        for (usize t : 0..triangles) {
+            for (usize k : 0..3) {
+                u32 id = ids[cast<usize>(indices[t * 3 + k])];
+                match (at_position.get_mut(id)) {
+                    std::some(list) => list.push(cast::truncate<u32>(t)),
+                    std::none => {
+                        mut std::darray<u32> list = default;
+                        list.push(cast::truncate<u32>(t));
+                        _ = at_position.insert(id, move list);
+                    },
+                }
+            }
+        }
+        f32 limit = std::math::cos(std::math::deg(smooth_angle));
+        // one new vertex per (source vertex, normal), the normal quantized for sharing
+        mut std::hash_map<u64, u32> made = std::hash_map<u64, u32>::with_capacity(indices.length());
+        usize base = streams[0].count;
+        mut usize added = 0;
+        mut std::darray<u32> source_of = default;
+        mut std::darray<std::math::vec3> normal_of = default;
+        for (usize t : 0..triangles) {
+            f32 fl = std::math::length(face[t]);
+            std::math::vec3 own = if (fl > 0.0) { face[t] * (1.0 / fl) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+            for (usize k : 0..3) {
+                u32 source = indices[t * 3 + k];
+                mut std::math::vec3 sum = default;
+                match (normals) {
+                    GLT::render::lod_normals::flat => { sum = own; },
+                    _ => {
+                        match (at_position.get(ids[cast<usize>(source)])) {
+                            std::some(list) => {
+                                for (u32 other : list) {
+                                    std::math::vec3 f = face[cast<usize>(other)];
+                                    if (normals == GLT::render::lod_normals::auto_smooth) {
+                                        f32 l = std::math::length(f);
+                                        if (l <= 0.0 || std::math::dot(f * (1.0 / l), own) < limit) { continue; }
+                                    }
+                                    sum = sum + f;
+                                }
+                            },
+                            std::none => {},
+                        }
+                    },
+                }
+                f32 sl = std::math::length(sum);
+                std::math::vec3 unit = if (sl > 0.0) { sum * (1.0 / sl) } else { own };
+                u64 qx = cast<u64>(cast::saturate<u32>(unit.x * 511.0 + 512.0) & 1023);
+                u64 qy = cast<u64>(cast::saturate<u32>(unit.y * 511.0 + 512.0) & 1023);
+                u64 qz = cast<u64>(cast::saturate<u32>(unit.z * 511.0 + 512.0) & 1023);
+                u64 key = (cast<u64>(source) << 30) | (qx << 20) | (qy << 10) | qz;
+                u32 vertex = match (made.get(key)) {
+                    std::some(v) => v,
+                    std::none => {
+                        u32 v = cast::truncate<u32>(base + added);
+                        added += 1;
+                        _ = made.insert(key, v);
+                        source_of.push(source);
+                        normal_of.push(unit);
+                        v
+                    },
+                };
+                indices[t * 3 + k] = vertex;
+            }
+        }
+        // the copies, normals written
+        for (mut GLT::render::stream& s : streams) {
+            usize stride = cast<usize>(s.layout.size);
+            mut usize at = s.bytes.length();
+            s.bytes.resize(at + added * stride, 0);
+            for (u32 source : source_of) {
+                for (usize b : 0..stride) { s.bytes[at + b] = s.bytes[cast<usize>(source) * stride + b]; }
+                at += stride;
+            }
+            s.count += added;
+        }
+        mut GLT::render::stream& ns = streams[n.stream];
+        for (usize i : 0..added) {
+            usize o = (base + i) * n.stride + n.offset;
+            std::raw_ptr<mut f32> p = unsafe { cast::reinterpret<std::raw_ptr<mut f32>>(ns.bytes.as_span().as_ptr().offset(o)) };
+            unsafe {
+                *p = normal_of[i].x;
+                *p.offset(1) = normal_of[i].y;
+                *p.offset(2) = normal_of[i].z;
+            }
+        }
+    }
+
+
+    // Vertices used by more than one part (the borders between materials), one byte per vertex
+    private std::darray<u8> part_borders(std::span<u32> indices, std::span<GLT::render::submesh> parts, usize count) {
+
+        mut std::darray<u32> owner = default;
+        owner.resize(count, u32::max);
+        mut std::darray<u8> locked = default;
+        locked.resize(count, 0);
+        for (usize p : 0..parts.length()) {
+            GLT::render::submesh part = parts[p];
+            for (usize i : 0..cast<usize>(part.index_count)) {
+                usize v = cast<usize>(indices[cast<usize>(part.first_index) + i]);
+                if (owner[v] == u32::max) { owner[v] = cast::truncate<u32>(p); }
+                else if (owner[v] != cast::truncate<u32>(p)) { locked[v] = 1; }
+            }
+        }
+        return locked;
+    }
+
+
+    // A copy of `data`'s vertices (`streams`), indices and parts with `detail`
+    private std::shared_ptr<GLT::render::geometry_data> rebuilt(GLT::render::geometry_data& data, std::darray<GLT::render::stream> streams,
+        GLT::render::mesh_detail detail) {
+
+        mut GLT::render::geometry_data made = GLT::render::geometry_data::build(data.get_topology());
+        for (GLT::render::stream s : streams.drain()) { made.add_raw_stream(move s); }
+        made.set_indices(data.get_indices());
+        made.set_submeshes(data.get_submeshes());
+        made.set_detail(move detail);
+        return made.share();
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct processor {
+
+        std::result<GLT::render::mesh_statistics, std::string> analyze(GLT::render::geometry_data& data) override {
+
+            mesh_optimizer::position_access at = mesh_optimizer::check(data)?;
+            std::span<u32> indices = data.get_indices();
+            usize count = data.get_element_count();
+            mut usize vertex_size = 0;
+            for (GLT::render::stream& s : data.get_streams()) { vertex_size += cast<usize>(s.layout.size); }
+            std::raw_ptr<f32> positions = mesh_optimizer::positions_of(data, at);
+            mo::meshopt_VertexCacheStatistics small = unsafe { mo::meshopt_analyzeVertexCache(indices.as_ptr(),
+                indices.length(), count, 16, 0, 0) };
+            mo::meshopt_VertexCacheStatistics large = unsafe { mo::meshopt_analyzeVertexCache(indices.as_ptr(),
+                indices.length(), count, 32, 0, 0) };
+            mo::meshopt_VertexFetchStatistics fetch = unsafe { mo::meshopt_analyzeVertexFetch(indices.as_ptr(),
+                indices.length(), count, vertex_size) };
+            mo::meshopt_OverdrawStatistics overdraw = unsafe { mo::meshopt_analyzeOverdraw(indices.as_ptr(),
+                indices.length(), positions, count, at.stride) };
+            return std::ok(GLT::render::mesh_statistics{ .acmr_16 = small.acmr, .acmr_32 = large.acmr,
+                .atvr_16 = small.atvr, .atvr_32 = large.atvr, .overfetch = fetch.overfetch,
+                .overdraw = overdraw.overdraw, .vertex_size = cast::truncate<u32>(vertex_size) });
+        }
+
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> optimize(
+            GLT::render::geometry_data& data, GLT::render::mesh_optimize_options options) override {
+
+            mesh_optimizer::position_access at = mesh_optimizer::check(data)?;
+            // the levels' own vertices go with the levels
+            mut std::darray<GLT::render::stream> streams = mesh_optimizer::level0_streams(data);
+            mut std::darray<u32> indices = std::darray<u32>::from(data.get_indices());
+            mut usize count = mesh_optimizer::level0_count(data);
+            // the parts: ranges of the indices that stay where they are
+            mut std::darray<GLT::render::submesh> parts = std::darray<GLT::render::submesh>::from(data.get_submeshes());
+            bool whole = parts.is_empty();
+            if (whole) { parts.push(GLT::render::submesh{ .index_count = cast::truncate<u32>(indices.length()) }); }
+            for (GLT::render::submesh& part : parts) {
+                if (cast<usize>(part.first_index) + cast<usize>(part.index_count) > indices.length()
+                    || part.index_count % 3 != 0) {
+                    return std::error(std::string::from("a part's indices are out of range or not whole triangles"));
+                }
+            }
+            mut std::darray<u32> remap = default;
+
+            if (options.deduplicate) {
+                mut std::darray<mo::meshopt_Stream> described = default;
+                for (GLT::render::stream& s : streams) {
+                    described.push(mo::meshopt_Stream{ .data = s.bytes.as_span().as_ptr(),
+                        .size = cast<usize>(s.layout.size), .stride = cast<usize>(s.layout.size) });
+                }
+                remap.resize(count, 0);
+                usize unique = unsafe { mo::meshopt_generateVertexRemapMulti(
+                    cast::reinterpret<std::raw_ptr<mut u32>>(remap.as_span().as_ptr()), indices.as_span().as_ptr(),
+                    indices.length(), count, described.as_span().as_ptr(), described.length()) };
+                indices = mesh_optimizer::remap_indices(indices.as_span(), remap.as_span());
+                streams = mesh_optimizer::remapped(streams.as_span(), remap.as_span(), unique);
+                count = unique;
+            }
+            for (GLT::render::submesh& part : parts) {
+                usize first = cast<usize>(part.first_index);
+                usize length = cast<usize>(part.index_count);
+                if (length == 0) { continue; }
+                std::raw_ptr<mut u32> range = unsafe { cast::reinterpret<std::raw_ptr<mut u32>>(
+                    indices.as_span().as_ptr().offset(first)) };
+                if (options.vertex_cache) {
+                    unsafe { mo::meshopt_optimizeVertexCache(range, range, length, count); }
+                }
+                if (options.overdraw) {
+                    std::span<u8> bytes = streams[at.stream].bytes.as_span();
+                    std::raw_ptr<f32> positions = unsafe {
+                        cast::reinterpret<std::raw_ptr<f32>>(bytes.as_ptr().offset(at.offset)) };
+                    // the source and the destination must differ
+                    std::darray<u32> source = std::darray<u32>::from(indices.as_span().slice(first, first + length));
+                    unsafe {
+                        mo::meshopt_optimizeOverdraw(range, source.as_span().as_ptr(), length, positions, count,
+                            at.stride, options.overdraw_threshold);
+                    }
+                }
+            }
+            if (options.vertex_fetch) {
+                remap.resize(count, 0);
+                usize used = unsafe { mo::meshopt_optimizeVertexFetchRemap(
+                    cast::reinterpret<std::raw_ptr<mut u32>>(remap.as_span().as_ptr()), indices.as_span().as_ptr(),
+                    indices.length(), count) };
+                indices = mesh_optimizer::remap_indices(indices.as_span(), remap.as_span());
+                streams = mesh_optimizer::remapped(streams.as_span(), remap.as_span(), used);
+            }
+
+            mut GLT::render::geometry_data made = GLT::render::geometry_data::build(GLT::render::topology::triangles);
+            for (GLT::render::stream s : streams.drain()) { made.add_raw_stream(move s); }
+            made.set_indices(indices.as_span());
+            if (!whole) { made.set_submeshes(parts.as_span()); }
+            made.set_detail(data.get_detail().settings_only());
+            return std::ok(made.share());
+        }
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_lods(
+            GLT::render::geometry_data& data, GLT::render::lod_settings settings) override {
+
+            mesh_optimizer::position_access at = mesh_optimizer::check(data)?;
+            usize count = mesh_optimizer::level0_count(data);
+            mut std::darray<GLT::render::stream> streams = mesh_optimizer::level0_streams(data);
+            std::span<u32> indices = data.get_indices();
+            std::darray<GLT::render::submesh> parts = mesh_optimizer::parts_of(data);
+            std::raw_ptr<f32> positions = mesh_optimizer::positions_of(data, at);
+            std::darray<std::math::vec3> listed = mesh_optimizer::positions_list(data, at, count);
+            auto position = [](std::math::vec3& p) { return p; };
+            f32 radius = std::geometry::bounding_sphere(listed.as_span(), position).radius.max(0.000001);
+            f32 scale = unsafe { mo::meshopt_simplifyScale(positions, count, at.stride) };
+            mut std::darray<f32> weights = default;
+            std::darray<f32> attributes = mesh_optimizer::attributes_of(data, count, settings.normal_weight, settings.uv_weight, mut weights);
+            std::option<mesh_optimizer::position_access> normal = mesh_optimizer::float_field(data, "normal", 3);
+            bool own_normals = settings.normals != GLT::render::lod_normals::keep && normal.is_some();
+            std::darray<u32> ids = if (own_normals && settings.normals != GLT::render::lod_normals::flat) { mesh_optimizer::position_ids(listed.as_span()) } else { std::darray<u32>{} };
+            u32 options = (if (settings.lock_borders) { cast::truncate<u32>(mo::meshopt_SimplifyLockBorder) } else { 0 })
+                | (if (settings.prune) { cast::truncate<u32>(mo::meshopt_SimplifyPrune) } else { 0 });
+
+            mut GLT::render::mesh_detail detail = data.get_detail().settings_only();
+            detail.lod = settings.clone();
+            // the clusters stay, the levels' old vertices go
+            detail.clusters = std::darray<GLT::render::cluster>::from(data.get_detail().clusters.as_span());
+            detail.cluster_parts = std::darray<GLT::render::cluster_part>::from(data.get_detail().cluster_parts.as_span());
+            detail.cluster_indices = std::darray<u32>::from(data.get_detail().cluster_indices.as_span());
+            detail.cluster_levels = data.get_detail().cluster_levels;
+            detail.cluster_nodes = std::darray<GLT::render::cluster_node>::from(data.get_detail().cluster_nodes.as_span());
+            detail.cluster_roots = std::darray<u32>::from(data.get_detail().cluster_roots.as_span());
+            u32 level_count = settings.level_count.clamp(1, GLT::render::max_lods);
+            mut std::darray<std::darray<u32>> previous = default;
+            for (GLT::render::submesh& p : parts) {
+                previous.push(std::darray<u32>::from(indices.slice(cast<usize>(p.first_index), cast<usize>(p.first_index + p.index_count))));
+            }
+            mut f32 last_size = 1.0;
+            mut f32 last_error = 0.0;
+            for (u32 level : 1..level_count) {
+                GLT::render::lod_level_settings wanted = if (cast<usize>(level - 1) < settings.levels.length()) { settings.levels[cast<usize>(level - 1)] }
+                    else { GLT::render::lod_level_settings{ .triangle_ratio = std::math::pow(0.5, cast::round<f32>(level)), .max_error = 1.0 } };
+                mut f32 error = last_error;
+                mut u32 triangles = 0;
+                u32 first_range = cast::truncate<u32>(detail.lod_ranges.length());
+                for (usize p : 0..parts.length()) {
+                    GLT::render::submesh part = parts[p];
+                    std::span<u32> source = indices.slice(cast<usize>(part.first_index), cast<usize>(part.first_index + part.index_count));
+                    mut std::darray<u32> made = default;
+                    if (!source.is_empty()) {
+                        usize target = (cast::saturate<usize>(cast::round<f32>(source.length() / 3) * wanted.triangle_ratio.clamp(0.0, 1.0)).max(1)) * 3;
+                        made.resize(source.length(), 0);
+                        mut f32 part_error = 0.0;
+                        usize kept = unsafe { mo::meshopt_simplifyWithAttributes(mut &made[0], source.as_ptr(), source.length(), positions, count, at.stride,
+                            if (weights.is_empty()) { nullptr } else { attributes.as_span().as_ptr() }, weights.length() * 4,
+                            if (weights.is_empty()) { nullptr } else { weights.as_span().as_ptr() }, weights.length(), nullptr,
+                            target, wanted.max_error, options, mut &part_error) };
+                        made.truncate(kept);
+                        if (made.is_empty() && settings.keep_parts) { made = previous[p].clone(); }
+                        else { error = error.max(part_error); }
+                    }
+                    previous[p] = made.clone();
+                    if (own_normals) {
+                        mesh_optimizer::own_normals(mut streams, mut made, listed.as_span(), ids.as_span(), normal, settings.normals, settings.smooth_angle);
+                    }
+                    triangles += cast::truncate<u32>(made.length() / 3);
+                    detail.lod_ranges.push(GLT::render::submesh{
+                        .first_index = cast::truncate<u32>(detail.lod_indices.length()),
+                        .index_count = cast::truncate<u32>(made.length()),
+                        .material_slot = part.material_slot
+                    });
+                    for (u32 i : made) { detail.lod_indices.push(i); }
+                }
+                // the error in mesh units, then relative to the sphere: where the level can take over
+                f32 relative = error * scale / radius;
+                mut f32 size = if (settings.auto_screen_sizes) { std::geometry::screen_size_for_error(relative, settings.pixel_error) }
+                    else if (wanted.screen_size > 0.0) { wanted.screen_size } else { std::math::pow(0.5, cast::round<f32>(level)) };
+                size = size.min(last_size * 0.95).max(0.0);
+                last_size = size;
+                last_error = error;
+                detail.levels.push(GLT::render::lod_level{ .screen_size = size, .error = error, .triangles = triangles, .first_range = first_range });
+            }
+            if (own_normals) { detail.lod_vertex_start = cast::truncate<u32>(count); }
+            return std::ok(mesh_optimizer::rebuilt(data, move streams, move detail));
+        }
+
+
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> build_clusters(
+            GLT::render::geometry_data& data, GLT::render::cluster_settings settings) override {
+
+            mesh_optimizer::position_access at = mesh_optimizer::check(data)?;
+            usize count = data.get_element_count();
+            std::span<u32> indices = data.get_indices();
+            std::darray<GLT::render::submesh> parts = mesh_optimizer::parts_of(data);
+            std::raw_ptr<f32> positions = mesh_optimizer::positions_of(data, at);
+            std::darray<std::math::vec3> listed = mesh_optimizer::positions_list(data, at, count);
+            mut std::darray<f32> weights = default;
+            std::darray<f32> attributes = mesh_optimizer::attributes_of(data, count, settings.normal_weight, settings.uv_weight, mut weights);
+            std::darray<u8> locked = if (parts.length() > 1) { mesh_optimizer::part_borders(indices, parts.as_span(), count) } else { std::darray<u8>{} };
+            usize size = cast<usize>(settings.cluster_size.clamp(32, 256));
+
+            mut GLT::render::mesh_detail detail = default;
+            {
+                GLT::render::mesh_detail& old = data.get_detail();
+                detail = old.settings_only();
+                detail.levels = std::darray<GLT::render::lod_level>::from(old.levels.as_span());
+                detail.lod_ranges = std::darray<GLT::render::submesh>::from(old.lod_ranges.as_span());
+                detail.lod_indices = std::darray<u32>::from(old.lod_indices.as_span());
+                detail.lod_vertex_start = old.lod_vertex_start;
+            }
+            detail.clustering = settings;
+            mut u32 levels = 0;
+            for (GLT::render::submesh& part : parts) {
+                std::span<u32> source = indices.slice(cast<usize>(part.first_index), cast<usize>(part.first_index + part.index_count));
+                mesh_optimizer::cluster_lod built = mesh_optimizer::build_cluster_lod_raw(source, positions, count, at.stride, attributes.as_span(),
+                    weights.as_span(), locked.as_span(), size);
+                u32 first_cluster = cast::truncate<u32>(detail.clusters.length());
+                u32 index_base = cast::truncate<u32>(detail.cluster_indices.length());
+                mut u32 part_levels = 0;
+                for (mesh_optimizer::lod_cluster& c : built.clusters) {
+                    mesh_optimizer::lod_group g = built.groups[cast::saturate<usize>(c.group)];
+                    std::span<u32> own_indices = built.indices.as_span().slice(cast<usize>(c.first_index), cast<usize>(c.first_index + c.index_count));
+                    std::geometry::cone cone = std::geometry::cone_of(listed.as_span(), own_indices, [](std::math::vec3& p) { return p; });
+                    mut std::math::vec4 own = c.sphere;
+                    mut f32 own_error = 0.0;
+                    if (c.refined >= 0) {
+                        mesh_optimizer::lod_group from = built.groups[cast::saturate<usize>(c.refined)];
+                        own = from.sphere;
+                        own_error = from.error;
+                    }
+                    part_levels = part_levels.max(g.depth + 1);
+                    detail.clusters.push(GLT::render::cluster{
+                        .sphere = c.sphere,
+                        .cone = std::math::vec4::make(cone.axis.x, cone.axis.y, cone.axis.z, cone.cutoff),
+                        .own = own,
+                        .parent = g.sphere,
+                        .own_error = own_error,
+                        .parent_error = g.error,
+                        .first_index = index_base + c.first_index,
+                        .packed = (c.index_count & 0xffff) | (g.depth << 16)
+                    });
+                }
+                for (u32 i : built.indices) { detail.cluster_indices.push(i); }
+                mesh_optimizer::add_hierarchy(mut detail, built, first_cluster, part_levels);
+                detail.cluster_parts.push(GLT::render::cluster_part{
+                    .first_cluster = first_cluster,
+                    .cluster_count = cast::truncate<u32>(built.clusters.length()),
+                    .material_slot = part.material_slot,
+                    .levels = part_levels
+                });
+                levels = levels.max(part_levels);
+            }
+            detail.cluster_levels = levels;
+            mut std::darray<GLT::render::stream> streams = default;
+            for (GLT::render::stream& s : data.get_streams()) { streams.push(s.clone()); }
+            return std::ok(mesh_optimizer::rebuilt(data, move streams, move detail));
+        }
+    }
+
+    // The sphere around the spheres `a` and `b`
+    private std::math::vec4 merged(std::math::vec4 a, std::math::vec4 b) {
+
+        std::math::vec3 ca = std::math::vec3::make(a.x, a.y, a.z);
+        std::math::vec3 cb = std::math::vec3::make(b.x, b.y, b.z);
+        f32 d = std::math::length(cb - ca);
+        if (d + b.w <= a.w) { return a; }
+        if (d + a.w <= b.w) { return b; }
+        f32 r = (d + a.w + b.w) * 0.5;
+        std::math::vec3 c = ca + (cb - ca) * ((r - a.w) / d.max(0.000001));
+        return std::math::vec4::make(c.x, c.y, c.z, r);
+    }
+
+
+    // The hierarchy over the groups of a part's `built` clusters (stored from `first_cluster` on, group after group) added
+    // to `detail`: a root for the part whose children are clusterlod's trees, one per level, and its index in the roots
+    private void add_hierarchy(mut GLT::render::mesh_detail& detail, mesh_optimizer::cluster_lod& built, u32 first_cluster,
+        u32 levels) {
+
+        // the clusters of each group: they come group after group
+        mut std::darray<u32> group_first = default;
+        mut std::darray<u32> group_count = default;
+        group_first.resize(built.groups.length(), u32::max);
+        group_count.resize(built.groups.length(), 0);
+        for (usize c : 0..built.clusters.length()) {
+            usize g = cast::saturate<usize>(built.clusters[c].group);
+            if (group_first[g] == u32::max) { group_first[g] = cast::truncate<u32>(c); }
+            group_count[g] += 1;
+        }
+        std::darray<mesh_optimizer::lod_node> nodes = mesh_optimizer::build_hierarchy(built.groups.as_span(), cast<usize>(levels), 8);
+        u32 base = cast::truncate<u32>(detail.cluster_nodes.length());
+        if (nodes.is_empty()) {
+            detail.cluster_roots.push(base);
+            detail.cluster_nodes.push(GLT::render::cluster_node{});
+            return;
+        }
+        mut std::math::vec4 around = nodes[0].sphere;
+        for (usize l : 1..cast<usize>(levels).min(nodes.length())) { around = mesh_optimizer::merged(around, nodes[l].sphere); }
+        detail.cluster_roots.push(base);
+        detail.cluster_nodes.push(GLT::render::cluster_node{ .sphere = around, .error = f32::max, .first = base + 1,
+            .count = levels.min(cast::truncate<u32>(nodes.length())), .leaf = 0 });
+        for (mesh_optimizer::lod_node& n : nodes) {
+            if (n.group >= 0) {
+                usize g = cast::saturate<usize>(n.group);
+                detail.cluster_nodes.push(GLT::render::cluster_node{ .sphere = n.sphere, .error = n.error,
+                    .first = first_cluster + group_first[g], .count = group_count[g], .leaf = 1 });
+            } else {
+                detail.cluster_nodes.push(GLT::render::cluster_node{ .sphere = n.sphere, .error = n.error,
+                    .first = base + 1 + n.child_offset, .count = n.child_count, .leaf = 0 });
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

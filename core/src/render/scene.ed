@@ -38,11 +38,33 @@ namespace GLT::render {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    u32 pack_rgb9e5(std::math::vec3 c) {
+
+        f32 largest = 65408.0;
+        f32 r = c.x.clamp(0.0, largest);
+        f32 g = c.y.clamp(0.0, largest);
+        f32 b = c.z.clamp(0.0, largest);
+        f32 top = r.max(g).max(b);
+        if (top < 0.0000001) { return 0; }
+        mut i32 exponent = cast::truncate<i32>(std::math::floor(std::math::log2(top))).max(-16) + 16;
+        mut f32 scale = std::math::exp2(cast::round<f32>(exponent - 24));
+        if (cast::truncate<i32>(std::math::floor(top / scale + 0.5)) == 512) {
+            exponent += 1;
+            scale = scale * 2.0;
+        }
+        u32 rm = cast::truncate<u32>(std::math::floor(r / scale + 0.5)).min(511);
+        u32 gm = cast::truncate<u32>(std::math::floor(g / scale + 0.5)).min(511);
+        u32 bm = cast::truncate<u32>(std::math::floor(b / scale + 0.5)).min(511);
+        return (cast::truncate<u32>(exponent) << 27) | (bm << 18) | (gm << 9) | rm;
+    }
+
     void register_components(mut std::ecs::world& world) {
 
         world.register_component<GLT::render::geometry>();
         world.register_component<GLT::render::transform>();
         world.register_component<GLT::render::camera>();
+        world.register_component<GLT::render::post_process>();
+        world.register_component<GLT::render::environment>();
         world.register_component<GLT::render::light>();
         world.register_component<GLT::render::material>();
         world.register_component<GLT::render::hidden>();
@@ -85,11 +107,19 @@ namespace GLT::render {
             std::log::validate(streams.is_empty() || streams[0].count == elements.length(),
                 f"geometry_data.add_stream: [{name}] has [{elements.length()}] elements, the geometry [{streams[0].count}]") else { return; }
             streams.push(GLT::render::stream{
-                .name   = std::string::from(name),
+                .name = std::string::from(name),
                 .layout = std::graphics::layout::of<T>(),
-                .bytes  = GLT::render::bytes_of<T>(elements),
-                .count  = elements.length(),
+                .bytes = GLT::render::bytes_of<T>(elements),
+                .count = elements.length(),
             });
+        }
+
+
+        void add_raw_stream(GLT::render::stream raw) mut {
+
+            std::log::validate(streams.is_empty() || streams[0].count == raw.count,
+                f"geometry_data.add_raw_stream: [{raw.name.as_str()}] has [{raw.count}] elements, the geometry [{streams[0].count}]") else { return; }
+            streams.push(move raw);
         }
 
 
@@ -100,6 +130,9 @@ namespace GLT::render {
 
             submeshes = std::darray<GLT::render::submesh>::from(parts);
         }
+
+
+        void set_detail(GLT::render::mesh_detail made) mut { detail = move made; }
 
 
         void set_patch_size(u32 size) mut { patch_size = size; }
@@ -129,13 +162,19 @@ namespace GLT::render {
         std::span<GLT::render::submesh> get_submeshes() { return submeshes.as_span(); }
 
 
+        GLT::render::mesh_detail& get_detail() { return detail; }
+
+
         std::option<GLT::render::found_field> find_field(std::str name) {
 
             for (usize s : 0..streams.length()) {
                 std::graphics::layout::description& d = streams[s].layout;
                 for (usize i : 0..d.count) {
                     if (d.fields[i].name == name) {
-                        return std::some(GLT::render::found_field{ .stream = s, .field = d.fields[i] });
+                        return std::some(GLT::render::found_field{
+                            .stream = s,
+                            .field = d.fields[i]
+                        });
                     }
                 }
             }
@@ -144,12 +183,31 @@ namespace GLT::render {
 
     private:
 
-        // how the elements make primitives
-        GLT::render::topology                       primitives = GLT::render::topology::triangles;
+        GLT::render::topology                       primitives = GLT::render::topology::triangles;    // how the elements make primitives
         u32                                         patch_size = 3;
         std::darray<GLT::render::stream>            streams = default;
         std::darray<u32>                            indices = default;
         std::darray<GLT::render::submesh>           submeshes = default;
+        GLT::render::mesh_detail                    detail = default;
+    }
+
+
+    struct mesh_detail {
+
+        bool has_lods() { return !levels.is_empty(); }
+
+
+        bool has_clusters() { return !clusters.is_empty(); }
+
+
+        GLT::render::mesh_detail settings_only() {
+
+            return GLT::render::mesh_detail{
+                .mode = mode,
+                .lod = lod.clone(),
+                .clustering = clustering
+            };
+        }
     }
 
     // CLASS PUBLIC ====================================================================================================

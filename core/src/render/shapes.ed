@@ -45,8 +45,12 @@ namespace GLT::render::shapes {
                     std::math::sin(std::math::rad(theta)) * std::math::sin(std::math::rad(phi)));
                 std::math::vec4 t = std::math::vec4::make(-std::math::sin(std::math::rad(phi)), 0.0,
                     std::math::cos(std::math::rad(phi)), 1.0);
-                points.push(GLT::render::shapes::vertex{ .position = n * radius, .normal = n, .tangent = t,
-                    .uv = std::math::vec2::make(u, v) });
+                points.push(GLT::render::shapes::vertex{
+                    .position = n * radius,
+                    .normal = n,
+                    .tangent = t,
+                    .uv = std::math::vec2::make(u, v)
+                });    
             }
         }
         mut std::darray<u32> faces = default;
@@ -63,8 +67,7 @@ namespace GLT::render::shapes {
                 }
             }
         }
-        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, points.as_span(),
-            faces.as_span());
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, points.as_span(), faces.as_span());
     }
 
 
@@ -99,8 +102,7 @@ namespace GLT::render::shapes {
             faces.push(first); faces.push(first + 1); faces.push(first + 2);
             faces.push(first + 1); faces.push(first + 3); faces.push(first + 2);
         }
-        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(),
-            faces.as_span());
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(), faces.as_span());
     }
 
 
@@ -109,18 +111,33 @@ namespace GLT::render::shapes {
         std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
         std::math::vec4 along = std::math::vec4::make(1.0, 0.0, 0.0, -1.0);
         std::array<GLT::render::shapes::vertex, 4> corners = [
-            GLT::render::shapes::vertex{ .position = std::math::vec3::make(-half, 0.0, -half), .normal = up,
-            .tangent = along, .uv = std::math::vec2::make(0.0, 0.0) },
-            GLT::render::shapes::vertex{ .position = std::math::vec3::make(half, 0.0, -half), .normal = up,
-            .tangent = along, .uv = std::math::vec2::make(repeat, 0.0) },
-            GLT::render::shapes::vertex{ .position = std::math::vec3::make(-half, 0.0, half), .normal = up,
-            .tangent = along, .uv = std::math::vec2::make(0.0, repeat) },
-            GLT::render::shapes::vertex{ .position = std::math::vec3::make(half, 0.0, half), .normal = up,
-            .tangent = along, .uv = std::math::vec2::make(repeat, repeat) },
+            GLT::render::shapes::vertex{
+                .position = std::math::vec3::make(-half, 0.0, -half),
+                .normal = up,
+                .tangent = along,
+                .uv = std::math::vec2::make(0.0, 0.0)
+            },
+            GLT::render::shapes::vertex{
+                .position = std::math::vec3::make(half, 0.0, -half),
+                .normal = up,
+                .tangent = along,
+                .uv = std::math::vec2::make(repeat, 0.0)
+            },
+            GLT::render::shapes::vertex{
+                .position = std::math::vec3::make(-half, 0.0, half),
+                .normal = up,
+                .tangent = along,
+                .uv = std::math::vec2::make(0.0, repeat)
+            },
+            GLT::render::shapes::vertex{
+                .position = std::math::vec3::make(half, 0.0, half),
+                .normal = up,
+                .tangent = along,
+                .uv = std::math::vec2::make(repeat, repeat)
+            },    
         ];
         std::array<u32, 6> faces = [0, 2, 1, 1, 2, 3];
-        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(),
-            faces.as_span());
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(), faces.as_span());
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

@@ -67,8 +67,30 @@ namespace forward_plus {
         std::span<forward_plus::placement> placements, std::math::vec3 eye,
         std::option<forward_plus::preview_job> preview);
 
+    // The instance culling's input for this frame's draws: a record per indexed triangle draw (its command index in
+    // draw_item.command), written into the slot's buffers (grown when needed). What the slot's last frame counted (it
+    // has finished), the counters set to 0 for this one
+    // The frame's instances, culling records, command groups, cluster work and direct draws' infos into the slot's
+    // buffers (render_state.draws and the preview's draws get their instances, groups and infos); what the slot's last
+    // frame counted
+    // The culling's phases of the camera's view: two with occlusion culling (what was seen last frame, then the rest),
+    // else one. The shadow views' ranges follow them
+    u32 main_phases(forward_plus::render_state& s);
+
+
+    std::result<forward_plus::draw_counters, std::string> prepare_instances(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s);
+
     // Frees the textures no draw used for texture_idle_frames
     void drop_idle_textures(mut forward_plus::render_state& s, u64 frame);
+
+
+    // A frame slot's growing buffer of `size`-byte elements (room for 256 to start)
+    std::result<forward_plus::slot_buffer, std::string> make_slot_buffer(vk::device<GLT::platform::vulkan>& g, usize size, u32 usage, vk::memory_usage memory);
+
+
+    // Room for `count` elements: a larger buffer when it hasn't (the old contents aren't kept)
+    std::result<void, std::string> ensure(vk::device<GLT::platform::vulkan>& g, mut forward_plus::slot_buffer& b, usize count);
 
     // TEMPLATE DECLARATION ============================================================================================
 

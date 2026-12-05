@@ -1,0 +1,58 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::physics {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::physics::collider>();
+        world.register_component<GLT::physics::rigid_body>();
+    }
+
+
+    std::option<GLT::physics::simulation&> find(std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::physics::scene>()) { return std::none; }
+        return std::some(*world.resource<GLT::physics::scene>().simulation);
+    }
+
+
+    std::option<mut GLT::physics::simulation&> find_mut(mut std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::physics::scene>()) { return std::none; }
+        return std::some(mut *world.resource_mut<GLT::physics::scene>().simulation);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

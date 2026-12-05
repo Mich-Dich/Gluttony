@@ -7,14 +7,20 @@ namespace build {
 
         // the engine's modules (its plugin API, meshes and materials) as `engine::...`
         std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
-        std::build::target factory = graph.add_plugin(std::build::edax_target{ .name = "engine_factory",
-            .root = "src/plugin.ed", .modules = "src" });
+        std::build::target factory = graph.add_plugin(std::build::edax_target{
+            .name = "engine_factory",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
         graph.import_modules(factory, core, "engine");
         std::trace::add_options(mut graph, factory);            // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: the factories without a window
-        std::build::target tests = graph.add_test(std::build::edax_target{ .name = "engine_factory_test",
-            .root = "test/engine_factory_test.ed", .modules = "src" });
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "engine_factory_test",
+            .root = "test/engine_factory_test.ed",
+            .modules = "src"
+        });
         graph.import_modules(tests, core, "engine");
 
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)

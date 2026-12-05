@@ -46,13 +46,10 @@ namespace GLT::api {
     // What a renderer plugin is, exported as `renderer` (@std::plugin_export); read without making the renderer
     view struct renderer_info {
 
-        // the API it renders with
-        std::graphics::api_name                     graphics = std::graphics::api_name::vulkan;
-        // "raster", "path tracing", "points", ... for the editor
-        std::str                                    technique = "";
+        std::graphics::api_name                     graphics = std::graphics::api_name::vulkan;    // the API it renders with
+        std::str                                    technique = "";                                // "raster", "path tracing", ...
         std::str                                    description = "";
-        // without --renderer the engine takes the highest
-        i32                                         priority = 0;
+        i32                                         priority = 0;                                  // highest wins without --renderer
     }
 
 
@@ -67,8 +64,37 @@ namespace GLT::api {
         u32                                         width = 0;
         u32                                         height = 0;
         u64                                         generation = 0;
-        // the renderer's frames drawn into it so far
-        u64                                         frame = 0;
+        u64                                         frame = 0;              // frames drawn into it so far
+    }
+
+
+    // What a renderer drew in one of its frames (a few frames ago: read back from the GPU). Counts are 0 where a
+    // renderer doesn't measure them
+    struct render_statistics {
+
+        u64                                         frame = 0;              // the renderer's frame they are of
+        u32                                         draws = 0;              // draws the frame had (before culling)
+        u32                                         drawn = 0;              // of them in view and drawn
+        u64                                         triangles = 0;          // triangles of the draws drawn
+        u32                                         clusters = 0;           // clusters drawn (virtual geometry)
+        u32                                         lod_draws = 0;          // draws of a level of detail other than 0
+        u32                                         nodes = 0;              // cluster hierarchy nodes tested (virtual geometry)
+        u32                                         occluded = 0;           // instances and clusters hidden behind others (occlusion culling)
+        f32                                         gpu_ms = 0.0;           // the frame's passes on the GPU
+        f32                                         geometry_ms = 0.0;      // its culling, depth prepass and forward pass
+        std::option<f32>                            exposure_ev = std::none;    // the exposure the image was finished with, in stops (EV)
+        std::option<f32>                            scene_ev = std::none;       // the scene's metered brightness (log2 of its average luminance)
+    }
+
+
+    // How a host wants a view's geometry detail drawn: every mesh at one level of detail (none: chosen by size), the
+    // errors on screen scaled (2: twice the pixel error allowed), and meshes in one mode whatever theirs is (none: each
+    // its own; a mesh without the data for the mode keeps its own)
+    struct detail_controls {
+
+        std::option<u32>                            forced_level = std::none;
+        f32                                         error_scale = 1.0;
+        std::option<GLT::render::detail_mode>       forced_mode = std::none;
     }
 
 
@@ -138,9 +164,8 @@ namespace GLT::api {
     // host's device and the target to publish its images to
     view struct attach_context {
 
-        // the main window, for the renderer's own surface
-        std::windowing::native_handle               window;
-        std::windowing::size                        framebuffer = default;  // in pixels
+        std::windowing::native_handle               window;                   // for the renderer's own surface
+        std::windowing::size                        framebuffer = default;    // in pixels
         std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen = std::none;
     }
 
@@ -150,14 +175,11 @@ namespace GLT::api {
     // everything is new to this renderer, not only what the world marks as added or changed this pass
     view struct extract_context {
 
-        // the world of the session shown (GLT::game::session_manager::shown)
-        mut std::ecs::world&                        world;
-        // what every session shares: the material and mesh libraries
-        mut GLT::game::services&                    services;
+        mut std::ecs::world&                        world;                    // the session shown
+        mut GLT::game::services&                    services;                 // materials and meshes
         u64                                         frame = 0;
         f32                                         delta_time = 0.0;
-        // the main window's (offscreen: the size the host asks for), in pixels
-        std::windowing::size                        framebuffer = default;
+        std::windowing::size                        framebuffer = default;    // in pixels (offscreen: the size asked for)
         bool                                        first = false;
     }
 
@@ -230,6 +252,18 @@ namespace GLT::api {
         void preview_shown(u64 generation);
 
         u64 preview_seen();
+
+        // STATISTICS --------------------------------------------------------------------------------------------------
+
+        // Renderer: what a frame drew, once it knows. Host: the newest (none before the first)
+        void publish_statistics(GLT::api::render_statistics stats);
+
+        std::option<GLT::api::render_statistics> statistics();
+
+        // Host: how the geometry's detail is drawn in this view. Renderer: what the host asked for
+        void set_detail(GLT::api::detail_controls controls);
+
+        GLT::api::detail_controls detail();
 
         // CLOSING -----------------------------------------------------------------------------------------------------
 

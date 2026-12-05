@@ -53,18 +53,24 @@ namespace world_plugin {
 
         GLT::world::relevance relevance_of(GLT::world::world_map& map, GLT::world::region_info& region) override {
 
-            bool kept =
-                region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
+            bool kept = region.state == GLT::world::region_state::loaded || region.state == GLT::world::region_state::unloading;
             f32 reach = if (kept) { radius * world_plugin::keep_factor } else { radius };
             mut GLT::world::relevance best = GLT::world::relevance{};
             for (GLT::world::observer_view& o : seen) {
+                // the region an observer is in (a member, also when it is outside it) stays
+                if (o.region == region.id) {
+                    if (o.weight > best.priority) { best = GLT::world::relevance{ .priority = o.weight, .lod = 0 }; }
+                    continue;
+                }
                 f32 d = GLT::world::outside_by(region.shape, region.place.to_local(o.at));
                 if (d > reach) { continue; }
                 f32 priority = o.weight * (1.0 - (d / reach)).max(0.05);
                 if (priority <= best.priority) { continue; }
                 u32 band = cast::saturate<u32>(d / radius * cast::round<f32>(region.lods));
-                best = GLT::world::relevance{ .priority = priority,
-                    .lod = cast::saturate<u8>(band.min(cast<u32>(region.lods) - 1)) };
+                best = GLT::world::relevance{
+                    .priority = priority,
+                    .lod = cast::saturate<u8>(band.min(cast<u32>(region.lods) - 1))
+                };
             }
             return best;
         }

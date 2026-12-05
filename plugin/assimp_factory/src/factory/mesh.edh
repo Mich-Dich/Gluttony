@@ -1,6 +1,7 @@
 
 import std;
 import engine::render::mesh;
+import engine::render::mesh_processing;
 
 
 
@@ -17,8 +18,13 @@ namespace assimp_factory {
     // Imports models of every format assimp reads (OBJ, FBX, glTF/GLB, COLLADA, 3DS, PLY, STL, Blender, ...) as meshes
     // (glt.mesh): the file's meshes merged into one, in the space of the model's root (the node tree applied), as
     // triangles with normals, tangents and texture coordinates, one part (submesh) per material with a slot named
-    // after it. Lines and points are left out
+    // after it. Lines and points are left out. With the mesh_optimizer plugin active it optimizes and builds the
+    // detail the options ask for (levels of detail, the mode by triangle count with its clusters)
     struct mesh_factory : std::asset::factory {
+
+        // The processor of the services, kept current by the plugin (none while mesh_optimizer isn't active)
+        std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>> processing =
+            std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>>::make(std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>::make(std::none));
 
         // One binding to glt.mesh per extension assimp reports it can read (aiGetExtensionList)
         std::darray<std::asset::binding> bindings() override;
@@ -29,6 +35,10 @@ namespace assimp_factory {
         // files from their bytes
         std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
             std::span<u8> options, mut std::asset::writer& out) mut override;
+
+        // A quick read (triangulated, nothing else): triangles, vertices, what the vertices carry, the size and its
+        // likely unit, and what isn't imported (materials, textures, animations)
+        std::darray<std::asset::source_fact> inspect(std::filesystem::path& source, std::str kind) mut override;
     }
 
     // STATIC VARIABLES ================================================================================================

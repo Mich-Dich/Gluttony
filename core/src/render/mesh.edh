@@ -51,9 +51,11 @@ namespace GLT::render {
     // parts (the geometry's submeshes, ranges of the indices with a material slot each), the slots and the bounds.
     //
     // A .gmesh file keeps the vertices, indices and submeshes as bytes (chunks "vertices", "indices", "submeshes"),
-    // what they make ("info"), the slots ("slots") and the bounds ("bounds"). Version 1 files (without submeshes,
-    // slots and bounds) load as one part with one slot, their bounds computed
-    @std::asset::kind{ .name = "glt.mesh", .extension = "gmesh", .version = 2 }
+    // what they make ("info"), the slots ("slots") and the bounds ("bounds"). Version 3 adds the detail: its settings
+    // ("detail") and what was built ("lod_levels", "lod_ranges", "lod_indices", "clusters", "cluster_parts",
+    // "cluster_indices"), checked when read. Version 1 files (without submeshes, slots and bounds) load as one part
+    // with one slot, their bounds computed; files without detail load with the default settings, nothing built
+    @std::asset::kind{ .name = "glt.mesh", .extension = "gmesh", .version = 3 }
     struct mesh_asset {
 
         std::shared_ptr<GLT::render::geometry_data> data;
@@ -69,8 +71,25 @@ namespace GLT::render {
             std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices,
             std::span<GLT::render::submesh> submeshes, std::span<GLT::render::material_slot> slots);
 
+        // The same with its detail (levels of detail, clusters and their settings)
+        static GLT::render::mesh_asset make_detailed(GLT::render::topology topology,
+            std::span<GLT::render::shapes::vertex> vertices, std::span<u32> indices,
+            std::span<GLT::render::submesh> submeshes, std::span<GLT::render::material_slot> slots,
+            GLT::render::mesh_detail detail);
+
         // A mesh of a geometry made in code (the engine's shapes): one slot, the bounds of its "position" field
         static GLT::render::mesh_asset of(std::shared_ptr<GLT::render::geometry_data> data);
+    }
+
+
+    // What a .gmesh file's "detail" chunk holds: the settings and the sizes of what was built
+    struct detail_header {
+
+        GLT::render::detail_mode                    mode = GLT::render::detail_mode::discrete_lods;
+        GLT::render::lod_settings                   lod = default;
+        GLT::render::cluster_settings               clustering = default;
+        u32                                         lod_vertex_start = 0;
+        u32                                         cluster_levels = 0;
     }
 
 
@@ -87,8 +106,7 @@ namespace GLT::render {
     // Reads and writes .gmesh files (the registry's handler of glt.mesh)
     struct mesh_handler {
 
-        std::result<GLT::render::mesh_asset, std::asset::failure> load(mut std::asset::reader& in,
-            mut std::asset::load_context& ctx) mut;
+        std::result<GLT::render::mesh_asset, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut;
 
         std::result<void, std::asset::failure> save(GLT::render::mesh_asset& value, mut std::asset::writer& out) mut;
     }
@@ -103,13 +121,16 @@ namespace GLT::render {
     // The bounds of a geometry's "position" field (zero bounds when it has none)
     GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data);
 
+    // Why `detail` doesn't fit a geometry of `vertex_count` vertices and `parts` (a range or a cluster outside what it
+    // refers to); none when it does
+    std::option<std::string> validate_detail(GLT::render::mesh_detail& detail, usize vertex_count, usize part_count);
+
     // Gives every entity of `world` whose mesh was added or changed since the last call its geometry from `assets` (a
     // mesh that can't be loaded: none, told once), and takes it away from those that lost their mesh. Entities showing
     // a mesh in `reloaded` (changes of the registry this pass) get its new geometry. The application calls it once per
     // pass for every session, after the plugins' updates; `everything` the first time (a session's entities made
     // before, a copy's)
-    void sync_meshes(mut std::ecs::world& world, mut std::asset::registry& assets, bool everything,
-        std::span<std::asset::change> reloaded);
+    void sync_meshes(mut std::ecs::world& world, mut std::asset::registry& assets, bool everything, std::span<std::asset::change> reloaded);
 
     // TEMPLATE DECLARATION ============================================================================================
 

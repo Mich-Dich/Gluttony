@@ -7,6 +7,7 @@ import render::scene;
 import render::mesh;
 import world::space;
 import world::naming;
+import physics::body;
 
 
 
@@ -39,13 +40,15 @@ namespace GLT::game {
         // core's component types with core's code, before any plugin
         GLT::render::register_components(mut world);
         GLT::world::register_components(mut world);
+        GLT::physics::register_components(mut world);
         GLT::world::register_naming(mut world);
         world.register_component<GLT::render::mesh>();
         world.register_component<GLT::input::possessed>();
         world.register_component<GLT::game::spectator>();
         world.register_component<GLT::game::spectator_actions>();
         world.set_resource(GLT::world::world_map::make());             // empty until the world plugin opens a world
-        world.set_resource(GLT::game::session_clock{ .simulating = role != GLT::game::session_role::editor });
+        world.set_resource(GLT::game::session_clock{
+            .simulating = role != GLT::game::session_role::editor && role != GLT::game::session_role::preview });
         mut GLT::input::players players = GLT::input::players::make();
         _ = players.ensure(0);
         world.set_resource(move players);
@@ -78,9 +81,15 @@ namespace GLT::game {
         static GLT::game::session_manager make() {
 
             mut GLT::game::session_manager out = GLT::game::session_manager{};
-            GLT::game::session_id id = GLT::game::session_id{ .index = 0, .generation = 1 };
-            mut GLT::game::session first = GLT::game::session{ .id = id, .name = std::string::from("Game"),
-                .started = true };
+            GLT::game::session_id id = GLT::game::session_id{
+                .index = 0,
+                .generation = 1
+            };
+            mut GLT::game::session first = GLT::game::session{
+                .id = id,
+                .name = std::string::from("Game"),
+                .started = true
+            };
             GLT::game::prepare_world(mut first.world, first.role);
             out.slots.push(std::some(std::unique_ptr<GLT::game::session>::make(move first)));
             out.generations.push(1);
@@ -95,8 +104,7 @@ namespace GLT::game {
         GLT::game::session_id primary() { return first; }
 
 
-        GLT::game::session_id create(std::str name, GLT::game::session_role role,
-            std::option<GLT::game::session_id> copy_of) mut {
+        GLT::game::session_id create(std::str name, GLT::game::session_role role, std::option<GLT::game::session_id> copy_of) mut {
 
             // a free slot (its next generation), else a new one
             mut usize slot = slots.length();
@@ -111,17 +119,23 @@ namespace GLT::game {
                 generations.push(0);
             }
             generations[slot] += 1;
-            GLT::game::session_id id = GLT::game::session_id{ .index = cast::truncate<u32>(slot),
-                .generation = generations[slot] };
-            mut GLT::game::session made = GLT::game::session{ .id = id, .name = std::string::from(name), .role = role,
-                .copy_of = copy_of };
+
+            GLT::game::session_id id = GLT::game::session_id{
+                .index = cast::truncate<u32>(slot),
+                .generation = generations[slot]
+            };
+            mut GLT::game::session made = GLT::game::session{
+                .id = id,
+                .name = std::string::from(name),
+                .role = role,
+                .copy_of = copy_of
+            };
             GLT::game::prepare_world(mut made.world, role);
             match (copy_of) {
                 std::some(source) => match (find_mut(source)) {
                     std::some(from) => {
                         usize copied = GLT::game::copy_entities(mut from.world, mut made.world);
-                        std::log::info(
-                            f"session [{name}] made as a copy of [{from.name.as_str()}]: [{copied}] entities");
+                        std::log::info(f"session [{name}] made as a copy of [{from.name.as_str()}]: [{copied}] entities");
                     },
                     std::none => std::log::warn(f"session [{name}]: the session to copy is gone; it starts empty"),
                 },
@@ -171,16 +185,19 @@ namespace GLT::game {
         GLT::game::session_id shown() { return drawn; }
 
 
-        void show(GLT::game::session_id id) mut {
-
-            if (find(id).is_some()) { drawn = id; }
-        }
+        void show(GLT::game::session_id id) mut { if (find(id).is_some()) { drawn = id; } }
 
 
         std::option<GLT::game::session_id> focused() { return input_to; }
 
 
         void focus(std::option<GLT::game::session_id> id) mut { input_to = id; }
+
+
+        std::option<GLT::platform::window_handle> input_window() { return input_from; }
+
+
+        void set_input_window(std::option<GLT::platform::window_handle> window) mut { input_from = window; }
 
 
         std::darray<GLT::game::session_id> waiting_to_start() {
@@ -236,12 +253,14 @@ namespace GLT::game {
         }
 
     private:
-        std::darray<std::option<std::unique_ptr<GLT::game::session>>> slots = default;
-        std::darray<u32>                            generations = default;  // per slot: the generation in it or last
-        std::darray<GLT::game::session_id>          order = default;        // live sessions, oldest first
-        GLT::game::session_id                       first = default;
-        GLT::game::session_id                       drawn = default;
-        std::option<GLT::game::session_id>          input_to = std::none;
+
+        std::darray<std::option<std::unique_ptr<GLT::game::session>>>       slots = default;
+        std::darray<u32>                                                    generations = default;  // per slot: the generation in it or last
+        std::darray<GLT::game::session_id>                                  order = default;        // live sessions, oldest first
+        GLT::game::session_id                                               first = default;
+        GLT::game::session_id                                               drawn = default;
+        std::option<GLT::game::session_id>                                  input_to = std::none;
+        std::option<GLT::platform::window_handle>                           input_from = std::none;
 
 
         // Whether slot `i` holds a live session (taken out for its hooks)

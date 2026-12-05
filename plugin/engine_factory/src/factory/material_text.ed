@@ -65,10 +65,14 @@ namespace engine_factory {
         std::darray<std::asset::binding> bindings() override {
 
             mut std::darray<std::asset::binding> out = default;
-            out.push(std::asset::binding{ .extension = std::string::from(GLT::render::material_text_extension),
-                .kind = std::string::from("glt.material") });
-            out.push(std::asset::binding{ .extension = std::string::from(GLT::render::instance_text_extension),
-                .kind = std::string::from("glt.material_instance") });
+            out.push(std::asset::binding{
+                .extension = std::string::from(GLT::render::material_text_extension),
+                .kind = std::string::from("glt.material")
+            });
+            out.push(std::asset::binding{
+                .extension = std::string::from(GLT::render::instance_text_extension),
+                .kind = std::string::from("glt.material_instance")
+            });
             return out;
         }
 
@@ -89,8 +93,7 @@ namespace engine_factory {
                     std::error(p) => return std::error(engine_factory::read_failure(source, p)),
                 };
                 engine_factory::use_asset_paths(mut material);
-                mut std::asset::archived<GLT::render::material_source> handler =
-                    std::asset::archived<GLT::render::material_source>{};
+                mut std::asset::archived<GLT::render::material_source> handler = std::asset::archived<GLT::render::material_source>{};
                 return handler.save(material, mut out);
             }
             mut GLT::render::instance_source instance = match (GLT::render::parse_instance(text.as_str())) {
@@ -98,8 +101,7 @@ namespace engine_factory {
                 std::error(p) => return std::error(engine_factory::read_failure(source, p)),
             };
             engine_factory::use_asset_paths(mut instance);
-            mut std::asset::archived<GLT::render::instance_source> handler =
-                std::asset::archived<GLT::render::instance_source>{};
+            mut std::asset::archived<GLT::render::instance_source> handler = std::asset::archived<GLT::render::instance_source>{};
             return handler.save(instance, mut out);
         }
     }

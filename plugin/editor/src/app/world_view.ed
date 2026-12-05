@@ -82,8 +82,7 @@ namespace GLT::editor {
         std::math::mat4x3& place,
         std::math::vec3 a, std::math::vec3 b, GLT::editor::overlay_kind kind) {
 
-        match (GLT::editor::project_segment(proj, std::math::transform_point(place, a),
-            std::math::transform_point(place, b), kind)) {
+        match (GLT::editor::project_segment(proj, std::math::transform_point(place, a), std::math::transform_point(place, b), kind)) {
             std::some(line) => out.push(line),
             std::none => {},
         }
@@ -175,22 +174,38 @@ namespace GLT::editor {
         bool right_down = windows.input(main).mouse_down(std::windowing::mouse_button::right);
         bool right_pressed = windows.input(main).mouse_pressed(std::windowing::mouse_button::right);
         bool left_pressed = windows.input(main).mouse_pressed(std::windowing::mouse_button::left);
-        bool escape = windows.input(main).key_pressed(std::windowing::key::escape);
+        // the window the played session's keys come from (a simulation window's, or the main one)
+        std::option<GLT::platform::window_handle> input_from = sessions.input_window();
+        GLT::platform::window_handle from = match (input_from) {
+            std::some(w) => if (windows.is_valid(w)) { w } else { main },
+            std::none => main,
+        };
+        bool escape = windows.input(main).key_pressed(std::windowing::key::escape)
+            || (from != main && windows.input(from).key_pressed(std::windowing::key::escape));
         bool was_held = st.world.flying || st.play.captured;
+        GLT::platform::window_handle was_from = from;
         match (st.play.session) {
             std::some(play) => {
                 st.world.flying = false;
                 // a click on a player's view gives it the keys and the mouse: the Scene is player 1's
                 mut std::option<GLT::game::session_id> clicked = std::none;
+                mut std::option<GLT::platform::window_handle> clicked_in = std::none;
                 if (left_pressed && !typing) {
-                    if (st.world.scene_hovered) { clicked = std::some(play); }
+                    if (st.world.scene_hovered && st.play.mode == GLT::editor::play_mode::in_editor) { clicked = std::some(play); }
                     for (GLT::editor::player_view& v : st.play.others) {
                         if (v.hovered) { clicked = std::some(v.session); }
                     }
                 }
+                // a click on a player's view in a simulation window: its keys and mouse come from that window
+                for (mut GLT::editor::player_view& v : st.play.others) {
+                    if (std::take(mut v.clicked) && v.window.is_some()) {
+                        clicked = std::some(v.session);
+                        clicked_in = v.window;
+                    }
+                }
+                if (clicked.is_some()) { sessions.set_input_window(clicked_in); }
                 if (st.play.captured && (escape || typing)) { st.play.captured = false; }
-                else if (clicked.is_some() && !(st.play.captured && GLT::editor::same_session(st.play.captured_session,
-                    clicked))) {
+                else if (clicked.is_some() && !(st.play.captured && GLT::editor::same_session(st.play.captured_session, clicked))) {
                     st.play.captured = true;
                     st.play.captured_session = clicked;
                 }
@@ -206,10 +221,15 @@ namespace GLT::editor {
         }
         // the cursor is held in the window while the mouse turns a camera
         bool held = st.world.flying || st.play.captured;
-        if (held != was_held) {
-            windows.set_cursor(main,
-                if (held) { std::windowing::cursor_mode::captured } else { std::windowing::cursor_mode::normal });
+        GLT::platform::window_handle now_from = match (sessions.input_window()) {
+            std::some(w) => if (windows.is_valid(w)) { w } else { main },
+            std::none => main,
+        };
+        if (held != was_held || now_from != was_from) {
+            if (was_held && windows.is_valid(was_from)) { windows.set_cursor(was_from, std::windowing::cursor_mode::normal); }
+            if (held) { windows.set_cursor(now_from, std::windowing::cursor_mode::captured); }
         }
+        if (!st.play.captured && st.play.session.is_none()) { sessions.set_input_window(std::none); }
     }
 
 
@@ -225,9 +245,7 @@ namespace GLT::editor {
         GLT::render::camera lens = world.get<GLT::render::camera>(camera);
         GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
         std::math::mat4x3 eye = space.relative_of(world, camera, world.get<GLT::render::transform>(camera).world);
-        f32 aspect =
-            if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) }
-            else { 16.0 / 9.0 };
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
         std::math::mat4 projection = std::math::perspective(lens.vertical_fov, aspect, lens.near, lens.far);
         GLT::editor::overlay_projection proj = GLT::editor::overlay_projection{
             .view_projection = projection * std::math::affine_inverse(eye.to_mat4()),
