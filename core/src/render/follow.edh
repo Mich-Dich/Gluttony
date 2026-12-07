@@ -1,0 +1,113 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Entities that move with their parent. Transforms are places in the region's frame, each entity's own; an entity
+// with a parent and a `follow_parent` is kept at the parent's place times its own `local` one, so a camera, a mesh or
+// an empty offset rides along with the body it hangs from. A `camera_boom` holds its entity (a camera, or the parent
+// of one) behind and above its parent, looking at it, with lag and smoothing that can be switched on and off.
+//
+// update_hierarchy() places them every pass, parents before their children: after physics and the scripts moved the
+// bodies, before the meshes are synced and the frame is drawn.
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code
+    void register_follow(mut std::ecs::world& world);
+
+    // Places the followers and the booms of `world`, parents before children. `seconds` is the simulated time of the
+    // pass (lag); `snap` places booms where they want to be at once (a world that doesn't simulate, the first pass)
+    void update_hierarchy(mut std::ecs::world& world, f32 seconds, bool snap);
+
+    // Makes `child` a child of `parent` that follows it from where it is now (its follow_parent's local place taken
+    // from both transforms)
+    void attach(mut std::ecs::world& world, std::ecs::entity child, std::ecs::entity parent);
+
+    // Takes `child` from its parent; it stays where it is
+    void detach(mut std::ecs::world& world, std::ecs::entity child);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // Moves with the parent: the transform is the parent's times `local`. A transform changed by anyone else (the
+    // editor's gizmo, a script) changes `local` instead, so the entity can be placed where it should hang
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.follow_parent" }
+    struct follow_parent {
+
+        @std::ui::label{ .text = "Place on the parent" }
+        std::math::mat4x3                           local = std::math::mat4x3::identity();
+    }
+
+
+    // What update_hierarchy wrote last (a transform that isn't it was moved by someone else)
+    @std::ecs::transient
+    struct follow_state {
+
+        std::math::mat4x3                           written = default;
+    }
+
+
+    // A camera arm: puts the entity `length` meters behind the parent's `pivot`, looking at it from `pitch` above.
+    // With `follow_yaw` it turns with the parent's heading; `keep_level` leaves out the parent's pitch and roll (a
+    // boat rocking on waves doesn't rock the view). Each lag is how fast it catches up (per second; higher is
+    // tighter) and can be switched off. Children of the boom's entity follow it (a camera under it)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.camera_boom" }
+    struct camera_boom {
+
+        @std::ui::label{ .text = "Pivot (on the parent)" }
+        std::math::vec3                             pivot = std::math::vec3::make(0.0, 1.0, 0.0);
+        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         length = 8.0;
+        @std::ui::label{ .text = "Pitch (down)" }
+        std::math::radians                          pitch = std::math::deg(15.0);
+        @std::ui::label{ .text = "Yaw (around the parent)" }
+        std::math::radians                          yaw = std::math::deg(0.0);
+        bool                                        follow_yaw = true;
+        bool                                        keep_level = true;
+        bool                                        lag_position = true;
+        @std::ui::range{ .min = 0.1, .max = 60.0 }
+        f32                                         position_lag = 8.0;
+        // vertical movement caught up with on its own, softer: waves don't shake the view
+        bool                                        smooth_height = true;
+        @std::ui::range{ .min = 0.1, .max = 60.0 }
+        f32                                         height_lag = 2.5;
+        bool                                        lag_rotation = true;
+        @std::ui::range{ .min = 0.1, .max = 60.0 }
+        f32                                         rotation_lag = 5.0;
+        // how far the lagging pivot may fall behind (0: as far as it likes)
+        @std::ui::range{ .min = 0.0, .max = 50.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         max_lag = 6.0;
+    }
+
+
+    // Where a boom's pivot and heading are while they lag
+    @std::ecs::transient
+    struct camera_boom_state {
+
+        std::math::vec3                             pivot = default;
+        f32                                         heading = 0.0;          // radians around y
+        std::math::quat                             tilt = std::math::quat::identity();     // the parent's pitch and roll (keep_level off)
+        bool                                        started = false;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

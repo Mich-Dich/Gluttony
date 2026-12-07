@@ -8,6 +8,7 @@ import asset::templates;
 import game::session;
 import game::session_manager;
 import game::services;
+import script::script;
 
 
 
@@ -225,6 +226,11 @@ namespace GLT::plugin_manager {
                 for (GLT::game::session_id id : ctx.sessions.ids()) {
                     match (ctx.sessions.find_mut(id)) {
                         std::some(s) => {
+                            // its scripts stop first and keep their state for when the code is back
+                            usize released = GLT::script::release_code(mut s.world, [&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                            if (released > 0) {
+                                std::log::debug(f"plugin [{state.known[i].name.as_str()}] leaves session [{s.name.as_str()}]: [{released}] scripts kept for later");
+                            }
                             std::ecs::forget_report forgotten =
                                 s.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                             if (forgotten.types + forgotten.resources + forgotten.systems > 0) {
@@ -242,6 +248,7 @@ namespace GLT::plugin_manager {
                 _ = ctx.services.templates.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                 _ = ctx.services.settings.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                 _ = ctx.services.assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                _ = ctx.services.scripts.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
             },
             std::none => {},
         }
@@ -507,6 +514,8 @@ namespace GLT::plugin_manager {
             std::some(taken) => move taken,
             std::none => return,
         };
+        // its scripts stop while the plugins whose code they call are still there
+        GLT::script::end(mut (*s).world);
         if ((*s).started) {
             GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*s);
             mut GLT::api::session_context sc = GLT::api::session_context{
@@ -545,15 +554,61 @@ namespace GLT::plugin_manager {
         std::log::validate(i != usize::max && state.known[i].users > 0,
             f"plugin [{name}] can't be reloaded: it isn't active")
             else { return std::error(std::plugin_error::not_found); }
-        std::filesystem::path path = state.known[i].path.clone();
-        std::log::trace(f"reloading plugin [{name}] from [{path.as_str()}]");
-        _ = ctx.events.deliver();       // events the old build posted, while its code is still loaded
-        match (mut state.objects[i]) {
-            std::some(p) => { p.reload(path)?; },
-            std::none => { return std::error(std::plugin_error::not_found); },
+        std::log::trace(f"reloading plugin [{name}] from [{state.known[i].path.as_str()}]");
+        // it and the active plugins that depend on it, in dependency order (the list is sorted that way)
+        mut std::darray<usize> chain = std::darray<usize>::from([i]);
+        for (usize j : (i + 1)..state.known.length()) {
+            if (state.known[j].users == 0 || state.objects[j].is_none()) { continue; }
+            for (std::string& d : state.known[j].dependencies) {
+                mut bool on_chain = false;
+                for (usize c : chain) { if (state.known[c].name.as_str() == d.as_str()) { on_chain = true; } }
+                if (on_chain) { chain.push(j); break; }
+            }
         }
-        std::log::info(f"plugin [{name}] reloaded");
-        return std::ok();
+        usize count = chain.length();
+        for (usize back : 0..count) { deactivate(chain[count - 1 - back], mut ctx); }
+        mut std::result<void, std::plugin_error> outcome = std::ok();
+        for (usize c : chain) {
+            match (activate(c, mut ctx)) {
+                std::ok(_) => {},
+                std::error(why) => {
+                    std::log::error(f"plugin [{state.known[c].name.as_str()}] can't be loaded again: its new build doesn't open");
+                    if (outcome.is_ok()) { outcome = std::error(why); }
+                },
+            }
+        }
+        if (outcome.is_ok()) { std::log::info(f"plugin [{name}] reloaded"); }
+        return outcome;
+    }
+
+
+    bool add_plugin(GLT::catalog::plugin_entry& entry, mut GLT::api::lifecycle_context& ctx) {
+
+        std::log::validate(index_of(state.known.as_span(), entry.name.as_str()) == usize::max,
+            f"plugin [{entry.name.as_str()}] is known already") else { return false; }
+        for (std::string& d : entry.dependencies) {
+            std::log::validate(index_of(state.known.as_span(), d.as_str()) != usize::max,
+                f"plugin [{entry.name.as_str()}] needs [{d.as_str()}], which the project doesn't run") else { return false; }
+        }
+        // after everything known: its dependencies come before it, as the order wants
+        state.known.push(GLT::plugin_manager::known_plugin{
+            .name = entry.name.clone(),
+            .display_name = entry.display_name.clone(),
+            .traced = std::trace::intern(entry.name.as_str()),
+            .version = entry.version,
+            .load_phase = entry.load_phase,
+            .ticks = entry.ticks,
+            .dependencies = entry.dependencies.clone(),
+            .path = entry.path.clone(),
+            .renderer = entry.renderer,
+            .renderer_priority = entry.renderer_priority,
+            .renderer_graphics = entry.renderer_graphics,
+        });
+        state.objects.push(std::none);
+        std::log::info(f"plugin '{entry.name.as_str()}' {entry.version.major}.{entry.version.minor}.{entry.version.patch} is used");
+        if (!GLT::plugin_manager::acquire(entry.name.as_str(), mut ctx)) { return false; }
+        state.known[state.known.length() - 1].held_by_phase = true;
+        return true;
     }
 
 

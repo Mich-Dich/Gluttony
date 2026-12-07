@@ -29,6 +29,7 @@ import std;
 //     material {                                       // a .material source
 //         blend = masked;
 //         two_sided = true;
+//         depth_write = false;                         // translucent: only the nearest layer is drawn
 //     }
 //     parameters {
 //         color   tint = (1, 1, 1, 1)          { group = "Look"; }
@@ -208,6 +209,9 @@ namespace GLT::render {
         GLT::render::shading_model                  shading = GLT::render::shading_model::lit;
         bool                                        two_sided = false;      // false: back faces aren't drawn
         f32                                         alpha_cutoff = 0.5;     // masked: the least opacity that is drawn
+        // translucent and additive: only the surface's nearest layer is drawn (its depth first, then its colour where
+        // it is nearest), so a surface that folds over itself (waves) hides its far parts; others stay behind it
+        bool                                        depth_write = false;
     }
 
 
@@ -218,6 +222,7 @@ namespace GLT::render {
         std::option<GLT::render::shading_model>     shading = std::none;
         std::option<bool>                           two_sided = std::none;
         std::option<f32>                            alpha_cutoff = std::none;
+        std::option<bool>                           depth_write = std::none;
     }
 
 

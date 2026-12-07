@@ -70,6 +70,11 @@ namespace GLT::editor {
         list.push(GLT::editor::action::pause);
         list.push(GLT::editor::action::quit);
         list.push(GLT::editor::action::open_game_settings);
+        list.push(GLT::editor::action::copy);
+        list.push(GLT::editor::action::cut);
+        list.push(GLT::editor::action::paste);
+        list.push(GLT::editor::action::duplicate);
+        list.push(GLT::editor::action::release_input);
         return list;
     }
 
@@ -94,6 +99,11 @@ namespace GLT::editor {
             GLT::editor::action::play => "Play / Stop",
             GLT::editor::action::pause => "Pause",
             GLT::editor::action::quit => "Quit",
+            GLT::editor::action::copy => "Copy",
+            GLT::editor::action::cut => "Cut",
+            GLT::editor::action::paste => "Paste",
+            GLT::editor::action::duplicate => "Duplicate",
+            GLT::editor::action::release_input => "Give back keyboard and mouse",
         };
     }
 
@@ -111,13 +121,18 @@ namespace GLT::editor {
             GLT::editor::action::open_profiler => "Shows the Profiler window: what the engine and its plugins recorded",
             GLT::editor::action::open_material_editor => "Shows the Material window: the material or instance open, its preview, settings and parameters",
             GLT::editor::action::open_mesh_editor => "Shows the Mesh editor: the meshes open, their preview, statistics and optimization",
-            GLT::editor::action::undo => "Takes back the last edit of the focused editor (the Mesh editor's optimizations)",
+            GLT::editor::action::undo => "Takes back the last edit of the edited world (any panel's, the gizmo's, ...), or the Mesh editor's when it is focused",
             GLT::editor::action::redo => "Does the last edit taken back again",
             GLT::editor::action::toggle_recording => "Starts or stops recording what the engine does (the Profiler window shows it)",
             GLT::editor::action::save_world => "Writes the world file and every region whose entities changed (the world plugin saves)",
             GLT::editor::action::play => "Plays a copy of the edited world in the View, or stops it (the edited world stays as it was)",
             GLT::editor::action::pause => "Pauses the played world or lets it go on",
             GLT::editor::action::quit => "Closes the editor and the engine",
+            GLT::editor::action::copy => "Copies the selected entities (with everything they save) to the editor's clipboard",
+            GLT::editor::action::cut => "Copies the selected entities, then deletes them",
+            GLT::editor::action::paste => "Adds the clipboard's entities to the edited world where they were copied, and selects them",
+            GLT::editor::action::duplicate => "Adds a copy of the selected entities next to them, and selects it",
+            GLT::editor::action::release_input => "While playing: the keyboard and mouse go back to the editor (a click on the Scene gives them to the game again)",
         };
     }
 
@@ -162,6 +177,14 @@ namespace GLT::editor {
 
 
         bool is_bound() { return key != std::windowing::key::unknown; }
+
+
+        bool pressed_in(std::windowing::input_state& input) {
+
+            if (!is_bound() || !input.key_pressed(key)) { return false; }
+            std::windowing::modifiers held = input.modifiers();
+            return held.control == control && held.shift == shift && held.alt == alt && held.super == super;
+        }
 
 
         bool may_be_typing() { return !control && !alt && !super && !GLT::editor::is_function_key(key); }
@@ -224,6 +247,11 @@ namespace GLT::editor {
                     GLT::editor::action::play => GLT::editor::key_chord(std::windowing::key::f5, false),
                     GLT::editor::action::pause => GLT::editor::key_chord(std::windowing::key::f6, false),
                     GLT::editor::action::quit => GLT::editor::key_chord(std::windowing::key::q, true),
+                    GLT::editor::action::copy => GLT::editor::key_chord(std::windowing::key::c, true),
+                    GLT::editor::action::cut => GLT::editor::key_chord(std::windowing::key::x, true),
+                    GLT::editor::action::paste => GLT::editor::key_chord(std::windowing::key::v, true),
+                    GLT::editor::action::duplicate => GLT::editor::key_chord(std::windowing::key::d, true),
+                    GLT::editor::action::release_input => GLT::editor::key_chord(std::windowing::key::escape, false),
                 });
             }
             return map;

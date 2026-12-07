@@ -1,0 +1,112 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The project's game code (<project>/code, see the engine's core/src/script/script.edh): made from the editor's
+// templates (asset/game_code) when the first script is added, built again with edaxc when one of its files changes,
+// and then reloaded by the engine (GLT::api::plugin_reload_requested for the plugin `game`). edaxc is $GLT_EDAXC, else
+// the one on the PATH.
+//
+// The project's own plugins (<project>/plugin/<name>, each with a build.ed) are watched the same way: built with
+// -Dengine=<this engine's core> into <project>/build/plugin when their sources (src, c, cpp, shader) change, and
+// reloaded by name. One build runs at a time
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The game code's plugin
+    compile_time std::static_str game_plugin = "game";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The languages a new script can be written in
+    enum script_language : u8 {
+
+        edax = 0,
+        c,
+        cpp,
+    }
+
+
+    // A finished build of the game code
+    struct code_build {
+
+        bool                                        ok = false;
+        bool                                        changed = false;        // the plugin's file is new (else it was up to date)
+        std::string                                 output = default;       // what edaxc printed
+        f64                                         seconds = 0.0;
+    }
+
+
+    // The game code and its builds: what the files looked like when they were last built, and the build running now
+    struct code_watch {
+
+        std::string                                 name = default;         // the plugin it builds: "game", or a project plugin's
+        std::filesystem::path                       folder = default;       // <project>/code, or <project>/plugin/<name>
+        std::filesystem::path                       output = default;       // the plugin's file it builds
+        bool                                        game = true;            // the game code (scripts.edh, templates)
+        std::filesystem::path                       templates = default;    // the editor's asset/game_code
+        std::filesystem::path                       engine = default;       // the engine's core folder, for build.ed
+        u64                                         stamp = 0;              // the files' names and times when last seen
+        f64                                         checked = -1.0;         // the clock when the files were last looked at
+        f64                                         changed_at = -1.0;      // a change not built yet, seen then (-1: none)
+        bool                                        again = false;          // changed while a build ran
+        bool                                        building = false;
+        std::string                                 status = default;       // for the status bar: "", "building", "built", "failed"
+        std::option<std::channel<GLT::editor::code_build>> channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::code_build>> done = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The game code of the project at `project`; `plugin_folder` is where the editor plugin was loaded from (its
+    // templates are next to it, the engine's source above it). Code there is built once soon (edaxc finds it up to
+    // date when it is)
+    GLT::editor::code_watch watch_code(std::filesystem::path& project, std::filesystem::path& plugin_folder);
+
+
+    // The project's own plugins: a watch for each folder of <project>/plugin with a build.ed, each built once soon
+    std::darray<GLT::editor::code_watch> watch_project_plugins(std::filesystem::path& project, std::filesystem::path& plugin_folder);
+
+
+    // Whether the watched folder has a build.ed (for the game code: whether the project has game code)
+    bool has_code(GLT::editor::code_watch& w);
+
+
+    // Looks at the files every half second; a change starts a build on a thread once nothing changed for a moment
+    // (only when `may_start`: another build runs meanwhile). The build that finished this pass, if one did
+    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start);
+
+
+    // Starts a build now (one runs already: another follows it)
+    void build_code(mut GLT::editor::code_watch& w);
+
+
+    // Makes code/ from the templates when the project has none: build.ed (naming this engine), src/plugin.ed and a
+    // README. What went wrong otherwise
+    std::result<void, std::string> scaffold_code(mut GLT::editor::code_watch& w);
+
+
+    // A new script `name` in `language` from the templates (code/ is made first when missing): the files written,
+    // relative to code/; what went wrong otherwise (a bad name, a script of that name)
+    std::result<std::darray<std::string>, std::string> new_script(mut GLT::editor::code_watch& w,
+        GLT::editor::script_language language, std::str name);
+
+
+    // Writes code/src/scripts.edh, which imports every module of code/src (plugin.ed imports it, so the game plugin's
+    // GLT::script::register_all sees every class); only when it changed
+    void write_scripts_module(GLT::editor::code_watch& w);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

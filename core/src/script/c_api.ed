@@ -1,0 +1,283 @@
+
+import std;
+import render::scene;
+import script::script;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The functions C and C++ scripts call (core/include/gluttony/script.h): Edax code exported under C names. A
+// glt_context* is the GLT::script::context of the running hook, glt_message* a GLT::script::message, glt_contact* a
+// GLT::script::contact and glt_call* a GLT::script::call
+
+namespace GLT::script {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::ecs::entity from_c(GLT::script::c_api_entity e) { return std::ecs::entity{ .index = e.index, .generation = e.generation }; }
+
+
+    private GLT::script::c_api_entity to_c(std::ecs::entity e) { return GLT::script::c_api_entity{ .index = e.index, .generation = e.generation }; }
+
+
+    private std::string text_at(std::raw_ptr<u8> at) {
+
+        if (!at) { return std::string{}; }
+        mut usize n = 0;
+        unsafe { while (*at.offset(n) != 0) { n += 1; } }
+        return std::string::from(unsafe { std::raw::str_from(at, n) });
+    }
+
+
+    private std::darray<u8> bytes_at(std::raw_ptr<u8> at, u32 size) {
+
+        mut std::darray<u8> out = default;
+        for (usize i : 0..cast<usize>(size)) { out.push(unsafe { *at.offset(i) }); }
+        return out;
+    }
+
+
+    // Writes `m`'s bytes to `out` (at most `room`); how many it has
+    private u32 copy_out(GLT::script::message& m, std::raw_ptr<mut u8> out, u32 room) {
+
+        usize n = m.data.length().min(cast<usize>(room));
+        if (out) { for (usize i : 0..n) { unsafe { std::raw::write(out.offset(i), m.data[i]); } } }
+        return cast::truncate<u32>(m.data.length());
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    extern(std::build::language::c) {
+
+        GLT::script::c_api_entity glt_self(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return GLT::script::to_c(c.self);
+        }
+
+        f32 glt_seconds(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return c.seconds;
+        }
+
+        f64 glt_elapsed(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return c.elapsed;
+        }
+
+        i32 glt_reloaded(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return if (c.reloaded) { 1 } else { 0 };
+        }
+
+        i32 glt_alive(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return if (c.world.alive(GLT::script::from_c(e))) { 1 } else { 0 };
+        }
+
+
+        void glt_position(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            std::math::vec3 at = c.position(GLT::script::from_c(e));
+            unsafe {
+                std::raw::write(out, at.x);
+                std::raw::write(out.offset(1), at.y);
+                std::raw::write(out.offset(2), at.z);
+            }
+        }
+
+
+        void glt_set_position(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.set_position(GLT::script::from_c(e), std::math::vec3::make(x, y, z));
+        }
+
+
+        void glt_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            std::math::quat q = c.rotation(GLT::script::from_c(e));
+            unsafe {
+                std::raw::write(out, q.x);
+                std::raw::write(out.offset(1), q.y);
+                std::raw::write(out.offset(2), q.z);
+                std::raw::write(out.offset(3), q.w);
+            }
+        }
+
+
+        void glt_set_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z, f32 w) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.set_rotation(GLT::script::from_c(e), std::math::quat{ .x = x, .y = y, .z = z, .w = w });
+        }
+
+
+        GLT::script::c_api_entity glt_find(std::raw_ptr<mut u8> ctx, std::raw_ptr<u8> name) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return match (c.find(GLT::script::text_at(name))) {
+                std::some(e) => GLT::script::to_c(e),
+                std::none => GLT::script::c_api_entity{},
+            };
+        }
+
+
+        void glt_destroy(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.destroy(GLT::script::from_c(e));
+        }
+
+        void glt_sleep(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.sleep();
+        }
+
+        void glt_sleep_for(std::raw_ptr<mut u8> ctx, f32 seconds) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.sleep_for(seconds);
+        }
+
+        void glt_wake(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.wake(GLT::script::from_c(e));
+        }
+
+        void glt_disable_self(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.disable_self();
+        }
+
+
+        void glt_send(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity to, std::raw_ptr<u8> name, std::raw_ptr<u8> data, u32 size) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.send_message(GLT::script::message{
+                .name = GLT::script::text_at(name),
+                .to = GLT::script::from_c(to),
+                .data = GLT::script::bytes_at(data, size),
+            });
+        }
+
+
+        i32 glt_message_is(std::raw_ptr<u8> m, std::raw_ptr<u8> name) {
+
+            GLT::script::message& message = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::message>>(m) };
+            return if (message.name.as_str() == GLT::script::text_at(name).as_str()) { 1 } else { 0 };
+        }
+
+
+        u32 glt_message_data(std::raw_ptr<u8> m, std::raw_ptr<mut u8> out, u32 room) {
+
+            GLT::script::message& message = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::message>>(m) };
+            return GLT::script::copy_out(message, out, room);
+        }
+
+
+        GLT::script::c_api_entity glt_message_from(std::raw_ptr<u8> m) {
+
+            GLT::script::message& message = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::message>>(m) };
+            return GLT::script::to_c(message.from);
+        }
+
+
+        GLT::script::c_api_entity glt_contact_other(std::raw_ptr<u8> c) {
+
+            GLT::script::contact& contact = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::contact>>(c) };
+            return GLT::script::to_c(contact.other);
+        }
+
+
+        i32 glt_contact_began(std::raw_ptr<u8> c) {
+
+            GLT::script::contact& contact = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::contact>>(c) };
+            return if (contact.began) { 1 } else { 0 };
+        }
+
+
+        i32 glt_contact_sensor(std::raw_ptr<u8> c) {
+
+            GLT::script::contact& contact = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::contact>>(c) };
+            return if (contact.sensor) { 1 } else { 0 };
+        }
+
+
+        void glt_contact_normal(std::raw_ptr<u8> c, std::raw_ptr<mut f32> out) {
+
+            GLT::script::contact& contact = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::contact>>(c) };
+            unsafe {
+                std::raw::write(out, contact.normal.x);
+                std::raw::write(out.offset(1), contact.normal.y);
+                std::raw::write(out.offset(2), contact.normal.z);
+            }
+        }
+
+
+        i32 glt_call(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> script_name, std::raw_ptr<u8> method,
+            std::raw_ptr<u8> args, u32 args_size, std::raw_ptr<mut u8> reply, u32 reply_room) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            mut GLT::script::call made = GLT::script::call{
+                .method = GLT::script::text_at(method),
+                .args = GLT::script::message{ .from = c.self, .to = GLT::script::from_c(e), .data = GLT::script::bytes_at(args, args_size) },
+            };
+            if (!GLT::script::call_into(mut c.world, mut c.host, c.instance, c.seconds, c.elapsed, GLT::script::from_c(e),
+                GLT::script::text_at(script_name), mut made)) { return 0; }
+            match (made.reply) {
+                std::some(r) => { _ = GLT::script::copy_out(r, reply, reply_room); },
+                std::none => {},
+            }
+            return 1;
+        }
+
+
+        u32 glt_call_args(std::raw_ptr<u8> call, std::raw_ptr<mut u8> out, u32 room) {
+
+            GLT::script::call& c = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::call>>(call) };
+            return GLT::script::copy_out(c.args, out, room);
+        }
+
+
+        void glt_call_reply(std::raw_ptr<mut u8> call, std::raw_ptr<u8> data, u32 size) {
+
+            mut GLT::script::call& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::call>>(call) };
+            c.reply = std::some(GLT::script::message{ .data = GLT::script::bytes_at(data, size) });
+        }
+
+
+        void glt_set_number(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> name, f64 value) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.set_value<f64>(GLT::script::from_c(e), GLT::script::text_at(name), value);
+        }
+
+
+        f64 glt_number(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> name, f64 fallback) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            return c.get_value<f64>(GLT::script::from_c(e), GLT::script::text_at(name)).value_or(fallback);
+        }
+
+
+        void glt_log(std::raw_ptr<mut u8> ctx, i32 level, std::raw_ptr<u8> text) {
+
+            std::string said = GLT::script::text_at(text);
+            if (level >= 2) { std::log::error(f"{said.as_str()}"); }
+            else if (level == 1) { std::log::warn(f"{said.as_str()}"); }
+            else { std::log::info(f"{said.as_str()}"); }
+        }
+    }
+
+}

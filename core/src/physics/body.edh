@@ -21,7 +21,11 @@ import std;
 //         std::none => {},                                                   // no physics plugin is active
 //     }
 //
-// Contacts are posted to the session's router as contact_began and contact_ended
+// Contacts are posted to the session's router as contact_began and contact_ended.
+//
+// Forces that depend on where a body is right now (buoyancy, thrusters, springs, wind on sails) are added in a
+// step_hook: it runs before every fixed step, reads the bodies' current state (state_of, velocity_at) and pushes them
+// (add_force_at, add_torque). A force added outside a hook acts during the next step only
 
 namespace GLT::physics {
 
@@ -46,6 +50,8 @@ namespace GLT::physics {
         capsule,                                                    // along y: half_height and radius
         cylinder,                                                   // along y: half_height and radius
         mesh,                                                       // the triangles of the entity's geometry (still)
+        convex_hull,                                                // around the points of the entity's geometry
+        height_field,                                               // the entity's height_field (still)
     }
 
 
@@ -55,6 +61,17 @@ namespace GLT::physics {
         still,                                                      // never moves (walls, floors)
         kinematic,                                                  // where its transform says, pushing others away
         dynamic,                                                    // moved by forces, gravity and contacts
+    }
+
+
+    // How a joint holds two entities (or an entity and the world) together
+    enum joint_kind : u8 {
+
+        fixed,                                                      // welded: they keep the placement they have
+        point,                                                      // they share the anchor and turn freely (ball joint)
+        hinge,                                                      // they share the anchor and turn around `axis`
+        slider,                                                     // they slide along `axis` and don't turn
+        distance,                                                   // the anchor and the target stay min to max apart
     }
 
 
@@ -86,12 +103,32 @@ namespace GLT::physics {
     }
 
 
+    // Where a body is and how it moves right now (inside a step_hook: before this step), world space
+    struct body_state {
+
+        std::math::vec3<f64>                        position = default;     // the entity's origin
+        std::math::quat                             rotation = default;
+        std::math::vec3<f64>                        center_of_mass = default;
+        std::math::vec3                             linear = default;       // m/s, of the center of mass
+        std::math::vec3                             angular = default;      // rad/s
+        f32                                         mass = 0.0;             // kg; 0: still or kinematic
+    }
+
+
     // A line of the simulation's own drawing (debug_lines), world space
     struct debug_line {
 
         std::math::vec3<f64>                        from = default;
         std::math::vec3<f64>                        to = default;
         std::math::color                            color = default;
+    }
+
+
+    // A step hook and the name it was added with
+    struct named_hook {
+
+        std::string                                 name;
+        std::unique_ptr<GLT::physics::step_hook>    hook;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -146,8 +183,56 @@ namespace GLT::physics {
         f32                                         gravity_factor = 1.0;
         bool                                        continuous = false;    // fast bodies don't pass thin walls (costs more)
         bool                                        allow_sleeping = true;
+        // moves the center of mass away from the shape's middle (m, entity space, before scaling): low and back
+        // keeps a boat upright
+        std::math::vec3                             center_of_mass_offset = default;
+        // multiplies the inertia around the entity's x, y and z: below 1 it turns more easily around that axis
+        std::math::vec3                             inertia_scale = std::math::vec3::make(1.0, 1.0, 1.0);
 
         bool operator==(GLT::physics::rigid_body& other) = default;
+    }
+
+
+    // The heights of a `height_field` collider (terrain, a sea floor): `side` x `side` samples, row by row with x
+    // fastest. Sample (x, z) is at (x * spacing, height, z * spacing) from the entity's origin (moved by the collider's
+    // offset, scaled and turned with the entity). `side` is even and at least 4. Made by code (a generator), so the
+    // Inspector only shows its size
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.height_field" }
+    struct height_field {
+
+        u32                                         side = 0;
+        @std::ui::unit{ .text = "m" }
+        f32                                         spacing = 1.0;
+        std::darray<f32>                            heights = default;     // m
+
+        bool operator==(GLT::physics::height_field& other) = default;
+    }
+
+
+    // Holds the entity to `other` (or, without one, to the world). Points and the axis are in the entity's own space
+    // (scaled and turned with it); `target` is in `other`'s space, or without it in the entity's region. Both need
+    // bodies (still ones count); changing it makes the joint again
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.joint" }
+    struct joint {
+
+        GLT::physics::joint_kind                    kind = GLT::physics::joint_kind::distance;
+        std::ecs::entity                            other = std::ecs::entity::null();
+        std::math::vec3                             anchor = default;       // on this entity
+        std::math::vec3                             target = default;       // distance: on `other`, or in the region
+        std::math::vec3                             axis = std::math::vec3::unit_y();     // hinge, slider
+        // distance: m (max < 0: how far apart they are when the joint is made); hinge: degrees; slider: m
+        f32                                         min = 0.0;
+        f32                                         max = -1.0;
+        bool                                        limited = false;        // hinge and slider keep between min and max
+        // distance: a soft limit, a spring of this frequency (0: rigid) and damping (0 to 1)
+        @std::ui::unit{ .text = "Hz" }
+        f32                                         spring_frequency = 0.0;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         spring_damping = 0.0;
+
+        bool operator==(GLT::physics::joint& other) = default;
     }
 
     // RESOURCES =======================================================================================================
@@ -159,6 +244,17 @@ namespace GLT::physics {
         std::math::vec3                             gravity = std::math::vec3::make(0.0, -9.81, 0.0);
         f32                                         fixed_step = 1.0 / 60.0;    // seconds per step, whatever the frame rate
         u32                                         max_steps = 4;              // per pass; time beyond is dropped
+        // transforms are drawn between the last two steps (smooth when frames and steps don't line up); off: at the
+        // last step
+        bool                                        interpolate = true;
+    }
+
+
+    // A session's step hooks, run in the order they were added (add_step_hook, remove_step_hook)
+    @std::ecs::resource
+    struct step_hooks {
+
+        std::darray<GLT::physics::named_hook>       hooks = default;
     }
 
     // EVENTS ==========================================================================================================
@@ -184,12 +280,22 @@ namespace GLT::physics {
     // INTERFACES ======================================================================================================
 
     // A session's simulation, made by the physics plugin. Requests for entities without a body (no collider, or
-    // made this pass: bodies are made in the plugin's pass) do nothing
+    // made this pass: bodies are made in the plugin's pass) do nothing. The plugin runs a pass with `run_pass`
     interface simulation {
 
-        // The plugin's pass: bodies made, rebuilt, moved and removed to match the components, then (`running`) the
-        // world stepped by `seconds` and the dynamic entities' transforms written. Game code doesn't call it
-        void update(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut;
+        // The pass begins: bodies made, rebuilt, moved and removed to match the components (joints too); while
+        // `running`, `seconds` are banked for the fixed steps. Game code doesn't call it
+        void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut;
+
+        // The seconds of a fixed step when one is due (banked time is left and the pass has steps left), none when the
+        // pass is done stepping
+        std::option<f32> step_due();
+
+        // One fixed step: the world moved on, contacts posted
+        void step(mut std::event::router& events) mut;
+
+        // The pass ends: the dynamic entities' transforms written (between the last two steps when interpolating)
+        void end_pass(mut std::ecs::world& world) mut;
 
         // The session ends or the plugin is deactivated: every body is removed
         void stop(mut std::ecs::world& world) mut;
@@ -211,20 +317,47 @@ namespace GLT::physics {
         // The bodies that aren't asleep
         u32 active_body_count();
 
-        // How fast `e` moves; none without a body
+        // Where `e`'s body is and how it moves now (not its transform: that is written at the end of the pass)
+        std::option<GLT::physics::body_state> state_of(std::ecs::entity e);
+
+        // How fast `e`'s body moves; none without a body
         std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e);
+
+        // How fast the point `at` (world space) of `e`'s body moves: its velocity plus its turning
+        std::option<std::math::vec3> velocity_at(std::ecs::entity e, std::math::vec3<f64> at);
 
         void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut;
 
-        // An impulse changes the velocity at once; a force acts during the next step
+        // Impulses change the velocity at once; forces and torques act during the next step. `at` (world space): the
+        // push also turns the body
         void add_impulse(std::ecs::entity e, std::math::vec3 impulse) mut;
+
+        void add_impulse_at(std::ecs::entity e, std::math::vec3 impulse, std::math::vec3<f64> at) mut;
+
+        void add_angular_impulse(std::ecs::entity e, std::math::vec3 impulse) mut;
 
         void add_force(std::ecs::entity e, std::math::vec3 force) mut;
 
+        void add_force_at(std::ecs::entity e, std::math::vec3 force, std::math::vec3<f64> at) mut;
+
+        void add_torque(std::ecs::entity e, std::math::vec3 torque) mut;
+
         void wake_up(std::ecs::entity e) mut;
+
+        // Whether `e` has a joint in the simulation (its joint component and both bodies are there)
+        bool has_joint(std::ecs::entity e);
 
         // The bodies' shapes as lines (wireframe), added to `out`
         void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut;
+    }
+
+
+    // Game code run before every fixed step of a session's simulation, with the bodies where they are now: forces
+    // that change with the body's place (buoyancy, thrusters, springs). Added to the session with add_step_hook
+    interface step_hook {
+
+        // `seconds`: the step's length. Pushes through `simulation` act during this step
+        void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut;
     }
 
     // CLASS DECLARATION ===============================================================================================
@@ -236,11 +369,27 @@ namespace GLT::physics {
         std::unique_ptr<GLT::physics::simulation>   simulation;
     }
 
+
+
     // FUNCTION DECLARATION ============================================================================================
 
     // The simulation of `world`'s session; none when no physics plugin is active
     std::option<GLT::physics::simulation&> find(std::ecs::world& world);
 
     std::option<mut GLT::physics::simulation&> find_mut(mut std::ecs::world& world);
+
+    // Runs `hook` before every fixed step of `world`'s session, after the hooks added before it. A hook of the same
+    // name is replaced. A plugin removes its hooks before it is deactivated (their code goes with it)
+    void add_step_hook(mut std::ecs::world& world, std::str name, std::unique_ptr<GLT::physics::step_hook> hook);
+
+    // Whether there was a hook of that name
+    bool remove_step_hook(mut std::ecs::world& world, std::str name);
+
+    // A physics plugin's pass: begin_pass, then for every due step the step hooks and the step, then end_pass
+    void run_pass(mut std::ecs::world& world, mut std::event::router& events, mut GLT::physics::simulation& simulation,
+        f32 seconds, bool running);
+
+    // How fast the point `at` of a body in `state` moves
+    std::math::vec3 velocity_at(GLT::physics::body_state& state, std::math::vec3<f64> at);
 
 }

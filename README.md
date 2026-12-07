@@ -14,6 +14,7 @@ This page is the introduction. The full explanation of every part lives in the w
 - **Forward+ renderer:** clustered light culling, metallic-roughness shading, shadows (sun cascades, spot and point lights in one atlas), a space sky, automatic exposure, bloom and AgX tonemapping, a material system with GLSL surface functions, textures, instances and hot reload. It draws into a window or offscreen into the editor.
 - **Editor:** a docked UI with Scene, World, Inspector, Content, Console, Profiler, Material and Settings windows. Panels can leave the main window and live in windows of their own.
 - **Large worlds:** worlds are split into regions with their own frames, streamed in and out around the camera and drawn relative to it.
+- **Scripting:** game code in Edax, C or C++ as scripts attached to entities: hooks for start, update, contacts and messages, calls by name between scripts of any language, shared values, editable fields in the Inspector. The game code is the project's own plugin, built again and hot reloaded by the editor while it runs (`docs/scripting.md`).
 - **Launcher:** picks the engine and the project, chooses the project's plugins and start world, and shows the wiki.
 
 ## Repository layout
@@ -50,6 +51,9 @@ my_game/
                   its .region files), content/config/input.cfg. The editor's Content browser shows this folder
   log/            what the engine writes: engine.log, log/traces/ (Profiler › Export)
   cache/          what the engine can work out again (mesh analyses): safe to delete
+  code/           the game code (scripts in Edax, C and C++): built into build/plugin/game.so, run with the plugins
+                  project.edp names. The editor makes it with the first script (Content › New › Script)
+  build/          what code/ is built into
   docs/, ...      anything else is the project's own and the engine leaves it alone
 ```
 
@@ -66,7 +70,7 @@ The launcher is built the same way from `launcher/`. `edaxc test` in `core/`, `p
 
 ## Documentation
 
-The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Plans and their progress are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`; lighting, shadows, sky and post-processing: `docs/roadmap/renderer.md`).
+The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Scripting and the game code: `docs/scripting.md`. Plans and their progress are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`; lighting, shadows, sky and post-processing: `docs/roadmap/renderer.md`).
 
 
 

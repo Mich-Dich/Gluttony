@@ -25,7 +25,7 @@ namespace GLT::editor {
         open_profiler,                      // shows the Profiler window
         open_material_editor,               // shows the Material window
         open_mesh_editor,                   // shows the Mesh editor window
-        undo,                               // takes back the focused editor's last edit (the Mesh editor's)
+        undo,                               // takes back the last edit: the edited world's, or the Mesh editor's when it is focused
         redo,                               // does an undone edit again
         toggle_recording,                   // std::trace starts or stops recording (the Profiler window shows it)
         save_world,                         // the world plugin writes the world file and the regions that changed
@@ -33,6 +33,11 @@ namespace GLT::editor {
         pause,                              // pauses the played world, or lets it go on
         quit,
         open_game_settings,                 // shows the Game settings window
+        copy,                               // the selected entities to the editor's clipboard
+        cut,                                // copied, then deleted
+        paste,                              // the clipboard's entities added to the edited world (and selected)
+        duplicate,                          // copy and paste in one, the clipboard left as it was
+        release_input,                      // while playing: the keyboard and mouse back to the editor (a click on the Scene takes them again)
     }
 
 
@@ -52,6 +57,9 @@ namespace GLT::editor {
         static std::option<GLT::editor::chord> parse(std::str text);
 
         bool is_bound();
+
+        // Whether its key went down this frame in `input` with exactly its modifiers held
+        bool pressed_in(std::windowing::input_state& input);
 
         // Whether pressing it may be typing into a text field: no Ctrl, Alt or Super, and not a function key or Escape
         bool may_be_typing();

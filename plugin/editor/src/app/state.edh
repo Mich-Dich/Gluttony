@@ -8,8 +8,11 @@ import engine::game::session;
 import engine::render::mesh;
 import engine::render::mesh_processing;
 import engine::render::scene;
+import engine::prefab::prefab;
 import asset::content;
 import app::outline;
+import app::game_code;
+import ui::icons;
 
 
 
@@ -54,6 +57,75 @@ namespace GLT::editor {
     }
 
 
+    // A part of the View's gizmo the mouse can take
+    enum gizmo_part : u8 {
+
+        none = 0,
+        axis_x,                             // moved or scaled along the axis, rotated around it
+        axis_y,
+        axis_z,
+        plane_yz,                           // moved in the plane
+        plane_xz,
+        plane_xy,
+        center,                             // moved in the view's plane, scaled evenly
+        view_ring,                          // rotated around the view's direction
+    }
+
+
+    // The box drawn around a selected entity (its geometry's bounds; a small one around an entity without geometry)
+    struct selection_box {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        std::math::vec3                             low = default;
+        std::math::vec3                             high = default;
+        bool                                        measured = false;       // from its geometry
+    }
+
+
+    // A click on the View's image that picks what is under it (update_pick does it next pass): where, from 0 to 1
+    // across and down the image, and whether Ctrl (toggle) or Shift (add) was held
+    struct pick_request {
+
+        std::ui::vec2                               at = default;
+        bool                                        toggle = false;
+        bool                                        add = false;
+    }
+
+
+    // The View's gizmo this pass. update_gizmo (from the world) says where the selection is as the View's camera sees
+    // it, relative to the eye (at 0), and applies the drag; the View draws the gizmo and drags it
+    struct gizmo_state {
+
+        bool                                        shown = false;          // a selection with a transform, and a camera
+        std::math::mat4                             view_projection = default;
+        std::math::mat4x3                           eye = default;          // the camera's rotation
+        f32                                         tan_half_fov = 0.577;
+        std::math::vec3                             pivot = default;        // the primary selection
+        std::array<std::math::vec3, 3>              axes = default;         // unit: the world's, or the primary's own
+        std::array<std::math::vec3, 3>              own_axes = default;     // the primary's own (scaling uses them)
+        GLT::editor::gizmo_part                     hot = GLT::editor::gizmo_part::none;   // under the mouse
+        // the drag: its part, the pivot and axes when it began and where the mouse took the part, then the change
+        // (relative to the eye) applied to the transforms the selection had when it began
+        GLT::editor::gizmo_part                     dragging = GLT::editor::gizmo_part::none;
+        bool                                        began = false;          // this pass
+        bool                                        ended = false;          // this pass: let go, or cancelled (Escape)
+        bool                                        cancelled = false;
+        std::math::vec3                             from_pivot = default;
+        std::array<std::math::vec3, 3>              from_axes = default;
+        std::math::vec3                             from_hit = default;
+        f32                                         from_param = 0.0;       // along the axis taken
+        f32                                         from_size = 1.0;        // the gizmo's length then
+        std::ui::vec2                               from_mouse = default;
+        std::math::mat4x3                           change = std::math::mat4x3::identity();
+        std::string                                 readout = default;      // what the drag does, beside the cursor
+        // what it moves: the selection when it began, their transforms and their frames relative to the eye then
+        std::darray<std::ecs::entity>               moving = default;
+        std::darray<std::math::mat4x3>              moving_from = default;
+        std::darray<std::math::mat4x3>              moving_frame = default;
+        std::darray<GLT::editor::selection_box>     boxes = default;        // the selection's outlines
+    }
+
+
     // Which of the log's lines the console shows
     enum log_filter : u8 {
 
@@ -95,6 +167,9 @@ namespace GLT::editor {
         std::option<std::ui::rect>                  drop_area = std::none;  // the Scene's image in the main window: a .world dropped there opens
         // the statistics overlay (the View's right-click menu): shown or not, and the recent frames' GPU and pass times
         bool                                        show_stats = false;
+        bool                                        show_outlines = true;   // the selection's outlines
+        bool                                        show_icons = true;      // the icons of entities without a mesh
+        std::darray<GLT::editor::view_icon>         icons = default;        // this pass's, farthest first
         std::darray<f32>                            gpu_history = default;
         std::darray<f32>                            pass_history = default;
         u64                                         stats_frame = 0;        // the renderer frame last added
@@ -102,6 +177,10 @@ namespace GLT::editor {
         std::ui::vec2                               right_from = default;
         bool                                        menu_asked = false;     // a right click (not a flight): the menu opens
         std::ui::vec2                               menu_at = default;
+        // a left click on the image (a press let go where it began): it picks
+        std::ui::vec2                               left_from = default;
+        bool                                        left_armed = false;     // pressed on the image, not on the gizmo or an icon
+        std::option<GLT::editor::pick_request>      pick = std::none;
     }
 
 
@@ -132,6 +211,17 @@ namespace GLT::editor {
     }
 
 
+    // An entity without a mesh shown as an icon over the View (a light, a camera): where (0 to 1 on the image, y down),
+    // its picture and how far it is (nearer ones are drawn last)
+    struct view_icon {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        std::ui::vec2                               at = default;
+        GLT::editor::icon                           picture = GLT::editor::icon::empty;
+        f32                                         distance = 0.0;
+    }
+
+
     // What a line of the Scene's world overlay shows
     enum overlay_kind : u8 {
 
@@ -152,6 +242,28 @@ namespace GLT::editor {
     }
 
 
+    // A point of a script's field the View shows as a handle (@GLT::script::editable{ .handle = true }): where it is
+    // on the View (a share of it, 0 to 1), relative to the eye, and which value it is
+    struct script_handle {
+
+        std::ui::vec2                               at = default;
+        std::math::vec3                             point = default;
+        usize                                       script = 0;             // in the entity's scripts
+        std::string                                 field = default;
+        usize                                       index = 0;              // in a list (0 for a single vec3)
+    }
+
+
+    // A handle being dragged: it moves in the plane through where it was, facing the camera
+    struct handle_drag {
+
+        usize                                       script = 0;
+        std::string                                 field = default;
+        usize                                       index = 0;
+        std::math::vec3                             start = default;        // where it was, relative to the eye
+    }
+
+
     // What the editor shows of the world plugin's regions, and the Scene's fly camera
     struct world_view {
 
@@ -163,7 +275,10 @@ namespace GLT::editor {
         bool                                        scene_hovered = false;     // the cursor was over the Scene last frame
         bool                                        saving = false;            // asked for, no answer yet
         std::string                                 open_request = default;    // a .world to open (absolute; "": none)
-        std::string                                 discard_armed = default;   // asked once while the world had unsaved changes: again drops them
+        u32                                         cameraless = 0;            // passes the open world has been settled without a camera
+        std::darray<GLT::editor::script_handle>     handles = default;         // the selected entity's script points, this pass
+        std::option<GLT::editor::handle_drag>       handle_drag = std::none;
+        std::ui::vec2                               handle_cursor = default;   // where the dragged one is wanted (a share of the View)
     }
 
 
@@ -231,6 +346,11 @@ namespace GLT::editor {
         std::ui::vec2                               drag_from = default;
         std::option<GLT::editor::folder_ref>        drag_folder = std::none;
         std::ui::vec2                               cursor = default;                     // over the panel, last frame
+        std::ui::vec2                               pointer = default;                    // the mouse, wherever it is, while a drag runs
+        // entities dragged out of the panel and let go elsewhere (an Inspector field takes them): where and when
+        std::darray<std::ecs::entity>               dropped = default;
+        std::ui::vec2                               dropped_at = default;
+        f64                                         dropped_clock = -1.0;
         bool                                        hovered = false;                      // the cursor was over the panel last frame
         std::option<GLT::editor::outline_row>       context = std::none;                  // the context menu's row: entity, folder or group
         std::ui::rect                               context_at = default;
@@ -238,6 +358,7 @@ namespace GLT::editor {
         std::option<bool>                           paint = std::none;                    // the eye's drag: hides or shows, the row reached
         usize                                       paint_last = 0;
         f64                                         last_click = -1.0;                    // when a row was last clicked (st.clock)
+        bool                                        reveal = false;                       // the primary selection's row is scrolled into view
         u64                                         last_click_row = 0;                   // and which
     }
 
@@ -254,6 +375,18 @@ namespace GLT::editor {
 
     // A mesh open in the Mesh editor: its asset, what was measured of the geometry it holds now, and the values it had
     // before its edits (undo) and after the ones undone (redo)
+    // The windows of a document (a mesh or a prefab open in an editor window of its own): the window in the main
+    // dockspace ("Mesh rock", "Prefab player"), the dockspace inside it and its panels (docked only there). Empty: the
+    // windows aren't made yet
+    struct document_names {
+
+        u64                                         id = 0;
+        std::string                                 window = default;
+        std::string                                 space = default;
+        std::darray<std::string>                    panels = default;
+    }
+
+
     struct mesh_document {
 
         std::string                                 path = default;         // content-relative ("mesh/rock.gmesh")
@@ -276,6 +409,11 @@ namespace GLT::editor {
         GLT::render::cluster_settings               clustering = default;
         std::darray<f32>                            level_sizes = default;  // the screen sizes its levels take over at
         GLT::editor::mesh_analysis                  analysis = default;
+        // its editor window (see document_names) and the preview drawn in it (in st.mesh.preview while its panels draw)
+        GLT::editor::document_names                 names = default;
+        GLT::editor::mesh_preview                   preview = default;
+        bool                                        close_request = false;  // its Close button or its tab's ×
+        bool                                        show_request = false;   // opened again: its window comes to the front
     }
 
 
@@ -446,6 +584,7 @@ namespace GLT::editor {
         std::option<std::shared_ptr<GLT::render::mesh_processor>> processor = std::none;
         std::option<GLT::editor::mesh_report>       report = std::none;         // Analyze all meshes, shown in Mesh details
         bool                                        report_request = false;     // made next frame (Content's button)
+        bool                                        show_report = false;        // the Mesh report window opens next frame
         // how the preview draws the detail: one level for every mesh (none: by size), the error scaled, a mode forced
         std::option<u32>                            forced_level = std::none;
         f32                                         error_scale = 1.0;
@@ -453,6 +592,35 @@ namespace GLT::editor {
         // Undo and Redo asked for while the Mesh editor had the focus (done by its panel, which has the assets)
         bool                                        undo_request = false;
         bool                                        redo_request = false;
+    }
+
+
+    // What the editor keeps per edited world (the main one, and each prefab open in a window of its own): the
+    // selection, the Scene's state, the World panel's, the gizmo's, the prefab mode's and what the keys asked of it.
+    // The one in use is in the state's fields; the others are kept here and swapped in while their panels draw
+    struct edit_context {
+
+        GLT::editor::gizmo_state                    gizmo_live = default;
+        std::ecs::entity                            selected = std::ecs::entity::null();
+        std::string                                 world_filter = default;
+        GLT::editor::scene_view                     scene = default;
+        GLT::editor::world_view                     world = default;
+        GLT::editor::outline_view                   outline = default;
+        GLT::editor::prefab_view                    prefab = default;
+        std::darray<GLT::editor::action>            world_requested = default;
+    }
+
+
+    // A prefab open in an editor window of its own: its session (its entities and helpers), the view the renderer
+    // draws of it (of the played copy while it plays) and its panels' context
+    struct prefab_document {
+
+        GLT::editor::document_names                 names = default;
+        GLT::editor::edit_context                   context = default;
+        u64                                         view = 0;               // the render system's id of its view
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        u64                                         generation = 0;
+        std::option<GLT::game::session_id>          viewed = std::none;     // the session the view draws
     }
 
 
@@ -485,6 +653,51 @@ namespace GLT::editor {
     }
 
 
+    // What the Inspector and the menus asked of a prefab instance or the open prefab, done after the frame
+    enum prefab_task : u8 {
+
+        revert = 0,                                 // `entity`'s override of `component`
+        apply,                                      // the same made the prefab's (`component` 0: all of the part's)
+        revert_all,                                 // every override of the instance `entity` belongs to
+        apply_all,
+        unpack,                                     // the instance `entity` belongs to
+        open,                                       // its prefab, in prefab mode
+        create,                                     // a new prefab from the tree `entity` (it becomes an instance)
+        unparent,                                   // `entity` taken from its parent
+    }
+
+
+    struct prefab_request {
+
+        GLT::editor::prefab_task                    task = GLT::editor::prefab_task::revert;
+        std::ecs::entity                            entity = default;
+        u64                                         component = 0;
+    }
+
+
+    // Prefab mode: a prefab open in a session of its own (preview: nothing simulates, no world streams), shown in the
+    // View, the World panel and the Inspector instead of the edited world. Its root and its helpers' root (an
+    // editor_only entity: water, light, other prefabs to try it with) are always there. Play simulates a copy of it
+    struct prefab_view {
+
+        std::option<GLT::game::session_id>          session = std::none;
+        std::string                                 path = default;         // content-relative .gprefab
+        std::string                                 name = default;
+        std::option<std::asset::ref<GLT::prefab::prefab_asset>> asset = std::none;
+        std::ecs::entity                            root = default;
+        std::ecs::entity                            helpers = default;
+        usize                                       saved_steps = 0;        // the undo history's steps when it was saved
+        bool                                        close_warned = false;
+        // asked this frame
+        bool                                        save_request = false;
+        bool                                        close_request = false;
+        std::string                                 place_request = default; // a .gprefab dropped on the View
+        std::ui::vec2                               place_at = default;     // where, as a share of the View (0 to 1)
+        std::darray<GLT::editor::prefab_request>    requests = default;
+        u32                                         seen_tick = 0;          // the edited world's tick last looked at for changed instances
+    }
+
+
     struct play_view {
 
         std::option<GLT::game::session_id>          session = std::none;    // player 1's session, shown in the Scene
@@ -493,6 +706,7 @@ namespace GLT::editor {
         bool                                        paused = false;
         bool                                        toggle = false;         // asked by a key or button: done after the frame
         bool                                        toggle_pause = false;
+        std::option<GLT::game::session_id>          source = std::none;     // what it is a copy of: the edited world or an open prefab's
         u32                                         players = 1;            // how many Play starts (each a copy); the others' views
         GLT::editor::play_mode                      mode = GLT::editor::play_mode::in_editor;
         std::darray<GLT::editor::player_view>       others = default;
@@ -524,8 +738,12 @@ namespace GLT::editor {
         std::string                                 ui_graphics = default;        // "VULKAN", "OPENGL" (a fallback says why)
         bool                                        settings_changed = false;     // editor.cfg must be written
         std::darray<GLT::editor::action>            requested = default;          // asked for this frame (menus, buttons)
+        std::darray<GLT::editor::action>            world_requested = default;    // of those, what needs the edited world (undo, copy, ...)
+        std::darray<u8>                             clipboard = default;          // copied entities (std::ecs::world::save_entities)
+        usize                                       clipboard_count = 0;
         GLT::editor::tool                           tool = GLT::editor::tool::translate;
         GLT::editor::gizmo_settings                 gizmo = default;
+        GLT::editor::gizmo_state                    gizmo_live = default;
         std::ecs::entity                            selected = std::ecs::entity::null();
         std::string                                 world_filter = default;
         GLT::editor::content_browser                content = default;
@@ -539,6 +757,10 @@ namespace GLT::editor {
         GLT::editor::material_view                  material = default;
         GLT::editor::mesh_window                    mesh = default;
         u64                                         plugins = 0;                  // active plugins (application_ready)
+        std::string                                 code_status = default;        // the game code's build: "", building, built, failed
+        bool                                        code_wanted = false;          // Build game code asked for (the menu, a new script)
+        std::string                                 script_name = default;        // the Content browser's New › Script field
+        std::option<GLT::editor::script_language>   script_request = std::none;   // a new script of script_name asked for
         f32                                         frame_ms = 0.0;               // the last pass, smoothed
         f64                                         clock = 0.0;                  // seconds since the editor started
         std::string                                 notice = default;             // a short message in the status bar
@@ -568,6 +790,13 @@ namespace GLT::editor {
         GLT::editor::outline_view                   outline = default;
         GLT::editor::inspector_view                 inspector = default;
         GLT::editor::play_view                      play = default;
+        GLT::editor::prefab_view                    prefab = default;
+        // prefabs open in windows of their own, the one the keys go to (its id; 0: the edited world) and the ids
+        // documents get
+        std::darray<GLT::editor::prefab_document>   documents = default;
+        u64                                         active_document = 0;
+        u64                                         next_document = 1;
+        std::string                                 prefab_open = default;  // a .gprefab to open (content-relative), asked this frame
         GLT::editor::editor_input                   input = default;
     }
 
@@ -577,6 +806,18 @@ namespace GLT::editor {
 
     // Asks for `a` (done after the frame, by the editor)
     void request(mut GLT::editor::state& st, GLT::editor::action a);
+
+    // Whether both are the same session, or both none
+    bool same_session(std::option<GLT::game::session_id> a, std::option<GLT::game::session_id> b);
+
+    // Swaps the state's edit context (selection, Scene, World panel, gizmo, prefab mode) with `c`
+    void swap_context(mut GLT::editor::state& st, mut GLT::editor::edit_context& c);
+
+    // Asks for `task` on `e` (a prefab instance's part, or a tree to make a prefab of; done after the frame)
+    void ask_prefab(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e);
+
+    // The same for one component of `e` (its persist hash): revert or apply one override
+    void ask_prefab_component(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e, u64 component);
 
 
     // The main window's input this pass into st.input; `typing`: the UI has the keyboard (keys stay with it),

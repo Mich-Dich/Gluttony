@@ -1,0 +1,158 @@
+import std;
+import render::scene;
+import render::follow;
+import world::space;
+import world::naming;
+import asset::templates;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Prefabs: a tree of entities kept as an asset (`.gprefab`), placed into worlds as linked instances.
+//
+// The asset holds its entities as world.save_entities writes them, put together in a world of their own so their
+// handles to each other are numbered from 0 (the root first, parents before children). Each entity carries a `part`
+// with an id that stays the same while the prefab is edited. Next to them it keeps the editor's helpers: entities
+// only a prefab editor shows (water to float on, a light, another prefab), never placed with an instance.
+//
+// An instance is an entity with an `instance` component: it is the prefab's root (its transform, name, folder and
+// region are its own), and update_instances() makes the prefab's other entities under it (`part` ids, never saved
+// with a region: generated). What an instance changes is kept as overrides, a whole component per part: added,
+// changed or removed. They survive saving and loading, and every change of the prefab (its file saved, by the editor
+// or on disk) reaches every instance with its overrides on top. A tool asks refresh_overrides() after it changed an
+// instance's entities; revert() and apply() take one override back or make it the prefab's; unpack() cuts the link.
+
+namespace GLT::prefab {
+
+    // CONSTANTS =======================================================================================================
+
+    // The part id of a prefab's root
+    compile_time u32 root_part = 0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A prefab: its entities and its editor helpers (save_entities of worlds of their own, see the top of this file)
+    @std::asset::kind{ .name = "glt.prefab", .extension = "gprefab", .version = 1 }
+    struct prefab_asset {
+
+        std::darray<u8>                             entities = default;
+        std::darray<u8>                             helpers = default;
+        u32                                         next_part = 1;          // the id the next new part gets
+    }
+
+
+    // What an instance changed of one part's component: its value (the component's bytes, handles to the prefab's
+    // entities numbered like the asset's), or that it removed it
+    struct change {
+
+        u32                                         part = 0;
+        u64                                         component = 0;          // the component's persist hash
+        bool                                        removed = false;
+        std::darray<u8>                             bytes = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers glt.prefab in `assets` and the New › Prefab template in `templates`
+    void register_prefabs(mut std::asset::registry& assets, mut GLT::asset::template_registry& templates);
+
+    // Registers the component types of this module in `world` with core's code
+    void register_components(mut std::ecs::world& world);
+
+    // A prefab with only a root called `name`: the asset a new prefab starts as
+    GLT::prefab::prefab_asset empty(std::str name);
+
+    // Builds the instances of `world` that need it: new ones (loaded, pasted, spawned) and those whose prefab was
+    // reloaded (`changes`). Every pass, before the meshes are synced
+    void update_instances(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes);
+
+    // A new instance of the prefab at `path` (content-relative) at `place`, built at once; what went wrong otherwise
+    std::result<std::ecs::entity, std::string> spawn(mut std::ecs::world& world, mut std::asset::registry& assets, std::str path,
+        std::math::mat4x3 place);
+
+    // The instance `e` belongs to: itself when it is one, else the nearest ancestor that is
+    std::option<std::ecs::entity> instance_of(std::ecs::world& world, std::ecs::entity e);
+
+    // Whether `e` was made by an instance (a part that isn't its root): such entities are never saved
+    bool is_generated(std::ecs::world& world, std::ecs::entity e);
+
+    // `list` without its generated entities: what a region file, a clipboard or a prefab keeps
+    std::darray<std::ecs::entity> saved_entities(std::ecs::world& world, std::span<std::ecs::entity> list);
+
+    // Compares the instance `root`'s entities with its prefab and keeps what differs as its overrides (written only
+    // when they changed); whether they changed
+    bool refresh_overrides(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root);
+
+    // The overrides of the part `e` is (persist hashes of its changed, added or removed components)
+    std::darray<u64> overrides_of(std::ecs::world& world, std::ecs::entity e);
+
+    // Gives the part `e` the prefab's value of the component `component` again (or removes it when the prefab hasn't
+    // it), and forgets the override
+    void revert(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity e, u64 component);
+
+    // Makes the part `e`'s value of `component` (or its lack) the prefab's and saves the prefab: every instance gets
+    // it. What went wrong otherwise
+    std::result<void, std::string> apply(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity e,
+        u64 component);
+
+    // Every override of the instance `root` reverted, or applied
+    void revert_all(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root);
+
+    std::result<void, std::string> apply_all(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root);
+
+    // Turns the instance `root` and its parts into plain entities (saved like any other, no longer linked)
+    void unpack(mut std::ecs::world& world, std::ecs::entity root);
+
+    // The entities of the tree `root` as a prefab's bytes (see the top of this file): `root` is the root, every entity
+    // gets a part id (new ones from `next_part`, which moves on). Generated entities of instances inside are left out
+    std::darray<u8> pack(mut std::ecs::world& world, std::ecs::entity root, mut u32& next_part);
+
+    // `list` (and their descendants) as a prefab's helpers: entities in a world of their own, without part ids
+    std::darray<u8> pack_helpers(mut std::ecs::world& world, std::span<std::ecs::entity> list);
+
+    // Makes the tree `root` a new prefab asset at `path` (content-relative, ".gprefab") and `root` an instance of it.
+    // The asset's id, or what went wrong
+    std::result<std::uuid, std::string> create_from(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::ecs::entity root, std::str path);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // One of a prefab's entities: its id in the prefab
+    @std::ecs::persist{ .name = "glt.prefab.part" }
+    struct part {
+
+        u32                                         id = 0;
+    }
+
+
+    // An instance of a prefab: the entity is the prefab's root, its parts are made under it
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.prefab.instance" }
+    struct instance {
+
+        std::asset::ref<GLT::prefab::prefab_asset>  prefab = default;
+        std::darray<GLT::prefab::change>          overrides = default;
+        // the components the prefab gave the root when it was built last: those it hasn't any more are taken away
+        std::darray<u64>                            root_components = default;
+    }
+
+
+    // The instance's parts are made (a loaded or pasted instance hasn't it)
+    @std::ecs::transient
+    struct built { }
+
+
+    // An entity only a prefab editor shows (the root of its helpers): never part of the prefab
+    @std::ecs::persist{ .name = "glt.prefab.editor_only" }
+    struct editor_only { }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

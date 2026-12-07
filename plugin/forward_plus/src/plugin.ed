@@ -6,6 +6,8 @@ import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
 import engine::render::shapes;
+import engine::render::water;
+import engine::render::particles;
 import engine::world::space;
 import engine::settings::registry;
 import frame::state;
@@ -85,10 +87,35 @@ namespace forward_plus {
         f32                                         detail = 1.0;
         @std::ui::tooltip{ .text = "Lights cast shadows (those set to)" }
         bool                                        shadows = true;
+        @std::ui::group{ .name = "Ambient occlusion" }
         @std::ui::tooltip{ .text = "Screen-space ambient occlusion (where the camera's post process asks for it)" }
         bool                                        ambient_occlusion = true;
+        @std::ui::group{ .name = "Ambient occlusion" }
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        @std::ui::tooltip{ .text = "Times the camera's strength: how dark the corners and crevices get" }
+        f32                                         occlusion_strength = 1.0;
+        @std::ui::group{ .name = "Ambient occlusion" }
+        @std::ui::range{ .min = 0.25, .max = 4.0 }
+        @std::ui::tooltip{ .text = "Times the camera's radius: how far around a point is looked at for what hides it" }
+        f32                                         occlusion_radius = 1.0;
+        @std::ui::group{ .name = "Ambient occlusion" }
+        @std::ui::tooltip{ .text = "Samples per pixel: low 4 directions x 3 steps, medium 6 x 4, high 8 x 6" }
+        forward_plus::quality                       occlusion_quality = forward_plus::quality::medium;
+        @std::ui::group{ .name = "Bloom" }
         @std::ui::tooltip{ .text = "Bright light glows (where the camera's post process asks for it)" }
         bool                                        bloom = true;
+        @std::ui::group{ .name = "Bloom" }
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::tooltip{ .text = "Times the camera's bloom: how much of the glow is mixed in" }
+        f32                                         bloom_strength = 1.0;
+        @std::ui::group{ .name = "Bloom" }
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        @std::ui::tooltip{ .text = "Times the camera's bloom radius: how far the glow spreads (the wide levels weigh more)" }
+        f32                                         bloom_spread = 1.0;
+        @std::ui::group{ .name = "Bloom" }
+        @std::ui::range{ .min = 2.0, .max = 6.0 }
+        @std::ui::tooltip{ .text = "Levels of the bloom's chain: fewer are faster and the glow reaches less far" }
+        u32                                         bloom_levels = 6;
     }
 
 
@@ -216,6 +243,7 @@ namespace forward_plus {
             .ambient = std::math::vec4::make(0.12, 0.125, 0.135, 0.0),
             .lights = lights,
             .time = time,
+            .camera_world = std::math::vec4::make(eye.x, eye.y, eye.z, 0.0),
         };
     }
 
@@ -324,6 +352,14 @@ namespace forward_plus {
                 std::embed_text("../shader/sky.vert"), "forward_plus/sky.vert", shaders::stage::vertex)?);
             sky_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
                 std::embed_text("../shader/sky.frag"), "forward_plus/sky.frag", shaders::stage::fragment)?);
+            debug_vertex = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/debug.vert"), "forward_plus/debug.vert", shaders::stage::vertex)?);
+            particle_vertex = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/particle.vert"), "forward_plus/particle.vert", shaders::stage::vertex)?);
+            particle_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/particle.frag"), "forward_plus/particle.frag", shaders::stage::fragment)?);
+            debug_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/debug.frag"), "forward_plus/debug.frag", shaders::stage::fragment)?);
             // the Wireframe view needs polygons drawn as lines
             if (made.info().wireframe) {
                 wire_shader = std::some(forward_plus::compile_plain(made, mut compiler,
@@ -356,6 +392,9 @@ namespace forward_plus {
                 vk::pipeline_layout<GLT::platform::vulkan>::make(made, draw_sets.as_span(), forward_plus::draw_constants_size)?;
             vk::pipeline_layout<GLT::platform::vulkan> cull_layout =
                 vk::pipeline_layout<GLT::platform::vulkan>::make(made, no_sets.as_span(), 16)?;
+            // the debug lines push their view and projection
+            vk::pipeline_layout<GLT::platform::vulkan> debug_layout =
+                vk::pipeline_layout<GLT::platform::vulkan>::make(made, no_sets.as_span(), 64)?;
             // the tonemapping: the HDR image and the bloom
             std::array<vk::set_binding, 2> bindings = [
                 vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
@@ -521,6 +560,10 @@ namespace forward_plus {
                         .memory = vk::memory_usage::gpu_upload,
                         .name = "forward+ draw counters"
                     })?,
+                    .debug_lines = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::gpu_debug_vertex>(),
+                        vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .particles = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::gpu_particle>(),
+                        vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
                 });
             }
             // the sky until a world provides one: black
@@ -537,6 +580,7 @@ namespace forward_plus {
                 .cull_layout = move cull_layout,
                 .tonemap_set = move tonemap_set,
                 .tonemap_layout = move tonemap_layout,
+                .debug_layout = move debug_layout,
                 .cull = move cull,
                 .instance_layout = move instance_layout,
                 .instances = move instances,
@@ -579,6 +623,24 @@ namespace forward_plus {
             };
             sky_desc.add_color(forward_plus::hdr_format);
             made_state.sky = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(made, sky_desc, 0)?);
+            // the particles: a quad per instance, premultiplied (alpha 0 adds), depth tested but not written
+            mut vk::graphics_pipeline_desc particle_desc = vk::graphics_pipeline_desc{
+                .layout = made_state.draw_layout.handle(),
+                .vertex = forward_plus::handle_of(particle_vertex),
+                .fragment = forward_plus::handle_of(particle_fragment),
+                .depth_test = true,
+                .depth_write = false,
+                .depth_compare = vk::VK_COMPARE_OP_LESS_OR_EQUAL,
+                .depth_format = forward_plus::depth_format,
+                .blend = vk::blend_mode::premultiplied
+            };
+            particle_desc.add_color(forward_plus::hdr_format);
+            particle_desc.add_binding(vk::vertex_binding{ .binding = 0, .stride = cast::truncate<u32>(std::size_of<forward_plus::gpu_particle>()),
+                .rate = vk::input_rate::per_instance });
+            for (u32 a : 0..4) {
+                particle_desc.add_attribute(vk::vertex_attribute{ .location = a, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = a * 16, .binding = 0 });
+            }
+            made_state.particles = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(made, particle_desc, 0)?);
             if (made.info().geometry_shader) {
                 made_state.device_defines = std::string::from("#define HAS_PRIMITIVE_ID 1\n");
             }
@@ -644,7 +706,10 @@ namespace forward_plus {
             for (mut forward_plus::located& l : where) {
                 l.model = space.relative_of(ctx.world, l.entity, std::math::mat4x3::from_mat4(l.model)).to_mat4();
             }
-            resolve_materials(mut ctx, where.as_span());
+            {
+                std::trace::zone traced = std::trace::begin("forward+ materials");
+                resolve_materials(mut ctx, where.as_span());
+            }
 
             // the lights, directional ones first (the shaders apply them everywhere and cull only the others)
             mut std::darray<std::ecs::entity> light_entities = default;
@@ -722,6 +787,15 @@ namespace forward_plus {
                 std::none => {},
             }
             environment = surroundings;
+            // the body of water nearest the camera
+            water = std::none;
+            if (ctx.world.has_resource<GLT::render::water_volumes>()) {
+                GLT::render::water_volumes& bodies = ctx.world.resource<GLT::render::water_volumes>();
+                match (GLT::render::water_near(bodies, eye_world.x, eye_world.z)) {
+                    std::some(i) => { water = std::some(bodies.volumes[i].clone()); },
+                    std::none => {},
+                }
+            }
             // the sky a plugin provides: taken again when it is a new one
             if (ctx.world.has_resource<GLT::render::sky_cubemap>()) {
                 GLT::render::sky_cubemap& provided = ctx.world.resource<GLT::render::sky_cubemap>();
@@ -772,6 +846,8 @@ namespace forward_plus {
                 std::some(t) => cast::truncate<u32>((*t).chosen_view()),
                 std::none => window_view,
             };
+            gather_debug_lines(mut ctx, space);
+            gather_particles(mut ctx, space);
         }
 
 
@@ -808,6 +884,10 @@ namespace forward_plus {
             pyramid_shader = std::none;
             tonemap_vertex = std::none;
             tonemap_fragment = std::none;
+            debug_vertex = std::none;
+            debug_fragment = std::none;
+            particle_vertex = std::none;
+            particle_fragment = std::none;
             histogram_shader = std::none;
             adapt_shader = std::none;
             sky_vertex = std::none;
@@ -856,12 +936,22 @@ namespace forward_plus {
         forward_plus::draw_counters                             counted = default;
         std::option<vk::shader<GLT::platform::vulkan>>          tonemap_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          tonemap_fragment = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          debug_vertex = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          debug_fragment = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          particle_vertex = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          particle_fragment = std::none;
+        // the session's particles relative to the eye, farthest first
+        std::darray<forward_plus::gpu_particle>                 particle_list = default;
+        // the session's debug lines relative to the eye: the depth-tested ones, then from `debug_split` the ones on top
+        std::darray<forward_plus::gpu_debug_vertex>             debug_lines = default;
+        usize                                                   debug_split = 0;
         std::option<vk::shader<GLT::platform::vulkan>>          wire_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          ssao_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          ssao_blur_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          sky_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          sky_fragment = std::none;
         std::option<GLT::render::environment>                   environment = std::none;        // the world's (first found)
+        std::option<GLT::render::water_volume>                  water = std::none;              // the body of water nearest the camera
         std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload in prepare
         u64                                                     sky_taken = 0;                  // the version of the last one taken
         std::option<vk::shader<GLT::platform::vulkan>>          histogram_shader = std::none;
@@ -899,8 +989,8 @@ namespace forward_plus {
         std::option<forward_plus::preview_job>                  wanted_preview = std::none;
 
         // main thread only: the entities' materials, resolved
-        std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>> material_cache =
-            std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(64);
+        std::hash_map<std::ecs::entity, std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>> material_cache =
+            std::hash_map<std::ecs::entity, std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>>::with_capacity(64);
         u64                                                     cache_generation = 0;
 
         u64                                                     frames_drawn = 0;
@@ -923,6 +1013,76 @@ namespace forward_plus {
         }
 
 
+        // The session's particles (GLT::render::particle_state of the emitters) relative to the eye of `space`, as they
+        // look at their age, farthest first (added ones don't mind the order)
+        void gather_particles(mut GLT::api::extract_context& ctx, GLT::world::view_space& space) mut {
+
+            particle_list.clear();
+            if (ctx.world.count_with<GLT::render::particle_state>() == 0) { return; }
+            mut std::darray<f32> far = default;
+            mut std::darray<forward_plus::gpu_particle> list = default;
+            ctx.world.each([&ctx, &space, mut &far, mut &list](std::ecs::entity e, GLT::render::particle_state& s, GLT::render::particle_emitter& em) {
+                if (s.particles.is_empty()) { return; }
+                std::math::mat4x3 own = match (ctx.world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::identity(),
+                };
+                std::math::mat4x3 place = space.relative_of(ctx.world, e, if (em.local_space) { own } else { std::math::mat4x3::identity() });
+                // flags: 1 added, 2 a droplet
+                f32 adds = if (em.blend == GLT::render::particle_blend::additive) { 1.0 } else { 0.0 };
+                f32 flags = adds + if (em.look == GLT::render::particle_look::droplet) { 2.0 } else { 0.0 };
+                for (GLT::render::particle& p : s.particles) {
+                    f32 t = (p.age / p.life).clamp(0.0, 1.0);
+                    std::math::vec3 at = std::math::transform_point(place, p.position);
+                    std::math::vec3 moving = std::math::transform_vector(place, p.velocity);
+                    f32 size = (em.start_size + (em.end_size - em.start_size) * t) * p.size * 0.5;
+                    std::math::vec4 c = em.start_color + (em.end_color - em.start_color) * t;
+                    f32 shine = if (em.lit < 1.0) { 1.0 + (em.glow - 1.0) * (1.0 - em.lit) } else { 1.0 };
+                    list.push(forward_plus::gpu_particle{
+                        .position = std::math::vec4::make(at.x, at.y, at.z, size),
+                        .color = std::math::vec4::make(c.x * shine, c.y * shine, c.z * shine, c.w.clamp(0.0, 1.0)),
+                        .motion = std::math::vec4::make(moving.x, moving.y, moving.z, em.stretch),
+                        .shape = std::math::vec4::make(p.rotation, flags, em.lit.clamp(0.0, 1.0), em.softness.clamp(0.0, 1.0)),
+                    });
+                    far.push(std::math::dot(at, at));
+                }
+            });
+            // farthest first: sorted by distance through an order of indices
+            mut std::darray<u32> order = default;
+            for (usize i : 0..list.length()) { order.push(cast::truncate<u32>(i)); }
+            order.sort_by([&far](u32& a, u32& b) { return far[cast<usize>(a)] > far[cast<usize>(b)]; });
+            for (u32 i : order) { particle_list.push(list[cast<usize>(i)]); }
+        }
+
+
+        // The session's debug lines (GLT::render::debug_draw) relative to the eye of `space`: the depth-tested ones
+        // first, then the ones on top
+        void gather_debug_lines(mut GLT::api::extract_context& ctx, GLT::world::view_space& space) mut {
+
+            debug_lines.clear();
+            debug_split = 0;
+            if (!ctx.world.has_resource<GLT::render::debug_draw>()) { return; }
+            mut std::darray<forward_plus::gpu_debug_vertex> on_top = default;
+            for (GLT::render::debug_layer& layer : ctx.world.resource<GLT::render::debug_draw>().layers) {
+                for (GLT::render::debug_batch& batch : layer.batches) {
+                    std::math::mat4x3 place = if (ctx.world.alive(batch.frame)) {
+                        space.relative_of(ctx.world, batch.frame, std::math::mat4x3::identity())
+                    } else { space.relative(GLT::world::region_id::none(), std::math::mat4x3::identity()) };
+                    for (GLT::render::debug_vertex& v : batch.lines) {
+                        std::math::vec3 at = std::math::transform_point(place, v.at);
+                        forward_plus::gpu_debug_vertex g = forward_plus::gpu_debug_vertex{
+                            .position = std::math::vec4::make(at.x, at.y, at.z, 1.0),
+                            .color = v.color
+                        };
+                        if (batch.on_top) { on_top.push(g); } else { debug_lines.push(g); }
+                    }
+                }
+            }
+            debug_split = debug_lines.length();
+            for (forward_plus::gpu_debug_vertex& v : on_top) { debug_lines.push(v); }
+        }
+
+
         // The handles of the shader modules made at attach
         forward_plus::shader_handles handles() {
 
@@ -931,6 +1091,8 @@ namespace forward_plus {
             if (tonemap_vertex is std::some(sh)) { h.tonemap_vertex = sh.handle(); }
             if (tonemap_fragment is std::some(sh)) { h.tonemap_fragment = sh.handle(); }
             if (wire_shader is std::some(sh)) { h.wire = sh.handle(); }
+            if (debug_vertex is std::some(sh)) { h.debug_vertex = sh.handle(); }
+            if (debug_fragment is std::some(sh)) { h.debug_fragment = sh.handle(); }
             return h;
         }
 
@@ -954,7 +1116,10 @@ namespace forward_plus {
 
         std::result<bool, std::string> draw_with(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s) mut {
 
-            sync_meshes(g, mut s);
+            {
+                std::trace::zone traced = std::trace::begin("forward+ meshes");
+                sync_meshes(g, mut s);
+            }
             u32 width = framebuffer.width.max(1);
             u32 height = framebuffer.height.max(1);
             mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state> frame_graph = match (std::take(mut graph)) {
@@ -1159,12 +1324,23 @@ namespace forward_plus {
 
             s.slot = f.slot;
             s.post = camera_post;
-            if (!settings.bloom) { s.post.bloom = 0.0; }
-            if (!settings.ambient_occlusion) { s.post.ambient_occlusion = 0.0; }
+            s.post.bloom = if (settings.bloom) { s.post.bloom * settings.bloom_strength.max(0.0) } else { 0.0 };
+            s.post.bloom_radius = (s.post.bloom_radius * settings.bloom_spread.max(0.0)).min(1.0);
+            s.bloom_levels = settings.bloom_levels.clamp(2, 6);
+            s.post.ambient_occlusion = if (settings.ambient_occlusion) {
+                s.post.ambient_occlusion * settings.occlusion_strength.max(0.0) } else { 0.0 };
+            s.post.occlusion_radius = s.post.occlusion_radius * settings.occlusion_radius.clamp(0.25, 4.0);
+            s.occlusion_quality = settings.occlusion_quality;
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);
-            write_globals(mut s, f.width.max(1), f.height.max(1))?;
+            {
+                std::trace::zone traced = std::trace::begin("forward+ frame data");
+                write_globals(mut s, f.width.max(1), f.height.max(1))?;
+            }
             usize tonemap = forward_plus::tonemap_for(g, mut s, f.format)?;
-            prepare(g, mut s)?;
+            {
+                std::trace::zone traced = std::trace::begin("forward+ prepare");
+                prepare(g, mut s)?;
+            }
             frame_graph.begin_frame();
             return std::ok(tonemap);
         }
@@ -1177,6 +1353,7 @@ namespace forward_plus {
             vk::frame f, rg::texture shown, usize tonemap, bool offscreen, std::option<rg::texture> preview) mut {
 
             std::math::vec4 clear = if (s.globals.sky.x > 0.5) { std::math::vec4::make(0.0, 0.0, 0.0, 1.0) } else { view_camera.clear_color };
+            std::trace::zone traced = std::trace::begin("forward+ record");
             forward_plus::lighting_inputs inputs = forward_plus::add_passes(mut frame_graph, s, shown, tonemap, f.width.max(1), f.height.max(1),
                 clear, offscreen);
             if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap, inputs); }
@@ -1247,6 +1424,48 @@ namespace forward_plus {
                 .error_scale = (s.detail.error_scale * settings.detail).max(0.0001),
             };
 
+            // where the camera is in the world, as a tile and a place in it (precise however far it is)
+            std::math::vec3<f64> tile = std::math::vec3<f64>::make(std::math::floor(eye_world.x / 4096.0),
+                std::math::floor(eye_world.y / 4096.0), std::math::floor(eye_world.z / 4096.0));
+            std::math::vec3<f64> in_tile = eye_world - tile * 4096.0;
+            s.globals.camera_world = std::math::vec4::make(cast::round<f32>(in_tile.x), cast::round<f32>(in_tile.y),
+                cast::round<f32>(in_tile.z), 0.0);
+            s.globals.camera_tile = std::math::vec4::make(cast::round<f32>(tile.x), cast::round<f32>(tile.y), cast::round<f32>(tile.z), 0.0);
+
+            // the water nearest the camera: where it is, whether the camera is under it, how it colours light
+            match (water) {
+                std::some(body) => {
+                    bool under = GLT::render::under_water(body, eye_world);
+                    s.globals.water_level = std::math::vec4::make(cast::round<f32>(body.center.y - eye_world.y), 1.0,
+                        if (under) { 1.0 } else { 0.0 }, body.caustics);
+                    s.globals.water_area = std::math::vec4::make(cast::round<f32>(body.center.x - eye_world.x),
+                        cast::round<f32>(body.center.z - eye_world.z), body.half_size, 0.0);
+                    s.globals.water_absorption = std::math::vec4::make(body.absorption.x, body.absorption.y, body.absorption.z, 0.0);
+                    s.globals.water_scatter = std::math::vec4::make(body.scatter.x, body.scatter.y, body.scatter.z, 0.0);
+                    // the waves (the highest when there are more), their phase taken at the camera so the shaders
+                    // work in camera relative meters
+                    mut std::darray<std::math::vec4> highest = default;
+                    for (std::math::vec4& wave : body.waves) {
+                        if (wave.z > 0.0) { highest.push(wave); }
+                    }
+                    highest.sort_by([](std::math::vec4& a, std::math::vec4& b) { return a.z > b.z; });
+                    f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+                    usize used = highest.length().min(forward_plus::water_waves);
+                    s.globals.water_waves = default;
+                    for (usize i : 0..used) {
+                        std::math::vec4 wave = highest[i];
+                        f64 kx = cast<f64>(wave.x) * unit;
+                        f64 kz = cast<f64>(wave.y) * unit;
+                        f64 phase = kx * eye_world.x + kz * eye_world.z - cast<f64>(wave.w);
+                        f64 at_eye = phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64;
+                        s.globals.water_waves[i] = std::math::vec4::make(cast::round<f32>(kx), cast::round<f32>(kz), wave.z,
+                            cast::round<f32>(at_eye));
+                    }
+                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), 0.0, 0.0);
+                },
+                std::none => {},
+            }
+
             // the world's surroundings: the sky, the ambient light and the fog
             match (environment) {
                 std::some(env) => {
@@ -1296,6 +1515,32 @@ namespace forward_plus {
             }
             std::array<forward_plus::frame_globals, 1> one = [s.globals];
             s.slots[at].globals.write(0, one.as_span());
+            // the debug lines
+            s.slots[at].debug_tested = 0;
+            s.slots[at].debug_on_top = 0;
+            if (!debug_lines.is_empty()) {
+                match (gpu) {
+                    std::some(g) => {
+                        forward_plus::ensure(g, mut s.slots[at].debug_lines, debug_lines.length())?;
+                        s.slots[at].debug_lines.buffer.write(0, debug_lines.as_span());
+                        s.slots[at].debug_tested = cast::truncate<u32>(debug_split);
+                        s.slots[at].debug_on_top = cast::truncate<u32>(debug_lines.length() - debug_split);
+                    },
+                    std::none => {},
+                }
+            }
+            // the particles
+            s.slots[at].particle_count = 0;
+            if (!particle_list.is_empty()) {
+                match (gpu) {
+                    std::some(g) => {
+                        forward_plus::ensure(g, mut s.slots[at].particles, particle_list.length())?;
+                        s.slots[at].particles.buffer.write(0, particle_list.as_span());
+                        s.slots[at].particle_count = cast::truncate<u32>(particle_list.length());
+                    },
+                    std::none => {},
+                }
+            }
             s.globals_address = s.slots[at].globals.address();
             return std::ok();
         }
@@ -1405,6 +1650,7 @@ namespace forward_plus {
             shader_compiler = std::some(move c);
             texture_uploads = std::some(move up);
             (move done)?;
+            std::trace::zone instances_traced = std::trace::begin("forward+ instances");
             counted = forward_plus::prepare_instances(g, mut s)?;
             forward_plus::drop_idle_textures(mut s, s.pass);
 
@@ -1435,7 +1681,7 @@ namespace forward_plus {
             u64 library_generation = ctx.services.materials.generation();
             if (ctx.first || library_generation != cache_generation) {
                 material_cache =
-                    std::hash_map<std::ecs::entity, std::darray<std::shared_ptr<GLT::render::material_instance>>>::with_capacity(64);
+                    std::hash_map<std::ecs::entity, std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>>::with_capacity(64);
                 cache_generation = library_generation;
             } else {
                 std::ecs::filter changed = std::ecs::filter::make().changed<GLT::render::material>();
@@ -1481,7 +1727,7 @@ namespace forward_plus {
                 for (usize slot : 0..slot_counts[i]) {
                     found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
                 }
-                _ = material_cache.insert(wanting[i], move found);
+                _ = material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
             fallback = std::some(library.find(GLT::render::error_material));
             reports = std::some(library.reports());

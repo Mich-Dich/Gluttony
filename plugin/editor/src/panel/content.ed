@@ -1,5 +1,6 @@
 
 import std;
+import app::game_code;
 import app::state;
 import ui::icons;
 import asset::content;
@@ -49,6 +50,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::shader => GLT::editor::icon::script_big,
             GLT::editor::asset_kind::config => GLT::editor::icon::file_big,
             GLT::editor::asset_kind::other => GLT::editor::icon::file_big,
+            GLT::editor::asset_kind::prefab => GLT::editor::icon::mesh_big,
         };
     }
 
@@ -528,6 +530,7 @@ namespace GLT::editor {
 
         if (extension == "world" || extension == "region") { return std::ui::icon::globe; }
         if (extension == "gmesh") { return std::ui::icon::cube; }
+        if (extension == "gprefab") { return std::ui::icon::layers; }
         if (extension == "gmat" || extension == "gminst") { return std::ui::icon::layers; }
         return std::ui::icon::file;
     }
@@ -608,6 +611,7 @@ namespace GLT::editor {
 
         if (path.is_empty() || path == st.content.root.as_str()) { return; }
         st.content.deleting = std::string::from(path);
+        st.content.deleting_more = std::darray<std::string>{};
         st.content.deleting_files = if (std::filesystem::is_directory(std::filesystem::path::from(path))) {
             GLT::editor::files_below(path) } else { 0 };
         st.content.delete_at = at;
@@ -705,7 +709,7 @@ namespace GLT::editor {
         }
         std::ui::rect analyze = std::ui::rect{ .x = import_button.x - b - 2.0, .y = by, .width = b, .height = b };
         if (GLT::editor::nav_button(mut files, st, analyze, std::hash("content analyze meshes"), std::ui::icon::chart, true,
-            "Analyze all meshes: triangles, detail mode, levels, clusters and a recommendation for each (in the Mesh editor)")) {
+            "Analyze all meshes: triangles, detail mode, levels, clusters and a recommendation for each (in the Mesh report window)")) {
             st.mesh.report_request = true;
         }
         mut std::option<std::string> importing = std::none;
@@ -730,6 +734,21 @@ namespace GLT::editor {
                     from_template = std::some(made.label.clone());
                     menu.close_popup();
                 }
+            }
+            // a script: in the project's game code (<project>/code), not in the content
+            {
+                std::ui::styled::gap(mut menu, 4.0);
+                menu.muted(f"Script (game code)");
+                menu.placeholder("Name");
+                _ = menu.width(std::ui::px(menu.available_width())).input_text("", mut st.script_name);
+                {
+                    mut std::ui::immediate::scope buttons = menu.row();
+                    if (buttons.button("Edax")) { st.script_request = std::some(GLT::editor::script_language::edax); }
+                    if (buttons.button("C")) { st.script_request = std::some(GLT::editor::script_language::c); }
+                    if (buttons.button("C++")) { st.script_request = std::some(GLT::editor::script_language::cpp); }
+                }
+                if (st.script_request.is_some()) { menu.close_popup(); }
+                std::ui::styled::gap(mut menu, 4.0);
             }
             if (menu.menu_item(std::ui::icon::layers, "Material", "")) {
                 st.material.create = std::some(GLT::editor::material_create{
@@ -874,6 +893,89 @@ namespace GLT::editor {
     }
 
 
+    // The picked items: several after Ctrl or Shift clicks, else the selected one alone (none: empty)
+    private std::darray<std::string> picked_items(GLT::editor::state& st) {
+
+        if (st.content.selected.is_empty()) { return std::darray<std::string>{}; }
+        for (std::string& p : st.content.picked) {
+            if (p.as_str() == st.content.selected.as_str()) { return st.content.picked.clone(); }
+        }
+        return std::darray<std::string>::from([st.content.selected.clone()]);
+    }
+
+
+    private bool is_picked(GLT::editor::state& st, std::str path) {
+
+        if (st.content.selected.as_str() == path) { return true; }
+        mut bool counts = false;
+        mut bool found = false;
+        for (std::string& p : st.content.picked) {
+            if (p.as_str() == st.content.selected.as_str()) { counts = true; }
+            if (p.as_str() == path) { found = true; }
+        }
+        return counts && found;
+    }
+
+
+    // A click on the item `path` of the cells: alone, Ctrl adds or takes it away, Shift picks the range from the
+    // anchor in the order the cells show (`visible`, indices into the items)
+    private void pick(mut GLT::editor::state& st, std::str path, std::span<usize> visible) {
+
+        if (st.input.shift && !st.content.pick_anchor.is_empty()) {
+            mut std::darray<std::string> range = default;
+            mut bool inside = false;
+            for (usize i : visible) {
+                std::str x = st.content.items[i].path.as_str();
+                bool edge = x == path || x == st.content.pick_anchor.as_str();
+                if (edge && !inside) {
+                    inside = true;
+                    range.push(std::string::from(x));
+                    if (path == st.content.pick_anchor.as_str()) { break; }
+                    continue;
+                }
+                if (inside) {
+                    range.push(std::string::from(x));
+                    if (edge) { break; }
+                }
+            }
+            if (range.is_empty()) { range.push(std::string::from(path)); }
+            st.content.picked = move range;
+            st.content.selected = std::string::from(path);
+            return;
+        }
+        if (st.input.ctrl) {
+            mut std::darray<std::string> now = GLT::editor::picked_items(st);
+            bool had = now.contains(std::string::from(path));
+            if (had) {
+                now.retain([path](std::string& x) { return x.as_str() != path; });
+                st.content.selected = if (now.is_empty()) { std::string{} } else { now[now.length() - 1].clone() };
+            } else {
+                now.push(std::string::from(path));
+                st.content.selected = std::string::from(path);
+            }
+            st.content.picked = move now;
+            st.content.pick_anchor = std::string::from(path);
+            return;
+        }
+        st.content.selected = std::string::from(path);
+        st.content.picked = std::darray<std::string>::from([std::string::from(path)]);
+        st.content.pick_anchor = std::string::from(path);
+    }
+
+
+    // Asks to delete the picked items: the confirmation opens at `at`
+    private void ask_delete_picked(mut GLT::editor::state& st, std::ui::rect at) {
+
+        std::darray<std::string> all = GLT::editor::picked_items(st);
+        if (all.is_empty()) { return; }
+        GLT::editor::ask_delete(mut st, all[all.length() - 1].as_str(), at);
+        st.content.deleting_more = std::darray<std::string>{};
+        for (usize i : 0..all.length() - 1) {
+            if (all[i].as_str() != st.content.root.as_str()) { st.content.deleting_more.push(all[i].clone()); }
+        }
+    }
+
+
     // One cell of the grid at `cell`: the selection or hover behind it, a file's tile with its kind's strip, the
     // picture, and the name (without the extension) on up to two lines under it
     private std::ui::immediate::response file_cell(mut std::ui::immediate::scope& files, GLT::editor::state& st,
@@ -883,7 +985,7 @@ namespace GLT::editor {
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
         bool folder = entry.kind == GLT::editor::asset_kind::folder;
-        bool chosen = st.content.selected.as_str() == entry.path.as_str();
+        bool chosen = GLT::editor::is_picked(st, entry.path.as_str());
         std::ui::immediate::response resp = files.interact(std::hash_combine(std::hash("content cell"),
             std::hash(entry.path.as_str())), cell);
         mut std::ui::painter p = files.painter();
@@ -1039,17 +1141,25 @@ namespace GLT::editor {
 
                         // pressed: it may be dragged onto a folder; dragged over a folder: it goes in when let go
                         if (resp.state.pressed && grid.ctx.in.mouse_pressed && st.content.renaming.as_str() != path.as_str()) {
+                            // a picked item takes the others along
+                            st.content.dragged_more = std::darray<std::string>{};
+                            if (GLT::editor::is_picked(st, path.as_str())) {
+                                for (std::string& other : GLT::editor::picked_items(st)) {
+                                    if (other.as_str() != path.as_str()) { st.content.dragged_more.push(other.clone()); }
+                                }
+                            }
                             st.content.dragged = path.clone();
                             st.content.drag_from = grid.ctx.in.cursor;
                             st.content.dragging = false;
                         }
-                        if (st.content.dragging && is_folder && resp.state.hovered && st.content.dragged.as_str() != path.as_str()) {
+                        if (st.content.dragging && is_folder && resp.state.hovered && st.content.dragged.as_str() != path.as_str()
+                            && !st.content.dragged_more.contains(path)) {
                             mut std::ui::painter p = grid.painter();
                             std::ui::styled::outline(mut p, cell.shrunk(0.75), t.accent, (6.0 * k).round(), 2.0);
                             drop_on = std::some(path.clone());
                         }
                         if (grid.ctx.in.right_pressed && resp.state.hovered) {
-                            st.content.selected = path.clone();
+                            if (!GLT::editor::is_picked(st, path.as_str())) { GLT::editor::pick(mut st, path.as_str(), visible.as_span()); }
                             st.content.context = path.clone();
                             st.content.context_in_tree = false;
                             st.content.context_at = std::ui::rect{
@@ -1073,8 +1183,8 @@ namespace GLT::editor {
 
                         if (resp.clicked) {
                             bool twice = st.content.clicked.as_str() == path.as_str()
-                                && st.clock - st.content.clicked_at < 0.35;
-                            st.content.selected = path.clone();
+                                && st.clock - st.content.clicked_at < 0.35 && !st.input.ctrl && !st.input.shift;
+                            GLT::editor::pick(mut st, path.as_str(), visible.as_span());
                             st.content.clicked = path.clone();
                             st.content.clicked_at = st.clock;
                             if (twice) {
@@ -1124,7 +1234,8 @@ namespace GLT::editor {
                     if (st.input.end) { moved = std::some(last); }
                     match (moved) {
                         std::some(n) => {
-                            st.content.selected = std::string::from(st.content.items[visible[n]].path.as_str());
+                            std::string moved_to = std::string::from(st.content.items[visible[n]].path.as_str());
+                            GLT::editor::pick(mut st, moved_to.as_str(), visible.as_span());
                             st.content.reveal_selected = true;
                         },
                         std::none => {},
@@ -1149,6 +1260,8 @@ namespace GLT::editor {
                             GLT::editor::open_mesh(mut st, rel.as_str());
                         } else if (path.as_str().ends_with(".world")) {
                             st.world.open_request = path.clone();
+                        } else if (path.as_str().ends_with(".gprefab")) {
+                            st.prefab_open = rel.clone();
                         } else if (!asset_file) {
                             std::darray<std::asset::import_choice> ways =
                                 assets.imports_for(std::filesystem::path::from(path.as_str()));
@@ -1178,7 +1291,10 @@ namespace GLT::editor {
                         drop_on = std::some(std::string::from(st.content.current.as_str()));
                     }
                 }
-                if (back.clicked && !on_cell) { st.content.selected.clear(); }
+                if (back.clicked && !on_cell && !st.input.ctrl && !st.input.shift) {
+                    st.content.selected.clear();
+                    st.content.picked = std::darray<std::string>{};
+                }
             }
             match (move open) {
                 std::some(folder) => st.content.open(move folder),
@@ -1277,7 +1393,11 @@ namespace GLT::editor {
             st.content.rename_in_tree = st.content.context_in_tree
                 && std::filesystem::path::from(target.as_str()).parent().as_str() != st.content.current.as_str();
         }
-        if (do_delete) { GLT::editor::ask_delete(mut st, target.as_str(), st.content.context_at); }
+        if (do_delete) {
+            if (!st.content.context_in_tree && GLT::editor::is_picked(st, target.as_str())) {
+                GLT::editor::ask_delete_picked(mut st, st.content.context_at);
+            } else { GLT::editor::ask_delete(mut st, target.as_str(), st.content.context_at); }
+        }
         if (do_refresh) { st.content.refresh(); }
         if (do_reimport) { GLT::editor::reimport(mut st, mut assets, target.as_str()); }
         match (move import_kind) {
@@ -1292,8 +1412,15 @@ namespace GLT::editor {
             mut std::ui::immediate::scope ask = w.popup_at("content delete", st.content.delete_at, (320.0 * k).round(), flip);
             if (ask.open() && !st.content.deleting.is_empty()) {
                 std::filesystem::path p = std::filesystem::path::from(st.content.deleting.as_str());
-                ask.heading(std::format(f"Delete {p.file_name()}?").as_str());
-                if (std::filesystem::is_directory(p)) {
+                usize more = st.content.deleting_more.length();
+                if (more > 0) {
+                    ask.heading(std::format(f"Delete {more + 1} items?").as_str());
+                    ask.muted(f"They are deleted from the disk, with what is in the folders among them.");
+                } else {
+                    ask.heading(std::format(f"Delete {p.file_name()}?").as_str());
+                }
+                if (more > 0) {
+                } else if (std::filesystem::is_directory(p)) {
                     usize n = st.content.deleting_files;
                     if (n == 0) { ask.muted(f"The folder is empty; it is deleted from the disk."); }
                     else if (n == 1) { ask.muted(f"The folder and the file in it are deleted from the disk."); }
@@ -1313,7 +1440,14 @@ namespace GLT::editor {
         }
         if (confirmed) {
             std::string gone = std::take(mut st.content.deleting);
+            std::darray<std::string> more = std::take(mut st.content.deleting_more);
+            for (std::string& other : more) {
+                if (std::filesystem::exists(std::filesystem::path::from(other.as_str()))) {
+                    GLT::editor::delete_item(mut st, mut assets, other.as_str());
+                }
+            }
             GLT::editor::delete_item(mut st, mut assets, gone.as_str());
+            st.content.picked = std::darray<std::string>{};
         }
 
         // the browser has the keys from a click in it until a click elsewhere
@@ -1324,7 +1458,7 @@ namespace GLT::editor {
             && !st.content.selected.is_empty()) {
             std::string chosen = st.content.selected.clone();
             if (st.input.f2) { GLT::editor::start_rename(mut st, chosen.as_str()); }
-            else if (st.input.delete_key) { GLT::editor::ask_delete(mut st, chosen.as_str(), selected_cell); }
+            else if (st.input.delete_key) { GLT::editor::ask_delete_picked(mut st, selected_cell); }
         }
 
         // ---- dragging an item onto a folder ----
@@ -1338,7 +1472,9 @@ namespace GLT::editor {
             if (st.content.dragging) {
                 // the item's name beside the cursor
                 mut std::ui::painter p = w.painter();
-                std::str name = std::filesystem::path::from(st.content.dragged.as_str()).file_name();
+                std::string many = std::format(f"{st.content.dragged_more.length() + 1} items");
+                std::str name = if (st.content.dragged_more.is_empty()) {
+                    std::filesystem::path::from(st.content.dragged.as_str()).file_name() } else { many.as_str() };
                 std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), t.text);
                 f32 tw = p.measure(name, style).x;
                 std::ui::rect pill = std::ui::rect{
@@ -1355,11 +1491,16 @@ namespace GLT::editor {
             }
             if (!w.ctx.in.mouse_down) {
                 std::string item = std::take(mut st.content.dragged);
+                std::darray<std::string> others = std::take(mut st.content.dragged_more);
                 bool was_dragging = std::take(mut st.content.dragging);
                 match (move drop_on) {
                     std::some(folder) => {
-                        if (was_dragging) {
+                        if (was_dragging && !others.contains(folder)) {
+                            for (std::string& other : others) {
+                                GLT::editor::move_into(mut st, mut assets, other.as_str(), folder.as_str());
+                            }
                             GLT::editor::move_into(mut st, mut assets, item.as_str(), folder.as_str());
+                            st.content.picked = std::darray<std::string>{};
                         }
                     },
                     std::none => {
@@ -1368,8 +1509,41 @@ namespace GLT::editor {
                             std::some(area) => area.contains(cursor),
                             std::none => false,
                         };
-                        if (was_dragging && on_scene && item.as_str().ends_with(".world")) {
+                        // a prefab let go over an open prefab's View: an instance there (a helper)
+                        mut bool into_document = false;
+                        if (was_dragging && item.as_str().ends_with(".gprefab")) {
+                            std::string dropped = st.content.relative(item.as_str());
+                            for (mut GLT::editor::prefab_document& d : st.documents) {
+                                match (d.context.scene.drop_area) {
+                                    std::some(area) => {
+                                        if (area.contains(cursor) && !into_document) {
+                                            into_document = true;
+                                            d.context.prefab.place_at = std::ui::vec2{
+                                                .x = ((cursor.x - area.x) / area.width.max(1.0)).clamp(0.0, 1.0),
+                                                .y = ((cursor.y - area.y) / area.height.max(1.0)).clamp(0.0, 1.0)
+                                            };
+                                            d.context.prefab.place_request = dropped.clone();
+                                        }
+                                    },
+                                    std::none => {},
+                                }
+                            }
+                        }
+                        if (into_document) {
+                        } else if (was_dragging && on_scene && item.as_str().ends_with(".world")) {
                             st.world.open_request = move item;
+                        } else if (was_dragging && on_scene && item.as_str().ends_with(".gprefab")) {
+                            // a prefab let go over the View: an instance there
+                            match (st.scene.drop_area) {
+                                std::some(area) => {
+                                    st.prefab.place_at = std::ui::vec2{
+                                        .x = ((cursor.x - area.x) / area.width.max(1.0)).clamp(0.0, 1.0),
+                                        .y = ((cursor.y - area.y) / area.height.max(1.0)).clamp(0.0, 1.0)
+                                    };
+                                },
+                                std::none => {},
+                            }
+                            st.prefab.place_request = st.content.relative(item.as_str());
                         }
                     },
                 }

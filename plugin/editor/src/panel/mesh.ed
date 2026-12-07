@@ -1666,7 +1666,10 @@ namespace GLT::editor {
                     if (st.mesh.open[i].path == path) { found = std::some(i); }
                 }
                 match (found) {
-                    std::some(i) => { st.mesh.active = i; },
+                    std::some(i) => {
+                        st.mesh.active = i;
+                        st.mesh.open[i].show_request = true;
+                    },
                     std::none => {
                         match (services.assets.load<GLT::render::mesh_asset>(path.as_str())) {
                             std::ok(r) => {
@@ -1682,7 +1685,6 @@ namespace GLT::editor {
                         }
                     },
                 }
-                GLT::editor::request(mut st, GLT::editor::action::open_mesh_editor);
             },
             std::none => {},
         }
@@ -1696,8 +1698,8 @@ namespace GLT::editor {
         }
         if (std::take(mut st.mesh.undo_request)) { GLT::editor::step_history(mut st, mut services.assets, true); }
         if (std::take(mut st.mesh.redo_request)) { GLT::editor::step_history(mut st, mut services.assets, false); }
-        if (st.mesh.active < st.mesh.open.length() && st.mesh.open[st.mesh.active].stale) {
-            GLT::editor::measure(mut st.mesh.open[st.mesh.active], mut services);
+        for (usize i : 0..st.mesh.open.length()) {
+            if (st.mesh.open[i].stale) { GLT::editor::measure(mut st.mesh.open[i], mut services); }
         }
         st.mesh.processor = match (services.mesh_processing) {
             std::some(p) => std::some(p.clone()),
@@ -1705,7 +1707,7 @@ namespace GLT::editor {
         };
         if (std::take(mut st.mesh.report_request)) {
             GLT::editor::build_report(mut st, mut services.assets);
-            GLT::editor::request(mut st, GLT::editor::action::open_mesh_editor);
+            st.mesh.show_report = true;                     // the Mesh report window opens
         }
         GLT::editor::finish_jobs(mut st, mut services.assets);
         GLT::editor::record_history(mut st);
@@ -1737,25 +1739,6 @@ namespace GLT::editor {
             return;
         }
         if (st.mesh.active >= st.mesh.open.length()) { st.mesh.active = 0; }
-
-        // a tab per open mesh
-        {
-            mut std::ui::immediate::scope tabs = w.row();
-            for (usize i : 0..st.mesh.open.length()) {
-                std::str name = GLT::editor::mesh_file_name(st.mesh.open[i].path.as_str());
-                f32 width = {
-                    mut std::ui::painter p = tabs.painter();
-                    (p.measure(name, GLT::editor::ui_strong(12.0, t.text)).x + 26.0).round()
-                };
-                std::ui::rect r = tabs.allocate(std::ui::vec2{ .x = width, .y = (26.0 * k).round() });
-                if (GLT::editor::chip(mut tabs, t, r, name, i == st.mesh.active,
-                    std::hash_combine(std::hash("mesh tab"), cast<u64>(i)))) {
-                    st.mesh.active = i;
-                    st.mesh.open[i].stale = true;
-                }
-            }
-        }
-        std::ui::styled::gap(mut w, 6.0);
 
         // the renderer's views, the ground and the bounds, framing
         {
@@ -1892,14 +1875,27 @@ namespace GLT::editor {
     }
 
 
-    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
-        mut GLT::game::services& services) {
+    std::string mesh_title(std::str path) { return std::string::from(GLT::editor::mesh_file_name(path)); }
+
+
+    void mesh_report_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services) {
 
         std::ui::styled::tokens t = st.tokens;
         if (st.mesh.report.is_some()) {
             GLT::editor::report_view(mut w, mut st);
             return;
         }
+        w.muted(f"Every mesh of the content: its triangles, how it is drawn over distance and what would suit it.");
+        if (GLT::editor::button(mut w, t, std::ui::icon::chart, "Analyze all meshes", false, std::hash("mesh report analyze"))) {
+            st.mesh.report_request = true;
+        }
+    }
+
+
+    void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
+        mut GLT::game::services& services) {
+
+        std::ui::styled::tokens t = st.tokens;
         if (st.mesh.open.is_empty() || st.mesh.active >= st.mesh.open.length()) {
             w.muted(f"No mesh is open. Double-click a .gmesh in Content, or import a model there (OBJ, FBX, glTF).");
             if (GLT::editor::button(mut w, t, std::ui::icon::chart, "Analyze all meshes", false, std::hash("mesh analyze all"))) { st.mesh.report_request = true; }
@@ -1953,10 +1949,7 @@ namespace GLT::editor {
                 if (edited) {
                     GLT::editor::notify(mut st, "The mesh has edits that aren't saved: Save or Undo them first", true);
                 } else {
-                    _ = st.mesh.open.remove(at);
-                    st.mesh.active = if (at > 0) { at - 1 } else { 0 };
-                    if (st.mesh.active < st.mesh.open.length()) { st.mesh.open[st.mesh.active].stale = true; }
-                    return;
+                    st.mesh.open[at].close_request = true;      // its window closes after the frame
                 }
             }
         }

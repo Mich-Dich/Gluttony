@@ -459,9 +459,12 @@ namespace forward_plus {
         bool lit = forward_plus::is_triangles(k.topology);
         bool blended = settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive;
         u32 cull = if (lit && !settings.two_sided) { vk::VK_CULL_MODE_BACK_BIT } else { vk::VK_CULL_MODE_NONE };
+        // a blended surface that writes its depth first and is then drawn where it is nearest
+        bool layered = blended && settings.depth_write;
 
         // opaque and masked surfaces: depth from the prepass, tested again (not written) in the forward pass; blended
-        // ones test it and don't write; points and lines aren't in the prepass and write their depth here
+        // ones test it and don't write (layered ones draw where their own depth pass left them nearest); points and
+        // lines aren't in the prepass and write their depth here
         mut vk::graphics_pipeline_desc forward = vk::graphics_pipeline_desc{
             .layout = s.draw_layout.handle(),
             .vertex = s.variants[variant].vertex.handle(),
@@ -470,7 +473,7 @@ namespace forward_plus {
             .cull = cull,
             .depth_test = true,
             .depth_write = !lit && !blended,
-            .depth_compare = if (lit && !blended) { vk::VK_COMPARE_OP_LESS_OR_EQUAL } else { vk::VK_COMPARE_OP_LESS },
+            .depth_compare = if ((lit && !blended) || layered) { vk::VK_COMPARE_OP_LESS_OR_EQUAL } else { vk::VK_COMPARE_OP_LESS },
             .depth_format = forward_plus::depth_format,
             .blend = match (settings.blend) {
                 GLT::render::blend_mode::translucent => vk::blend_mode::premultiplied,
@@ -551,8 +554,32 @@ namespace forward_plus {
             forward_plus::add_inputs(mut wire, k);
             wire_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, wire, 0)?);
         }
+        // a layered blended surface's depth: in the forward pass (its colour attachment untouched)
+        mut std::option<vk::pipeline<GLT::platform::vulkan>> blended_depth_pipeline = std::none;
+        if (layered) {
+            u64 fragment = match (s.variants[variant].depth) {
+                std::some(d) => d.handle(),
+                std::none => s.shaders.depth,
+            };
+            mut vk::graphics_pipeline_desc layer = vk::graphics_pipeline_desc{
+                .layout = s.draw_layout.handle(),
+                .vertex = s.variants[variant].vertex.handle(),
+                .fragment = fragment,
+                .topology = k.topology,
+                .cull = cull,
+                .depth_test = true,
+                .depth_write = true,
+                .depth_compare = vk::VK_COMPARE_OP_LESS,
+                .depth_format = forward_plus::depth_format,
+                .blend = vk::blend_mode::no_color
+            };
+            layer.add_color(forward_plus::hdr_format);
+            forward_plus::add_inputs(mut layer, k);
+            blended_depth_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, layer, 0)?);
+        }
         s.pipelines.push(forward_plus::mesh_pipelines{
             .forward = move forward_pipeline,
+            .blended_depth = move blended_depth_pipeline,
             .depth = move depth_pipeline,
             .wire = move wire_pipeline,
             .shadow = move shadow_pipeline,
@@ -575,6 +602,25 @@ namespace forward_plus {
         };
         d.add_color(format);
         s.tonemaps.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, d, 0)?);
+        // the debug lines over the finished image: tested against the frame's depth (not written), or on top
+        mut vk::graphics_pipeline_desc lines = vk::graphics_pipeline_desc{
+            .layout = s.debug_layout.handle(),
+            .vertex = s.shaders.debug_vertex,
+            .fragment = s.shaders.debug_fragment,
+            .topology = vk::VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+            .depth_test = true,
+            .depth_write = false,
+            .depth_compare = vk::VK_COMPARE_OP_LESS_OR_EQUAL,
+            .depth_format = forward_plus::depth_format,
+            .blend = vk::blend_mode::alpha,
+            .vertex_stride = cast::truncate<u32>(std::size_of<forward_plus::gpu_debug_vertex>())
+        };
+        lines.add_color(format);
+        lines.add_attribute(vk::vertex_attribute{ .location = 0, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0, .binding = 0 });
+        lines.add_attribute(vk::vertex_attribute{ .location = 1, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 16, .binding = 0 });
+        s.debug_tested.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, lines, 0)?);
+        lines.depth_test = false;
+        s.debug_on_top.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, lines, 0)?);
         s.tonemap_formats.push(format);
         return std::ok(s.tonemap_formats.length() - 1);
     }

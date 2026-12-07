@@ -90,6 +90,7 @@ namespace GLT::editor {
         std::str ext = file.extension();
         if (ext == "world") { return GLT::editor::asset_kind::world; }
         if (ext == "region") { return GLT::editor::asset_kind::region; }
+        if (ext == "gprefab") { return GLT::editor::asset_kind::prefab; }
         if (ext == "gmesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "dae"
             || ext == "3ds" || ext == "blend" || ext == "ply" || ext == "stl") {
             return GLT::editor::asset_kind::mesh;
@@ -126,6 +127,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::shader => "Shaders",
             GLT::editor::asset_kind::config => "Settings files",
             GLT::editor::asset_kind::other => "Other files",
+            GLT::editor::asset_kind::prefab => "Prefabs",
         };
     }
 
@@ -155,6 +157,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::shader => std::ui::icon::bolt,
             GLT::editor::asset_kind::config => std::ui::icon::settings,
             GLT::editor::asset_kind::other => std::ui::icon::file,
+            GLT::editor::asset_kind::prefab => std::ui::icon::layers,
         };
     }
 
@@ -174,6 +177,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::shader => std::ui::color::hex(0xFFE873),
             GLT::editor::asset_kind::config => std::ui::color::hex(0x9AA3AD),
             GLT::editor::asset_kind::other => std::ui::color::hex(0x9AA3AD),
+            GLT::editor::asset_kind::prefab => std::ui::color::hex(0x7FD4A8),
         };
     }
 

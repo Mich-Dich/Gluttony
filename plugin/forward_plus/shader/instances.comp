@@ -5,9 +5,10 @@
 // count (or at its own slot, instance count 0 when out of view). Records of virtual geometry are left to the cluster
 // culling (clusters.comp). Records without a sphere (w < 0) are always drawn at level 0. With occlusion culling it runs
 // twice (draw_in_phase): first for what was seen last frame, then, against the depth pyramid, for the rest.
-// A shadow view's culling (depth SHADOW_CULLING) tests the view's frustum without its near plane, picks levels as the
-// camera does (the view's frame keeps the camera's position and projection), draws cluster records from their level 0
-// and leaves out what casts no shadow; it counts nothing.
+// The shadow views' culling (depth SHADOW_CULLING) is one dispatch for all of them: workgroup row y is shadow view y
+// (the frame's shadow list), whose commands go to phase `pc.phase + y`. It tests the view's frustum without its near
+// plane, picks levels as the camera does (the frame keeps the camera's position and projection), draws cluster records
+// from their level 0 and leaves out what casts no shadow; it counts nothing.
 
 layout(local_size_x = 64) in;
 
@@ -33,7 +34,7 @@ void main() {
         if (r.sphere.w >= 0.0) {
             vec3 c = (m * vec4(r.sphere.xyz, 1.0)).xyz;
             float rad = r.sphere.w * max_scale(m);
-            if (!in_frustum_far(pc.frame.view_projection, c, rad)) {
+            if (!in_frustum_far(pc.frame.shadows.items[gl_WorkGroupID.y].view_projection, c, rad)) {
                 return;
             }
             if ((r.mode & RECORD_CLUSTERS) == 0u) {
@@ -58,7 +59,7 @@ void main() {
         if (total == 0u) {
             return;
         }
-        uint at = take_command(r);
+        uint at = take_command_in(r, pc.phase + gl_WorkGroupID.y);
         if (at == 0xffffffffu) {
             return;
         }

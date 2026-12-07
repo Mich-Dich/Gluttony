@@ -7,6 +7,7 @@ import inspect::registry;
 import input::action;
 import asset::templates;
 import settings::registry;
+import script::script;
 
 
 
@@ -31,6 +32,7 @@ namespace GLT::game {
         GLT::input::action_registry                 actions;                    // what sessions fill from their players' input
         GLT::asset::template_registry               templates;                  // the assets the Content browser makes
         GLT::settings::settings_registry            settings;                   // what plugins show in the tools' settings windows
+        GLT::script::registry                       scripts;                    // the script classes of the loaded game code
         // statistics and optimization of meshes, while a plugin provides them (mesh_optimizer: none without it)
         std::option<std::shared_ptr<GLT::render::mesh_processor>> mesh_processing = std::none;
 

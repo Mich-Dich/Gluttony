@@ -246,14 +246,19 @@ float projected_error(vec3 center, float radius, float error) {
     return error / d * (abs(pc.frame.projection[1][1]) * 0.5);
 }
 
-// A command of the record's group: the next free one (compact; phase 1's in the group's second range) or the record's own
-uint take_command(draw_record r) {
+// A command of the record's group in `phase`'s range: the next free one (compact) or the record's own
+uint take_command_in(draw_record r, uint phase) {
     group_info g = pc.groups.items[r.group];
     if (pc.compact == 0u || (r.mode & RECORD_FIXED) != 0u) {
         return g.base + r.slot;
     }
-    uint at = atomicAdd(pc.counts.items[pc.phase * pc.group_count + r.group], 1u);
-    return at < g.capacity ? g.base + pc.phase * g.capacity + at : 0xffffffffu;
+    uint at = atomicAdd(pc.counts.items[phase * pc.group_count + r.group], 1u);
+    return at < g.capacity ? g.base + phase * g.capacity + at : 0xffffffffu;
+}
+
+// The same in the pass's phase (phase 1's in the group's second range)
+uint take_command(draw_record r) {
+    return take_command_in(r, pc.phase);
 }
 
 // The depth pyramid: the size of a level, where it starts and a texel of it

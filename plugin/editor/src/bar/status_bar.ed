@@ -62,7 +62,8 @@ namespace GLT::editor {
             std::format(f"{st.frame_ms:.1} ms"),
             if (st.world.status.is_empty()) { std::format(f"{entities} entities") }
             else { std::format(f"{entities} entities · {st.world.status.as_str()}") },
-            std::format(f"{st.plugins} plugins"),
+            if (st.code_status.is_empty()) { std::format(f"{st.plugins} plugins") }
+            else { std::format(f"{st.plugins} plugins · code {st.code_status.as_str()}") },
             if (st.ui_graphics.as_str() == "OPENGL") { std::string::from("UI OpenGL") }
             else { std::string::from("UI Vulkan") },
             if (st.scene.texture.is_some()) {

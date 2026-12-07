@@ -42,6 +42,12 @@ namespace GLT::editor {
 
     // Mesh details, right of the preview: the shown mesh's file, Save, Undo, Redo and Close, its geometry detail (the
     // mode, levels of detail as a chart with their settings, virtual geometry), how the preview draws it, Optimize
+    // A mesh's name for its window: the file's name without its folder and extension
+    std::string mesh_title(std::str path);
+
+    // The Mesh report window: Analyze all meshes' report, or the button that makes it
+    void mesh_report_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services);
+
     void mesh_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
         mut GLT::game::services& services);
 

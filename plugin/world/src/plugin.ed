@@ -6,6 +6,7 @@ import engine::render::scene;
 import engine::render::material;
 import engine::render::mesh;
 import engine::world::space;
+import engine::prefab::prefab;
 import engine::world::naming;
 import engine::asset::templates;
 import file::world_file;
@@ -163,6 +164,21 @@ namespace world_plugin {
                 std::some(inbox) => { while (inbox.next() is std::some(request)) { asked = std::some(request.file.clone()); } },
                 std::none => {},
             }
+            // saving first: what the user saw when asking, and the world being left before another opens
+            mut bool save = false;
+            match (mut saves) {
+                std::some(inbox) => { while (inbox.next() is std::some(request)) { save = true; } },
+                std::none => {},
+            }
+            if (save && opened && world.has_resource<GLT::world::world_map>()) {
+                if (!can_save) {
+                    std::println("world: only the session the world was opened in saves it (a copy, such as Play, doesn't)");
+                } else {
+                    mut GLT::world::world_map saved = std::take(mut world.resource_mut<GLT::world::world_map>());
+                    save_world(mut world, mut saved);
+                    world.resource_mut<GLT::world::world_map>() = move saved;
+                }
+            }
             match (move asked) {
                 std::some(next) => {
                     if (!can_save) {
@@ -179,18 +195,6 @@ namespace world_plugin {
             // the end
             if (!world.has_resource<GLT::world::world_map>()) { return; }
             mut GLT::world::world_map map = std::take(mut world.resource_mut<GLT::world::world_map>());
-
-            // saving first: what the user saw when asking
-            mut bool save = false;
-            match (mut saves) {
-                std::some(inbox) => { while (inbox.next() is std::some(request)) { save = true; } },
-                std::none => {},
-            }
-            if (save && !can_save) {
-                std::println("world: only the session the world was opened in saves it (a copy, such as Play, doesn't)");
-            } else if (save) {
-                save_world(mut world, mut map);
-            }
 
             // regions whose files were read
             receive_regions(mut world, mut map);
@@ -370,30 +374,27 @@ namespace world_plugin {
         }
 
 
-        // The file of the world's own entity: "<stem>.global" next to the world file
+        // The file of the global entities: "<stem>.global" next to the world file
         std::filesystem::path global_file() {
 
             return folder / std::format(f"{world_file.stem()}.global").as_str();
         }
 
 
-        // The world's own entity and its descendants
-        std::darray<std::ecs::entity> world_entities(mut std::ecs::world& world) {
+        // The global entities: every entity that is in no region (no member component), the world's own among them.
+        // They are always there and saved together in the .global file
+        std::darray<std::ecs::entity> global_entities(mut std::ecs::world& world) {
 
-            mut std::darray<std::ecs::entity> roots = default;
-            world.each([mut &roots](std::ecs::entity e, GLT::world::world_entity& w) { roots.push(e); });
             mut std::darray<std::ecs::entity> all = default;
-            for (std::ecs::entity root : roots) {
-                world.each_descendant(root, [mut &all](std::ecs::entity e) {
-                    if (!all.contains(e)) { all.push(e); }
-                });
-            }
+            std::ecs::filter global = std::ecs::filter::make().without<GLT::world::member>();
+            world.each(global, [mut &all](std::ecs::entity e) { all.push(e); });
             return all;
         }
 
 
-        // Gives the world its own entity: the one already there (a copy's, the plugin reloaded), else the one of its
-        // .global file, else a new one called "World". Never more than one
+        // Loads the global entities of the .global file unless the world has its own entity already (a copy's, the
+        // plugin reloaded), and gives the world its own entity: a new one called "World" when the file has none.
+        // Never more than one
         void ensure_world_entity(mut std::ecs::world& world) mut {
 
             mut std::darray<std::ecs::entity> found = default;
@@ -440,7 +441,7 @@ namespace world_plugin {
             }
             mut std::darray<std::ecs::entity> members = default;
             world.each([mut &members](std::ecs::entity e, GLT::world::member& m) { members.push(e); });
-            for (std::ecs::entity e : world_entities(mut world)) { members.push(e); }
+            for (std::ecs::entity e : global_entities(mut world)) { members.push(e); }
             world.destroy_all(members.as_span());
             if (verbose) { std::println(f"world: closed ({members.length()} entities); opening {next.as_str()}"); }
             world.resource_mut<GLT::world::world_map>() = GLT::world::world_map::make();
@@ -511,6 +512,11 @@ namespace world_plugin {
                 // would take the observer with it, and the world would load it again (it flickered every unload_delay)
                 GLT::world::region_id inside = map.locate(at, in, document.settings.margin).value_or(in);
                 out.push(GLT::world::observer_view{ .at = at, .region = inside, .weight = weights[i] });
+                // inside another region than its own (an owned member): its own stays wanted too, or the observer
+                // would be unloaded with it
+                if (!(inside == in) && !in.is_none()) {
+                    out.push(GLT::world::observer_view{ .at = at, .region = in, .weight = weights[i] });
+                }
             }
             if (out.is_empty()) {
                 // the active camera: its region from its member, through the map taken out of the world
@@ -529,10 +535,9 @@ namespace world_plugin {
                         std::none => GLT::world::region_id::none(),
                     };
                     GLT::world::world_point at = map.frame_of(in).to_world(world.get<GLT::render::transform>(e).world.c3);
-                    out.push(GLT::world::observer_view{
-                        .at = at,
-                        .region = map.locate(at, in, document.settings.margin).value_or(in)
-                    });
+                    GLT::world::region_id inside = map.locate(at, in, document.settings.margin).value_or(in);
+                    out.push(GLT::world::observer_view{ .at = at, .region = inside });
+                    if (!(inside == in) && !in.is_none()) { out.push(GLT::world::observer_view{ .at = at, .region = in }); }
                 }
             }
             if (out.is_empty() && !document.settings.start.is_empty()) {
@@ -656,8 +661,9 @@ namespace world_plugin {
             if (std::filesystem::write_text(main, world_plugin::write_world(map, document).as_str()).is_error()) {
                 failed.push(std::string::from(main.as_str()));
             }
-            // the world's own entity (and what hangs below it): always, it is small
-            std::darray<std::ecs::entity> own = world_entities(mut world);
+            // the global entities: always, they are few
+            std::darray<std::ecs::entity> globals = global_entities(mut world);
+            std::darray<std::ecs::entity> own = GLT::prefab::saved_entities(world, globals.as_span());
             if (!own.is_empty()) {
                 mut std::archive::writer out = std::archive::writer::make();
                 _ = world.save_entities(own.as_span(), mut out);
@@ -740,6 +746,8 @@ namespace world_plugin {
                 } else { start.clone() },
                 std::none => start.clone(),
             };
+            // a copy of a world that has no world file (a prefab editor's, simulated): nothing to stream
+            if (ctx.copy_of.is_some() && file.as_str().is_empty()) { return; }
             mut world_plugin::session_world streaming = world_plugin::session_world::make(move file, verbose);
             streaming.connect(mut ctx.events, mut ctx.engine_events);
             if (!ctx.world.has_resource<GLT::world::world_map>()) {

@@ -229,6 +229,16 @@ namespace GLT::render {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // A line from `a` to `b` in `batch`
+    void debug_line(mut GLT::render::debug_batch& batch, std::math::vec3 a, std::math::vec3 b, std::math::vec4 color);
+
+    // The twelve edges of the box from `low` to `high`, placed by `place`
+    void debug_box(mut GLT::render::debug_batch& batch, std::math::mat4x3 place, std::math::vec3 low, std::math::vec3 high,
+        std::math::vec4 color);
+
+    // Replaces the lines of the layer `name` in `world`'s debug_draw (made when there is none); no batches clears it
+    void set_debug_layer(mut std::ecs::world& world, std::str name, std::darray<GLT::render::debug_batch> batches);
+
     // Registers the component types of this module in `world` with core's code. The application does it before any
     // plugin runs: a type registered by a plugin's code would have to be forgotten when that plugin is unloaded
     void register_components(mut std::ecs::world& world);
@@ -532,6 +542,40 @@ namespace GLT::render {
     @std::ecs::tracked
     @std::ecs::transient
     struct hidden { }
+
+    // A point of a debug line: where it is in its batch's frame and its colour as shown (sRGB, alpha blended)
+    struct debug_vertex {
+
+        std::math::vec3                             at = default;
+        std::math::vec4                             color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+    }
+
+
+    // Lines in one frame: the frame of `frame`'s region (where its transform is; null: the world's), hidden behind
+    // what is in front of them unless `on_top`
+    struct debug_batch {
+
+        std::ecs::entity                            frame = std::ecs::entity::null();
+        bool                                        on_top = false;
+        std::darray<GLT::render::debug_vertex>      lines = default;        // two points per line
+    }
+
+
+    // The lines of one producer, replaced as a whole whenever it draws again
+    struct debug_layer {
+
+        std::string                                 name = default;
+        std::darray<GLT::render::debug_batch>       batches = default;
+    }
+
+
+    // Debug drawing: lines a renderer draws over the session's scene, one pixel wide, until their layer is replaced or
+    // cleared. A resource of the session's world (set_debug_layer makes it); the editor draws the selection with it
+    @std::ecs::resource
+    struct debug_draw {
+
+        std::darray<GLT::render::debug_layer>       layers = default;
+    }
 
     // What an entity is drawn with is GLT::render::material (render/material.edh): a material or instance by name and
     // values of its own

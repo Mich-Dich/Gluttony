@@ -41,6 +41,8 @@ void main() {
     v.uv = vec2(0.0);
     v.color = vec4(1.0);
     v.time = pc.frame.time;
+    v.camera_world = pc.frame.camera_world.xyz;
+    v.camera_tile = pc.frame.camera_tile.xyz;
 #ifdef HAS_NORMAL
     vec3 n = transpose(inverse(mat3(model))) * normal;
     v.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0);

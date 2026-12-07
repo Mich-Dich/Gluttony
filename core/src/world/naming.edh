@@ -38,6 +38,10 @@ namespace GLT::world {
     // Whether `path` is `folder` or inside it
     bool folder_within(std::str path, std::str folder);
 
+    // `wanted` itself when no name in `taken` is the same, else its stem with the number after the highest one `taken`
+    // has for that stem: "buoy 1" beside "buoy 1" and "buoy 4" is "buoy 5"; "buoy" beside "buoy" is "buoy 1"
+    std::string numbered_name(std::str wanted, std::span<std::string> taken);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // COMPONENTS ======================================================================================================

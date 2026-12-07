@@ -26,6 +26,7 @@ namespace forward_plus {
         depth,                                                      // the prepass: opaque and masked triangles
         surfaces,                                                   // the forward pass's opaque and masked draws
         blended,                                                    // the forward pass's translucent and additive draws
+        blended_depth,                                              // before them, the depth of those that write it
         wire,                                                       // the Wireframe view's edges of opaque draws
         shadow,                                                     // a sun's cascade: opaque and masked triangles, depth clamped
         shadow_clipped,                                             // a spot or point light's view: the same, clipped
@@ -59,6 +60,10 @@ namespace forward_plus {
             },
             forward_plus::draw_pass::shadow_clipped => match (p.shadow_clipped) {
                 std::some(sh) => sh.bind(ctx.commands()),
+                std::none => return false,
+            },
+            forward_plus::draw_pass::blended_depth => match (p.blended_depth) {
+                std::some(d) => d.bind(ctx.commands()),
                 std::none => return false,
             },
             _ => p.forward.bind(ctx.commands()),
@@ -165,8 +170,14 @@ namespace forward_plus {
         if (which == forward_plus::draw_pass::blended) {
             for (forward_plus::draw_item& item : st.draws) {
                 if (item.order != forward_plus::draw_order::blended) { continue; }
-                if (item.group != u32::max) { forward_plus::draw_phases(st, mut ctx, cast<usize>(item.group), which, phases); }
-                else if ((phases & 1) != 0) { forward_plus::draw_direct(st, mut ctx, item, which); }
+                // a draw that writes depth: its depth, then its colour where it is nearest (others skip the first)
+                if (item.group != u32::max) {
+                    forward_plus::draw_phases(st, mut ctx, cast<usize>(item.group), forward_plus::draw_pass::blended_depth, phases);
+                    forward_plus::draw_phases(st, mut ctx, cast<usize>(item.group), which, phases);
+                } else if ((phases & 1) != 0) {
+                    forward_plus::draw_direct(st, mut ctx, item, forward_plus::draw_pass::blended_depth);
+                    forward_plus::draw_direct(st, mut ctx, item, which);
+                }
             }
             return;
         }
@@ -404,43 +415,69 @@ namespace forward_plus {
             if (commands is std::some(made_commands)) {
                 rg::buffer made_counts = counts.expect("counts with commands");
                 rg::buffer made_infos = infos.expect("infos with commands");
-                for (u32 v : 0..views) {
-                    mut auto pass = graph.compute_pass("shadow culling");
-                    pass.use_buffer(made_commands, rg::access_kind::storage_write);
-                    pass.use_buffer(made_counts, rg::access_kind::storage_read_write);
-                    pass.use_buffer(made_infos, rg::access_kind::storage_write);
-                    pass.run([made_commands, made_counts, made_infos, records, v](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
-                        st.instances.bind(ctx.commands());
-                        mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, made_commands, made_counts, made_infos, records, 1);
-                        c.frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
-                        c.phase = forward_plus::main_phases(st) + v;
-                        c.depth = forward_plus::shadow_culling;
-                        c.group_count = cast::truncate<u32>(st.groups.length());
-                        st.instance_layout.push(ctx.commands(), c);
-                        unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (records + 63) / 64, 1, 1); }
-                    });
-                }
+                // every view in one dispatch: workgroup row v is view v
+                mut auto pass = graph.compute_pass("shadow culling");
+                pass.use_buffer(made_commands, rg::access_kind::storage_write);
+                pass.use_buffer(made_counts, rg::access_kind::storage_read_write);
+                pass.use_buffer(made_infos, rg::access_kind::storage_write);
+                pass.run([made_commands, made_counts, made_infos, records, views](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                    st.instances.bind(ctx.commands());
+                    mut forward_plus::instance_constants c = forward_plus::cull_constants_of(st, mut ctx, made_commands, made_counts, made_infos, records, 1);
+                    c.frame = st.slots[cast<usize>(st.slot)].shadow_globals.address();
+                    c.phase = forward_plus::main_phases(st);
+                    c.depth = forward_plus::shadow_culling;
+                    c.group_count = cast::truncate<u32>(st.groups.length());
+                    st.instance_layout.push(ctx.commands(), c);
+                    unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (records + 63) / 64, views, 1); }
+                });
             }
         }
+        // the views' rectangles are cleared, not the whole atlas (most of it is unused most frames)
         mut auto pass = graph.pass("shadows");
-        pass.depth(atlas, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+        pass.depth(atlas, if (views > 0) { rg::load_op::dont_care } else { rg::load_op::clear }, rg::clear_value::depth_of(1.0));
         if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
         if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
         if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
         bool drawn = commands.is_some() && records > 0;
         pass.run([drawn](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
             ctx.begin_rendering();
+            if (st.shadow_count > 0) {
+                f32 wide = cast::round<f32>(forward_plus::shadow_atlas_width);
+                f32 high = cast::round<f32>(forward_plus::shadow_atlas_height);
+                mut vk::VkClearValue value = default;
+                std::array<u32, 4> words = [0x3F800000, 0, 0, 0];
+                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &value.data), &words[0], 4); }
+                vk::VkClearAttachment attachment = vk::VkClearAttachment{
+                    .aspectMask = vk::VK_IMAGE_ASPECT_DEPTH_BIT,
+                    .colorAttachment = 0,
+                    .clearValue = value
+                };
+                mut std::darray<vk::VkClearRect> rects = default;
+                for (u32 v : 0..st.shadow_count) {
+                    std::math::vec4 rect = st.shadows[cast<usize>(v)].rect;
+                    rects.push(vk::VkClearRect{
+                        .rect = vk::VkRect2D{
+                            .offset = vk::VkOffset2D{ .x = cast::truncate<i32>((rect.x * wide).round()), .y = cast::truncate<i32>((rect.y * high).round()) },
+                            .extent = vk::VkExtent2D{ .width = cast::truncate<u32>((rect.z * wide).round()), .height = cast::truncate<u32>((rect.w * high).round()) }
+                        },
+                        .baseArrayLayer = 0,
+                        .layerCount = 1
+                    });
+                }
+                unsafe { ctx.vk().vkCmdClearAttachments(ctx.commands(), 1, &attachment, cast::truncate<u32>(rects.length()), &rects[0]); }
+            }
             if (drawn) {
                 st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
-                f32 size = cast::round<f32>(forward_plus::shadow_atlas_size);
+                f32 sx = cast::round<f32>(forward_plus::shadow_atlas_width);
+                f32 sy = cast::round<f32>(forward_plus::shadow_atlas_height);
                 for (u32 v : 0..st.shadow_count) {
                     std::math::vec4 rect = st.shadows[cast<usize>(v)].rect;
                     vk::VkViewport viewport = vk::VkViewport{
-                        .x = rect.x * size, .y = rect.y * size, .width = rect.z * size, .height = rect.w * size,
+                        .x = rect.x * sx, .y = rect.y * sy, .width = rect.z * sx, .height = rect.w * sy,
                         .minDepth = 0.0, .maxDepth = 1.0 };
                     vk::VkRect2D scissor = vk::VkRect2D{
-                        .offset = vk::VkOffset2D{ .x = cast::truncate<i32>((rect.x * size).round()), .y = cast::truncate<i32>((rect.y * size).round()) },
-                        .extent = vk::VkExtent2D{ .width = cast::truncate<u32>((rect.z * size).round()), .height = cast::truncate<u32>((rect.w * size).round()) } };
+                        .offset = vk::VkOffset2D{ .x = cast::truncate<i32>((rect.x * sx).round()), .y = cast::truncate<i32>((rect.y * sy).round()) },
+                        .extent = vk::VkExtent2D{ .width = cast::truncate<u32>((rect.z * sx).round()), .height = cast::truncate<u32>((rect.w * sy).round()) } };
                     unsafe {
                         ctx.vk().vkCmdSetViewport(ctx.commands(), 0, 1, &viewport);
                         ctx.vk().vkCmdSetScissor(ctx.commands(), 0, 1, &scissor);
@@ -486,7 +523,17 @@ namespace forward_plus {
                 forward_plus::occlusion_constants c = forward_plus::occlusion_constants{
                     .frame = st.globals_address,
                     .radius = st.post.occlusion_radius.max(0.01),
-                    .strength = if (st.globals.use_occlusion == 1) { st.post.ambient_occlusion.clamp(0.0, 1.0) } else { 0.0 }
+                    .strength = if (st.globals.use_occlusion == 1) { st.post.ambient_occlusion.clamp(0.0, 3.0) } else { 0.0 },
+                    .directions = match (st.occlusion_quality) {
+                        forward_plus::quality::low => 4,
+                        forward_plus::quality::medium => 6,
+                        forward_plus::quality::high => 8,
+                    },
+                    .steps = match (st.occlusion_quality) {
+                        forward_plus::quality::low => 3,
+                        forward_plus::quality::medium => 4,
+                        forward_plus::quality::high => 6,
+                    }
                 };
                 st.post_layout.push(ctx.commands(), c);
                 unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (w + 7) / 8, (h + 7) / 8, 1); }
@@ -517,12 +564,12 @@ namespace forward_plus {
 
     // How many levels the bloom chain of a `width` x `height` image has: its first is half the size, the last at least
     // 8 pixels high
-    private u32 bloom_level_count(u32 width, u32 height) {
+    private u32 bloom_level_count(u32 width, u32 height, u32 most) {
 
         mut u32 levels = 1;
         mut u32 h = (height / 2).max(1);
         mut u32 w = (width / 2).max(1);
-        while (levels < forward_plus::bloom_levels && h >= 16 && w >= 16) {
+        while (levels < forward_plus::bloom_levels.min(most) && h >= 16 && w >= 16) {
             h /= 2;
             w /= 2;
             levels += 1;
@@ -749,12 +796,12 @@ namespace forward_plus {
             forward_plus::depth_pass_direct(mut graph, depth);
         }
         // the shadow atlas (a texel when no light casts a shadow, so the forward pass always has one to read)
-        u32 atlas_size = if (s.shadow_count > 0) { forward_plus::shadow_atlas_size } else { 1 };
+        bool any_shadow = s.shadow_count > 0;
         rg::texture atlas = graph.create_texture(rg::texture_desc{
             .name = "shadow atlas",
             .format = rg::pixel_format::d32_float,
-            .width = atlas_size,
-            .height = atlas_size
+            .width = if (any_shadow) { forward_plus::shadow_atlas_width } else { 1 },
+            .height = if (any_shadow) { forward_plus::shadow_atlas_height } else { 1 }
         });
         forward_plus::shadow_passes(mut graph, s, atlas, commands, counts, infos);
         // the ambient occlusion from the depth (a texel of 1 when it is off)
@@ -794,8 +841,10 @@ namespace forward_plus {
                 forward_plus::bind_lighting(mut st, mut ctx, inputs);
                 u64 cluster_address = ctx.buffer_address(clusters);
                 forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::surfaces, st.globals_address, cluster_address, 3);
-                // the sky where no surface is, before what is blended over it
-                if (st.globals.sky.x > 0.5 && st.globals.view_mode == 0) {
+                // the sky where no surface is, before what is blended over it; with a clear colour for a sky, still the
+                // deep water under a water surface (the shader leaves the clear colour elsewhere)
+                bool sky_pass = st.globals.sky.x > 0.5 || st.globals.water_level.y > 0.5;
+                if (sky_pass && st.globals.view_mode == 0) {
                     if (st.sky is std::some(sky)) {
                         sky.bind(ctx.commands());
                         forward_plus::push_constants(st, mut ctx, st.globals_address, cluster_address);
@@ -803,6 +852,21 @@ namespace forward_plus {
                     }
                 }
                 forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::blended, st.globals_address, cluster_address, 3);
+                // the particles over what is blended, farthest first
+                usize slot_now = cast<usize>(st.slot);
+                u32 particles = st.slots[slot_now].particle_count;
+                if (particles > 0 && st.globals.view_mode == 0) {
+                    if (st.particles is std::some(pipe)) {
+                        pipe.bind(ctx.commands());
+                        forward_plus::push_constants(st, mut ctx, st.globals_address, cluster_address);
+                        std::array<u64, 1> buffers = [st.slots[slot_now].particles.buffer.handle()];
+                        std::array<u64, 1> offsets = [0];
+                        unsafe {
+                            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]);
+                            ctx.vk().vkCmdDraw(ctx.commands(), 6, particles, 0, 0);
+                        }
+                    }
+                }
                 if (st.globals.view_mode == forward_plus::wireframe_view) {
                     forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::wire, st.globals_address, cluster_address, 3);
                 }
@@ -811,7 +875,7 @@ namespace forward_plus {
         }
         // the image's finish: bloom, metering, tonemapping
         rg::buffer exposure = graph.import_buffer(s.exposure);
-        u32 levels = forward_plus::bloom_level_count(width, height);
+        u32 levels = forward_plus::bloom_level_count(width, height, s.bloom_levels);
         rg::texture bloom = graph.create_texture(rg::texture_desc{
             .name = "bloom",
             .format = rg::pixel_format::rgba16_float,
@@ -832,6 +896,32 @@ namespace forward_plus {
                 mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 u32 mode = st.globals.view_mode;
                 forward_plus::tonemap_into(mut st, mut ctx, hdr, std::some(bloom.mip(0)), tonemap, mode);
+            });
+        }
+        // the debug lines over the finished image
+        if (s.slots[slot_at].debug_tested + s.slots[slot_at].debug_on_top > 0) {
+            mut auto pass = graph.pass("debug lines");
+            pass.color(target, rg::load_op::load, rg::clear_value{});
+            pass.depth_test(depth);
+            if (keep) { pass.side_effects(); }
+            pass.run([tonemap](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                usize at = cast<usize>(st.slot);
+                u32 tested = st.slots[at].debug_tested;
+                u32 on_top = st.slots[at].debug_on_top;
+                std::array<u64, 1> buffers = [st.slots[at].debug_lines.buffer.handle()];
+                std::array<u64, 1> offsets = [0];
+                unsafe { ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]); }
+                std::math::mat4 view_projection = st.globals.view_projection;
+                if (tested > 0) {
+                    st.debug_tested[tonemap].bind(ctx.commands());
+                    st.debug_layout.push(ctx.commands(), view_projection);
+                    unsafe { ctx.vk().vkCmdDraw(ctx.commands(), tested, 1, 0, 0); }
+                }
+                if (on_top > 0) {
+                    st.debug_on_top[tonemap].bind(ctx.commands());
+                    st.debug_layout.push(ctx.commands(), view_projection);
+                    unsafe { ctx.vk().vkCmdDraw(ctx.commands(), on_top, 1, tested, 0); }
+                }
             });
         }
         return inputs;

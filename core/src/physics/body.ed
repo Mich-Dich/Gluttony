@@ -31,6 +31,8 @@ namespace GLT::physics {
 
         world.register_component<GLT::physics::collider>();
         world.register_component<GLT::physics::rigid_body>();
+        world.register_component<GLT::physics::height_field>();
+        world.register_component<GLT::physics::joint>();
     }
 
 
@@ -45,6 +47,82 @@ namespace GLT::physics {
 
         if (!world.has_resource<GLT::physics::scene>()) { return std::none; }
         return std::some(mut *world.resource_mut<GLT::physics::scene>().simulation);
+    }
+
+
+    void add_step_hook(mut std::ecs::world& world, std::str name, std::unique_ptr<GLT::physics::step_hook> hook) {
+
+        if (!world.has_resource<GLT::physics::step_hooks>()) { world.set_resource(GLT::physics::step_hooks{}); }
+        mut GLT::physics::step_hooks& all = world.resource_mut<GLT::physics::step_hooks>();
+        for (usize i : 0..all.hooks.length()) {
+            if (all.hooks[i].name.as_str() == name) {
+                all.hooks[i].hook = move hook;
+                return;
+            }
+        }
+        all.hooks.push(GLT::physics::named_hook{ .name = std::string::from(name), .hook = move hook });
+    }
+
+
+    bool remove_step_hook(mut std::ecs::world& world, std::str name) {
+
+        if (!world.has_resource<GLT::physics::step_hooks>()) { return false; }
+        mut GLT::physics::step_hooks& all = world.resource_mut<GLT::physics::step_hooks>();
+        for (usize i : 0..all.hooks.length()) {
+            if (all.hooks[i].name.as_str() == name) {
+                _ = all.hooks.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+
+    void run_pass(mut std::ecs::world& world, mut std::event::router& events, mut GLT::physics::simulation& simulation,
+        f32 seconds, bool running) {
+
+        simulation.begin_pass(mut world, mut events, seconds, running);
+
+        // the hooks are taken out of the world while they run: they change it
+        mut std::option<GLT::physics::step_hooks> hooks = world.take_resource<GLT::physics::step_hooks>();
+        while (simulation.step_due() is std::some(step)) {
+            match (mut hooks) {
+                std::some(found) => {
+                    for (mut GLT::physics::named_hook& named : found.hooks.as_mut_span()) {
+                        (*named.hook).before_step(mut world, mut simulation, step);
+                    }
+                },
+                std::none => {},
+            }
+            simulation.step(mut events);
+        }
+        // hooks added while they ran went into a new resource: they replace those of their name or come last
+        match (move hooks) {
+            std::some(found) => {
+                mut GLT::physics::step_hooks kept = move found;
+                match (world.take_resource<GLT::physics::step_hooks>()) {
+                    std::some(added) => {
+                        mut GLT::physics::step_hooks later = move added;
+                        for (GLT::physics::named_hook named : std::take(mut later.hooks).drain()) {
+                            kept.hooks.retain([&named](GLT::physics::named_hook& h) { return h.name != named.name; });
+                            kept.hooks.push(move named);
+                        }
+                    },
+                    std::none => {},
+                }
+                world.set_resource(move kept);
+            },
+            std::none => {},
+        }
+
+        simulation.end_pass(mut world);
+    }
+
+
+    std::math::vec3 velocity_at(GLT::physics::body_state& state, std::math::vec3<f64> at) {
+
+        std::math::vec3 arm = (at - state.center_of_mass).to<f32>();
+        return state.linear + std::math::cross(state.angular, arm);
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

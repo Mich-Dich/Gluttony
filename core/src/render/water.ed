@@ -1,0 +1,96 @@
+
+import std;
+
+
+
+namespace GLT::render {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The waves' sideways move at (x, z), from where they started
+    private std::math::vec2<f64> water_sideways(GLT::render::water_volume& v, f64 x, f64 z) {
+
+        mut std::math::vec2<f64> moved = default;
+        f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+        for (std::math::vec4& w : v.waves) {
+            f64 kx = cast<f64>(w.x) * unit;
+            f64 kz = cast<f64>(w.y) * unit;
+            f64 k = std::math::sqrt(kx * kx + kz * kz);
+            if (k <= 0.0 || w.z <= 0.0) { continue; }
+            f64 q = cast<f64>(v.chop) * cast<f64>(w.z) * std::math::sin(std::math::rad_f64(kx * x + kz * z - cast<f64>(w.w)));
+            moved.x -= kx / k * q;
+            moved.y -= kz / k * q;
+        }
+        return moved;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    f64 water_height(GLT::render::water_volume& v, f64 x, f64 z) { return GLT::render::water_at(v, x, z).height; }
+
+
+    GLT::render::water_point water_at(GLT::render::water_volume& v, f64 x, f64 z) {
+
+        mut f64 x0 = x;
+        mut f64 z0 = z;
+        for (u32 i : 0..5) {
+            std::math::vec2<f64> moved = GLT::render::water_sideways(v, x0, z0);
+            x0 = x - moved.x;
+            z0 = z - moved.y;
+        }
+        // the height, and its slope along x and z where the surface started (the crests' lean left out of the slope)
+        mut f64 height = 0.0;
+        mut f64 slope_x = 0.0;
+        mut f64 slope_z = 0.0;
+        f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+        for (std::math::vec4& w : v.waves) {
+            if (w.z <= 0.0) { continue; }
+            f64 kx = cast<f64>(w.x) * unit;
+            f64 kz = cast<f64>(w.y) * unit;
+            std::math::radians_f64 theta = std::math::rad_f64(kx * x0 + kz * z0 - cast<f64>(w.w));
+            f64 a = cast<f64>(w.z);
+            height += a * std::math::cos(theta);
+            f64 s = a * std::math::sin(theta);
+            slope_x -= kx * s;
+            slope_z -= kz * s;
+        }
+        return GLT::render::water_point{
+            .height = height,
+            .normal = std::math::normalize(std::math::vec3::make(cast::round<f32>(-slope_x), 1.0, cast::round<f32>(-slope_z))),
+        };
+    }
+
+
+    bool over_water(GLT::render::water_volume& v, f64 x, f64 z) {
+
+        f64 half = cast<f64>(v.half_size);
+        return std::math::abs(x - v.center.x) < half && std::math::abs(z - v.center.z) < half;
+    }
+
+
+    std::option<usize> water_near(GLT::render::water_volumes& all, f64 x, f64 z) {
+
+        mut std::option<usize> best = std::none;
+        mut f64 nearest = f64::max;
+        for (usize i : 0..all.volumes.length()) {
+            GLT::render::water_volume& v = all.volumes[i];
+            f64 half = cast<f64>(v.half_size);
+            f64 dx = (std::math::abs(x - v.center.x) - half).max(0.0);
+            f64 dz = (std::math::abs(z - v.center.z) - half).max(0.0);
+            f64 away = dx * dx + dz * dz;
+            if (away < nearest) {
+                nearest = away;
+                best = std::some(i);
+            }
+        }
+        return best;
+    }
+
+
+    bool under_water(GLT::render::water_volume& v, std::math::vec3<f64> p) {
+
+        if (!GLT::render::over_water(v, p.x, p.z)) { return false; }
+        return p.y < v.center.y + GLT::render::water_height(v, p.x, p.z);
+    }
+
+}

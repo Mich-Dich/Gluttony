@@ -2,6 +2,7 @@
 import std;
 import engine::render::scene;
 import engine::world::space;
+import engine::prefab::prefab;
 import file::world_file;
 
 
@@ -198,7 +199,9 @@ namespace world_plugin {
 
         std::darray<u8> snapshot(mut std::ecs::world& world, GLT::world::region_id region) mut {
 
-            std::darray<std::ecs::entity> list = members_of(mut world, region);
+            // what instances of prefabs made is made again when they load
+            std::darray<std::ecs::entity> members = members_of(mut world, region);
+            std::darray<std::ecs::entity> list = GLT::prefab::saved_entities(world, members.as_span());
             if (list.is_empty()) { return std::darray<u8>{}; }
             mut std::archive::writer out = std::archive::writer::make();
             std::ecs::save_report report = world.save_entities(list.as_span(), mut out);

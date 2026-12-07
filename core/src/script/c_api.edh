@@ -1,0 +1,57 @@
+import std;
+import script::script;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The functions C and C++ scripts call (core/include/gluttony/script.h, glt_*): Edax code exported under C names, in
+// c_api.ed. Importing this module links them into the program or plugin; nothing else is declared here
+
+namespace GLT::script {
+
+    // TYPES ===========================================================================================================
+
+    // An entity as C sees it (glt_entity)
+    struct c_api_entity {
+
+        u32                                         index = 4294967295;
+        u32                                         generation = 0;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    extern(std::build::language::c) {
+
+        GLT::script::c_api_entity glt_self(std::raw_ptr<mut u8> ctx);
+        f32 glt_seconds(std::raw_ptr<mut u8> ctx);
+        f64 glt_elapsed(std::raw_ptr<mut u8> ctx);
+        i32 glt_reloaded(std::raw_ptr<mut u8> ctx);
+        i32 glt_alive(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e);
+        void glt_position(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out);
+        void glt_set_position(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z);
+        void glt_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out);
+        void glt_set_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z, f32 w);
+        GLT::script::c_api_entity glt_find(std::raw_ptr<mut u8> ctx, std::raw_ptr<u8> name);
+        void glt_destroy(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e);
+        void glt_sleep(std::raw_ptr<mut u8> ctx);
+        void glt_sleep_for(std::raw_ptr<mut u8> ctx, f32 seconds);
+        void glt_wake(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e);
+        void glt_disable_self(std::raw_ptr<mut u8> ctx);
+        void glt_send(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity to, std::raw_ptr<u8> name, std::raw_ptr<u8> data, u32 size);
+        i32 glt_message_is(std::raw_ptr<u8> m, std::raw_ptr<u8> name);
+        u32 glt_message_data(std::raw_ptr<u8> m, std::raw_ptr<mut u8> out, u32 room);
+        GLT::script::c_api_entity glt_message_from(std::raw_ptr<u8> m);
+        GLT::script::c_api_entity glt_contact_other(std::raw_ptr<u8> c);
+        i32 glt_contact_began(std::raw_ptr<u8> c);
+        i32 glt_contact_sensor(std::raw_ptr<u8> c);
+        void glt_contact_normal(std::raw_ptr<u8> c, std::raw_ptr<mut f32> out);
+        i32 glt_call(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> script_name, std::raw_ptr<u8> method, std::raw_ptr<u8> args, u32 args_size, std::raw_ptr<mut u8> reply, u32 reply_room);
+        u32 glt_call_args(std::raw_ptr<u8> call, std::raw_ptr<mut u8> out, u32 room);
+        void glt_call_reply(std::raw_ptr<mut u8> call, std::raw_ptr<u8> data, u32 size);
+        void glt_set_number(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> name, f64 value);
+        f64 glt_number(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<u8> name, f64 fallback);
+        void glt_log(std::raw_ptr<mut u8> ctx, i32 level, std::raw_ptr<u8> text);
+    }
+
+}

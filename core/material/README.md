@@ -97,11 +97,15 @@ the instance broken.
 
 What a material's code can use, the same in every renderer:
 
-- `surface_input`: world position, normal (facing the viewer on a two-sided back face), tangent (w the bitangent's
-  sign), uv, vertex colour, view direction, screen uv, time, front_facing.
+- `surface_input`: world position (relative to the camera), normal (facing the viewer on a two-sided back face),
+  tangent (w the bitangent's sign), uv, vertex colour, view direction, screen uv, time, front_facing, and where the
+  camera is in the world: `camera_world` (its place in its tile, 0 to `WORLD_TILE` = 4096 m on each axis) and
+  `camera_tile` (which tile). `camera_world + world_position` is a world position that stays precise however far out
+  the camera is, for anything that repeats every 4096 m or a fraction of it (waves, tiling patterns).
 - `surface_output` with the defaults the renderer fills in: base colour (white), metallic (0), roughness (0.5),
   specular (0.5 = 4 %), emissive (black), opacity (1), normal (tangent space, (0, 0, 1)), occlusion (1).
-- `vertex_data`: world position, normal, tangent, uv, colour, time.
+- `vertex_data`: world position (relative to the camera), normal, tangent, uv, colour, time, `camera_world` and
+  `camera_tile`.
 - `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
 
 Unlit surfaces show base colour plus emissive. Translucent ones blend by opacity (drawn after the opaque ones, back to

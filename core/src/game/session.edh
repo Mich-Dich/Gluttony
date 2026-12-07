@@ -74,6 +74,8 @@ namespace GLT::game {
         std::ecs::world                             world = std::ecs::world::make();
         std::event::router                          events = std::event::router::make();
         std::option<GLT::game::session_id>          copy_of = std::none;           // its world's entities were copied when it was made
+        // a copy: each entity of the copied world and the one it became here (tools follow a selection with it)
+        std::darray<std::ecs::moved_entity>         copied = default;
         bool                                        spectate_by_default = true;    // player 0 is a spectator while it controls nothing else
         bool                                        started = false;               // the plugins' on_session_start ran
         bool                                        ending = false;                // ended at the start of the next pass

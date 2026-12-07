@@ -24,8 +24,8 @@ namespace GLT::game {
     void prepare_world(mut std::ecs::world& world, GLT::game::session_role role);
 
     // Copies every entity of `from` into `to` with the components that can be saved (std::ecs::world::save_entities:
-    // what isn't saved, such as geometries, is made again from what is); how many
-    usize copy_entities(mut std::ecs::world& from, mut std::ecs::world& to);
+    // what isn't saved, such as geometries, is made again from what is); each entity of `from` and the one it became
+    std::darray<std::ecs::moved_entity> copy_entities(mut std::ecs::world& from, mut std::ecs::world& to);
 
     // TEMPLATE DECLARATION ============================================================================================
 

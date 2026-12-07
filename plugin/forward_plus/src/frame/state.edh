@@ -68,9 +68,14 @@ namespace forward_plus {
 
     compile_time u32                                                bloom_levels = 6;
 
-    // The shadow atlas: one depth image of shadow_atlas_size² cut into cells of shadow_cell pixels; a sun's cascade or
-    // an important spot light takes 2 x 2 cells, other spot lights one, a point light six (its cube's faces)
-    compile_time u32                                                shadow_atlas_size = 4096;
+    // The shadow atlas: one depth image of shadow_atlas_width x shadow_atlas_height. Its left square holds the sun's
+    // cascades (sun_cascade_size² each, 2 x 2 of them); its right square is cut into cells of shadow_cell pixels: an
+    // important spot light takes 2 x 2 cells, other spot lights one, a point light six (its cube's faces)
+    compile_time u32                                                shadow_atlas_width = 8192;
+
+    compile_time u32                                                shadow_atlas_height = 4096;
+
+    compile_time u32                                                sun_cascade_size = 2048;
 
     compile_time u32                                                shadow_cell = 512;
 
@@ -82,7 +87,9 @@ namespace forward_plus {
 
     compile_time u32                                                shadow_culling = 1;
 
-    compile_time u64                                                shadow_globals_stride = 512;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+    compile_time u64                                                shadow_globals_stride = 1024;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+
+    compile_time usize                                              water_waves = 16;                                      // frame_globals.water_waves: the largest waves of the water nearest the camera
 
     compile_time u64                                                exposure_bytes = 1040;                                 // shader/post.glsl's exposure_data
 
@@ -90,7 +97,7 @@ namespace forward_plus {
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 512 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 848 bytes, laid out as std430
     struct frame_globals {
 
         std::math::mat4                                             view = default;
@@ -121,11 +128,18 @@ namespace forward_plus {
         u32                                                         shadow_pad_2 = 0;
         std::math::vec4                                             ambient_below = default;    // the ambient light from below (`ambient`: from above)
         std::math::vec4                                             sky = default;              // x: 1 when the sky cube is drawn (0: the clear colour)
-        std::math::vec4                                             sky_pad_1 = default;
-        std::math::vec4                                             sky_pad_2 = default;
+        std::math::vec4                                             camera_world = default;
+        std::math::vec4                                             camera_tile = default; 
         std::math::vec4                                             sun = default;              // cos of the disc's half size, its brightness, its light (-1: none)
         std::math::vec4                                             fog_color = default;        // rgb, density
         std::math::vec4                                             fog = default;              // height, falloff, start, scattering
+        // the body of water nearest the camera (GLT::render::water_volumes)
+        std::math::vec4                                             water_level = default;      // the level relative to the camera, 1 with water, 1 when the camera is under it, caustics
+        std::math::vec4                                             water_area = default;       // its square's center relative to the camera (x, z), half its side
+        std::math::vec4                                             water_absorption = default; // rgb per meter
+        std::math::vec4                                             water_scatter = default;    // rgb: the colour of deep water
+        std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves
+        std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
     }
 
 
@@ -333,12 +347,14 @@ namespace forward_plus {
     }
 
 
-    // The push constants of the ambient occlusion and its blur (shader/ssao.comp, ssao_blur.comp): 16 bytes
+    // The push constants of the ambient occlusion and its blur (shader/ssao.comp, ssao_blur.comp): 24 bytes
     struct occlusion_constants {
 
         u64                                                         frame = 0;
         f32                                                         radius = 0.8;
         f32                                                         strength = 0.0;
+        u32                                                         directions = 6;
+        u32                                                         steps = 4;
     }
 
 
@@ -394,6 +410,15 @@ namespace forward_plus {
     }
 
 
+    // How many samples an effect takes (the renderer settings)
+    enum quality : u8 {
+
+        low = 0,
+        medium,
+        high,
+    }
+
+
     // A variant that compiled, or why it didn't (told to the material library once)
     enum variant_state : u8 {
 
@@ -415,6 +440,8 @@ namespace forward_plus {
         // near plane, around the light itself, mustn't cover everything)
         std::option<vk::pipeline<GLT::platform::vulkan>>            shadow = std::none;
         std::option<vk::pipeline<GLT::platform::vulkan>>            shadow_clipped = std::none;
+        // a blended material that writes depth (depth_write): its depth first, then `forward` where it is nearest
+        std::option<vk::pipeline<GLT::platform::vulkan>>            blended_depth = std::none;
     }
 
 
@@ -520,8 +547,9 @@ namespace forward_plus {
 
         std::ecs::entity                                            entity = default;
         std::math::mat4                                             model = default;
-        // the material of every slot of the entity's mesh, by slot (at least one)
-        std::darray<std::shared_ptr<GLT::render::material_instance>> materials = default;
+        // the material of every slot of the entity's mesh, by slot (at least one), shared with the renderer's cache
+        std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>> materials =
+            std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(std::darray<std::shared_ptr<GLT::render::material_instance>>{});
     }
 
 
@@ -574,6 +602,26 @@ namespace forward_plus {
     }
 
 
+    // A particle on the GPU (shader/particle.vert): where it is relative to the eye and its size (half its side), its
+    // colour (linear, alpha straight), its velocity (relative to the eye's frame) and how long its stretch is
+    // (seconds), its rotation, whether it adds (1) or blends (0), how much the light shades it and its edge's softness
+    struct gpu_particle {
+
+        std::math::vec4                                             position = default;
+        std::math::vec4                                             color = default;
+        std::math::vec4                                             motion = default;
+        std::math::vec4                                             shape = default;
+    }
+
+
+    // A point of a debug line on the GPU (shader/debug.vert): relative to the eye (w unused), and its colour
+    struct gpu_debug_vertex {
+
+        std::math::vec4                                             position = default;
+        std::math::vec4                                             color = default;
+    }
+
+
     // A buffer of a frame slot that grows: `capacity` elements of `size` bytes
     struct slot_buffer {
 
@@ -617,6 +665,13 @@ namespace forward_plus {
         u32                                                         work_count = 0;
         u32                                                         command_count = 0;      // indirect ones; the direct draws' infos follow
         u64                                                         counted_frame = 0;      // the frame its counters are of
+        // the debug lines (GLT::render::debug_draw): the depth-tested ones, then the ones on top
+        forward_plus::slot_buffer                                   debug_lines;
+        u32                                                         debug_tested = 0;
+        u32                                                         debug_on_top = 0;
+        // the particles, farthest first (one quad each, an instance of a 6-vertex draw)
+        forward_plus::slot_buffer                                   particles;
+        u32                                                         particle_count = 0;
     }
 
 
@@ -633,6 +688,8 @@ namespace forward_plus {
         u64                                                         bloom_down = 0;
         u64                                                         bloom_up = 0;
         u64                                                         wire = 0;               // the Wireframe view's edges (0: none)
+        u64                                                         debug_vertex = 0;       // the debug lines
+        u64                                                         debug_fragment = 0;
     }
 
 
@@ -686,6 +743,7 @@ namespace forward_plus {
         vk::sampler<GLT::platform::vulkan>                          shadow_sampler;
         bool                                                        depth_clamp = false;                // the GPU clamps depth (shadow pipelines)
         std::option<vk::pipeline<GLT::platform::vulkan>>            sky = std::none;                    // the sky behind the surfaces (shader/sky.frag)
+        std::option<vk::pipeline<GLT::platform::vulkan>>            particles = std::none;              // the particles after what is blended (shader/particle.vert/.frag)
         u32                                                         shadow_count = 0;                   // this frame's shadow views (each a phase of the culling)
         std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views
         bool                                                        indirect_count = false;             // vkCmdDrawIndexedIndirectCount
@@ -708,6 +766,10 @@ namespace forward_plus {
         std::darray<forward_plus::mesh_pipelines>                   pipelines = default;
         std::darray<i32>                                            tonemap_formats = default;
         std::darray<vk::pipeline<GLT::platform::vulkan>>            tonemaps = default;
+        // per tonemap format: the debug lines tested against the depth, and the ones on top
+        vk::pipeline_layout<GLT::platform::vulkan>                  debug_layout;
+        std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_tested = default;
+        std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_on_top = default;
         std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>     meshes =
             std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
         std::darray<forward_plus::gpu_mesh>                         shapes = default;                   // the previews' sphere, cube and plane
@@ -725,6 +787,9 @@ namespace forward_plus {
         std::darray<forward_plus::pending_free>                     freed = default;
         GLT::api::detail_controls                                   detail = default;                   // what the view's host asked for
         GLT::render::post_process                                   post = default;                     // the camera's exposure, bloom and finish
+        u32                                                         bloom_levels = 6;                   // the settings' most bloom levels
+        usize                                                       last_arena = 0;                     // the parameter blocks' bytes last frame
+        forward_plus::quality                                       occlusion_quality = forward_plus::quality::medium;
         f32                                                         frame_seconds = 0.0;                // the pass's time (exposure adaptation)
         std::option<forward_plus::preview_frame>                    preview = std::none;
     }

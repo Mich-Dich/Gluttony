@@ -45,6 +45,8 @@ surface_output evaluate_surface(out vec3 n) {
     i.screen_uv = gl_FragCoord.xy * f.screen.zw;
     i.time = f.time;
     i.front_facing = gl_FrontFacing;
+    i.camera_world = f.camera_world.xyz;
+    i.camera_tile = f.camera_tile.xyz;
 
     surface_output o;
     o.base_color = vec3(1.0);

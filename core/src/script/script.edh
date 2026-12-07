@@ -1,0 +1,479 @@
+
+import std;
+import render::scene;
+import physics::body;
+import world::naming;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Scripting: game code attached to entities, in Edax, C or C++, from a plugin that can be built again and reloaded while
+// the engine runs.
+//
+// A script is a class. In Edax it carries @GLT::script::behaviour and implements GLT::script::script, overriding the
+// hooks it needs; `GLT::script::register_all(mut registry)` in the game plugin's on_activate registers every such class
+// of the plugin (std::meta::types_with). C and C++ scripts describe themselves with the macros of
+// core/include/gluttony/script.h and script.hpp and are registered the same way (register_c_classes). Every language
+// ends up as the same GLT::script::class_table, so the host treats them alike, and scripts of any language talk to
+// each other through messages, values and calls by name.
+//
+// An entity gets scripts through its GLT::script::scripts component (saved with the world, edited in the Inspector):
+// the class names and the values of their editable fields. Each running session has a GLT::script::host that keeps
+// one instance per attached script and runs the hooks while the session simulates: on_start once, on_update every
+// pass, on_contact for the physics contacts of the entity, on_message for what other scripts send, on_stop at the end.
+//
+// Fields are classified by annotations: @editable (shown in the Inspector, saved in the component), @persist (kept
+// across a hot reload of the game code). Other fields start from the class's defaults again after a reload.
+//
+//     @GLT::script::behaviour
+//     class spinner : GLT::script::script {
+//     public:
+//         @GLT::script::editable
+//         f32 speed = 1.5;                                    // radians per second
+//         @GLT::script::persist
+//         f32 angle = 0.0;
+//
+//         void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+//             angle += speed * seconds;
+//             ctx.set_rotation(ctx.self, std::math::quat::from_axis_angle(std::math::vec3{ .x = 0.0, .y = 1.0, .z = 0.0 },
+//                 cast<std::math::radians>(angle)));
+//         }
+//     }
+
+namespace GLT::script {
+
+    // CONSTANTS =======================================================================================================
+
+    // The hooks of a class_table's `run`
+    compile_time u32 hook_start = 0;
+    compile_time u32 hook_update = 1;
+    compile_time u32 hook_contact = 2;
+    compile_time u32 hook_message = 3;
+    compile_time u32 hook_stop = 4;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // On a class: it is a script. `name` is what entities attach it by (default: the class's own name without its
+    // namespace)
+    annotation(std::meta::target::type)
+    struct behaviour {
+
+        std::static_str                             name = "";
+    }
+
+
+    // On a field of a script: shown in the Inspector and saved with the entity's scripts component. Numbers may take
+    // a range and a step (`@GLT::script::editable{ .min = 0.0, .max = 10.0 }`)
+    annotation(std::meta::target::field)
+    struct editable {
+
+        f32                                         min = 0.0;              // min == max: no range
+        f32                                         max = 0.0;
+        f32                                         step = 0.0;             // 0: the Inspector's default
+        std::static_str                             tooltip = "";
+        // vec3 fields and lists of them: points in the entity's own space, drawn in the View as handles to drag
+        bool                                        handle = false;
+    }
+
+
+    // On a field of a script: kept across a hot reload of the game code (editable fields are kept too)
+    annotation(std::meta::target::field)
+    struct persist { }
+
+
+    // On a method of a script `void name(mut GLT::script::context& ctx, mut GLT::script::call& c) mut`: other scripts
+    // (of any language) call it by name through `ctx.call(entity, "script", "name", args)`
+    annotation(std::meta::target::function)
+    struct callable { }
+
+
+    // On a struct: a message, sent between scripts with `ctx.send` and `ctx.broadcast`. `name` is what it is known by
+    // in every language (default: the struct's name without its namespace). Messages are plain data (numbers, bools,
+    // vectors, entities and structs of them): they are copied as bytes, so C and C++ can read them as a struct
+    annotation(std::meta::target::type)
+    struct message_type {
+
+        std::static_str                             name = "";
+    }
+
+
+    // How a field's value is kept and shown
+    enum field_kind : u8 {
+
+        number = 0,                                 // f32, f64
+        integer,                                    // i8 ... u64
+        boolean,
+        vec2,
+        vec3,
+        vec4,
+        text,                                       // std::string
+        entity,                                     // std::ecs::entity, GLT::script::ref<T>
+        other,                                      // anything std::archive saves (only Edax reads it)
+        vec3_list,                                  // std::darray<std::math::vec3>: points, rows of them added and removed
+    }
+
+
+    // A field of a script class as the host and the Inspector see it
+    struct field_info {
+
+        std::string                                 name = default;
+        GLT::script::field_kind                     kind = GLT::script::field_kind::other;
+        bool                                        editable = false;
+        bool                                        persist = false;
+        f32                                         min = 0.0;
+        f32                                         max = 0.0;
+        f32                                         step = 0.0;
+        std::string                                 tooltip = default;
+        std::string                                 target = default;       // a ref<T>'s script ("": any entity)
+        bool                                        handle = false;         // its points are handles in the View
+    }
+
+
+    // A value of a field by its name. Numbers are kept as f64, integers as i64, bools as a byte, vectors as f32s, texts
+    // as their bytes, entities in `entity` (so loading a world fixes them up), other values as std::archive bytes
+    struct field_value {
+
+        std::string                                 name = default;
+        GLT::script::field_kind                     kind = GLT::script::field_kind::other;
+        std::darray<u8>                             data = default;
+        std::ecs::entity                            entity = std::ecs::entity::null();
+    }
+
+
+    // A script on an entity: its class's name, whether it runs, and the values of its editable fields
+    struct attached {
+
+        std::string                                 name = default;
+        bool                                        enabled = true;
+        std::darray<GLT::script::field_value>       values = default;
+    }
+
+
+    // The scripts of an entity, in the order they run
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.scripts" }
+    struct scripts {
+
+        std::darray<GLT::script::attached>          list = default;
+    }
+
+
+    // A message between scripts: its name, who sent it (null: the engine or a broadcast without a sender), who it is
+    // for (null: every script of the session) and its bytes
+    struct message {
+
+        std::string                                 name = default;
+        std::ecs::entity                            from = std::ecs::entity::null();
+        std::ecs::entity                            to = std::ecs::entity::null();
+        std::darray<u8>                             data = default;
+
+        bool is(std::str wanted);
+
+        // The message as a T (a @message_type struct) when it is one
+        template<type T>
+        std::option<T> as();
+    }
+
+
+    // A contact of the entity with another, from the physics plugin
+    struct contact {
+
+        std::ecs::entity                            other = std::ecs::entity::null();
+        bool                                        began = true;           // false: they stopped touching
+        bool                                        sensor = false;         // one of them is a sensor (a trigger)
+        std::math::vec3<f64>                        point = default;        // world space (began only)
+        std::math::vec3                             normal = default;       // from this entity towards the other
+    }
+
+
+    // A call by name into a script: the method, its arguments as a message, and the reply the method sets
+    struct call {
+
+        std::string                                 method = default;
+        GLT::script::message                        args = default;
+        std::option<GLT::script::message>           reply = std::none;
+
+        // The arguments as a T when they are one
+        template<type T>
+        std::option<T> args_as();
+
+        // Sets the reply
+        template<type T>
+        void answer(T value) mut;
+    }
+
+
+    // A field of a script holding an entity that has the script `T` (set in the Inspector by picking or dropping an
+    // entity): `match (target.get(mut ctx)) { std::some(other) => ..., std::none => ... }`
+    template<type T>
+    struct ref {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+
+        bool is_set();
+
+        // The script T of the entity, while it has one
+        std::option<mut T&> get(mut GLT::script::context& ctx);
+    }
+
+
+    // A value of the per-entity board (ctx.values): what scripts of any language read and write by name
+    struct board {
+
+        std::darray<GLT::script::field_value>       values = default;
+    }
+
+
+    // A script class as the host runs it: names, fields and functions that take the class's data and the object by
+    // address. Every language fills one: Edax through table_of<T>(), C and C++ through register_c_classes
+    struct class_table {
+
+        std::string                                 name = default;
+        std::string                                 language = default;     // "Edax", "C", "C++"
+        std::darray<GLT::script::field_info>        fields = default;
+        std::raw_ptr<u8>                            owner = default;        // an address in the code that registered it
+        std::raw_ptr<u8>                            data = default;         // the class's own data (C: its glt_script_class)
+        // makes an object with the class's defaults; destroys one
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)> create;
+        std::fn_ptr<void(std::raw_ptr<u8>, std::raw_ptr<mut u8>)> destroy;
+        // runs hook `hook` (hook_start, ...) of the object with a GLT::script::context and the hook's argument (update:
+        // the f32 seconds; contact: a contact; message: a message; others: nothing)
+        std::fn_ptr<void(std::raw_ptr<u8>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, u32, std::raw_ptr<u8>)> run;
+        // a call by name (a GLT::script::call): false when the class has no such method
+        std::fn_ptr<bool(std::raw_ptr<u8>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> call;
+        // reads field `index` into a field_value; writes one into it
+        std::fn_ptr<void(std::raw_ptr<u8>, std::raw_ptr<mut u8>, usize, std::raw_ptr<mut u8>)> get_field;
+        std::fn_ptr<void(std::raw_ptr<u8>, std::raw_ptr<mut u8>, usize, std::raw_ptr<u8>)> set_field;
+    }
+
+
+    // The script classes the loaded game code registered (a service every session shares). A plugin registers its
+    // classes in on_activate; when it is unloaded its classes go (forget_code) and the hosts keep the state of their
+    // instances until the classes come back
+    class registry {
+    public:
+
+        static GLT::script::registry make();
+
+        // Adds `table`, or replaces the class of the same name (its code was loaded again)
+        void add(GLT::script::class_table table) mut;
+
+        std::option<std::shared_ptr<GLT::script::class_table>> find(std::str name);
+
+        std::span<std::shared_ptr<GLT::script::class_table>> classes();
+
+        // Changes whenever a class is added or removed
+        u64 generation();
+
+        // Drops the classes whose code `owns` (`bool(std::raw_ptr<u8>)`, as std::ecs::world::forget_code); how many
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+
+    // What a hook of a script gets: its entity, the session's world, time, and what it can do with other scripts and
+    // entities. Valid during the hook only
+    view struct context {
+
+        std::ecs::entity                            self = std::ecs::entity::null();
+        mut std::ecs::world&                        world;
+        mut GLT::script::host&                      host;
+        f32                                         seconds = 0.0;          // this pass's simulated seconds
+        f64                                         elapsed = 0.0;          // simulated seconds since the session started
+        bool                                        reloaded = false;       // on_start after a hot reload, on_stop before one
+        usize                                       instance = 0;           // the running instance (the host's index)
+
+        // ---- other scripts ----
+        // Sends `value` (a @message_type struct) to every script of `to`; delivered at the start of the next pass
+        template<type T>
+        void send(std::ecs::entity to, T value) mut;
+
+        // Sends `value` to every script of the session
+        template<type T>
+        void broadcast(T value) mut;
+
+        // Sends a message made by hand (another language's)
+        void send_message(GLT::script::message m) mut;
+
+        // The script `T` (an Edax class) of entity `e`, to use its fields and methods directly
+        template<type T>
+        std::option<mut T&> script(std::ecs::entity e) mut;
+
+        // Calls the @callable method `method` of the script `script_name` of `e` (any language) with `args`; its reply
+        template<type A>
+        std::option<GLT::script::message> call(std::ecs::entity e, std::str script_name, std::str method, A args) mut;
+
+        // ---- the per-entity board ----
+        template<type V>
+        void set_value(std::ecs::entity e, std::str name, V value) mut;
+
+        template<type V>
+        std::option<V> get_value(std::ecs::entity e, std::str name) mut;
+
+        // ---- sleeping: on_update isn't called (messages and contacts still are) ----
+        void sleep() mut;
+
+        void sleep_for(f32 seconds) mut;
+
+        void wake(std::ecs::entity e) mut;
+
+        // Turns this script off (its entity's scripts component says so) and stops it
+        void disable_self() mut;
+
+        // ---- entities ----
+        // Destroys `e` at the end of the pass (its scripts stop first)
+        void destroy(std::ecs::entity e) mut;
+
+        // The first entity called `name` (GLT::world::name)
+        std::option<std::ecs::entity> find(std::str name) mut;
+
+        std::math::vec3 position(std::ecs::entity e) mut;
+
+        void set_position(std::ecs::entity e, std::math::vec3 at) mut;
+
+        std::math::quat rotation(std::ecs::entity e) mut;
+
+        void set_rotation(std::ecs::entity e, std::math::quat turn) mut;
+
+        // The session's physics, while a physics plugin runs one
+        std::option<mut GLT::physics::simulation&> physics() mut;
+    }
+
+
+    // One instance of a script on an entity
+    struct live {
+
+        std::shared_ptr<GLT::script::class_table>   table;
+        std::raw_ptr<mut u8>                        object = default;
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        usize                                       slot = 0;               // its index in the entity's scripts list
+        bool                                        started = false;
+        bool                                        reloaded = false;       // its state came from before a reload
+        f64                                         sleep_until = 0.0;      // asleep while elapsed is below it
+        bool                                        stopped = false;        // stopped, removed at the end of the pass
+    }
+
+
+    // The state of an instance kept while its code is unloaded
+    struct kept {
+
+        std::string                                 name = default;
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        usize                                       slot = 0;
+        std::darray<GLT::script::field_value>       values = default;
+        f64                                         sleep_until = 0.0;
+    }
+
+
+    // The script instances of a session: a resource of its world, made by `run`. It creates an instance for every
+    // enabled script of every entity while the session simulates, runs their hooks, delivers messages and contacts,
+    // and keeps the state of instances whose code was unloaded until it is back. Tools read it; game code goes through
+    // its context
+    @std::ecs::resource
+    struct host {
+
+        std::darray<GLT::script::live>              instances = default;
+        std::darray<GLT::script::message>           queued = default;       // delivered at the start of the next pass
+        std::darray<GLT::script::message>           delivering = default;   // this pass's
+        std::hash_map<std::ecs::entity, GLT::script::board> boards = std::hash_map<std::ecs::entity, GLT::script::board>::with_capacity(16);
+        std::darray<GLT::script::kept>              waiting = default;      // state of instances whose code went
+        std::darray<std::ecs::entity>               doomed = default;       // destroyed at the end of the pass
+        std::option<std::event::inbox<GLT::physics::contact_began>> began = std::none;
+        std::option<std::event::inbox<GLT::physics::contact_ended>> ended = std::none;
+        u32                                         seen_tick = 0;
+        u64                                         seen_classes = 0;
+        bool                                        unsettled = true;       // reconcile everything next pass
+        std::darray<std::string>                    missing = default;      // classes told missing once
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Makes the session's host on first use, then one pass: while `running`, instances made and removed to match the
+    // scripts components, contacts and messages delivered, on_start and on_update run. Called by the engine after the
+    // plugins' pass of the session
+    void run(mut std::ecs::world& world, mut std::event::router& events, mut GLT::script::registry& registry,
+        f32 seconds, f64 elapsed, bool running);
+
+    // The session ends: every instance stops and goes
+    void end(mut std::ecs::world& world);
+
+    // Calls `made` on the script `script_name` of `e` (any language) from instance `caller` of `h`: false when `e` has
+    // no such script or it has no such method. What ctx.call and C's glt_call do
+    bool call_into(mut std::ecs::world& world, mut GLT::script::host& h, usize caller, f32 seconds, f64 elapsed,
+        std::ecs::entity e, std::str script_name, mut GLT::script::call& made);
+
+    // The editable fields of `table` with its defaults, for a new attached script
+    std::darray<GLT::script::field_value> defaults_of(GLT::script::class_table& table);
+
+    // Registers the C and C++ classes the game code's C runtime collected (glt_script_classes): `list` is an array of
+    // `count` glt_script_class pointers
+    void register_c_classes(mut GLT::script::registry& registry, std::raw_ptr<u8> list, u32 count);
+
+    // A field_value's value as text, for tools ("1.5", "true", "(1, 2, 3)", "Entity 4")
+    std::string text_of(GLT::script::field_value& v);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // The kind a field of type V is kept as
+    template<type V>
+    compile_time GLT::script::field_kind kind_of();
+
+    // A value as a field_value called `name`; and back (left as it is when the kinds don't fit)
+    template<type V>
+    GLT::script::field_value encode(std::str name, V& value);
+
+    template<type V>
+    void decode(GLT::script::field_value& from, mut V& into);
+
+    // The table of the Edax script class T (a @behaviour class implementing GLT::script::script)
+    template<type T>
+    GLT::script::class_table table_of();
+
+    // Registers the Edax script class T
+    template<type T>
+    void register_class(mut GLT::script::registry& registry);
+
+    // Registers every @behaviour class of the code that calls it (a game plugin's on_activate: `R` is
+    // GLT::script::registry; a template so that it sees the caller's modules)
+    template<type R>
+    void register_all(mut R& registry);
+
+    // Before code is unloaded: every instance whose class `owns` (`bool(std::raw_ptr<u8>)`) stops (on_stop with
+    // `reloaded`), its state is kept and it goes; it comes back with its state when its class is registered again.
+    // How many
+    template<type F>
+    usize release_code(mut std::ecs::world& world, F owns);
+
+    // A message's name for type T (@message_type, else the struct's name)
+    template<type T>
+    std::static_str message_name();
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // What a script implements: every hook has an empty default, so a script overrides only the ones it needs
+    interface script {
+
+        // The instance is made (the session starts simulating, the script was attached, or the game code was loaded
+        // again: then ctx.reloaded is true and its @persist and @editable fields have their values from before)
+        void on_start(mut GLT::script::context& ctx) mut { }
+
+        // Every pass while the session simulates and the script doesn't sleep
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut { }
+
+        // The entity began or stopped touching another (it needs a collider; a sensor reports without colliding)
+        void on_contact(mut GLT::script::context& ctx, GLT::script::contact& c) mut { }
+
+        // A message sent to the entity, or broadcast
+        void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut { }
+
+        // The instance goes: the script was detached or disabled, the session ends, or the game code is unloaded (then
+        // ctx.reloaded is true)
+        void on_stop(mut GLT::script::context& ctx) mut { }
+    }
+
+}

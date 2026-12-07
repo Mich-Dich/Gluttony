@@ -1,0 +1,341 @@
+import std;
+
+
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // How long the files must stay unchanged before a build starts (an editor saving several files)
+    private compile_time f64 quiet_seconds = 0.4;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The names and modification times of the sources (build.ed, src, c, cpp, shader), hashed; the build folder
+    // (packages, objects) is left out
+    private u64 stamp_of(std::filesystem::path& folder) {
+
+        mut u64 h = match (std::filesystem::info(folder / "build.ed")) {
+            std::ok(i) => std::hash(i.modified.unix_nanoseconds()),
+            std::error(_) => 0xcbf29ce484222325,
+        };
+        std::array<std::str, 4> parts = ["src", "c", "cpp", "shader"];
+        for (std::str part : parts) {
+            h = GLT::editor::stamp_folder(folder / part, h);
+        }
+        return h;
+    }
+
+
+    private u64 stamp_folder(std::filesystem::path& folder, u64 start) {
+
+        mut u64 h = start;
+        if (!std::filesystem::is_directory(folder)) { return h; }
+        match (std::filesystem::walk_all(folder, std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str p = e.path.as_str();
+                    bool source = p.ends_with(".ed") || p.ends_with(".edh") || p.ends_with(".c") || p.ends_with(".h")
+                        || p.ends_with(".cpp") || p.ends_with(".hpp") || p.ends_with(".glsl") || p.ends_with(".vert")
+                        || p.ends_with(".frag") || p.ends_with(".comp");
+                    if (!source || p.ends_with("scripts.edh")) { continue; }
+                    match (std::filesystem::info(e.path)) {
+                        std::ok(i) => {
+                            h = (h ^ std::hash(p)) *% 0x100000001b3;
+                            h = (h ^ std::hash(i.modified.unix_nanoseconds())) *% 0x100000001b3;
+                        },
+                        std::error(_) => {},
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        return h;
+    }
+
+
+    // `text` with every `from` replaced by `to`
+    private std::string replaced(std::str text, std::str from, std::str to) {
+
+        mut std::string out = default;
+        mut usize at = 0;
+        while (at < text.length()) {
+            std::str rest = text.slice(at, text.length());
+            match (rest.find(from)) {
+                std::some(i) => {
+                    out.push_str(rest.slice(0, i));
+                    out.push_str(to);
+                    at += i + from.length();
+                },
+                std::none => {
+                    out.push_str(rest);
+                    at = text.length();
+                },
+            }
+        }
+        return out;
+    }
+
+
+    // The text of template `file`, with {{name}} and {{engine}} filled in
+    private std::result<std::string, std::string> filled(GLT::editor::code_watch& w, std::str file, std::str name) {
+
+        std::filesystem::path at = w.templates / file;
+        std::string text = match (std::filesystem::read_text(at)) {
+            std::ok(t) => move t,
+            std::error(_) => return std::error(std::format(f"the template [{at.as_str()}] can't be read")),
+        };
+        std::string named = GLT::editor::replaced(text.as_str(), "{{name}}", name);
+        return std::ok(GLT::editor::replaced(named.as_str(), "{{engine}}", w.engine.as_str()));
+    }
+
+
+    private std::result<void, std::string> write_new(std::filesystem::path& at, std::str text) {
+
+        if (std::filesystem::exists(at)) { return std::error(std::format(f"[{at.as_str()}] exists already")); }
+        match (std::filesystem::create_directories(at.parent())) {
+            std::ok(_) => {},
+            std::error(_) => return std::error(std::format(f"the folder of [{at.as_str()}] can't be made")),
+        }
+        match (std::filesystem::write_text(at, text)) {
+            std::ok(_) => return std::ok(),
+            std::error(_) => return std::error(std::format(f"[{at.as_str()}] can't be written")),
+        }
+    }
+
+
+    // A script's name: a letter or _ first, then letters, digits and _
+    private bool valid_name(std::str name) {
+
+        if (name.is_empty()) { return false; }
+        for (usize i : 0..name.length()) {
+            u8 c = name.byte(i);
+            bool letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+            bool digit = c >= 48 && c <= 57;
+            if (!letter && !(digit && i > 0)) { return false; }
+        }
+        return true;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::editor::code_watch watch_code(std::filesystem::path& project, std::filesystem::path& plugin_folder) {
+
+        mut GLT::editor::code_watch w = GLT::editor::code_watch{
+            .name = std::string::from(GLT::editor::game_plugin),
+            .folder = project / "code",
+            .output = project / "build" / "plugin" / "game.so",
+            .templates = plugin_folder / "editor" / "game_code",
+            // the plugins are built into <engine>/build/engine/<mode>/plugin
+            .engine = (plugin_folder / ".." / ".." / ".." / ".." / "core").normalized(),
+        };
+        w.stamp = GLT::editor::stamp_of(w.folder);
+        if (GLT::editor::has_code(w)) { w.changed_at = 0.0; }
+        return w;
+    }
+
+
+    std::darray<GLT::editor::code_watch> watch_project_plugins(std::filesystem::path& project, std::filesystem::path& plugin_folder) {
+
+        mut std::darray<GLT::editor::code_watch> out = default;
+        std::filesystem::path root = project / "plugin";
+        if (!std::filesystem::is_directory(root)) { return out; }
+        std::filesystem::path engine = (plugin_folder / ".." / ".." / ".." / ".." / "core").normalized();
+        match (std::filesystem::walk_all(root, std::filesystem::walk_options{ .max_depth = 0, .include_directories = true })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    if (!std::filesystem::exists(e.path / "build.ed")) { continue; }
+                    std::string name = std::string::from(e.path.file_name());
+                    std::string file = std::format(f"{name.as_str()}.so");
+                    mut GLT::editor::code_watch w = GLT::editor::code_watch{
+                        .name = move name,
+                        .folder = e.path.clone(),
+                        .output = project / "build" / "plugin" / file.as_str(),
+                        .game = false,
+                        .engine = engine.clone(),
+                    };
+                    w.stamp = GLT::editor::stamp_of(w.folder);
+                    w.changed_at = 0.0;
+                    out.push(move w);
+                }
+            },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    bool has_code(GLT::editor::code_watch& w) { return std::filesystem::exists(w.folder / "build.ed"); }
+
+
+    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start) {
+
+        // a finished build
+        mut std::option<GLT::editor::code_build> finished = std::none;
+        if (w.done is std::some(receiver)) {
+            match (receiver.try_receive()) {
+                std::ok(made) => {
+                    w.status = std::string::from(if (made.ok) { "built" } else { "failed" });
+                    finished = std::some(move made);
+                    w.done = std::none;
+                    w.channel = std::none;
+                    match (std::take(mut w.thread)) {
+                        std::some(t) => t.join(),
+                        std::none => {},
+                    }
+                    w.building = false;
+                    if (w.again) {
+                        w.again = false;
+                        w.changed_at = clock;
+                    }
+                },
+                std::error(_) => {},
+            }
+        }
+        // changed files
+        if (clock - w.checked >= 0.5 && GLT::editor::has_code(w)) {
+            w.checked = clock;
+            u64 now = GLT::editor::stamp_of(w.folder);
+            if (now != w.stamp) {
+                w.stamp = now;
+                if (w.building) { w.again = true; } else { w.changed_at = clock; }
+            }
+        }
+        if (may_start && w.changed_at >= 0.0 && !w.building && clock - w.changed_at >= GLT::editor::quiet_seconds) {
+            w.changed_at = -1.0;
+            GLT::editor::build_code(mut w);
+        }
+        return finished;
+    }
+
+
+    void build_code(mut GLT::editor::code_watch& w) {
+
+        if (w.building) {
+            w.again = true;
+            return;
+        }
+        if (w.game) { GLT::editor::write_scripts_module(w); }
+        std::string edaxc = std::env::variable("GLT_EDAXC").value_or(std::string::from("edaxc"));
+        std::string folder = std::string::from(w.folder.as_str());
+        std::filesystem::path built = w.output.clone();
+        // a project plugin builds against this engine (its build.ed takes -Dengine, else GLT_ENGINE_CORE)
+        std::string engine_option = if (w.game) { std::string{} } else { std::format(f"-Dengine={w.engine.as_str()}") };
+        std::channel<GLT::editor::code_build> made = std::channel<GLT::editor::code_build>::unbounded();
+        std::channel_sender<GLT::editor::code_build> sender = made.sender();
+        w.done = std::some(made.receiver());
+        w.channel = std::some(move made);
+        w.building = true;
+        w.status = std::string::from("building");
+        std::log::info(f"plugin [{w.name.as_str()}]: building [{folder.as_str()}]");
+        w.thread = std::some(std::thread::spawn(std::thread::options{ .name = "plugin build" },
+            [move edaxc, move folder, move built, move engine_option, move sender]() {
+            std::time::instant began = std::time::instant::now();
+            mut GLT::editor::code_build out = GLT::editor::code_build{};
+            i64 before = match (std::filesystem::info(built)) {
+                std::ok(i) => i.modified.unix_nanoseconds(),
+                std::error(_) => 0,
+            };
+            std::process::command run = if (engine_option.is_empty()) {
+                std::process::command::make(edaxc.as_str()).arg("build").working_dir(folder.as_str())
+            } else {
+                std::process::command::make(edaxc.as_str()).arg("build").arg(engine_option.as_str()).working_dir(folder.as_str())
+            };
+            match (run.run()) {
+                std::ok(done) => {
+                    out.ok = done.status.success();
+                    out.output = std::format(f"{done.stdout.as_str()}{done.stderr.as_str()}");
+                },
+                std::error(_) => {
+                    out.output = std::format(f"[{edaxc.as_str()}] can't be started: set GLT_EDAXC to the edaxc to use");
+                },
+            }
+            out.seconds = began.elapsed().as_seconds_f64();
+            out.changed = match (std::filesystem::info(built)) {
+                std::ok(i) => i.modified.unix_nanoseconds() != before,
+                std::error(_) => false,
+            };
+            _ = sender.send(move out);
+        }));
+    }
+
+
+    std::result<void, std::string> scaffold_code(mut GLT::editor::code_watch& w) {
+
+        if (GLT::editor::has_code(w)) { return std::ok(); }
+        std::array<std::str, 3> files = ["build.ed", "README.md", "src/plugin.ed"];
+        for (std::str file : files) {
+            std::string text = GLT::editor::filled(w, file, "")?;
+            GLT::editor::write_new(w.folder / file, text.as_str())?;
+        }
+        GLT::editor::write_scripts_module(w);
+        std::log::info(f"game code: made [{w.folder.as_str()}] for the engine at [{w.engine.as_str()}]");
+        return std::ok();
+    }
+
+
+    std::result<std::darray<std::string>, std::string> new_script(mut GLT::editor::code_watch& w,
+        GLT::editor::script_language language, std::str name) {
+
+        if (!GLT::editor::valid_name(name)) {
+            return std::error(std::format(f"[{name}] can't name a script: letters, digits and _, not a digit first"));
+        }
+        GLT::editor::scaffold_code(mut w)?;
+        mut std::darray<std::string> written = default;
+        match (language) {
+            GLT::editor::script_language::edax => {
+                std::array<std::str, 2> extensions = [".edh", ".ed"];
+                for (std::str ext : extensions) {
+                    std::string text = GLT::editor::filled(w, std::format(f"new/script{ext}").as_str(), name)?;
+                    std::string rel = std::format(f"src/{name}{ext}");
+                    GLT::editor::write_new(w.folder / rel.as_str(), text.as_str())?;
+                    written.push(move rel);
+                }
+                GLT::editor::write_scripts_module(w);
+            },
+            GLT::editor::script_language::c => {
+                std::string text = GLT::editor::filled(w, "new/script.c", name)?;
+                std::string rel = std::format(f"c/{name}.c");
+                GLT::editor::write_new(w.folder / rel.as_str(), text.as_str())?;
+                written.push(move rel);
+            },
+            GLT::editor::script_language::cpp => {
+                std::string text = GLT::editor::filled(w, "new/script.cpp", name)?;
+                std::string rel = std::format(f"cpp/{name}.cpp");
+                GLT::editor::write_new(w.folder / rel.as_str(), text.as_str())?;
+                written.push(move rel);
+            },
+        }
+        return std::ok(move written);
+    }
+
+
+    void write_scripts_module(GLT::editor::code_watch& w) {
+
+        std::filesystem::path src = w.folder / "src";
+        mut std::string text = std::string::from(
+            "import std;\n\n// Written by the editor before each build: every module of src/, so plugin.ed sees their script classes\n");
+        match (std::filesystem::walk_all(src, std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str p = e.path.as_str();
+                    if (!p.ends_with(".edh")) { continue; }
+                    // src/a/b.edh is the module a::b
+                    std::str rel = p.slice(src.as_str().length() + 1, p.length() - 4);
+                    if (rel == "scripts" || rel == "plugin") { continue; }
+                    std::string module = GLT::editor::replaced(rel, "/", "::");
+                    text.push_str(std::format(f"import {module.as_str()};\n").as_str());
+                }
+            },
+            std::error(_) => {},
+        }
+        std::filesystem::path at = src / "scripts.edh";
+        std::string before = std::filesystem::read_text(at).value_or(std::string{});
+        if (before.as_str() == text.as_str()) { return; }
+        match (std::filesystem::write_text(at, text.as_str())) {
+            std::ok(_) => {},
+            std::error(_) => std::log::warn(f"game code: [{at.as_str()}] can't be written"),
+        }
+    }
+
+}

@@ -40,6 +40,43 @@ namespace GLT::editor {
     void request(mut GLT::editor::state& st, GLT::editor::action a) { st.requested.push(a); }
 
 
+    bool same_session(std::option<GLT::game::session_id> a, std::option<GLT::game::session_id> b) {
+
+        match (a) {
+            std::some(x) => match (b) {
+                std::some(y) => return x == y,
+                std::none => return false,
+            },
+            std::none => return b.is_none(),
+        }
+    }
+
+
+    void swap_context(mut GLT::editor::state& st, mut GLT::editor::edit_context& c) {
+
+        std::swap(mut st.gizmo_live, mut c.gizmo_live);
+        std::swap(mut st.selected, mut c.selected);
+        std::swap(mut st.world_filter, mut c.world_filter);
+        std::swap(mut st.scene, mut c.scene);
+        std::swap(mut st.world, mut c.world);
+        std::swap(mut st.outline, mut c.outline);
+        std::swap(mut st.prefab, mut c.prefab);
+        std::swap(mut st.world_requested, mut c.world_requested);
+    }
+
+
+    void ask_prefab(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e) {
+
+        st.prefab.requests.push(GLT::editor::prefab_request{ .task = task, .entity = e });
+    }
+
+
+    void ask_prefab_component(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e, u64 component) {
+
+        st.prefab.requests.push(GLT::editor::prefab_request{ .task = task, .entity = e, .component = component });
+    }
+
+
     void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, bool typing_text,
         f32 seconds) {
 

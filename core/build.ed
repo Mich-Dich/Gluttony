@@ -15,6 +15,13 @@ namespace build {
         });
         graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`
 
+        // what C and C++ scripts of a game plugin link: include/gluttony/script.h and script.hpp, and the list their
+        // classes register in as the library is loaded (the game's code/build.ed links it)
+        std::build::target script_runtime = graph.add_c_library(std::build::c_target{ .name = "script_runtime",
+            .language = std::build::language::c, .standard = std::build::cpp_standard::c17 });
+        graph.add_sources(script_runtime, "c/script_runtime.c");
+        graph.add_include_dir(script_runtime, "include", std::build::visibility::shared);
+
         // Add all plugins in the plugins dir
         std::trace::build_options tracing = std::trace::read_options(mut graph);
         tracing.apply(mut graph, engine);
@@ -44,10 +51,24 @@ namespace build {
             .modules = "src"
         });
             
+        // the undo history without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "edit_test",
+            .root = "test/edit_test.ed",
+            .modules = "src"
+        });
+
         // sessions and input without a window
         _ = graph.add_test(std::build::edax_target{
             .name = "session_test",
             .root = "test/session_test.ed",
+            .modules = "src"
+        });
+
+        // scripting: classes by reflection, instances, hooks, messages, calls, a hot reload
+        _ = graph.add_test(std::build::edax_target{
+            .name = "script_test",
+            .root = "test/script_test.ed",
             .modules = "src"
         });
 

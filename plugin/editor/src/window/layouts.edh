@@ -3,6 +3,7 @@ import std;
 import ui::icons;
 import app::state;
 import engine::game::services;
+import engine::edit::history;
 
 
 
@@ -17,11 +18,8 @@ namespace GLT::editor {
     compile_time std::str game_settings_name = "Game settings";
 
 
-    compile_time std::str mesh_editor_name = "Mesh editor";
-    // The mesh editor's panels: its preview and its details, docked only in its own dockspace
-    compile_time std::str mesh_view_name = "Mesh view";
-    compile_time std::str mesh_details_name = "Mesh details";
-    compile_time std::str mesh_outliner_name = "Mesh outliner";
+    // Analyze all meshes: the report of every mesh of the content, a window of the main dockspace (closed until asked)
+    compile_time std::str mesh_report_name = "Mesh report";
 
 
     // The profiler: a window of the main dockspace, like the settings (closed until opened)
@@ -51,10 +49,38 @@ namespace GLT::editor {
     std::ui::dock::workspace saved_or_fresh();
 
 
+    // Makes the windows of a document: `names.window` in the main dockspace holding the dockspace `names.space`, its
+    // panels laid out by `start` and docked only there; shown at once
+    void open_document_windows(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names, std::ui::dock::layout start,
+        std::ui::icon symbol);
+
+    // Takes a document's windows and its dockspace out of the workspace
+    void close_document_windows(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names);
+
+    // Whether a document's window was closed (its tab's ×) or is gone
+    bool document_window_closed(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names);
+
+    // A window name for a document called `title` ("Mesh rock") that no other window has: `title`, else with " 2",
+    // " 3", ... after it
+    std::string free_window_name(mut std::ui::dock::workspace& ws, std::str title);
+
+    // The layout a prefab's window starts with: World left, the View in the middle, the Inspector right
+    std::ui::dock::layout prefab_document_layout(std::str world, std::str view, std::str inspector);
+
+    // The layout a mesh's window starts with: the outliner left, the view in the middle, the details right
+    std::ui::dock::layout mesh_document_layout(std::str outliner, std::str view, std::str details);
+
+    // The window of the document that has the focus (the stack last pressed in): the window itself or a panel of it
+    bool document_focused(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names);
+
+    // Whether the stack last pressed in is the edited world's (the Viewport or a panel inside it)
+    bool document_focused_main(mut std::ui::dock::workspace& ws);
+
     // Every editor window of a dockspace (the main one, or an outside stack's): each draws where the workspace puts it.
     // `main`: the main window's frame, whose presenter shows the renderer's image (st.scene.texture)
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,
-        mut GLT::game::services& services, std::ui::texture image, GLT::editor::icon_set& icons, bool main);
+        mut std::darray<std::ecs::world>& documents, mut GLT::game::services& services, std::ui::texture image,
+        GLT::editor::icon_set& icons, bool main);
 
 
     // The window of player `number`'s view ("Player 2"): in the viewport beside the Scene, shown or closed

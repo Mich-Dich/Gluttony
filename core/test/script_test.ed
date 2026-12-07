@@ -1,0 +1,253 @@
+import std;
+import render::scene;
+import world::naming;
+import script::script;
+
+
+
+// Scripting without a window: Edax script classes registered by reflection, instances made from the scripts
+// components, hooks, editable values, messages, the board, calls by name, typed access to another script, refs, sleeping,
+// destroying, and a hot reload that keeps @persist fields. `edaxc test` in core runs it
+
+// A message between the test's scripts
+@GLT::script::message_type{ .name = "damage" }
+struct damage {
+
+    f32 amount = 0.0;
+    std::ecs::entity by = std::ecs::entity::null();
+}
+
+
+@GLT::script::message_type{ .name = "heal_request" }
+struct heal_request {
+
+    f32 amount = 0.0;
+}
+
+
+@GLT::script::message_type{ .name = "healed" }
+struct healed {
+
+    f32 health = 0.0;
+}
+
+
+// Takes damage, counts what it heard, heals when called by name
+@GLT::script::behaviour
+class health : GLT::script::script {
+public:
+
+    @GLT::script::editable{ .min = 0.0, .max = 1000.0 }
+    f32 maximum = 100.0;
+    @GLT::script::persist
+    f32 current = -1.0;
+    @GLT::script::editable
+    std::string label = std::string::from("unnamed");
+    u32 messages = 0;
+    u32 starts = 0;
+    bool came_back = false;
+
+    void on_start(mut GLT::script::context& ctx) mut override {
+
+        starts += 1;
+        came_back = ctx.reloaded;
+        if (current < 0.0) { current = maximum; }
+        ctx.set_value<f64>(ctx.self, "health", cast<f64>(current));
+    }
+
+
+    void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override {
+
+        messages += 1;
+        match (m.as<damage>()) {
+            std::some(d) => {
+                current -= d.amount;
+                ctx.set_value<f64>(ctx.self, "health", cast<f64>(current));
+                if (current <= 0.0) { ctx.destroy(ctx.self); }
+            },
+            std::none => {},
+        }
+    }
+
+
+    @GLT::script::callable
+    void heal(mut GLT::script::context& ctx, mut GLT::script::call& c) mut {
+
+        match (c.args_as<heal_request>()) {
+            std::some(r) => {
+                current = (current + r.amount).min(maximum);
+                c.answer(healed{ .health = current });
+            },
+            std::none => {},
+        }
+    }
+}
+
+
+// Hits its target every update until it sleeps; reads the target's health by type and through the board
+@GLT::script::behaviour{ .name = "attacker" }
+class attacker_script : GLT::script::script {
+public:
+
+    @GLT::script::editable
+    GLT::script::ref<health> target = default;
+    @GLT::script::editable
+    f32 hit = 10.0;
+    u32 updates = 0;
+    f32 seen_by_type = 0.0;
+    f64 seen_on_board = 0.0;
+    f32 healed_to = 0.0;
+    u32 stops = 0;
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+
+        updates += 1;
+        ctx.send(target.entity, damage{ .amount = hit, .by = ctx.self });
+        match (target.get(mut ctx)) {
+            std::some(h) => { seen_by_type = h.current; },
+            std::none => {},
+        }
+        seen_on_board = ctx.get_value<f64>(target.entity, "health").value_or(-1.0);
+        if (updates == 3) {
+            match (ctx.call(target.entity, "health", "heal", heal_request{ .amount = 5.0 })) {
+                std::some(reply) => {
+                    match (reply.as<healed>()) {
+                        std::some(h) => { healed_to = h.health; },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            ctx.sleep();
+        }
+    }
+
+
+    void on_stop(mut GLT::script::context& ctx) mut override { stops += 1; }
+}
+
+
+// The instance of class `name` on `e`, as T (null when there is none)
+template<type T>
+std::raw_ptr<T> instance_of(mut std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+    mut GLT::script::host& h = world.resource_mut<GLT::script::host>();
+    for (GLT::script::live& l : h.instances) {
+        if (l.entity == e && (*l.table).name.as_str() == name && !l.stopped) {
+            return unsafe { cast::reinterpret<std::raw_ptr<T>>(l.object) };
+        }
+    }
+    return nullptr;
+}
+
+
+i32 main() {
+
+    mut GLT::script::registry registry = GLT::script::registry::make();
+    GLT::script::register_all(mut registry);
+    run_time check (registry.classes().length() == 2) else "both classes found by reflection";
+    std::shared_ptr<GLT::script::class_table> table = registry.find("health").expect("health");
+    run_time check ((*table).fields.length() == 3) else "maximum, current and label";
+    run_time check ((*table).fields[0].editable && (*table).fields[0].max == 1000.0) else "the range";
+    run_time check ((*table).fields[1].persist && !(*table).fields[1].editable) else "current persists";
+    run_time check ((*registry.find("attacker").expect("attacker")).fields[0].target.as_str() == "health") else "the ref's script";
+
+    // two entities: a target with health, an attacker aimed at it; the target's maximum set in its component
+    mut std::ecs::world world = std::ecs::world::make();
+    mut std::event::router events = std::event::router::make();
+    world.register_component<GLT::script::scripts>();
+    std::ecs::entity target = world.spawn(GLT::world::name{ .text = std::string::from("Target") }, GLT::render::transform{});
+    std::ecs::entity attacker = world.spawn(GLT::render::transform{});
+    mut std::darray<GLT::script::field_value> values = GLT::script::defaults_of(*table);
+    run_time check (values.length() == 2) else "the editable defaults";
+    f32 fifty = 50.0;
+    values[0] = GLT::script::encode<f32>("maximum", fifty);
+    world.add(target, GLT::script::scripts{ .list = std::darray<GLT::script::attached>::from([GLT::script::attached{
+        .name = std::string::from("health"), .values = move values }]) });
+    GLT::script::ref<health> aim = GLT::script::ref<health>{ .entity = target };
+    world.add(attacker, GLT::script::scripts{ .list = std::darray<GLT::script::attached>::from([GLT::script::attached{
+        .name = std::string::from("attacker"),
+        .values = std::darray<GLT::script::field_value>::from([GLT::script::encode<GLT::script::ref<health>>("target", aim)])
+    }]) });
+
+    // not simulating: nothing runs
+    GLT::script::run(mut world, mut events, mut registry, 0.0, 0.0, false);
+    run_time check (world.resource<GLT::script::host>().instances.is_empty()) else "an editor's world runs no scripts";
+
+    // pass 1: both start; the attacker updates and sends; the health reads its maximum
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.1, true);
+    run_time check (world.resource<GLT::script::host>().instances.length() == 2) else "two instances";
+    std::raw_ptr<health> h1_at = instance_of<health>(mut world, target, "health");
+    run_time check (!!h1_at) else "health runs";
+    health& h1 = unsafe { *h1_at };
+    run_time check (h1.maximum == 50.0 && h1.current == 50.0 && h1.starts == 1) else "the editable value from the component";
+    std::raw_ptr<attacker_script> a1_at = instance_of<attacker_script>(mut world, attacker, "attacker");
+    run_time check (!!a1_at) else "attacker runs";
+    attacker_script& a1 = unsafe { *a1_at };
+    run_time check (a1.updates == 1 && a1.seen_by_type == 50.0 && a1.seen_on_board == 50.0) else "typed access and the board";
+
+    // pass 2: the damage arrives (40 left), the attacker hits again
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.2, true);
+    std::raw_ptr<health> h2_at = instance_of<health>(mut world, target, "health");
+    run_time check (!!h2_at) else "health runs";
+    health& h2 = unsafe { *h2_at };
+    run_time check (h2.current == 40.0 && h2.messages == 1) else "the message of the last pass";
+
+    // pass 3: 30 left, then the call heals 5 (35) and the attacker sleeps
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.3, true);
+    std::raw_ptr<attacker_script> a3_at = instance_of<attacker_script>(mut world, attacker, "attacker");
+    run_time check (!!a3_at) else "attacker runs";
+    attacker_script& a3 = unsafe { *a3_at };
+    run_time check (a3.healed_to == 35.0) else "the call by name and its reply";
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.4, true);
+    std::raw_ptr<attacker_script> a4_at = instance_of<attacker_script>(mut world, attacker, "attacker");
+    run_time check (!!a4_at) else "attacker runs";
+    attacker_script& a4 = unsafe { *a4_at };
+    run_time check (a4.updates == 3) else "asleep";
+    std::raw_ptr<health> h4_at = instance_of<health>(mut world, target, "health");
+    run_time check (!!h4_at) else "health runs";
+    health& h4 = unsafe { *h4_at };
+    run_time check (h4.current == 25.0) else "the third hit";
+
+    // a hot reload: the classes' code goes, the state waits, the classes come back
+    usize kept = GLT::script::release_code(mut world, [](std::raw_ptr<u8> code) { return true; });
+    run_time check (kept == 2) else "both released";
+    _ = registry.forget_code([](std::raw_ptr<u8> code) { return true; });
+    run_time check (registry.classes().is_empty()) else "the classes went";
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.5, true);
+    run_time check (world.resource<GLT::script::host>().instances.is_empty()) else "nothing runs without its class";
+    GLT::script::register_all(mut registry);
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.6, true);
+    std::raw_ptr<health> h6_at = instance_of<health>(mut world, target, "health");
+    run_time check (!!h6_at) else "health runs";
+    health& h6 = unsafe { *h6_at };
+    run_time check (h6.current == 25.0 && h6.came_back && h6.starts == 1 && h6.messages == 0) else "@persist kept, the rest fresh";
+
+    // the target dies of damage: its scripts stop and it is destroyed
+    mut GLT::script::scripts& s = world.get_mut<GLT::script::scripts>(attacker);
+    f32 big = 100.0;
+    s.list[0].values.push(GLT::script::encode<f32>("hit", big));
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.7, true);     // the edit reaches the sleeping attacker
+    mut GLT::script::host& woken = world.resource_mut<GLT::script::host>();
+    for (mut GLT::script::live& l : woken.instances) { l.sleep_until = 0.0; }
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.8, true);
+    world.update();
+    GLT::script::run(mut world, mut events, mut registry, 0.1, 0.9, true);
+    run_time check (!world.alive(target)) else "destroyed by its own script";
+    run_time check (world.resource<GLT::script::host>().instances.length() == 1) else "only the attacker is left";
+
+    // the session ends
+    GLT::script::end(mut world);
+    run_time check (!world.has_resource<GLT::script::host>()) else "the host went with its instances";
+
+    std::println("script: all checks passed");
+    return 0;
+}

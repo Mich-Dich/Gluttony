@@ -1,5 +1,6 @@
 
 import std;
+import engine::prefab::prefab;
 import engine::render::scene;
 import engine::render::mesh;
 import engine::render::material;
@@ -298,8 +299,17 @@ namespace GLT::editor {
     void delete_entities(mut std::ecs::world& world, std::span<std::ecs::entity> list) {
 
         for (std::ecs::entity e : list) {
-            if (world.alive(e)) { world.destroy_recursive(e); }
+            if (world.alive(e) && GLT::editor::deletable(world, e)) { world.destroy_recursive(e); }
         }
+    }
+
+
+    bool deletable(std::ecs::world& world, std::ecs::entity e) {
+
+        // an instance's parts are its prefab's; a prefab's root and its helpers' root (prefab mode) always stay
+        if (GLT::prefab::is_generated(world, e) || world.has<GLT::prefab::editor_only>(e)) { return false; }
+        return !(world.has<GLT::prefab::part>(e) && !world.has<GLT::prefab::instance>(e) && world.parent_of(e).is_none()
+            && world.get<GLT::prefab::part>(e).id == GLT::prefab::root_part);
     }
 
 
@@ -368,6 +378,7 @@ namespace GLT::editor {
                 GLT::world::folder{ .path = move path },
             );
             if (i % 1000 == 1) { world.add(e, GLT::render::light{ .range = 4.0 }); }
+            else if (i % 2 == 0) { world.add(e, GLT::render::mesh::at(GLT::render::cube_mesh)); }
         }
     }
 

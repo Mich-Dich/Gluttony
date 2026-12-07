@@ -9,8 +9,8 @@ import engine::world::naming;
 
 // World files: `<project>/world/main.world`, text in the style of the material files. It says how the world streams and
 // lists its regions and the links between them; each region's entities are in a file of their own next to it
-// (`<name>.region`, written by std::ecs::world::save_entities), and the world's own entity (GLT::world::world_entity:
-// the sky, the environment) in `<world file's stem>.global`.
+// (`<name>.region`, written by std::ecs::world::save_entities), and the global entities (in no region, always there;
+// the world's own GLT::world::world_entity with the sky and the environment among them) in `<world file's stem>.global`.
 //
 //     world {
 //         name = "Hollow depths";

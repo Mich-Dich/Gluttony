@@ -28,6 +28,7 @@ namespace GLT::editor {
         shader,                             // .glsl, .vert, .frag, .comp, .slang, .spv
         config,                             // .cfg, .edp, .layout, .json, .toml
         other,
+        prefab,                             // .gprefab: a tree of entities placed as linked instances
     }
 
 
@@ -140,6 +141,10 @@ namespace GLT::editor {
         std::darray<GLT::editor::asset_entry>       items = default;           // the open folder's folders, then files
         std::string                                 filter = default;          // shows items whose name contains it
         std::string                                 selected = default;        // "": none
+        // Ctrl and Shift clicks pick more: the picked items count while `selected` is one of them. Shift picks the
+        // range from `pick_anchor`
+        std::darray<std::string>                    picked = default;
+        std::string                                 pick_anchor = default;
         std::darray<std::filesystem::path>          history = default;         // the folders opened, oldest first
         usize                                       history_at = 0;            // the one shown
         std::darray<std::string>                    expanded = default;        // the tree's open folders
@@ -162,10 +167,12 @@ namespace GLT::editor {
         bool                                        context_flip = false;
         std::string                                 deleting = default;        // deleted once the confirmation at `delete_at` says so
         usize                                       deleting_files = 0;        // in it, when it is a folder
+        std::darray<std::string>                    deleting_more = default;   // deleted with it (several picked)
         std::ui::rect                               delete_at = default;
         bool                                        delete_flip = false;
         // The item dragged onto a folder ("" none), where it was pressed, if it moved enough
         std::string                                 dragged = default;
+        std::darray<std::string>                    dragged_more = default;    // dragged with it (several picked)
         std::ui::vec2                               drag_from = default;
         bool                                        dragging = false;
         // The import dialog while shown, and the folder it opens in next
@@ -236,8 +243,8 @@ namespace GLT::editor {
     // FUNCTION DECLARATION ============================================================================================
 
     // The kinds of files, in the order the view settings list them (folders aren't one: they are always shown)
-    compile_time std::array<GLT::editor::asset_kind, 11> file_kinds = [
-        GLT::editor::asset_kind::world, GLT::editor::asset_kind::region, GLT::editor::asset_kind::mesh,
+    compile_time std::array<GLT::editor::asset_kind, 12> file_kinds = [
+        GLT::editor::asset_kind::world, GLT::editor::asset_kind::region, GLT::editor::asset_kind::prefab, GLT::editor::asset_kind::mesh,
         GLT::editor::asset_kind::material, GLT::editor::asset_kind::material_instance, GLT::editor::asset_kind::image,
         GLT::editor::asset_kind::audio, GLT::editor::asset_kind::code, GLT::editor::asset_kind::shader,
         GLT::editor::asset_kind::config, GLT::editor::asset_kind::other,

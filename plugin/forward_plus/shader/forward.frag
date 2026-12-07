@@ -24,12 +24,18 @@ vec3 shadow_normal() {
     return gl_FrontFacing ? g : -g;
 }
 
+// One tap of the shadow filter: the atlas at `base` moved by (`u`, `v`) texels, kept inside the view's rectangle
+float shadow_tap(vec2 base, float u, float v, vec2 texel, vec2 low, vec2 high, float depth) {
+    return texture(shadow_atlas, vec3(clamp(base + vec2(u, v) * texel, low, high), depth));
+}
+
 // How much of a shadow view's light reaches the point `p` with the normal `g`: 1 lit, 0 in its shadow. The point is
-// moved along its normal by a texel (more as the surface turns from the light) so it doesn't shadow itself, and the
-// atlas is read with a 3 x 3 filter `softness` texels apart (each tap filtered by the hardware's comparison)
+// moved along its normal by a texel (more as the surface turns from the light) so it doesn't shadow itself. The atlas
+// is read with Castaño's optimized PCF (each tap a bilinear comparison weighted so that together they make a smooth
+// tent): 3 x 3 texels with 4 taps, 5 x 5 with 9 or 7 x 7 with 16 as the view's softness grows
 float view_shadow(shadow_view v, vec3 p, vec3 g, float n_dot_l, float light_distance) {
-    float texel = v.position.w > 0.5 ? v.texel * light_distance : v.texel;
-    vec3 q = p + g * texel * (1.0 + 2.0 * (1.0 - n_dot_l));
+    float texel_size = v.position.w > 0.5 ? v.texel * light_distance : v.texel;
+    vec3 q = p + g * texel_size * (1.0 + 2.0 * (1.0 - n_dot_l));
     vec4 clip = v.view_projection * vec4(q, 1.0);
     if (clip.w <= 0.0) {
         return 1.0;
@@ -39,19 +45,66 @@ float view_shadow(shadow_view v, vec3 p, vec3 g, float n_dot_l, float light_dist
         return 1.0;
     }
     float depth = clamp(ndc.z, 0.0, 1.0);
-    float atlas_texel = 1.0 / float(textureSize(shadow_atlas, 0).x);
+    vec2 size = vec2(textureSize(shadow_atlas, 0));
+    vec2 texel = 1.0 / size;
     vec2 uv = v.rect.xy + (ndc.xy * 0.5 + 0.5) * v.rect.zw;
-    vec2 low = v.rect.xy + vec2(atlas_texel * 1.5);
-    vec2 high = v.rect.xy + v.rect.zw - vec2(atlas_texel * 1.5);
-    float step_size = max(v.softness, 0.5) * atlas_texel;
+    vec2 low = v.rect.xy + texel * 0.5;
+    vec2 high = v.rect.xy + v.rect.zw - texel * 0.5;
+    vec2 at = uv * size;
+    vec2 base_texel = floor(at + 0.5);
+    float s = at.x + 0.5 - base_texel.x;
+    float t = at.y + 0.5 - base_texel.y;
+    vec2 base = (base_texel - 0.5) * texel;
     float sum = 0.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            vec2 at = clamp(uv + vec2(float(x), float(y)) * step_size, low, high);
-            sum += texture(shadow_atlas, vec3(at, depth));
+    if (v.softness < 1.2) {
+        float uw0 = 3.0 - 2.0 * s;
+        float uw1 = 1.0 + 2.0 * s;
+        float u0 = (2.0 - s) / uw0 - 1.0;
+        float u1 = s / uw1 + 1.0;
+        float vw0 = 3.0 - 2.0 * t;
+        float vw1 = 1.0 + 2.0 * t;
+        float v0 = (2.0 - t) / vw0 - 1.0;
+        float v1 = t / vw1 + 1.0;
+        sum += uw0 * vw0 * shadow_tap(base, u0, v0, texel, low, high, depth);
+        sum += uw1 * vw0 * shadow_tap(base, u1, v0, texel, low, high, depth);
+        sum += uw0 * vw1 * shadow_tap(base, u0, v1, texel, low, high, depth);
+        sum += uw1 * vw1 * shadow_tap(base, u1, v1, texel, low, high, depth);
+        return sum / 16.0;
+    }
+    if (v.softness < 2.2) {
+        float uw0 = 4.0 - 3.0 * s;
+        float uw1 = 7.0;
+        float uw2 = 1.0 + 3.0 * s;
+        float u0 = (3.0 - 2.0 * s) / uw0 - 2.0;
+        float u1 = (3.0 + s) / uw1;
+        float u2 = s / uw2 + 2.0;
+        float vw0 = 4.0 - 3.0 * t;
+        float vw1 = 7.0;
+        float vw2 = 1.0 + 3.0 * t;
+        float v0 = (3.0 - 2.0 * t) / vw0 - 2.0;
+        float v1 = (3.0 + t) / vw1;
+        float v2 = t / vw2 + 2.0;
+        sum += uw0 * vw0 * shadow_tap(base, u0, v0, texel, low, high, depth);
+        sum += uw1 * vw0 * shadow_tap(base, u1, v0, texel, low, high, depth);
+        sum += uw2 * vw0 * shadow_tap(base, u2, v0, texel, low, high, depth);
+        sum += uw0 * vw1 * shadow_tap(base, u0, v1, texel, low, high, depth);
+        sum += uw1 * vw1 * shadow_tap(base, u1, v1, texel, low, high, depth);
+        sum += uw2 * vw1 * shadow_tap(base, u2, v1, texel, low, high, depth);
+        sum += uw0 * vw2 * shadow_tap(base, u0, v2, texel, low, high, depth);
+        sum += uw1 * vw2 * shadow_tap(base, u1, v2, texel, low, high, depth);
+        sum += uw2 * vw2 * shadow_tap(base, u2, v2, texel, low, high, depth);
+        return sum / 144.0;
+    }
+    float uw[4] = float[4](5.0 * s - 6.0, 11.0 * s - 28.0, -(11.0 * s + 17.0), -(5.0 * s + 1.0));
+    float us[4] = float[4]((4.0 * s - 5.0) / uw[0] - 3.0, (4.0 * s - 16.0) / uw[1] - 1.0, -(7.0 * s + 5.0) / uw[2] + 1.0, -s / uw[3] + 3.0);
+    float vw[4] = float[4](5.0 * t - 6.0, 11.0 * t - 28.0, -(11.0 * t + 17.0), -(5.0 * t + 1.0));
+    float vs[4] = float[4]((4.0 * t - 5.0) / vw[0] - 3.0, (4.0 * t - 16.0) / vw[1] - 1.0, -(7.0 * t + 5.0) / vw[2] + 1.0, -t / vw[3] + 3.0);
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            sum += uw[x] * vw[y] * shadow_tap(base, us[x], vs[y], texel, low, high, depth);
         }
     }
-    return sum / 9.0;
+    return sum / 2704.0;
 }
 
 // The shadow on `p` from light `l` (1 without one): a directional light's cascade by the point's distance along the
@@ -249,12 +302,28 @@ void main() {
 
     vec3 g = shadow_normal();
     float view_depth = -(f.view * vec4(v_world, 1.0)).z;
+    // under the water's surface the sun's light comes through the water above (absorbed on its way down) and is focused
+    // into caustics by the waves
+    float under = water_depth(f, v_world);
+#if defined(MATERIAL_BLEND_TRANSLUCENT) || defined(MATERIAL_BLEND_ADDITIVE)
+    under = 0.0;                                    // the water's own surface and what floats in it
+#endif
+    if (under > 0.0) {
+        color *= exp(-f.water_absorption.rgb * under);   // the sky's light comes down through the water too
+    }
+    vec3 world_at = f.camera_world.xyz + v_world + f.camera_tile.xyz * 4096.0;      // the tile too: no jump at a tile's edge
     for (uint i = 0u; i < f.directional_count; i++) {
         light l = f.lights.items[i];
         vec3 to_sun = -l.direction_kind.xyz;
         float lit = light_shadow(l, v_world, g, dot(g, to_sun), view_depth);
         if (lit > 0.0) {
-            color += shade(n, v, to_sun, l.color_intensity.rgb * lit, base, metallic, roughness, f0);
+            vec3 arriving = l.color_intensity.rgb * lit;
+            if (under > 0.0) {
+                float down = under / max(to_sun.y, 0.2);
+                float focused = water_caustics(world_at.xz, f.time) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.04);
+                arriving *= exp(-f.water_absorption.rgb * down) * (1.0 + 2.5 * focused);
+            }
+            color += shade(n, v, to_sun, arriving, base, metallic, roughness, f0);
         }
     }
 
@@ -294,14 +363,30 @@ void main() {
         float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
         color = mix(vec3(luminance * 0.25), heat(count), 0.7);
     } else {
-        // the fog between the camera and the surface (additive light fades in it, it adds no fog of its own)
-        vec3 fog_rgb;
-        float fogged = fog_amount(f, v_world - f.camera_position.xyz, fog_rgb);
-#ifdef MATERIAL_BLEND_ADDITIVE
-        color *= 1.0 - fogged;
-#else
-        color = mix(color, fog_rgb, fogged);
+        // the water between the camera and the surface (from above: what is under the level; from below: everything),
+        // then the fog of the air (none under water)
+        float in_water = water_path(f, v_world);
+#if defined(MATERIAL_BLEND_TRANSLUCENT) || defined(MATERIAL_BLEND_ADDITIVE)
+        if (!camera_under_water(f)) {
+            in_water = 0.0;
+        }
 #endif
+        if (in_water > 0.0) {
+#ifdef MATERIAL_BLEND_ADDITIVE
+            color *= exp(-f.water_absorption.rgb * in_water);
+#else
+            color = through_water(f, color, in_water);
+#endif
+        }
+        if (!camera_under_water(f)) {
+            vec3 fog_rgb;
+            float fogged = fog_amount(f, v_world - f.camera_position.xyz, fog_rgb);
+#ifdef MATERIAL_BLEND_ADDITIVE
+            color *= 1.0 - fogged;
+#else
+            color = mix(color, fog_rgb, fogged);
+#endif
+        }
     }
     out_color = blended(color, o.opacity);
 }

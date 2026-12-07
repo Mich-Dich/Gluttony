@@ -222,6 +222,23 @@ namespace GLT::editor {
                 if (edit.menu_item(std::ui::icon::redo, "Redo", redo_keys.as_str())) {
                     GLT::editor::request(mut st, GLT::editor::action::redo);
                 }
+                edit.separator();
+                std::string cut_keys = GLT::editor::shortcut_of(st, GLT::editor::action::cut);
+                if (edit.menu_item(std::ui::icon::trash, "Cut", cut_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::cut);
+                }
+                std::string copy_keys = GLT::editor::shortcut_of(st, GLT::editor::action::copy);
+                if (edit.menu_item(std::ui::icon::copy, "Copy", copy_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::copy);
+                }
+                std::string paste_keys = GLT::editor::shortcut_of(st, GLT::editor::action::paste);
+                if (edit.menu_item(std::ui::icon::plus, "Paste", paste_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::paste);
+                }
+                std::string duplicate_keys = GLT::editor::shortcut_of(st, GLT::editor::action::duplicate);
+                if (edit.menu_item(std::ui::icon::copy, "Duplicate", duplicate_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::duplicate);
+                }
             }
             {
                 mut std::ui::immediate::scope view = row.menu("View");

@@ -23,6 +23,29 @@ namespace GLT::world {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // A name without its number at the end and the space before it ("buoy 12" is "buoy"), and that number (0: none)
+    private std::str name_stem(std::str name) {
+
+        mut usize at = name.length();
+        while (at > 0 && name.byte(at - 1) >= 48 && name.byte(at - 1) <= 57) { at -= 1; }
+        if (at == name.length()) { return name; }
+        if (at > 0 && name.byte(at - 1) == 32) { return name.slice(0, at - 1); }
+        return name.slice(0, at);
+    }
+
+
+    private u64 name_number(std::str name) {
+
+        mut usize at = name.length();
+        while (at > 0 && name.byte(at - 1) >= 48 && name.byte(at - 1) <= 57) { at -= 1; }
+        mut u64 n = 0;
+        for (usize i : at..name.length()) {
+            if (n > 100000000000) { break; }
+            n = n * 10 + cast<u64>(name.byte(i) - 48);
+        }
+        return n;
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -70,6 +93,24 @@ namespace GLT::world {
         if (!path.starts_with(folder)) { return false; }
         return path.length() == folder.length() || path.byte(folder.length()) == GLT::world::folder_separator;
     }
+
+
+    std::string numbered_name(std::str wanted, std::span<std::string> taken) {
+
+        mut bool used = false;
+        for (std::string& t : taken) {
+            if (t.as_str() == wanted) { used = true; }
+        }
+        if (!used) { return std::string::from(wanted); }
+        std::str stem = GLT::world::name_stem(wanted);
+        mut u64 highest = 0;
+        for (std::string& t : taken) {
+            if (GLT::world::name_stem(t.as_str()) == stem) { highest = highest.max(GLT::world::name_number(t.as_str())); }
+        }
+        u64 next = highest + 1;
+        return std::format(f"{stem} {next}");
+    }
+
 
     // CLASS IMPLEMENTATION ============================================================================================
 

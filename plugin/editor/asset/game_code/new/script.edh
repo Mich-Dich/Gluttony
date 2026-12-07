@@ -1,0 +1,28 @@
+import std;
+import engine::script::script;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace game {
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // {{name}}: attach it to an entity in the Inspector (Scripts › Add script)
+    @GLT::script::behaviour
+    class {{name}} : GLT::script::script {
+    public:
+
+        @GLT::script::editable{ .min = 0.0, .max = 10.0 }
+        f32 speed = 1.0;            // shown in the Inspector, saved with the entity
+        @GLT::script::persist
+        f32 travelled = 0.0;        // kept when the code is built again and reloaded
+
+        void on_start(mut GLT::script::context& ctx) mut override;
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override;
+        void on_contact(mut GLT::script::context& ctx, GLT::script::contact& c) mut override;
+        void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override;
+    }
+
+}

@@ -121,6 +121,10 @@ namespace GLT::render {
     // The bounds of a geometry's "position" field (zero bounds when it has none)
     GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data);
 
+    // Where `r` (in the geometry's own space) first hits its triangles: the ray's `t`, none when it misses. Not
+    // triangles (lines, points, patches) or no "position" field: its bounds instead. For picking with the mouse
+    std::option<f32> ray_hit(GLT::render::geometry_data& data, std::math::ray<f32> r);
+
     // Why `detail` doesn't fit a geometry of `vertex_count` vertices and `parts` (a range or a cluster outside what it
     // refers to); none when it does
     std::option<std::string> validate_detail(GLT::render::mesh_detail& detail, usize vertex_count, usize part_count);

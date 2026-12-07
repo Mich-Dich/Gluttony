@@ -34,22 +34,34 @@ namespace forward_plus {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // How many blocks the atlas has in a row, and in all
+    // How many blocks the atlas's right square has in a row (it has as many rows)
     private u32 blocks_per_row() {
 
-        return forward_plus::shadow_atlas_size / (forward_plus::shadow_cell * 2);
+        return forward_plus::shadow_atlas_height / (forward_plus::shadow_cell * 2);
     }
 
 
-    // A block's rectangle in the atlas (0 to 1); none when the atlas is full
+    // A block's rectangle in the atlas (0 to 1, in the right square); none when it is full
     private std::option<std::math::vec4> take_block(mut forward_plus::atlas_cursor& cursor) {
 
         u32 row = forward_plus::blocks_per_row();
         if (cursor.blocks >= row * row) { return std::none; }
         u32 b = cursor.blocks;
         cursor.blocks += 1;
-        f32 size = 1.0 / cast::round<f32>(row);
-        return std::some(std::math::vec4::make(cast::round<f32>(b % row) * size, cast::round<f32>(b / row) * size, size, size));
+        f32 block = cast::round<f32>(forward_plus::shadow_cell * 2);
+        f32 w = block / cast::round<f32>(forward_plus::shadow_atlas_width);
+        f32 h = block / cast::round<f32>(forward_plus::shadow_atlas_height);
+        f32 left = cast::round<f32>(forward_plus::shadow_atlas_height) / cast::round<f32>(forward_plus::shadow_atlas_width);
+        return std::some(std::math::vec4::make(left + cast::round<f32>(b % row) * w, cast::round<f32>(b / row) * h, w, h));
+    }
+
+
+    // The rectangle of the sun's cascade `i` in the atlas's left square
+    private std::math::vec4 cascade_rect(u32 i) {
+
+        f32 w = cast::round<f32>(forward_plus::sun_cascade_size) / cast::round<f32>(forward_plus::shadow_atlas_width);
+        f32 h = cast::round<f32>(forward_plus::sun_cascade_size) / cast::round<f32>(forward_plus::shadow_atlas_height);
+        return std::math::vec4::make(cast::round<f32>(i % 2) * w, cast::round<f32>(i / 2) * h, w, h);
     }
 
 
@@ -80,7 +92,7 @@ namespace forward_plus {
         mut std::math::mat4 projection = std::math::perspective(fov, 1.0, near, range.max(near * 2.0));
         projection.c1.y = -projection.c1.y;
         std::math::mat4 view = std::math::look_at(position, position + direction, up);
-        f32 pixels = rect.z * cast::round<f32>(forward_plus::shadow_atlas_size);
+        f32 pixels = rect.z * cast::round<f32>(forward_plus::shadow_atlas_width);
         return forward_plus::shadow_view{
             .view_projection = projection * view,
             .rect = rect,
@@ -95,7 +107,7 @@ namespace forward_plus {
     // into slices (between logarithmic and even), each slice's bounding sphere seen from the light in a block, its
     // center snapped to the block's texels in world space (it doesn't shimmer when the camera moves or turns)
     private void cascades(mut std::darray<forward_plus::shadow_view>& views, forward_plus::shadow_caster& c,
-        forward_plus::shadow_camera& camera, mut forward_plus::atlas_cursor& cursor) {
+        forward_plus::shadow_camera& camera) {
 
         f32 near = camera.near.max(0.01);
         f32 far = c.distance.min(camera.far).max(near * 2.0);
@@ -124,11 +136,8 @@ namespace forward_plus {
             f32 radius_b = std::math::sqrt((to - at) * (to - at) + slope * to * to);
             f32 radius = radius_a.max(radius_b) * 1.02;
             mut std::math::vec3 center = camera.world.c3 + forward * at;
-            std::math::vec4 rect = match (forward_plus::take_block(mut cursor)) {
-                std::some(r) => r,
-                std::none => return,
-            };
-            f32 pixels = rect.z * cast::round<f32>(forward_plus::shadow_atlas_size);
+            std::math::vec4 rect = forward_plus::cascade_rect(i);
+            f32 pixels = cast::round<f32>(forward_plus::sun_cascade_size);
             f32 texel = 2.0 * radius / pixels;
             // snapped to the texel grid of the light's plane, in world space
             std::math::vec3<f64> world = camera.eye + std::math::vec3<f64>::make(cast<f64>(center.x), cast<f64>(center.y), cast<f64>(center.z));
@@ -193,7 +202,7 @@ namespace forward_plus {
         for (forward_plus::shadow_caster& c : casters) {
             if (c.kind != GLT::render::light_kind::directional) { continue; }
             usize first = views.length();
-            forward_plus::cascades(mut views, c, camera, mut cursor);
+            forward_plus::cascades(mut views, c, camera);
             if (views.length() > first) {
                 lights[c.light].shadow = std::math::vec4::make(cast::round<f32>(first), cast::round<f32>(views.length() - first), 0.0, 0.0);
             }

@@ -211,8 +211,8 @@ namespace GLT::world {
     }
 
 
-    // The world's own entity: one per world, always there wherever the observers are (it is in no region), saved in
-    // "<world file's stem>.global" next to the world file. What belongs to the whole world goes on it: the sky, the
+    // The world's own entity: one per world, always there wherever the observers are (it is in no region), saved with
+    // the other global entities in "<world file's stem>.global" next to the world file. What belongs to the whole world goes on it: the sky, the
     // environment (components with @GLT::inspect::world_only can only be added to it)
     @std::ecs::persist{ .name = "glt.world_entity" }
     struct world_entity {

@@ -92,13 +92,6 @@ namespace GLT::editor {
     }
 
 
-    // A linear colour channel as the display shows it (sRGB)
-    private f32 shown_channel(f32 linear) {
-
-        f32 c = linear.clamp(0.0, 1.0);
-        return if (c <= 0.0031308) { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 };
-    }
-
 
     // The content-relative name of a path inside the content, or the path as it is
     private std::string content_name(GLT::editor::state& st, std::str path) {
@@ -540,17 +533,15 @@ namespace GLT::editor {
             mut std::ui::immediate::scope r = w.row();
             mut f32 left = room;
             if (p.kind == GLT::render::parameter_kind::color) {
+                // the swatch opens a colour picker (the numbers are linear light, picked as sRGB)
                 std::ui::rect sw = r.allocate(std::ui::vec2{ .x = 30.0, .y = 30.0 });
                 std::ui::rect chip = std::ui::rect{ .x = sw.x + 1.0, .y = sw.y + 3.0, .width = 24.0, .height = 24.0 };
-                mut std::ui::painter paint = r.painter();
-                std::ui::color shown = std::ui::color{
-                    .r = GLT::editor::shown_channel(c[0]),
-                    .g = GLT::editor::shown_channel(c[1]),
-                    .b = GLT::editor::shown_channel(c[2]),
-                    .a = 1.0
-                };
-                std::ui::styled::box(mut paint, chip, shown, 4.0);
-                std::ui::styled::outline(mut paint, chip, t.line_strong, 4.0, 1.0);
+                mut std::ui::color picked = std::ui::color{ .r = c[0], .g = c[1], .b = c[2], .a = c[3] };
+                std::string picker = std::format(f"parameter colour {id}");
+                if (r.color_picker(picker.as_str(), chip, mut picked, true, true)) {
+                    c = [picked.r, picked.g, picked.b, picked.a];
+                    changed = true;
+                }
                 left -= 30.0;
             }
             f32 each = ((left - 6.0 * cast::round<f32>(count - 1)) / cast::round<f32>(count)).floor().max(40.0);

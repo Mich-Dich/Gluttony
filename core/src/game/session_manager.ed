@@ -8,6 +8,10 @@ import render::mesh;
 import world::space;
 import world::naming;
 import physics::body;
+import script::script;
+import prefab::prefab;
+import render::follow;
+import render::particles;
 
 
 
@@ -42,7 +46,11 @@ namespace GLT::game {
         GLT::world::register_components(mut world);
         GLT::physics::register_components(mut world);
         GLT::world::register_naming(mut world);
+        GLT::prefab::register_components(mut world);
+        GLT::render::register_follow(mut world);
+        GLT::render::register_particles(mut world);
         world.register_component<GLT::render::mesh>();
+        world.register_component<GLT::script::scripts>();
         world.register_component<GLT::input::possessed>();
         world.register_component<GLT::game::spectator>();
         world.register_component<GLT::game::spectator_actions>();
@@ -55,20 +63,20 @@ namespace GLT::game {
     }
 
 
-    usize copy_entities(mut std::ecs::world& from, mut std::ecs::world& to) {
+    std::darray<std::ecs::moved_entity> copy_entities(mut std::ecs::world& from, mut std::ecs::world& to) {
 
         mut std::darray<std::ecs::entity> all = default;
         from.each([mut &all](std::ecs::entity e) { all.push(e); });
-        if (all.is_empty()) { return 0; }
+        if (all.is_empty()) { return std::darray<std::ecs::moved_entity>{}; }
         mut std::archive::writer writer = std::archive::writer::make();
         _ = from.save_entities(all.as_span(), mut writer);
         std::darray<u8> bytes = writer.finish();
         mut std::archive::reader reader = std::archive::reader::of(bytes.as_span());
-        match (to.load_entities(mut reader)) {
-            std::ok(report) => return report.entities.length(),
+        match (mut to.load_entities(mut reader)) {
+            std::ok(report) => return std::take(mut report.entities),
             std::error(e) => {
                 std::log::error(f"the session's entities couldn't be copied [{e}]");
-                return 0;
+                return std::darray<std::ecs::moved_entity>{};
             },
         }
     }
@@ -134,8 +142,8 @@ namespace GLT::game {
             match (copy_of) {
                 std::some(source) => match (find_mut(source)) {
                     std::some(from) => {
-                        usize copied = GLT::game::copy_entities(mut from.world, mut made.world);
-                        std::log::info(f"session [{name}] made as a copy of [{from.name.as_str()}]: [{copied}] entities");
+                        made.copied = GLT::game::copy_entities(mut from.world, mut made.world);
+                        std::log::info(f"session [{name}] made as a copy of [{from.name.as_str()}]: [{made.copied.length()}] entities");
                     },
                     std::none => std::log::warn(f"session [{name}]: the session to copy is gone; it starts empty"),
                 },

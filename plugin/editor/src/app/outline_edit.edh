@@ -1,5 +1,6 @@
 
 import std;
+import engine::prefab::prefab;
 import app::state;
 import app::outline;
 
@@ -70,11 +71,14 @@ namespace GLT::editor {
     // Destroys `list` with their children
     void delete_entities(mut std::ecs::world& world, std::span<std::ecs::entity> list);
 
+    // Whether the editor may delete `e`: not a part an instance made, not a prefab's root nor its helpers' root
+    bool deletable(std::ecs::world& world, std::ecs::entity e);
+
     // Copies of `list` (every component that can be saved), in the same region and folder; the copies
     std::darray<std::ecs::entity> duplicate(mut std::ecs::world& world, std::span<std::ecs::entity> list);
 
     // Test hook GLT_EDITOR_STRESS: `count` named global entities, filed in "Stress/Block N/Row M" (a thousand to a
-    // row), every thousandth a light
+    // row), every thousandth a light, every other one a cube
     void stress_world(mut std::ecs::world& world, usize count);
 
     // A new entity of `preset` three meters in front of the scene's camera, in `region`'s frame and `path`; the entity

@@ -9,9 +9,10 @@ import simulation;
 // FORWARD DECLARATIONS ================================================================================================
 
 // The physics plugin: a Jolt world per session (physics_plugin::jolt_simulation), set as the session's
-// GLT::physics::scene so game code and tools reach it. Each pass it matches the bodies to the entities' colliders and
-// rigid bodies and, while the session runs, steps it in fixed steps. An editor's world gets bodies too (queries work
-// there) but never steps.
+// GLT::physics::scene so game code and tools reach it. Each pass it matches the bodies and joints to the entities'
+// components and, while the session runs, steps it in fixed steps (the session's step hooks before each) and writes the
+// transforms, drawn between the last two steps. An editor's world gets bodies too (queries work there) but never
+// steps.
 //
 // GLT_PHYSICS_VERBOSE=1 prints the bodies of each session every second
 
@@ -93,7 +94,7 @@ namespace physics_plugin {
             match (ctx.world.take_resource<GLT::physics::scene>()) {
                 std::some(found) => {
                     mut GLT::physics::scene scene = move found;
-                    (*scene.simulation).update(mut ctx.world, mut ctx.events, ctx.delta_time, ctx.running);
+                    GLT::physics::run_pass(mut ctx.world, mut ctx.events, mut *scene.simulation, ctx.delta_time, ctx.running);
                     if (verbose && ctx.frame % 60 == 0) {
                         u32 bodies = (*scene.simulation).body_count();
                         u32 awake = (*scene.simulation).active_body_count();

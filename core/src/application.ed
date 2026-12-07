@@ -10,6 +10,9 @@ import platform::window_system;
 import plugin_system::i_renderer;
 import render::render_system;
 import render::scene;
+import render::follow;
+import render::particles;
+import prefab::prefab;
 import render::material;
 import render::mesh;
 import world::space;
@@ -20,6 +23,8 @@ import game::session;
 import game::session_manager;
 import game::services;
 import game::spectator;
+import script::script;
+import script::c_api;
 
 
 
@@ -85,9 +90,27 @@ namespace GLT {
             // the plugins: those the project names (project.edp's `plugins`), one per target (picked automatically when
             // it names none) and what they depend on; the engine leaves the others alone
             std::string description = std::filesystem::read_text(file).value_or(std::string{});
-            std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
-            std::darray<std::string> named = GLT::catalog::split_names(
+            mut std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
+            mut std::darray<std::string> named = GLT::catalog::split_names(
                 GLT::catalog::project_value(description.as_str(), "plugins").value_or(std::string{}).as_str());
+            // the project's own plugins (its game code, built from <project>/code into <project>/build/plugin): always
+            // run, and in place of an engine plugin of the same name
+            std::filesystem::path own = project / "build" / "plugin";
+            if (std::filesystem::is_directory(own)) {
+                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(own)) {
+                    match (GLT::catalog::find(found.as_span(), entry.name.as_str())) {
+                        std::some(at) => {
+                            std::log::info(f"plugins: the project's [{entry.name.as_str()}] replaces the engine's");
+                            _ = found.remove(at);
+                        },
+                        std::none => {},
+                    }
+                    mut bool listed = false;
+                    for (std::string& n : named) { if (n.as_str() == entry.name.as_str()) { listed = true; } }
+                    if (!listed) { named.push(entry.name.clone()); }
+                    found.push(entry.clone());
+                }
+            }
             GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
             for (std::string& note : chosen.notes) { std::log::info(f"plugins: {note.as_str()}"); }
             _ = GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());
@@ -113,6 +136,10 @@ namespace GLT {
             std::event::inbox<GLT::api::view_released> view_ends =
                 events.claim<GLT::api::view_released>(std::event::inbox_options{})
                 .expect("the application claims view_released first");
+
+            std::event::inbox<GLT::api::plugin_reload_requested> reloads =
+                events.claim<GLT::api::plugin_reload_requested>(std::event::inbox_options{})
+                .expect("the application claims plugin_reload_requested first");
 
             // the sessions (the primary one now, its world ready for the plugins) and what they share
             mut GLT::game::session_manager sessions = GLT::game::session_manager::make();
@@ -176,6 +203,7 @@ namespace GLT {
                 .view_adds = move view_adds,
                 .view_moves = move view_moves,
                 .view_ends = move view_ends,
+                .reloads = move reloads,
                 .pool = move pool,
                 .sessions = move sessions,
                 .services = move services,
@@ -414,6 +442,7 @@ namespace GLT {
         std::event::inbox<GLT::api::view_requested>         view_adds;
         std::event::inbox<GLT::api::view_session_changed>   view_moves;
         std::event::inbox<GLT::api::view_released>          view_ends;
+        std::event::inbox<GLT::api::plugin_reload_requested> reloads;
         std::channel<GLT::job>                              inbox = std::channel<GLT::job>::unbounded();
         std::thread_pool                                    pool;
         GLT::game::session_manager                          sessions;           // destroyed after the plugins that use them
@@ -519,7 +548,6 @@ namespace GLT {
                 std::log::info(f"renderer switch requested [{name.as_str()}]");
                 _ = switch_renderer(name.as_str(), request.offscreen.clone());
             }
-            if (settings.headless) { return; }
             mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
                 .project = info,
                 .events = router,
@@ -527,6 +555,34 @@ namespace GLT {
                 .services = services,
                 .main_window = main_window
             };
+            // hot reloads (a renderer is switched, not reloaded: its device and swapchain would go with it)
+            while (reloads.next() is std::some(request)) {
+                std::string name = request.name.clone();
+                mut bool drawing = false;
+                for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                    if (plugin.name.as_str() == name.as_str() && plugin.renderer) { drawing = true; }
+                }
+                if (drawing) {
+                    std::log::warn(f"plugin [{name.as_str()}] is a renderer: switch renderers instead of reloading it");
+                    continue;
+                }
+                std::log::info(f"plugin reload requested [{name.as_str()}]");
+                mut bool known = false;
+                for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+                    if (plugin.name.as_str() == name.as_str()) { known = true; }
+                }
+                if (known) {
+                    _ = GLT::plugin_manager::reload_plugin(name.as_str(), mut ctx);
+                    continue;
+                }
+                // built for the first time since the start: the project's own plugins are looked at again
+                mut bool added = false;
+                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(info.root / "build" / "plugin")) {
+                    if (entry.name.as_str() == name.as_str()) { added = GLT::plugin_manager::add_plugin(entry, mut ctx); }
+                }
+                if (!added) { std::log::error(f"plugin [{name.as_str()}] can't be loaded: it isn't in the project's build/plugin"); }
+            }
+            if (settings.headless) { return; }
             while (view_ends.next() is std::some(request)) { renders.remove_view(request.id, mut ctx); }
             while (view_moves.next() is std::some(request)) { renders.set_view_session(request.id, request.session); }
             while (view_adds.next() is std::some(request)) {
@@ -607,6 +663,15 @@ namespace GLT {
             }
             match (sessions.find_mut(id)) {
                 std::some(s) => {
+                    // the game's scripts, after the plugins' pass (physics stepped, contacts posted)
+                    GLT::game::session_clock clock = s.world.resource<GLT::game::session_clock>();
+                    GLT::script::run(mut s.world, mut s.events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
+                    // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
+                    // children that follow their parents placed, booms too
+                    GLT::prefab::update_instances(mut s.world, mut services.assets, services.asset_changes.as_span());
+                    GLT::render::update_hierarchy(mut s.world, clock.delta, !clock.running());
+                    // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
+                    GLT::render::update_particles(mut s.world, clock.delta, seconds, clock.running());
                     std::trace::zone traced = std::trace::begin("sync meshes");
                     // entities that name a mesh get its geometry (all of them in the session's first pass, those of a
                     // reloaded mesh again)

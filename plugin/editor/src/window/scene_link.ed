@@ -180,6 +180,46 @@ namespace GLT::editor {
     }
 
 
+    void sync_documents(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        std::string renderer = st.scene.renderer.clone();
+        f32 scale = st.scene.pixel_scale;
+        for (mut GLT::editor::prefab_document& d : st.documents) {
+            d.context.scene.renderer = renderer.clone();
+            d.context.scene.pixel_scale = scale;
+            std::shared_ptr<GLT::api::offscreen_target> target = match (d.target) {
+                std::some(t) => t.clone(),
+                std::none => {
+                    d.context.scene.status = std::string::from("A prefab's View shows an image with Vulkan only");
+                    continue;
+                },
+            };
+            GLT::api::offscreen_target& t = *target;
+            t.request(d.context.scene.wanted);
+            std::option<GLT::api::offscreen_image> latest = if (t.is_closed()) { std::none } else { t.latest() };
+            match (mut g.vk) {
+                std::some(p) => match (latest) {
+                    std::some(image) => {
+                        if (image.generation != d.generation) {
+                            match (std::take(mut d.context.scene.texture)) {
+                                std::some(old) => p.release(old),
+                                std::none => {},
+                            }
+                            d.context.scene.texture = std::some(p.add_view(image.view, image.width, image.height));
+                            d.generation = image.generation;
+                        }
+                        d.context.scene.width = image.width;
+                        d.context.scene.height = image.height;
+                        d.context.scene.status = std::string{};
+                    },
+                    std::none => {},
+                },
+                std::none => {},
+            }
+        }
+    }
+
+
     void sync_players(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
 
         for (mut GLT::editor::player_view& v : st.play.others) {

@@ -1,8 +1,14 @@
 
 import std;
 import engine::render::scene;
+import engine::render::mesh;
 import engine::world::space;
+import engine::world::naming;
+import engine::prefab::prefab;
 import app::state;
+import engine::script::script;
+import app::keymap;
+import ui::icons;
 import engine::game::session;
 import engine::game::session_manager;
 import engine::platform::window_system;
@@ -39,19 +45,6 @@ namespace GLT::editor {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
-
-    // Whether both name the same session (none: no session)
-    private bool same_session(std::option<GLT::game::session_id> a, std::option<GLT::game::session_id> b) {
-
-        return match (a) {
-            std::some(x) => match (b) {
-                std::some(y) => x == y,
-                std::none => false,
-            },
-            std::none => b.is_none(),
-        };
-    }
-
 
     // A segment from `a` to `b` (relative to the eye) on the scene image, cut at the near plane; none behind the camera
     private std::option<GLT::editor::overlay_line> project_segment(GLT::editor::overlay_projection& proj,
@@ -150,9 +143,204 @@ namespace GLT::editor {
         GLT::editor::add_segment(mut out, proj, place, l.at, l.at + n * 0.75, GLT::editor::overlay_kind::link);
     }
 
+    // The selected entities, the primary one last (the World panel's selection, else the primary alone)
+    private std::darray<std::ecs::entity> selection_of(GLT::editor::state& st, std::ecs::world& world) {
+
+        mut std::darray<std::ecs::entity> out = default;
+        for (std::ecs::entity e : st.outline.selection) {
+            if (world.alive(e) && !(e == st.selected)) { out.push(e); }
+        }
+        if (world.alive(st.selected)) { out.push(st.selected); }
+        return out;
+    }
+
+
+    // A unit vector along `v` (`fallback` when it has no length)
+    private std::math::vec3 unit_or(std::math::vec3 v, std::math::vec3 fallback) {
+
+        f32 l = std::math::length(v);
+        return if (l > 0.000001) { v * (1.0 / l) } else { fallback };
+    }
+
+
+    // The box around `e`: its geometry's bounds, or a small box around its origin while it has none
+    private GLT::editor::selection_box box_of(std::ecs::world& world, std::ecs::entity e) {
+
+        return match (world.find<GLT::render::geometry>(e)) {
+            std::some(g) => {
+                GLT::render::mesh_bounds b = GLT::render::bounds_of(*g.data);
+                GLT::editor::selection_box{ .entity = e, .low = b.box.min, .high = b.box.max, .measured = true }
+            },
+            std::none => GLT::editor::selection_box{
+                .entity = e,
+                .low = std::math::vec3::make(-0.15, -0.15, -0.15),
+                .high = std::math::vec3::make(0.15, 0.15, 0.15)
+            },
+        };
+    }
+
+
+    // The selection's outlines in the debug drawing (measured again when the selection changes or a geometry arrives)
+    private void draw_selection(mut GLT::editor::gizmo_state& g, std::math::vec4 accent, mut std::ecs::world& world,
+        std::span<std::ecs::entity> chosen, std::option<std::ecs::entity> camera) {
+
+        mut bool again = g.boxes.length() != chosen.length();
+        if (!again) {
+            for (usize i : 0..chosen.length()) {
+                GLT::editor::selection_box& b = g.boxes[i];
+                if (!(b.entity == chosen[i]) || (!b.measured && world.has<GLT::render::geometry>(chosen[i]))) { again = true; }
+            }
+        }
+        if (again) {
+            mut std::darray<GLT::editor::selection_box> boxes = default;
+            for (std::ecs::entity e : chosen) { boxes.push(GLT::editor::box_of(world, e)); }
+            g.boxes = move boxes;
+        }
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        for (usize i : 0..g.boxes.length()) {
+            GLT::editor::selection_box& b = g.boxes[i];
+            if (!world.has<GLT::render::transform>(b.entity)) { continue; }
+            // the View looks through it: its box would be around the eye
+            if (camera is std::some(c)) { if (c == b.entity) { continue; } }
+            bool primary = i + 1 == g.boxes.length();
+            std::math::vec4 color = if (primary) { accent } else { std::math::vec4::make(accent.x, accent.y, accent.z, 0.6) };
+            mut GLT::render::debug_batch batch = GLT::render::debug_batch{ .frame = b.entity, .on_top = true };
+            GLT::render::debug_box(mut batch, world.get<GLT::render::transform>(b.entity).world, b.low, b.high, color);
+            batches.push(move batch);
+        }
+        GLT::render::set_debug_layer(mut world, "editor selection", move batches);
+    }
+
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void update_pick(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        GLT::editor::pick_request asked = match (std::take(mut st.scene.pick)) {
+            std::some(p) => p,
+            std::none => return,
+        };
+        if (st.play.session.is_some()) { return; }
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(c) => c,
+            std::none => return,
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(camera);
+        GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
+        std::math::mat4x3 eye = space.relative_of(world, camera, world.get<GLT::render::transform>(camera).world);
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
+        f32 spread = std::math::tan(lens.vertical_fov * 0.5);
+        f32 x = (asked.at.x * 2.0 - 1.0) * spread * aspect;
+        f32 y = (1.0 - asked.at.y * 2.0) * spread;
+        std::math::vec3 along = std::math::normalize(eye.c0 * x + eye.c1 * y - eye.c2);
+        std::math::vec3 from = eye.c3;
+
+        // the nearest hit, measured in the eye's space (each entity is tested in its own)
+        mut std::darray<std::ecs::entity> candidates = default;
+        world.each([mut &candidates, camera](std::ecs::entity e, GLT::render::transform& t) {
+            if (e != camera) { candidates.push(e); }
+        });
+        mut std::ecs::entity best = std::ecs::entity::null();
+        mut f32 nearest = f32::max;
+        for (std::ecs::entity e : candidates) {
+            if (world.has<GLT::render::hidden>(e)) { continue; }
+            std::math::mat4x3 placed = space.relative_of(world, e, world.get<GLT::render::transform>(e).world);
+            std::math::mat4x3 back = std::math::inverse(placed);
+            std::math::ray<f32> local = std::math::ray<f32>::make(std::math::transform_point(back, from),
+                std::math::transform_vector(back, along));
+            std::option<f32> hit = match (world.find<GLT::render::geometry>(e)) {
+                std::some(g) => GLT::render::ray_hit(*g.data, local),
+                std::none => std::math::intersect(local, std::math::aabb<f32>{
+                    .min = std::math::vec3::make(-0.15, -0.15, -0.15), .max = std::math::vec3::make(0.15, 0.15, 0.15) }),
+            };
+            match (hit) {
+                std::some(t) => {
+                    // the local t measured again in the eye's space: the hit point's distance
+                    f32 away = std::math::length(std::math::transform_point(placed, local.origin + local.direction * t) - from);
+                    if (away < nearest) {
+                        nearest = away;
+                        best = e;
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        // a part an instance made: the instance is picked first, the part once the instance is selected
+        if (!best.is_null() && GLT::prefab::is_generated(world, best)) {
+            match (GLT::prefab::instance_of(world, best)) {
+                std::some(root) => { if (!st.outline.selection.contains(root) && !st.outline.selection.contains(best)) { best = root; } },
+                std::none => {},
+            }
+        }
+        if (best.is_null()) {
+            if (!asked.toggle && !asked.add) {
+                st.selected = std::ecs::entity::null();
+                st.outline.selection = std::darray<std::ecs::entity>{};
+            }
+            return;
+        }
+        if (asked.toggle && st.outline.selection.contains(best)) {
+            st.outline.selection.retain([best](std::ecs::entity k) { return k != best; });
+            usize left = st.outline.selection.length();
+            st.selected = if (left == 0) { std::ecs::entity::null() } else { st.outline.selection[left - 1] };
+        } else {
+            if (!asked.toggle && !asked.add) { st.outline.selection = std::darray<std::ecs::entity>{}; }
+            if (!st.outline.selection.contains(best)) { st.outline.selection.push(best); }
+            st.selected = best;
+        }
+        st.outline.anchor = best;
+        GLT::editor::reveal_selection(mut st, world);
+    }
+
+
+    void reveal_selection(mut GLT::editor::state& st, std::ecs::world& world) {
+
+        mut bool opened = false;
+        for (std::ecs::entity e : st.outline.selection) {
+            if (!world.alive(e)) { continue; }
+            u32 region = match (world.find<GLT::world::member>(e)) {
+                std::some(m) => m.region.value,
+                std::none => 0,
+            };
+            if (!st.world.open_regions.contains(region)) {
+                st.world.open_regions.push(region);
+                opened = true;
+            }
+            // every folder on its path: "A", "A/B", ...
+            match (world.find<GLT::world::folder>(e)) {
+                std::some(f) => {
+                    mut std::string path = default;
+                    for (std::str part : f.path.as_str().split('/')) {
+                        if (part.is_empty()) { continue; }
+                        if (!path.is_empty()) { path.push_str("/"); }
+                        path.push_str(part);
+                        std::string key = std::format(f"{region}/{path.as_str()}");
+                        if (!st.outline.open_folders.contains(key)) {
+                            st.outline.open_folders.push(move key);
+                            opened = true;
+                        }
+                    }
+                },
+                std::none => {},
+            }
+            // its parents
+            mut std::option<std::ecs::entity> up = world.parent_of(e);
+            while (up is std::some(p)) {
+                u64 key = (cast<u64>(p.index) << 32) | cast<u64>(p.generation);
+                if (!st.outline.open_entities.contains(key)) {
+                    st.outline.open_entities.push(key);
+                    opened = true;
+                }
+                up = world.parent_of(p);
+            }
+        }
+        if (opened) { st.outline.model.invalidate(); }
+        st.outline.reveal = true;
+    }
+
 
     std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world) {
 
@@ -168,6 +356,193 @@ namespace GLT::editor {
     }
 
 
+    GLT::game::session_id edited_session(GLT::editor::state& st, GLT::game::session_manager& sessions) {
+
+        match (st.prefab.session) {
+            std::some(id) => {
+                if (sessions.find(id).is_some()) { return id; }
+            },
+            std::none => {},
+        }
+        return sessions.primary();
+    }
+
+
+    std::math::mat4x3 drop_place(GLT::editor::state& st, mut std::ecs::world& world, std::ui::vec2 at) {
+
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(c) => c,
+            std::none => return std::math::mat4x3::identity(),
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(camera);
+        std::math::mat4x3 eye = world.get<GLT::render::transform>(camera).world;
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
+        f32 spread = std::math::tan(lens.vertical_fov * 0.5);
+        f32 x = (at.x * 2.0 - 1.0) * spread * aspect;
+        f32 y = (1.0 - at.y * 2.0) * spread;
+        std::math::vec3 along = std::math::normalize(std::math::normalize(eye.c0) * x + std::math::normalize(eye.c1) * y
+            - std::math::normalize(eye.c2));
+        std::math::vec3 from = eye.c3;
+        mut f32 reach = 10.0;
+        if (along.y < -0.01) {
+            f32 t = -from.y / along.y;
+            if (t > 0.0 && t < 300.0) { reach = t; }
+        }
+        return std::math::mat4x3::translation(from + along * reach);
+    }
+
+
+    void update_handles(mut GLT::editor::state& st, mut std::ecs::world& world, GLT::script::registry& scripts) {
+
+        st.world.handles = std::darray<GLT::editor::script_handle>{};
+        std::ecs::entity e = st.selected;
+        if (st.play.session.is_some() || !world.alive(e) || !world.has<GLT::script::scripts>(e)
+            || !world.has<GLT::render::transform>(e)) {
+            st.world.handle_drag = std::none;
+            return;
+        }
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(c) => c,
+            std::none => return,
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(camera);
+        GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
+        std::math::mat4x3 eye = space.relative_of(world, camera, world.get<GLT::render::transform>(camera).world);
+        std::math::mat4x3 placed = space.relative_of(world, e, world.get<GLT::render::transform>(e).world);
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
+        std::math::mat4 view_projection = std::math::perspective(lens.vertical_fov, aspect, lens.near, lens.far)
+            * std::math::affine_inverse(eye.to_mat4());
+        mut GLT::script::scripts edited = world.get<GLT::script::scripts>(e).clone();
+
+        // the dragged one: where the ray through the cursor meets its plane, back in the entity's space
+        mut bool moved = false;
+        match (st.world.handle_drag) {
+            std::some(d) => {
+                f32 spread = std::math::tan(lens.vertical_fov * 0.5);
+                f32 x = (st.world.handle_cursor.x * 2.0 - 1.0) * spread * aspect;
+                f32 y = (1.0 - st.world.handle_cursor.y * 2.0) * spread;
+                std::math::vec3 along = std::math::normalize(std::math::normalize(eye.c0) * x + std::math::normalize(eye.c1) * y
+                    - std::math::normalize(eye.c2));
+                std::math::vec3 facing = std::math::normalize(eye.c2);
+                f32 across = std::math::dot(along, facing);
+                if (std::math::abs(across) > 1e-4 && d.script < edited.list.length()) {
+                    f32 t = std::math::dot(d.start - eye.c3, facing) / across;
+                    std::math::vec3 local = std::math::transform_point(std::math::inverse(placed), eye.c3 + along * t);
+                    mut GLT::script::attached& a = edited.list[d.script];
+                    // the value: kept, else the class's default
+                    mut std::option<usize> kept = std::none;
+                    for (usize j : 0..a.values.length()) { if (a.values[j].name.as_str() == d.field.as_str()) { kept = std::some(j); } }
+                    mut GLT::script::field_value v = match (kept) {
+                        std::some(j) => a.values[j].clone(),
+                        std::none => match (scripts.find(a.name.as_str())) {
+                            std::some(table) => {
+                                mut GLT::script::field_value found = GLT::script::field_value{ .name = d.field.clone() };
+                                for (GLT::script::field_value& c : GLT::script::defaults_of(*table)) {
+                                    if (c.name.as_str() == d.field.as_str()) { found = c.clone(); }
+                                }
+                                move found
+                            },
+                            std::none => GLT::script::field_value{ .name = d.field.clone() },
+                        },
+                    };
+                    if (v.kind == GLT::script::field_kind::vec3) {
+                        v = GLT::script::encode<std::math::vec3>(d.field.as_str(), local);
+                        moved = true;
+                    } else if (v.kind == GLT::script::field_kind::vec3_list) {
+                        mut std::darray<std::math::vec3> points = default;
+                        GLT::script::decode<std::darray<std::math::vec3>>(v, mut points);
+                        if (d.index < points.length()) {
+                            points[d.index] = local;
+                            v = GLT::script::encode<std::darray<std::math::vec3>>(d.field.as_str(), points);
+                            moved = true;
+                        }
+                    }
+                    if (moved) {
+                        match (kept) {
+                            std::some(j) => { a.values[j] = move v; },
+                            std::none => { a.values.push(move v); },
+                        }
+                    }
+                }
+            },
+            std::none => {},
+        }
+        if (moved) { world.get_mut<GLT::script::scripts>(e).list = edited.list.clone(); }
+
+        // every handle point of the scripts, projected
+        for (usize i : 0..edited.list.length()) {
+            GLT::script::attached& a = edited.list[i];
+            std::shared_ptr<GLT::script::class_table> table = match (scripts.find(a.name.as_str())) {
+                std::some(t) => t.clone(),
+                std::none => continue,
+            };
+            std::darray<GLT::script::field_value> defaults = GLT::script::defaults_of(*table);
+            for (GLT::script::field_info& f : (*table).fields) {
+                if (!f.handle || (f.kind != GLT::script::field_kind::vec3 && f.kind != GLT::script::field_kind::vec3_list)) { continue; }
+                mut GLT::script::field_value v = GLT::script::field_value{ .name = f.name.clone(), .kind = f.kind };
+                for (GLT::script::field_value& c : defaults) { if (c.name.as_str() == f.name.as_str()) { v = c.clone(); } }
+                for (GLT::script::field_value& c : a.values) { if (c.name.as_str() == f.name.as_str()) { v = c.clone(); } }
+                mut std::darray<std::math::vec3> points = default;
+                if (f.kind == GLT::script::field_kind::vec3) {
+                    mut std::math::vec3 one = default;
+                    GLT::script::decode<std::math::vec3>(v, mut one);
+                    points.push(one);
+                } else {
+                    GLT::script::decode<std::darray<std::math::vec3>>(v, mut points);
+                }
+                for (usize k : 0..points.length()) {
+                    std::math::vec3 p = std::math::transform_point(placed, points[k]);
+                    std::math::vec4 clip = view_projection * std::math::vec4::from_xyz(p, 1.0);
+                    if (clip.w < lens.near) { continue; }
+                    st.world.handles.push(GLT::editor::script_handle{
+                        .at = std::ui::vec2{ .x = 0.5 + 0.5 * clip.x / clip.w, .y = 0.5 - 0.5 * clip.y / clip.w },
+                        .point = p,
+                        .script = i,
+                        .field = f.name.clone(),
+                        .index = k,
+                    });
+                }
+            }
+        }
+    }
+
+
+    std::ecs::entity default_helpers(mut std::ecs::world& world) {
+
+        std::ecs::entity helpers = world.spawn(GLT::world::name{ .text = std::string::from("Editor helpers (not in the prefab)") },
+            GLT::render::transform{ .world = std::math::mat4x3::identity() }, GLT::prefab::editor_only{});
+        std::math::quat down = std::math::quat::from_euler(std::math::deg(-50.0), std::math::deg(30.0), std::math::deg(0.0));
+        std::ecs::entity sun = world.spawn(GLT::world::name{ .text = std::string::from("Sun") },
+            GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(0.0, 10.0, 0.0), down, std::math::vec3::one()) },
+            GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 });
+        std::ecs::entity sky = world.spawn(GLT::world::name{ .text = std::string::from("Sky") },
+            GLT::render::transform{ .world = std::math::mat4x3::identity() }, GLT::render::environment{});
+        world.set_parent(sun, helpers);
+        world.set_parent(sky, helpers);
+        return helpers;
+    }
+
+
+    std::string free_prefab_path(GLT::editor::state& st, std::str base) {
+
+        mut std::string clean = default;
+        for (usize i : 0..base.length()) {
+            u8 c = base.byte(i);
+            bool fine = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 32 || c == 45 || c == 95;
+            if (fine) { clean.push_str(base.slice(i, i + 1)); }
+        }
+        if (clean.is_empty()) { clean = std::string::from("Prefab"); }
+        mut u32 n = 1;
+        while (n < 1000) {
+            std::string path = if (n == 1) { std::format(f"prefab/{clean.as_str()}.gprefab") }
+                else { std::format(f"prefab/{clean.as_str()} {n}.gprefab") };
+            if (!std::filesystem::exists(st.content_root / path.as_str())) { return path; }
+            n += 1;
+        }
+        return std::format(f"prefab/{clean.as_str()} {n}.gprefab");
+    }
+
+
     void route_input(mut GLT::editor::state& st, mut GLT::game::session_manager& sessions,
         mut GLT::platform::window_system& windows, GLT::platform::window_handle main, bool typing) {
 
@@ -180,8 +555,9 @@ namespace GLT::editor {
             std::some(w) => if (windows.is_valid(w)) { w } else { main },
             std::none => main,
         };
-        bool escape = windows.input(main).key_pressed(std::windowing::key::escape)
-            || (from != main && windows.input(from).key_pressed(std::windowing::key::escape));
+        // the key that gives the keyboard and mouse back (Settings › Keys; Escape at first), from either window
+        GLT::editor::chord let_go = st.keys.of(GLT::editor::action::release_input);
+        bool escape = let_go.pressed_in(windows.input(main)) || (from != main && let_go.pressed_in(windows.input(from)));
         bool was_held = st.world.flying || st.play.captured;
         GLT::platform::window_handle was_from = from;
         match (st.play.session) {
@@ -216,7 +592,7 @@ namespace GLT::editor {
                 if (!right_down) { st.world.flying = false; }
                 else if (!st.world.flying && right_pressed && st.world.scene_hovered) { st.world.flying = true; }
                 bool flies = st.world.flying && !typing;
-                sessions.focus(if (flies) { std::some(sessions.primary()) } else { std::none });
+                sessions.focus(if (flies) { std::some(GLT::editor::edited_session(st, sessions)) } else { std::none });
             },
         }
         // the cursor is held in the window while the mouse turns a camera
@@ -271,6 +647,162 @@ namespace GLT::editor {
             GLT::editor::add_link(mut out, proj, place, l);
         }
         st.world.overlay = move out;
+    }
+
+
+    void update_gizmo(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        std::darray<std::ecs::entity> chosen = GLT::editor::selection_of(st, world);
+        std::math::vec4 accent = st.tokens.accent.to_vec4();
+        GLT::editor::gizmo_space space_mode = st.gizmo.space;
+        std::ecs::entity primary = st.selected;
+        bool playing = st.play.session.is_some();
+        bool outlines = st.scene.show_outlines;
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
+        mut GLT::editor::gizmo_state& g = st.gizmo_live;
+        g.shown = false;
+        if (playing) {
+            g.dragging = GLT::editor::gizmo_part::none;
+            g.began = false;
+            g.ended = false;
+            GLT::render::set_debug_layer(mut world, "editor selection", std::darray<GLT::render::debug_batch>{});
+            return;
+        }
+        std::option<std::ecs::entity> camera = GLT::editor::scene_camera(mut world);
+        GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
+
+        // the drag: the selection's transforms taken when it began, the change applied to them each pass
+        if (std::take(mut g.began)) {
+            g.moving = std::darray<std::ecs::entity>{};
+            g.moving_from = std::darray<std::math::mat4x3>{};
+            g.moving_frame = std::darray<std::math::mat4x3>{};
+            for (std::ecs::entity e : chosen) {
+                if (!world.has<GLT::render::transform>(e)) { continue; }
+                g.moving.push(e);
+                g.moving_from.push(world.get<GLT::render::transform>(e).world);
+                g.moving_frame.push(space.relative_of(world, e, std::math::mat4x3::identity()));
+            }
+        }
+        if (g.dragging != GLT::editor::gizmo_part::none || g.ended) {
+            for (usize i : 0..g.moving.length()) {
+                std::ecs::entity e = g.moving[i];
+                if (!world.alive(e) || !world.has<GLT::render::transform>(e)) { continue; }
+                std::math::mat4x3 to = if (g.cancelled) { g.moving_from[i] }
+                    else { std::math::inverse(g.moving_frame[i]) * g.change * g.moving_frame[i] * g.moving_from[i] };
+                if (!(world.get<GLT::render::transform>(e).world == to)) { world.get_mut<GLT::render::transform>(e).world = to; }
+            }
+        }
+        if (std::take(mut g.ended)) {
+            g.cancelled = false;
+            g.change = std::math::mat4x3::identity();
+            g.moving = std::darray<std::ecs::entity>{};
+            g.moving_from = std::darray<std::math::mat4x3>{};
+            g.moving_frame = std::darray<std::math::mat4x3>{};
+            g.readout = std::string{};
+        }
+        if (outlines) { GLT::editor::draw_selection(mut g, accent, mut world, chosen.as_span(), camera); }
+        else { GLT::render::set_debug_layer(mut world, "editor selection", std::darray<GLT::render::debug_batch>{}); }
+
+        // where the primary selection is, seen from the View's camera
+        if (!world.alive(primary) || !world.has<GLT::render::transform>(primary)) { return; }
+        std::ecs::entity cam = match (camera) {
+            std::some(c) => c,
+            std::none => return,
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(cam);
+        std::math::mat4x3 eye = space.relative_of(world, cam, world.get<GLT::render::transform>(cam).world);
+        std::math::mat4 projection = std::math::perspective(lens.vertical_fov, aspect, lens.near, lens.far);
+        g.view_projection = projection * std::math::affine_inverse(eye.to_mat4());
+        g.eye = eye;
+        g.tan_half_fov = std::math::tan(lens.vertical_fov * 0.5);
+        std::math::mat4x3 placed = space.relative_of(world, primary, world.get<GLT::render::transform>(primary).world);
+        std::math::mat4x3 frame = space.relative_of(world, primary, std::math::mat4x3::identity());
+        std::math::vec3 x = std::math::vec3::make(1.0, 0.0, 0.0);
+        std::math::vec3 y = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec3 z = std::math::vec3::make(0.0, 0.0, 1.0);
+        g.pivot = placed.c3;
+        g.own_axes = [GLT::editor::unit_or(placed.c0, x), GLT::editor::unit_or(placed.c1, y), GLT::editor::unit_or(placed.c2, z)];
+        g.axes = if (space_mode == GLT::editor::gizmo_space::local) { g.own_axes }
+            else { [GLT::editor::unit_or(frame.c0, x), GLT::editor::unit_or(frame.c1, y), GLT::editor::unit_or(frame.c2, z)] };
+        g.shown = true;
+    }
+
+
+    void update_icons(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        st.scene.icons = std::darray<GLT::editor::view_icon>{};
+        if (!st.scene.show_icons || st.play.session.is_some()) { return; }
+        std::ecs::entity camera = match (GLT::editor::scene_camera(mut world)) {
+            std::some(e) => e,
+            std::none => return,
+        };
+        GLT::render::camera lens = world.get<GLT::render::camera>(camera);
+        GLT::world::view_space space = GLT::world::view_space::of_camera(mut world);
+        std::math::mat4x3 eye = space.relative_of(world, camera, world.get<GLT::render::transform>(camera).world);
+        f32 aspect = if (st.scene.height > 0) { cast::round<f32>(st.scene.width) / cast::round<f32>(st.scene.height) } else { 16.0 / 9.0 };
+        std::math::mat4 view_projection = std::math::perspective(lens.vertical_fov, aspect, lens.near, lens.far)
+            * std::math::affine_inverse(eye.to_mat4());
+        // what has no mesh but something to show: lights by their kind, cameras
+        mut std::darray<std::ecs::entity> found = default;
+        mut std::darray<GLT::editor::icon> pictures = default;
+        std::ecs::filter bare = std::ecs::filter::make().without<GLT::render::geometry>().without<GLT::render::hidden>();
+        world.each(bare, [mut &found, mut &pictures](std::ecs::entity e, GLT::render::light& l, GLT::render::transform& t) {
+            found.push(e);
+            pictures.push(match (l.kind) {
+                GLT::render::light_kind::directional => GLT::editor::icon::sun,
+                GLT::render::light_kind::spot => GLT::editor::icon::spot_light,
+                _ => GLT::editor::icon::point_light,
+            });
+        });
+        world.each(bare, [mut &found, mut &pictures, camera](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+            if (e == camera || found.contains(e)) { return; }
+            found.push(e);
+            pictures.push(GLT::editor::icon::camera);
+        });
+        mut std::darray<GLT::editor::view_icon> out = default;
+        for (usize i : 0..found.length()) {
+            std::math::vec3 at = space.relative_of(world, found[i], world.get<GLT::render::transform>(found[i]).world).c3;
+            std::math::vec4 c = view_projection * std::math::vec4::from_xyz(at, 1.0);
+            if (c.w < lens.near) { continue; }
+            f32 x = 0.5 + 0.5 * c.x / c.w;
+            f32 y = 0.5 - 0.5 * c.y / c.w;
+            if (x < -0.05 || x > 1.05 || y < -0.05 || y > 1.05) { continue; }
+            out.push(GLT::editor::view_icon{
+                .entity = found[i],
+                .at = std::ui::vec2{ .x = x, .y = y },
+                .picture = pictures[i],
+                .distance = std::math::length(at)
+            });
+        }
+        // the far ones first: the near ones are drawn over them
+        out.sort_by([](GLT::editor::view_icon& a, GLT::editor::view_icon& b) { return a.distance > b.distance; });
+        st.scene.icons = move out;
+    }
+
+
+    void ensure_camera(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        mut bool settled = st.play.session.is_none() && world.has_resource<GLT::world::world_map>();
+        if (settled) {
+            GLT::world::world_map& map = world.resource<GLT::world::world_map>();
+            mut bool any_loaded = false;
+            for (GLT::world::region_info& r : map.regions) {
+                if (r.state == GLT::world::region_state::loading) { settled = false; }
+                if (r.state == GLT::world::region_state::loaded) { any_loaded = true; }
+            }
+            settled = settled && any_loaded && !map.file.as_str().is_empty();
+        }
+        if (!settled || GLT::editor::scene_camera(mut world).is_some()) {
+            st.world.cameraless = 0;
+            return;
+        }
+        st.world.cameraless += 1;
+        if (st.world.cameraless < 10) { return; }
+        st.world.cameraless = 0;
+        _ = world.spawn(GLT::world::name{ .text = std::string::from("Camera") },
+            GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 5.0)) },
+            GLT::render::camera{});
+        GLT::editor::notify(mut st, "The world had no camera to fly: a Camera was added to Global", false);
     }
 
 

@@ -3,6 +3,7 @@ import std;
 import engine::game::session;
 import engine::game::session_manager;
 import engine::render::scene;
+import engine::render::shapes;
 import engine::world::space;
 import engine::physics::body;
 import simulation;
@@ -10,9 +11,10 @@ import simulation;
 
 
 // The physics plugin's simulation without a window: bodies made from components, a box falling onto a floor and
-// written back, contacts as events, queries, an entity moved by hand, a collider removed, and a region a million meters
-// from the origin (the transforms stay in its frame, the bodies are in world space). `edaxc test` in plugin/physics
-// runs it
+// written back, contacts as events, queries, an entity moved by hand, a collider removed, a region a million meters
+// from the origin (the transforms stay in its frame, the bodies are in world space), step hooks pushing bodies at points,
+// a moved center of mass and a scaled inertia, hull and height field colliders, joints, and transforms drawn between
+// steps. `edaxc test` in plugin/physics runs it
 
 
 // A world as a session has it, with the sample's region far away
@@ -28,6 +30,8 @@ std::ecs::world session_world() {
     });
     map.place_regions();
     world.set_resource(move map);
+    // transforms at the last step, so the checks see where the bodies are (interpolation has its own test)
+    world.set_resource(GLT::physics::settings{ .interpolate = false });
     return world;
 }
 
@@ -50,12 +54,20 @@ std::ecs::world session_world() {
 }
 
 
+// One pass of the plugin: `seconds` since the last one
+void pass(mut physics_plugin::jolt_simulation& sim, mut std::ecs::world& world, mut std::event::router& events, f32 seconds,
+    bool running) {
+
+    GLT::physics::run_pass(mut world, mut events, mut sim, seconds, running);
+}
+
+
 // Steps the simulation for `seconds` of 60 passes a second
 void run(mut physics_plugin::jolt_simulation& sim, mut std::ecs::world& world, mut std::event::router& events, f32 seconds) {
 
     u32 passes = cast::truncate<u32>((seconds * 60.0).round());
     for (u32 i : 0..passes) {
-        sim.update(mut world, mut events, 1.0 / 60.0, true);
+        pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
         world.update();
     }
 }
@@ -73,7 +85,7 @@ void falls_and_rests() {
     (std::ecs::entity floor, std::ecs::entity box) = floor_and_box(mut world, GLT::world::region_id::none());
 
     // an editor's world: bodies, but nothing moves
-    sim.update(mut world, mut events, 1.0 / 60.0, false);
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
     run_time check (sim.body_count() == 2) else "a body per collider";
     run_time check (sim.has_body(box) && sim.has_body(floor)) else "both have bodies";
     run_time check (height_of(world, box) == 5.0) else "not running: not moved";
@@ -111,7 +123,7 @@ void falls_and_rests() {
 
     // moved by hand (the editor, a teleport): the body follows and falls again
     world.get_mut<GLT::render::transform>(box).world = std::math::mat4x3::translation(std::math::vec3::make(3.0, 4.0, 0.0));
-    sim.update(mut world, mut events, 1.0 / 60.0, true);
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
     run_time check (height_of(world, box) < 4.0 && height_of(world, box) > 3.9)
         else "put there, then one step of falling";
     run_time check (world.get<GLT::render::transform>(box).world.c3.x == 3.0) else "where it was put";
@@ -195,11 +207,308 @@ void far_region() {
 }
 
 
+// Floats a body like the boats will: before every step, each sample point under y = 0 is pushed up by the water it
+// displaces (a column of `area` m²) and slowed by its speed through the water
+class float_hook : GLT::physics::step_hook {
+public:
+
+    void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
+
+        calls += 1;
+        GLT::physics::body_state state = match (simulation.state_of(boat)) {
+            std::some(s) => s,
+            std::none => return,
+        };
+        for (std::math::vec3 local : samples) {
+            std::math::vec3<f64> at = state.position + (state.rotation * local).to<f64>();
+            f32 depth = cast::round<f32>(-at.y).clamp(0.0, 0.5);
+            if (depth <= 0.0) { continue; }
+            std::math::vec3 v = GLT::physics::velocity_at(state, at);
+            std::math::vec3 lift = std::math::vec3::make(0.0, 1000.0 * 9.81 * depth * area, 0.0);
+            simulation.add_force_at(boat, lift - v * 800.0, at);
+        }
+    }
+
+    std::ecs::entity                        boat = std::ecs::entity::null();
+    std::darray<std::math::vec3>            samples = default;
+    f32                                     area = 0.0;             // m² per sample
+    u32                                     calls = 0;
+}
+
+
+// What the counting hooks wrote, in the order they ran
+@std::ecs::resource
+struct hook_log {
+
+    std::string                             text = default;
+}
+
+
+// Writes its name when it runs, to see the order and the replacing of hooks
+class counting_hook : GLT::physics::step_hook {
+public:
+
+    void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
+
+        world.resource_mut<hook_log>().text.push_str(name.as_str());
+    }
+
+    std::string                             name = default;
+}
+
+
+void step_hooks() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+
+    // a 2 x 0.5 x 4 m hull of 400 kg dropped onto calm water, 8 samples on its bottom
+    std::ecs::entity boat = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 0.25, 2.0) },
+        GLT::physics::rigid_body{ .mass = 400.0, .allow_sleeping = false });
+    mut std::darray<std::math::vec3> samples = default;
+    for (u32 i : 0..2) {
+        for (u32 k : 0..4) { samples.push(std::math::vec3::make(-0.75 + 1.5 * cast::round<f32>(i), -0.25, -1.5 + cast::round<f32>(k))); }
+    }
+    GLT::physics::add_step_hook(mut world, "float", std::unique_ptr<float_hook>::make(float_hook{
+        .boat = boat,
+        .samples = move samples,
+        .area = 1.0
+    }));
+    run(mut sim, mut world, mut events, 6.0);
+
+    // 400 kg float on 8 m² of bottom: 5 cm deep, so its middle is 20 cm above the water
+    f32 y = height_of(world, boat);
+    std::println(f"floating at {y}");
+    run_time check ((y - 0.2).abs() < 0.01) else "it floats with its bottom 5 cm under the water";
+    GLT::physics::body_state state = sim.state_of(boat).expect("a state");
+    run_time check (std::math::length(state.linear) < 0.01 && (state.mass - 400.0).abs() < 0.01) else "at rest; its mass";
+    run_time check (world.has_resource<GLT::physics::step_hooks>()) else "the hooks are back in the world";
+
+    // a push at the bow end turns it (force at a point), the water rights it again
+    sim.add_impulse_at(boat, std::math::vec3::make(0.0, -800.0, 0.0), state.position + std::math::vec3<f64>::make(0.0, 0.0, 2.0));
+    run_time check (sim.velocity_of(boat).expect("moves").angular.x.abs() > 0.1) else "an impulse at the bow tips it";
+    run(mut sim, mut world, mut events, 6.0);
+    run_time check (sim.velocity_of(boat).expect("moves").angular.x.abs() < 0.01 && (height_of(world, boat) - 0.2).abs() < 0.01)
+        else "the water levels it again";
+
+    // the hook runs once per step, also when a pass takes several
+    u64 before = sim.steps();
+    pass(mut sim, mut world, mut events, 3.0 / 60.0 + 0.001, true);
+    run_time check (sim.steps() - before == 3) else "three steps in a long pass";
+
+    // hooks run in the order they were added; one of the same name replaces it; removed by name
+    world.set_resource(hook_log{});
+    GLT::physics::add_step_hook(mut world, "a", std::unique_ptr<counting_hook>::make(counting_hook{ .name = std::string::from("a") }));
+    GLT::physics::add_step_hook(mut world, "b", std::unique_ptr<counting_hook>::make(counting_hook{ .name = std::string::from("b") }));
+    GLT::physics::add_step_hook(mut world, "a", std::unique_ptr<counting_hook>::make(counting_hook{ .name = std::string::from("A") }));
+    pass(mut sim, mut world, mut events, 2.0 / 60.0 + 0.001, true);
+    run_time check (world.resource<hook_log>().text.as_str() == "AbAb") else "in order, replaced by name, once per step";
+    run_time check (GLT::physics::remove_step_hook(mut world, "b") && !GLT::physics::remove_step_hook(mut world, "b"))
+        else "removed by name";
+
+    // not running: no steps, no hooks
+    world.resource_mut<hook_log>().text.clear();
+    pass(mut sim, mut world, mut events, 1.0, false);
+    run_time check (world.resource<hook_log>().text.is_empty()) else "paused: hooks don't run";
+}
+
+
+void mass_properties() {
+
+    mut std::ecs::world world = session_world();
+    world.set_resource(GLT::physics::settings{ .gravity = std::math::vec3::zero(), .interpolate = false });
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+
+    // the center of mass moved down and back, in a body turned 90° around y and scaled twice
+    std::ecs::entity low = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(0.0, 5.0, 0.0),
+            std::math::quat::from_axis_angle(std::math::vec3::unit_y(), std::math::deg(90.0)), std::math::vec3::splat(2.0)) },
+        GLT::physics::collider{},
+        GLT::physics::rigid_body{ .center_of_mass_offset = std::math::vec3::make(0.0, -0.2, -0.1) });
+    // the same body twice: one with a quarter of the inertia around its x
+    std::ecs::entity plain = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(10.0, 5.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 0.25, 2.0) },
+        GLT::physics::rigid_body{ .mass = 300.0 });
+    std::ecs::entity light = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(20.0, 5.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 0.25, 2.0) },
+        GLT::physics::rigid_body{ .mass = 300.0, .inertia_scale = std::math::vec3::make(0.25, 1.0, 1.0) });
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
+
+    GLT::physics::body_state s = sim.state_of(low).expect("a state");
+    std::math::vec3 shift = (s.center_of_mass - s.position).to<f32>();
+    std::println(f"center of mass {shift} from the origin");
+    // turned 90° around y its back (-z) points to -x; down stays down; twice the size
+    run_time check ((shift.y + 0.4).abs() < 0.001 && (shift.x + 0.2).abs() < 0.001 && shift.z.abs() < 0.001)
+        else "the center of mass is low and back, turned and scaled with the body";
+
+    sim.add_angular_impulse(plain, std::math::vec3::make(30.0, 0.0, 0.0));
+    sim.add_angular_impulse(light, std::math::vec3::make(30.0, 0.0, 0.0));
+    f32 ratio = sim.velocity_of(light).expect("light").angular.x / sim.velocity_of(plain).expect("plain").angular.x;
+    run_time check ((ratio - 4.0).abs() < 0.01) else "a quarter of the inertia around x: four times the roll";
+
+    // a body spinning around y: its point 2 m along x moves 2 m/s along -z, the same from the simulation and the state
+    sim.set_velocity(plain, GLT::physics::velocity{ .angular = std::math::vec3::make(0.0, 1.0, 0.0) });
+    GLT::physics::body_state spinning = sim.state_of(plain).expect("a state");
+    std::math::vec3<f64> tip = spinning.center_of_mass + std::math::vec3<f64>::make(2.0, 0.0, 0.0);
+    std::math::vec3 from_sim = sim.velocity_at(plain, tip).expect("a velocity");
+    std::math::vec3 from_state = GLT::physics::velocity_at(spinning, tip);
+    run_time check ((from_sim.z + 2.0).abs() < 0.001 && std::math::length(from_sim - from_state) < 0.001) else "point velocity";
+
+    // a force at a point off the center of mass turns, a torque turns, a force through it doesn't
+    sim.set_velocity(plain, GLT::physics::velocity{});
+    sim.add_force_at(plain, std::math::vec3::make(0.0, 600.0, 0.0), spinning.center_of_mass + std::math::vec3<f64>::make(0.0, 0.0, 1.0));
+    sim.add_torque(light, std::math::vec3::make(0.0, 100.0, 0.0));
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
+    GLT::physics::velocity v = sim.velocity_of(plain).expect("plain");
+    run_time check (v.linear.y > 0.0 && v.angular.x < -0.001) else "a force at the front lifts and tips it";
+    run_time check (sim.velocity_of(light).expect("light").angular.y > 0.001) else "a torque turns it";
+}
+
+
+void hull_and_height_field() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+
+    // a flat 8 x 8 terrain 1 m apart (7 x 7 m), its corner at (-3.5, 0, -3.5)
+    mut std::darray<f32> flat = default;
+    flat.resize(64, 0.0);
+    std::ecs::entity ground = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(-3.5, 0.0, -3.5)) },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::height_field },
+        GLT::physics::height_field{ .side = 8, .spacing = 1.0, .heights = move flat });
+    // a dynamic hull made from a sphere mesh of radius 0.5
+    std::ecs::entity ball = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 3.0, 0.0)) },
+        GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.5, 16, 8) },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::convex_hull },
+        GLT::physics::rigid_body{});
+    run(mut sim, mut world, mut events, 3.0);
+    run_time check (sim.has_body(ground) && sim.has_body(ball)) else "both have bodies";
+    f32 y = height_of(world, ball);
+    std::println(f"the hull rests at {y}");
+    run_time check ((y - 0.5).abs() < 0.06) else "the hull rests on the height field";
+
+    // raised by 2 m: the body is made again from the new heights
+    for (mut f32& h : world.get_mut<GLT::physics::height_field>(ground).heights.as_mut_span()) { h = 2.0; }
+    world.update();
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    std::option<GLT::physics::hit> top = sim.cast_ray(GLT::physics::ray{
+        .origin = std::math::vec3<f64>::make(2.0, 10.0, 2.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0)
+    });
+    run_time check (top.is_some() && (top.expect("a hit").point.y - 2.0).abs() < 0.01) else "the new heights";
+
+    // a height field with the wrong number of heights gets no body (a warning)
+    world.get_mut<GLT::physics::height_field>(ground).heights.truncate(10);
+    world.update();
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    run_time check (!sim.has_body(ground)) else "10 heights for a side of 8: no body";
+}
+
+
+void joints() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+
+    // a buoy on a 2 m line to the sea floor below it: it hangs 2 m under its anchor point
+    std::ecs::entity buoy = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 10.0, 0.0)) },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::sphere, .radius = 0.3 },
+        GLT::physics::rigid_body{},
+        GLT::physics::joint{ .target = std::math::vec3::make(0.0, 12.0, 0.0), .min = 0.0, .max = 2.0 });
+    run(mut sim, mut world, mut events, 3.0);
+    run_time check (sim.has_joint(buoy)) else "the joint is made";
+    run_time check ((height_of(world, buoy) - 10.0).abs() < 0.05) else "held by the line";
+
+    // made again when the body is (a new collider), and when the joint changes: a longer, springy line
+    world.get_mut<GLT::physics::collider>(buoy).radius = 0.4;
+    run(mut sim, mut world, mut events, 1.0);
+    run_time check (sim.has_joint(buoy) && (height_of(world, buoy) - 10.0).abs() < 0.05) else "the joint is made again";
+    world.get_mut<GLT::physics::joint>(buoy).max = 4.0;
+    run(mut sim, mut world, mut events, 3.0);
+    run_time check ((height_of(world, buoy) - 8.0).abs() < 0.05) else "a 4 m line";
+
+    // two boxes held together by a hinge: the lower one hangs from the upper, which hangs from the world
+    std::ecs::entity upper = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(10.0, 10.0, 0.0)) },
+        GLT::physics::collider{},
+        GLT::physics::rigid_body{},
+        GLT::physics::joint{ .kind = GLT::physics::joint_kind::fixed });
+    std::ecs::entity lower = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(10.0, 9.0, 0.0)) },
+        GLT::physics::collider{},
+        GLT::physics::rigid_body{},
+        GLT::physics::joint{ .kind = GLT::physics::joint_kind::hinge, .other = upper, .anchor = std::math::vec3::make(0.0, 0.5, 0.0),
+            .axis = std::math::vec3::unit_z() });
+    run(mut sim, mut world, mut events, 2.0);
+    run_time check (sim.has_joint(upper) && sim.has_joint(lower)) else "both joints";
+    run_time check ((height_of(world, upper) - 10.0).abs() < 0.02 && (height_of(world, lower) - 9.0).abs() < 0.05)
+        else "welded to the world, hinged to it";
+
+    // the joint removed: the buoy and the lower box fall
+    world.remove<GLT::physics::joint>(buoy);
+    world.destroy(upper);
+    run(mut sim, mut world, mut events, 1.0);
+    run_time check (!sim.has_joint(buoy) && !sim.has_joint(lower)) else "no joints left";
+    run_time check (height_of(world, buoy) < 5.0 && height_of(world, lower) < 5.0) else "nothing holds them";
+}
+
+
+void interpolated() {
+
+    mut std::ecs::world world = session_world();
+    world.set_resource(GLT::physics::settings{ .interpolate = true });
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    (std::ecs::entity floor, std::ecs::entity box) = floor_and_box(mut world, GLT::world::region_id::none());
+
+    // passes of half a step: every other pass steps; in between the box is drawn part of the way between two steps
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
+    for (u32 i : 0..19) { pass(mut sim, mut world, mut events, 1.0 / 120.0, true); }
+    u64 steps = sim.steps();
+    f32 at_step = height_of(world, box);
+    pass(mut sim, mut world, mut events, 1.0 / 480.0, true);
+    pass(mut sim, mut world, mut events, 1.0 / 480.0, true);
+    run_time check (sim.steps() == steps) else "no step in a quarter of a step";
+    f32 drawn = height_of(world, box);
+    f32 body = cast::round<f32>(sim.state_of(box).expect("a state").position.y);
+    std::println(f"drawn at {drawn}, the body at {body}, at the last pass {at_step}");
+    run_time check (drawn < at_step && drawn > body) else "drawn between the last two steps, behind the body";
+
+    // the body falls asleep on the floor: drawn where it is, not between
+    run(mut sim, mut world, mut events, 3.0);
+    pass(mut sim, mut world, mut events, 1.0 / 120.0, true);
+    f32 resting = height_of(world, box);
+    run_time check ((resting - cast::round<f32>(sim.state_of(box).expect("a state").position.y)).abs() < 0.0001)
+        else "at rest: drawn where the body is";
+
+    // moved by hand: drawn there, not slid from where it was
+    world.get_mut<GLT::render::transform>(box).world = std::math::mat4x3::translation(std::math::vec3::make(3.0, 4.0, 0.0));
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, true);
+    run_time check (world.get<GLT::render::transform>(box).world.c3.x == 3.0) else "teleported, not slid";
+}
+
+
 i32 main() {
 
     falls_and_rests();
     changed_components();
     far_region();
+    step_hooks();
+    mass_properties();
+    hull_and_height_field();
+    joints();
+    interpolated();
     std::println("physics: all passed");
     return 0;
 }

@@ -1,5 +1,6 @@
 
 import std;
+import engine::prefab::prefab;
 import engine::world::space;
 import app::state;
 import panel::entity_info;
@@ -15,6 +16,7 @@ import ui::skin;
 import ui::widgets;
 import ui::search;
 import app::outline_edit;
+import engine::script::script;
 
 
 
@@ -88,6 +90,265 @@ namespace GLT::editor {
     }
 
 
+    // An entity field of a script: a list of the named entities (those with the script a ref<T> wants, when it wants
+    // one), and entities dragged from the World panel onto it
+    private bool entity_field(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::script::field_info& f, mut std::ecs::entity& value) {
+
+        mut std::darray<std::ecs::entity> choices = std::darray<std::ecs::entity>::from([std::ecs::entity::null()]);
+        mut std::darray<std::string> names = std::darray<std::string>::from([std::string::from("None")]);
+        std::str wanted = f.target.as_str();
+        world.each([mut &choices, mut &names, &world, wanted](std::ecs::entity e, GLT::world::name& n) {
+            if (!wanted.is_empty()) {
+                mut bool has = false;
+                match (world.find<GLT::script::scripts>(e)) {
+                    std::some(s) => { for (GLT::script::attached& a : s.list) { if (a.name.as_str() == wanted) { has = true; } } },
+                    std::none => {},
+                }
+                if (!has) { return; }
+            }
+            choices.push(e);
+            names.push(n.text.clone());
+        });
+        mut usize at = 0;
+        for (usize i : 0..choices.length()) { if (choices[i] == value) { at = i; } }
+        if (at == 0 && !value.is_null()) {
+            // set, but not one of the list (unnamed, or without the script)
+            choices.push(value);
+            names.push(std::format(f"Entity {value.index}"));
+            at = choices.length() - 1;
+        }
+        mut std::darray<std::str> labels = default;
+        for (std::string& n : names) { labels.push(n.as_str()); }
+        f32 top = w.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 }).y;
+        mut bool changed = w.combo(f.name.as_str(), mut at, labels.as_span());
+        if (changed) { value = choices[at]; }
+        // an entity of the World panel dropped onto the field
+        std::ui::rect below = w.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
+        std::ui::rect r = std::ui::rect{ .x = below.x, .y = top, .width = w.available_width(), .height = below.y - top };
+        bool dragging = st.outline.drag == GLT::editor::outline_drag::entities;
+        bool over = r.contains(st.outline.pointer);
+        if (dragging && over) {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::tokens t = st.tokens;
+            p.list.stroke(r, t.accent, 4.0, 1.5);
+            w.tooltip("Drop to use this entity");
+        }
+        if (!st.outline.dropped.is_empty() && st.clock - st.outline.dropped_clock < 0.25 && r.contains(st.outline.dropped_at)) {
+            value = st.outline.dropped[0];
+            st.outline.dropped = std::darray<std::ecs::entity>{};
+            changed = true;
+        }
+        return changed;
+    }
+
+
+    // The editor of one editable field of a script, by its kind; true when `v` changed
+    private bool script_field(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::script::field_info& f, mut GLT::script::field_value& v) {
+
+        std::str name = f.name.as_str();
+        f64 speed = if (f.step > 0.0) { cast<f64>(f.step) } else { 0.05 };
+        mut bool changed = false;
+        match (f.kind) {
+            GLT::script::field_kind::number => {
+                mut f64 x = 0.0;
+                GLT::script::decode<f64>(v, mut x);
+                changed = if (f.min < f.max) { w.number(name, mut x, cast<f64>(f.min), cast<f64>(f.max)) }
+                    else { w.drag(name, mut x, speed) };
+                if (changed) { v = GLT::script::encode<f64>(name, x); }
+            },
+            GLT::script::field_kind::integer => {
+                mut i64 x = 0;
+                GLT::script::decode<i64>(v, mut x);
+                changed = if (f.min < f.max) { w.number(name, mut x, cast::saturate<i64>(f.min), cast::saturate<i64>(f.max)) }
+                    else { w.drag(name, mut x, if (f.step > 0.0) { cast<f64>(f.step) } else { 0.25 }) };
+                if (changed) { v = GLT::script::encode<i64>(name, x); }
+            },
+            GLT::script::field_kind::boolean => {
+                mut bool x = false;
+                GLT::script::decode<bool>(v, mut x);
+                changed = w.boolean(name, mut x);
+                if (changed) { v = GLT::script::encode<bool>(name, x); }
+            },
+            GLT::script::field_kind::vec2 => {
+                mut std::math::vec2 x = default;
+                GLT::script::decode<std::math::vec2>(v, mut x);
+                mut std::ui::immediate::scope row = w.row();
+                changed = row.drag(name, mut x.x, speed);
+                changed = row.drag("", mut x.y, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec2>(name, x); }
+            },
+            GLT::script::field_kind::vec3 => {
+                mut std::math::vec3 x = default;
+                GLT::script::decode<std::math::vec3>(v, mut x);
+                mut std::ui::immediate::scope row = w.row();
+                changed = row.drag(name, mut x.x, speed);
+                changed = row.drag("", mut x.y, speed) || changed;
+                changed = row.drag("", mut x.z, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec3>(name, x); }
+            },
+            GLT::script::field_kind::vec4 => {
+                mut std::math::vec4 x = default;
+                GLT::script::decode<std::math::vec4>(v, mut x);
+                mut std::ui::immediate::scope row = w.row();
+                changed = row.drag(name, mut x.x, speed);
+                changed = row.drag("", mut x.y, speed) || changed;
+                changed = row.drag("", mut x.z, speed) || changed;
+                changed = row.drag("", mut x.w, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec4>(name, x); }
+            },
+            GLT::script::field_kind::text => {
+                mut std::string x = default;
+                GLT::script::decode<std::string>(v, mut x);
+                changed = w.input_text(name, mut x);
+                if (changed) { v = GLT::script::encode<std::string>(name, x); }
+            },
+            GLT::script::field_kind::entity => {
+                mut std::ecs::entity x = v.entity;
+                changed = GLT::editor::entity_field(mut w, mut st, mut world, f, mut x);
+                if (changed) {
+                    v.kind = GLT::script::field_kind::entity;
+                    v.entity = x;
+                }
+            },
+            GLT::script::field_kind::other => {
+                std::string shown = GLT::script::text_of(v);
+                w.muted(f"{name}: {shown.as_str()} (set in code)");
+            },
+            GLT::script::field_kind::vec3_list => {
+                // a row per point (x, y, z and a minus), a plus under them
+                mut std::darray<std::math::vec3> points = default;
+                GLT::script::decode<std::darray<std::math::vec3>>(v, mut points);
+                usize n = points.length();
+                if (f.handle) { w.muted(f"{name}: {n} points (handles in the View)"); } else { w.muted(f"{name}: {n} points"); }
+                mut std::option<usize> gone = std::none;
+                // three fields sharing the row, the minus after them
+                f32 each = ((w.available_width() - 40.0) / 3.0).floor().max(40.0);
+                for (usize i : 0..points.length()) {
+                    mut std::ui::immediate::scope row = w.id(cast<u64>(i) + 1).row();
+                    changed = row.width(std::ui::px(each)).drag("", mut points[i].x, speed) || changed;
+                    changed = row.width(std::ui::px(each)).drag("", mut points[i].y, speed) || changed;
+                    changed = row.width(std::ui::px(each)).drag("", mut points[i].z, speed) || changed;
+                    if (row.icon_button(std::ui::icon::minus, "Remove the point")) { gone = std::some(i); }
+                }
+                match (gone) {
+                    std::some(i) => {
+                        _ = points.remove(i);
+                        changed = true;
+                    },
+                    std::none => {},
+                }
+                if (w.button("Add point")) {
+                    // after the last one, a step further along z (a new sensor behind the others)
+                    std::math::vec3 next = if (points.is_empty()) { std::math::vec3::zero() }
+                        else { points[points.length() - 1] + std::math::vec3::make(0.0, 0.0, 0.5) };
+                    points.push(next);
+                    changed = true;
+                }
+                if (changed) { v = GLT::script::encode<std::darray<std::math::vec3>>(name, points); }
+            },
+        }
+        return changed;
+    }
+
+
+    // The scripts section: each attached script with its switch, the editor of each editable field and a button that
+    // takes it off, then the game code's scripts it hasn't yet to add
+    private void scripts_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        GLT::script::registry& registry, std::ecs::entity e) {
+
+        mut GLT::script::scripts edited = match (world.find<GLT::script::scripts>(e)) {
+            std::some(s) => s.clone(),
+            std::none => return,
+        };
+        mut bool changed = false;
+        mut std::option<usize> remove_at = std::none;
+        for (usize i : 0..edited.list.length()) {
+            std::string name = edited.list[i].name.clone();
+            mut std::ui::immediate::scope one = w.id(std::hash(name.as_str()) ^ cast<u64>(i));
+            {
+                mut std::ui::immediate::scope head = one.row();
+                f32 room = (head.available_width() - 84.0).max(80.0);
+                if (head.width(std::ui::px(room)).toggle(name.as_str(), mut edited.list[i].enabled)) { changed = true; }
+                if (head.button("Remove")) { remove_at = std::some(i); }
+            }
+            match (registry.find(name.as_str())) {
+                std::none => {
+                    one.muted(f"Not in the game code: build it (<project>/code), or remove the script");
+                },
+                std::some(table) => {
+                    std::darray<GLT::script::field_value> defaults = GLT::script::defaults_of(*table);
+                    for (GLT::script::field_info& f : (*table).fields) {
+                        if (!f.editable) { continue; }
+                        mut std::option<usize> kept = std::none;
+                        for (usize j : 0..edited.list[i].values.length()) {
+                            if (edited.list[i].values[j].name.as_str() == f.name.as_str()) { kept = std::some(j); }
+                        }
+                        mut GLT::script::field_value v = match (kept) {
+                            std::some(j) => edited.list[i].values[j].clone(),
+                            std::none => {
+                                mut GLT::script::field_value d = GLT::script::field_value{ .name = f.name.clone(), .kind = f.kind };
+                                for (GLT::script::field_value& c : defaults) { if (c.name.as_str() == f.name.as_str()) { d = c.clone(); } }
+                                move d
+                            },
+                        };
+                        mut std::ui::immediate::scope field = one.id(std::hash(f.name.as_str()));
+                        if (GLT::editor::script_field(mut field, mut st, mut world, f, mut v)) {
+                            match (kept) {
+                                std::some(j) => { edited.list[i].values[j] = move v; },
+                                std::none => { edited.list[i].values.push(move v); },
+                            }
+                            changed = true;
+                        }
+                    }
+                },
+            }
+            std::ui::styled::gap(mut one, 4.0);
+        }
+        match (remove_at) {
+            std::some(i) => {
+                std::string gone = edited.list[i].name.clone();
+                _ = edited.list.remove(i);
+                changed = true;
+                GLT::editor::notify(mut st, std::format(f"Removed the script {gone.as_str()}").as_str(), false);
+            },
+            std::none => {},
+        }
+
+        // the game code's scripts it hasn't yet
+        mut std::darray<std::str> labels = std::darray<std::str>::from(["Add script"]);
+        mut std::darray<std::shared_ptr<GLT::script::class_table>> offered = default;
+        for (std::shared_ptr<GLT::script::class_table>& c : registry.classes()) {
+            mut bool attached = false;
+            for (GLT::script::attached& a : edited.list) { if (a.name.as_str() == (*c).name.as_str()) { attached = true; } }
+            if (attached) { continue; }
+            offered.push(c.clone());
+        }
+        for (std::shared_ptr<GLT::script::class_table>& c : offered) { labels.push((*c).name.as_str()); }
+        if (offered.is_empty()) {
+            if (registry.classes().is_empty()) {
+                w.muted(f"No scripts yet: the game code (<project>/code) has none, or isn't built");
+            }
+        } else {
+            mut usize picked = 0;
+            if (w.width(std::ui::px(w.available_width().max(120.0))).combo("", mut picked, labels.as_span()) && picked > 0) {
+                GLT::script::class_table& chosen = *offered[picked - 1];
+                edited.list.push(GLT::script::attached{
+                    .name = chosen.name.clone(),
+                    .values = GLT::script::defaults_of(chosen)
+                });
+                changed = true;
+                GLT::editor::notify(mut st, std::format(f"Added the script {chosen.name.as_str()}").as_str(), false);
+            }
+        }
+        if (changed) {
+            world.get_mut<GLT::script::scripts>(e).list = std::take(mut edited.list);
+            GLT::editor::region_changed(mut world, e);
+        }
+    }
+
+
     private bool listed(std::span<std::string> names, std::str name) {
 
         for (std::string& n : names) { if (n.as_str() == name) { return true; } }
@@ -96,6 +357,19 @@ namespace GLT::editor {
 
 
     // Whether the component section `type_name` is open: as chosen by hand, else as Settings say it starts
+    // The Inspector's widgets: numbers with a range as wide fields that show how far they are (dragged sideways, a
+    // double click types), like those without one; the rest as the theme has them
+    private std::ui::widget_set inspector_widgets(std::ui::immediate::scope& w) {
+
+        return std::ui::widget_set{
+            .boolean = w.ctx.look.controls.boolean,
+            .ranged = std::ui::number_widget::drag,
+            .unranged = std::ui::number_widget::drag,
+            .density = 1.0,
+        };
+    }
+
+
     private bool section_open(GLT::editor::state& st, std::str type_name) {
 
         match (st.inspector.chosen.get(std::string::from(type_name))) {
@@ -410,6 +684,27 @@ namespace GLT::editor {
             },
             std::none => {},
         }
+        // a prefab instance (or a part one made): its prefab, and what can be done with what it changed
+        std::option<std::ecs::entity> owner = GLT::prefab::instance_of(world, e);
+        std::darray<u64> overridden = GLT::prefab::overrides_of(world, e);
+        match (owner) {
+            std::some(root) => {
+                std::ui::styled::gap(mut w, 4.0);
+                std::str prefab_path = world.get<GLT::prefab::instance>(root).prefab.path();
+                usize changes = world.get<GLT::prefab::instance>(root).overrides.length();
+                if (root == e) { w.muted(f"Instance of {prefab_path} · {changes} overrides"); }
+                else { w.muted(f"Part of an instance of {prefab_path} · {overridden.length()} overrides here"); }
+                mut std::ui::immediate::scope row = w.row();
+                if (row.button("Open prefab")) { GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::open, e); }
+                if (row.button("Revert all")) { GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::revert_all, e); }
+                row.tooltip("Every change of the instance taken back: it is as its prefab again");
+                if (row.button("Apply all")) { GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::apply_all, e); }
+                row.tooltip("Every change of the instance made the prefab's: every instance gets it");
+                if (row.button("Unpack")) { GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::unpack, e); }
+                row.tooltip("Plain entities from now on, no longer linked to the prefab");
+            },
+            std::none => {},
+        }
         std::ui::styled::gap(mut w, 8.0);
         GLT::editor::panel_heading(mut w, st, "components", std::format(f"{names.length()}").as_str());
 
@@ -439,6 +734,9 @@ namespace GLT::editor {
                     std::none => false,
                 }
             };
+            // an instance's change of this component: marked, with revert and apply on the header
+            u64 hash = world.persist_hash_named(type_name).value_or(0);
+            bool is_override = hash != 0 && overridden.contains(hash);
             mut std::ui::immediate::scope section = body.id(std::hash(type_name));
             {
                 std::ui::rect r = section.allocate(std::ui::vec2{ .x = section.available_width(), .y = head_h });
@@ -449,6 +747,9 @@ namespace GLT::editor {
                     .width = bin_w,
                     .height = bin_w
                 };
+                f32 tool_x = if (removable) { bin.x - (2.0 * k).round() } else { r.right() - (3.0 * k).round() };
+                std::ui::rect apply_r = std::ui::rect{ .x = tool_x - bin_w, .y = bin.y, .width = bin_w, .height = bin_w };
+                std::ui::rect revert_r = std::ui::rect{ .x = apply_r.x - bin_w - (2.0 * k).round(), .y = bin.y, .width = bin_w, .height = bin_w };
                 // the head, then the bin on it (the last one under the mouse takes it)
                 std::ui::immediate::response head = section.interact(std::hash("inspector section"), r);
                 std::ui::immediate::response bin_resp = if (removable) {
@@ -458,7 +759,17 @@ namespace GLT::editor {
                     std::string tip = std::format(f"Remove {label.as_str()} from the entity");
                     section.tooltip(tip.as_str());
                 }
-                if (bin_resp.clicked) { remove_type = std::some(std::string::from(type_name)); }
+                std::ui::immediate::response revert_resp = if (is_override) {
+                    section.interact(std::hash("inspector revert"), revert_r)
+                } else { std::ui::immediate::response{} };
+                if (is_override && revert_resp.state.hovered) { section.tooltip("Revert: the prefab's value again"); }
+                std::ui::immediate::response apply_resp = if (is_override) {
+                    section.interact(std::hash("inspector apply"), apply_r)
+                } else { std::ui::immediate::response{} };
+                if (is_override && apply_resp.state.hovered) { section.tooltip("Apply to the prefab: every instance gets it"); }
+                if (revert_resp.clicked) { GLT::editor::ask_prefab_component(mut st, GLT::editor::prefab_task::revert, e, hash); }
+                else if (apply_resp.clicked) { GLT::editor::ask_prefab_component(mut st, GLT::editor::prefab_task::apply, e, hash); }
+                else if (bin_resp.clicked) { remove_type = std::some(std::string::from(type_name)); }
                 else if (head.clicked) { st.inspector.chosen.insert(std::string::from(type_name), !open); }
                 mut std::ui::painter p = section.painter();
                 // the accent tells the sections apart: strong while open, faint while closed, with a bar on the left
@@ -485,8 +796,26 @@ namespace GLT::editor {
                 f32 lx = r.x + (50.0 * k).round();
                 f32 ly = r.y + ((head_h - strong.size * 1.25) * 0.5).round();
                 f32 lw = p.text(std::ui::vec2{ .x = lx, .y = ly }, label.as_str(), strong);
+                // overridden: a mark in the prefab colour, revert and apply
+                if (is_override) {
+                    std::ui::color mark = std::ui::color::hex(0x7FD4A8);
+                    p.list.fill(std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = (3.0 * k).round(), .height = head_h - 6.0 }, mark, 1.5);
+                    f32 ts = (13.0 * k).round();
+                    p.list.draw_icon(std::ui::icon::undo, std::ui::rect{
+                        .x = revert_r.x + ((bin_w - ts) * 0.5).round(),
+                        .y = revert_r.y + ((bin_w - ts) * 0.5).round(),
+                        .width = ts,
+                        .height = ts
+                    }, t.muted.mix(mark, revert_resp.state.hover));
+                    p.list.draw_icon(std::ui::icon::save, std::ui::rect{
+                        .x = apply_r.x + ((bin_w - ts) * 0.5).round(),
+                        .y = apply_r.y + ((bin_w - ts) * 0.5).round(),
+                        .width = ts,
+                        .height = ts
+                    }, t.muted.mix(mark, apply_resp.state.hover));
+                }
                 // the type's full name, faint, where there is room (left of the bin)
-                f32 right = if (removable) { bin.x - (4.0 * k).round() } else { r.right() - (10.0 * k).round() };
+                f32 right = if (is_override) { revert_r.x - (4.0 * k).round() } else if (removable) { bin.x - (4.0 * k).round() } else { r.right() - (10.0 * k).round() };
                 std::ui::text_style mono = GLT::editor::ui_mono((10.5 * k).round(), t.faint);
                 f32 tw = p.measure(type_name, mono).x;
                 if (lx + lw + tw + 24.0 < right) {
@@ -513,10 +842,14 @@ namespace GLT::editor {
                     GLT::editor::material_section(mut section, mut st, mut world, mut services.materials, e);
                 } else if (type_name == std::type_name<GLT::render::mesh>()) {
                     GLT::editor::mesh_section(mut section, mut world, services.assets, e);
+                } else if (type_name == std::type_name<GLT::script::scripts>()) {
+                    mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
+                    GLT::editor::scripts_section(mut fat, mut st, mut world, services.scripts, e);
                 } else {
                     match (entry) {
                         std::some(en) => {
-                            mut std::ui::immediate::scope drawn = section.id(en.id);
+                            mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
+                            mut std::ui::immediate::scope drawn = fat.id(en.id);
                             std::ui::edit edited = unsafe { (en.draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&drawn),
                                 cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) };
                             if (edited.changed) { GLT::editor::region_changed(mut world, e); }

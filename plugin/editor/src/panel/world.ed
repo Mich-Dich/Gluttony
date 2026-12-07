@@ -3,6 +3,8 @@ import std;
 import engine::render::scene;
 import engine::world::space;
 import engine::world::naming;
+import engine::prefab::prefab;
+import engine::render::follow;
 import app::state;
 import app::outline;
 import app::outline_edit;
@@ -68,6 +70,7 @@ namespace GLT::editor {
         u32                                         region = 0;
         std::string                                 path = default;
         bool                                        whole = false;
+        std::ecs::entity                            entity = std::ecs::entity::null();     // an entity's row: dropped on, the entities become its children
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -246,7 +249,7 @@ namespace GLT::editor {
             },
             GLT::editor::outline_kind::entity => {
                 GLT::editor::outline_entity& x = model.entities()[cast<usize>(r.ref)];
-                return GLT::editor::action_target{ .region = x.region, .path = x.path.clone() };
+                return GLT::editor::action_target{ .region = x.region, .path = x.path.clone(), .entity = x.entity };
             },
         }
     }
@@ -444,6 +447,21 @@ namespace GLT::editor {
                 cursor = back.cursor;
             }
             if (back.clicked) { background_clicked = true; }
+            // a selection picked elsewhere (the View): its row scrolled into view once the rows show it
+            if (st.outline.reveal) {
+                match (model.index_of(st.selected)) {
+                    std::some(wanted) => {
+                        for (usize i : 0..rows.length()) {
+                            if (rows[i].kind != GLT::editor::outline_kind::entity || rows[i].ref != wanted) { continue; }
+                            f32 top = all.y + row_h * cast::round<f32>(i);
+                            if (top < clip.y) { list.scroll_by(top - clip.y - row_h); }
+                            else if (top + row_h > clip.bottom()) { list.scroll_by(top + row_h - clip.bottom() + row_h); }
+                            st.outline.reveal = false;
+                        }
+                    },
+                    std::none => { st.outline.reveal = false; },
+                }
+            }
             usize first = cast::saturate<usize>(((clip.y - all.y) / row_h).floor().max(0.0));
             usize last = cast::saturate<usize>(((clip.bottom() - all.y) / row_h).ceil().max(0.0)).min(rows.length());
             for (usize i : first..last) {
@@ -542,8 +560,7 @@ namespace GLT::editor {
                     }
                 }
                 bool dropping_here = match (drop_on) {
-                    std::some(d) => d.kind == row.kind && d.ref == row.ref
-                        && row.kind != GLT::editor::outline_kind::entity,
+                    std::some(d) => d.kind == row.kind && d.ref == row.ref,
                     std::none => false,
                 };
 
@@ -873,6 +890,13 @@ namespace GLT::editor {
             };
             _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = cursor.x + 14.0, .y = cursor.y + 6.0 }, what.as_str(), t.on_accent, t.accent);
         }
+        st.outline.pointer = cursor;
+        // entities let go outside the panel: an Inspector field may take them
+        if (!st.input.left_down && st.outline.drag == GLT::editor::outline_drag::entities && !any_hovered) {
+            st.outline.dropped = st.outline.selection.clone();
+            st.outline.dropped_at = cursor;
+            st.outline.dropped_clock = st.clock;
+        }
         if (st.input.escape && st.outline.drag != GLT::editor::outline_drag::none) {
             st.outline.drag = GLT::editor::outline_drag::none;
         }
@@ -930,6 +954,42 @@ namespace GLT::editor {
                             }
                             if (menu.menu_item(std::ui::icon::trash, if (many) { "Delete all" } else { "Delete" }, "Del")) {
                                 asked = GLT::editor::outline_action::delete_selection;
+                            }
+                            // prefabs: make one of this tree, or what an instance offers
+                            // (the row may be from a model that changed under the menu: a session switched)
+                            std::ecs::entity picked = if (cast<usize>(row.ref) < model.entities().length()) {
+                                model.entities()[cast<usize>(row.ref)].entity
+                            } else { std::ecs::entity::null() };
+                            if (world.alive(picked)) {
+                                std::option<std::ecs::entity> owner = GLT::prefab::instance_of(world, picked);
+                                if (owner.is_none() && !world.has<GLT::prefab::editor_only>(picked)
+                                    && menu.menu_item(std::ui::icon::layers, "Create prefab", "")) {
+                                    GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::create, picked);
+                                    menu.close_popup();
+                                }
+                                if (owner.is_some()) {
+                                    if (menu.menu_item(std::ui::icon::layers, "Open prefab", "")) {
+                                        GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::open, picked);
+                                        menu.close_popup();
+                                    }
+                                    if (menu.menu_item(std::ui::icon::undo, "Revert instance", "")) {
+                                        GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::revert_all, picked);
+                                        menu.close_popup();
+                                    }
+                                    if (menu.menu_item(std::ui::icon::save, "Apply instance to prefab", "")) {
+                                        GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::apply_all, picked);
+                                        menu.close_popup();
+                                    }
+                                    if (menu.menu_item(std::ui::icon::none, "Unpack prefab", "")) {
+                                        GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::unpack, picked);
+                                        menu.close_popup();
+                                    }
+                                }
+                                if (world.parent_of(picked).is_some() && !GLT::prefab::is_generated(world, picked)
+                                    && menu.menu_item(std::ui::icon::none, "Unparent", "")) {
+                                    GLT::editor::ask_prefab(mut st, GLT::editor::prefab_task::unparent, picked);
+                                    menu.close_popup();
+                                }
                             }
                         },
                         _ => {
@@ -1104,7 +1164,28 @@ namespace GLT::editor {
                         }
                     },
                     std::none => {
-                        if (st.outline.drag == GLT::editor::outline_drag::entities) {
+                        if (st.outline.drag == GLT::editor::outline_drag::entities && !target.entity.is_null()) {
+                            // onto an entity: they become its children and follow it from where they are
+                            mut usize refused = 0;
+                            for (std::ecs::entity e : chosen) {
+                                if (e == target.entity || !world.alive(e)) { continue; }
+                                if (GLT::prefab::is_generated(world, e)) {
+                                    refused += 1;
+                                    continue;
+                                }
+                                GLT::render::attach(mut world, e, target.entity);
+                                GLT::editor::region_changed(mut world, e);
+                            }
+                            if (refused > 0) {
+                                GLT::editor::notify(mut st, "Parts of a prefab instance stay where the prefab has them: open the prefab to change them", true);
+                            }
+                        } else if (st.outline.drag == GLT::editor::outline_drag::entities) {
+                            // into a folder or a region: from under their parents too
+                            for (std::ecs::entity e : chosen) {
+                                if (world.alive(e) && world.parent_of(e).is_some() && !GLT::prefab::is_generated(world, e)) {
+                                    GLT::render::detach(mut world, e);
+                                }
+                            }
                             GLT::editor::move_to_folder(mut world, chosen.as_span(), target.region, into);
                         }
                     },

@@ -56,6 +56,12 @@ i32 main() {
     run_time check (m.parameters[3].usage == GLT::render::texture_usage::linear
         && m.parameters[3].wrap == GLT::render::texture_wrap::clamp) else "texture attributes";
     run_time check (m.header.as_str() == "// a sample\n") else "the header comment is kept";
+    run_time check (!m.settings.depth_write) else "translucent surfaces don't write depth unless asked";
+    GLT::render::material_source layered = GLT::render::parse_material(
+        "material {\n    blend = translucent;\n    depth_write = true;\n}\nvoid surface(surface_input i, inout surface_output o) { }\n")
+        .expect("a layered material reads");
+    run_time check (layered.settings.depth_write && GLT::render::write_material(layered).as_str().contains("depth_write = true;"))
+        else "depth_write reads and is written back";
     run_time check (m.code.as_str().contains("// the code")) else "comments before the code stay with it";
     std::string written = GLT::render::write_material(m);
     GLT::render::material_source again = GLT::render::parse_material(written.as_str()).expect("the written text reads");

@@ -1,7 +1,9 @@
 
 import std;
 import app::state;
+import engine::script::script;
 import engine::game::session_manager;
+import engine::game::session;
 import engine::platform::window_system;
 import engine::platform::window_types;
 
@@ -28,6 +30,24 @@ namespace GLT::editor {
     // The active camera with the lowest order, the one the Scene shows
     std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world);
 
+    // The selected entity's script points that are handles (st.world.handles), and the one being dragged moved to
+    // where the View's cursor wants it (written into the entity's scripts component)
+    void update_handles(mut GLT::editor::state& st, mut std::ecs::world& world, GLT::script::registry& scripts);
+
+    // The session the editor edits: the open prefab's in prefab mode, else the primary one (the world)
+    GLT::game::session_id edited_session(GLT::editor::state& st, GLT::game::session_manager& sessions);
+
+    // Where something dropped on the View at `at` (a share of the View, 0 to 1) goes: where the ray from the View's
+    // camera meets the ground (y 0) not too far away, else 10 meters in front of the camera; upright
+    std::math::mat4x3 drop_place(GLT::editor::state& st, mut std::ecs::world& world, std::ui::vec2 at);
+
+    // A prefab editor's helpers for a prefab that has none: their root (editor_only) with a sun and a sky under it
+    std::ecs::entity default_helpers(mut std::ecs::world& world);
+
+    // A content-relative path for a new prefab called `base` that nothing is at: "prefab/<base>.gprefab", or with
+    // " 2", " 3", ... after the name
+    std::string free_prefab_path(GLT::editor::state& st, std::str base);
+
     // Where the main window's keyboard and mouse go this pass (GLT::game::session_manager::focus, player 0 of that
     // session). Editing: the edited session while the right button is held over the Scene, so its camera flies (a
     // GLT::game::spectator: the mouse turns it, W A S D move it, Space up and Tab down, Shift faster, the wheel changes
@@ -38,6 +58,28 @@ namespace GLT::editor {
 
     // The Scene's overlay for this pass: every region's bounds and every link, seen from the scene's camera
     void update_overlay(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+    // The View's gizmo for this pass (st.gizmo_live): the drag the View made applied to the selection (put back when it
+    // was cancelled), where the selection is as the View's camera sees it, and the selection's outlines (the debug
+    // drawing's "editor selection" layer). Playing: nothing, and no outlines
+    void update_gizmo(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+    // The icons of the entities without a mesh the View's camera sees this pass (st.scene.icons): lights by their
+    // kind, cameras (not the one the View looks through). Playing: none
+    void update_icons(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+    // The click on the View the last pass asked to pick (st.scene.pick): the nearest entity under it as the View's
+    // camera sees it (its geometry's triangles; a small box around one without geometry, lights and cameras have icons)
+    // becomes the selection (Ctrl toggles it, Shift adds it); a click on nothing clears the selection. The World panel
+    // opens what the picked entity is in. Playing: nothing
+    void update_pick(mut GLT::editor::state& st, mut std::ecs::world& world);
+
+    // Opens the World panel's regions, folders and parents the selection is in, so its rows show
+    void reveal_selection(mut GLT::editor::state& st, std::ecs::world& world);
+
+    // Gives the edited world a camera when it has none to fly once its regions are read: a global "Camera" (always
+    // there, saved with the world), where the renderer looks from without one
+    void ensure_camera(mut GLT::editor::state& st, mut std::ecs::world& world);
 
     // The status bar's world line
     void update_world_status(mut GLT::editor::state& st, std::ecs::world& world);

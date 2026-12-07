@@ -11,11 +11,12 @@ import jolt::world;
 // FORWARD DECLARATIONS ================================================================================================
 
 // A session's simulation on Jolt (jolt::world, built with f64 positions): one body per entity with a collider, at its
-// place in the world (its transform through its region's frame). Every pass it matches the bodies to the components:
-// new colliders get bodies, changed ones are rebuilt, entities that were moved by something else (the editor, game
-// code, a teleport) are put where they are now, and bodies of entities that are gone (destroyed, their region
-// unloaded) are removed. While the session runs it steps in fixed steps and writes the dynamic entities' transforms
-// back in their regions' frames
+// place in the world (its transform through its region's frame), and one joint per entity with a joint component.
+// Every pass it matches them to the components: new colliders get bodies, changed ones are rebuilt, entities that were
+// moved by something else (the editor, game code, a teleport) are put where they are now, and bodies of entities that
+// are gone (destroyed, their region unloaded) are removed. While the session runs it steps in fixed steps (run_pass
+// calls the step hooks before each) and writes the dynamic entities' transforms back in their regions' frames, between
+// the last two steps so motion is smooth whatever the frame rate
 
 namespace physics_plugin {
 
@@ -32,8 +33,21 @@ namespace physics_plugin {
         GLT::physics::collider                      collider = default;
         std::option<GLT::physics::rigid_body>       rigid = std::none;
         std::math::vec3                             scale = std::math::vec3::make(1.0, 1.0, 1.0);
-        jolt::placement                             placed = default;    // put or last read: else something moved it
-        u64                                         geometry = 0;        // a mesh collider's geometry when made
+        jolt::placement                             placed = default;    // where the entity's transform shows it
+        jolt::placement                             previous = default;  // the body before the last step
+        u64                                         geometry = 0;        // a mesh or hull collider's geometry when made
+        u64                                         heights = 0;         // a height field collider's heights when made
+        bool                                        between = false;     // its transform shows it between two steps
+    }
+
+
+    // A joint made from an entity's joint component, between the bodies it had then
+    struct joint_record {
+
+        jolt::joint_id                              joint = default;
+        GLT::physics::joint                         made = default;
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;         // none: the world
     }
 
 
@@ -65,9 +79,11 @@ namespace physics_plugin {
     // Where `e` (with a transform) is in the world
     physics_plugin::entity_place place_of(std::ecs::world& world, std::ecs::entity e);
 
-    // The shape of `c` for an entity scaled by `scale`; a mesh collider takes the triangles of `geometry`
+    // The shape of `c` for an entity scaled by `scale`: a mesh or hull collider takes the points of `geometry`, a
+    // height field collider `heights`; `rigid` moves its center of mass
     std::result<jolt::shape, jolt::error> shape_of(GLT::physics::collider& c, std::math::vec3 scale,
-        std::option<GLT::render::geometry_data&> geometry);
+        std::option<GLT::render::geometry_data&> geometry, std::option<GLT::physics::height_field&> heights,
+        std::option<GLT::physics::rigid_body&> rigid);
 
     // TEMPLATE DECLARATION ============================================================================================
 
@@ -79,7 +95,13 @@ namespace physics_plugin {
         // An empty world with the settings of `world` (GLT::physics::settings, or its defaults)
         static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world);
 
-        void update(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override;
+        void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override;
+
+        std::option<f32> step_due() override;
+
+        void step(mut std::event::router& events) mut override;
+
+        void end_pass(mut std::ecs::world& world) mut override;
 
         void stop(mut std::ecs::world& world) mut override;
 
@@ -95,15 +117,29 @@ namespace physics_plugin {
 
         u32 active_body_count() override;
 
+        std::option<GLT::physics::body_state> state_of(std::ecs::entity e) override;
+
         std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e) override;
+
+        std::option<std::math::vec3> velocity_at(std::ecs::entity e, std::math::vec3<f64> at) override;
 
         void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut override;
 
         void add_impulse(std::ecs::entity e, std::math::vec3 impulse) mut override;
 
+        void add_impulse_at(std::ecs::entity e, std::math::vec3 impulse, std::math::vec3<f64> at) mut override;
+
+        void add_angular_impulse(std::ecs::entity e, std::math::vec3 impulse) mut override;
+
         void add_force(std::ecs::entity e, std::math::vec3 force) mut override;
 
+        void add_force_at(std::ecs::entity e, std::math::vec3 force, std::math::vec3<f64> at) mut override;
+
+        void add_torque(std::ecs::entity e, std::math::vec3 torque) mut override;
+
         void wake_up(std::ecs::entity e) mut override;
+
+        bool has_joint(std::ecs::entity e) override;
 
         void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut override;
 

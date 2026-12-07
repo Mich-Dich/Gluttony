@@ -10,6 +10,12 @@
 
 const float PI = 3.14159265358979;
 
+// The world is cut into tiles of this many meters on each axis for the materials: camera_world is where the camera is in
+// its tile, camera_tile which tile (the camera is at camera_tile * WORLD_TILE + camera_world). Positions in the shaders
+// are relative to the camera, so camera_world + world_position is a world position that stays precise however far from
+// the origin the camera is, for anything that repeats every WORLD_TILE meters or a fraction of it (waves, tiling)
+const float WORLD_TILE = 4096.0;
+
 // A texture parameter: an image and a sampler of the renderer's tables. Read it with sample_texture
 struct texture_slot {
     uint image;
@@ -27,6 +33,8 @@ struct surface_input {
     vec2  screen_uv;            // where on the screen, 0 to 1 from the top left
     float time;                 // seconds since the renderer started
     bool  front_facing;
+    vec3  camera_world;         // where the camera is in its tile of the world (0 to WORLD_TILE on each axis)
+    vec3  camera_tile;          // which tile (whole numbers)
 };
 
 // What surface() decides. The renderer fills in the defaults before it calls surface()
@@ -49,6 +57,8 @@ struct vertex_data {
     vec2  uv;
     vec4  color;
     float time;
+    vec3  camera_world;         // as in surface_input (read only)
+    vec3  camera_tile;
 };
 
 // A texel of `t` at `uv`, filtered with the parameter's sampler. sample_texture picks the mip level from the screen

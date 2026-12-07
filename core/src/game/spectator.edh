@@ -24,7 +24,7 @@ namespace GLT::game {
     @std::ecs::transient
     struct spectator_actions {
 
-        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x e=+y q=-y" }
+        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x e=+y q=-y space=+y" }
         std::math::vec3                             move = default;
 
         @GLT::input::bind{ .to = "mouse_delta" }

@@ -7,6 +7,7 @@ import panel::console;
 import panel::content;
 import panel::inspector;
 import panel::mesh;
+import engine::edit::history;
 import panel::profiler;
 import panel::material_editor;
 import panel::viewport;
@@ -30,7 +31,9 @@ namespace GLT::editor {
     private compile_time std::str viewport_space = "viewport";
 
 
-    private compile_time std::str mesh_space = "mesh editor";
+    private compile_time std::str mesh_space = "mesh editor";           // the single mesh editor's, before meshes had windows
+    // the dockspaces of documents start with this (a workspace saved with some forgets them at start)
+    private compile_time std::str document_space_prefix = "document ";
 
     // MACROS ==========================================================================================================
 
@@ -51,9 +54,10 @@ namespace GLT::editor {
     // opened
     private std::ui::dock::layout start_layout() {
 
-        mut std::ui::dock::layout l = std::ui::dock::tabs([GLT::editor::viewport_name, GLT::editor::mesh_editor_name,
+        mut std::ui::dock::layout l = std::ui::dock::tabs([GLT::editor::viewport_name,
             GLT::editor::editor_settings_name, GLT::editor::game_settings_name, GLT::editor::profiler_name,
-            GLT::editor::material_window_name]);
+            GLT::editor::material_window_name, GLT::editor::mesh_report_name]);
+        l.close(GLT::editor::mesh_report_name);
         l.close(GLT::editor::editor_settings_name);
         l.close(GLT::editor::game_settings_name);
         l.close(GLT::editor::profiler_name);
@@ -74,16 +78,6 @@ namespace GLT::editor {
     }
 
 
-    // The mesh editor's own dockspace: the preview in the middle, the outliner and the rendering analysis left, the
-    // mesh's settings right (what is watched on one side while the other is changed)
-    private std::ui::dock::layout mesh_layout() {
-
-        return std::ui::dock::split_x(0.24, std::ui::dock::tabs([GLT::editor::mesh_outliner_name]),
-            std::ui::dock::split_x(0.69, std::ui::dock::tabs([GLT::editor::mesh_view_name]),
-                std::ui::dock::tabs([GLT::editor::mesh_details_name])));
-    }
-
-
     // The nested dockspaces and the rules, which aren't saved with a layout. The scene stays in the viewport and the
     // mesh editor's panels in the mesh editor; World, Inspector, Content and Console start in the viewport but may go
     // anywhere
@@ -92,7 +86,7 @@ namespace GLT::editor {
         ws.nest(GLT::editor::viewport_space, GLT::editor::viewport_name, GLT::editor::viewport_layout());
         ws.restrict(GLT::editor::scene_name, GLT::editor::viewport_space);
         ws.restrict(GLT::editor::viewport_name, GLT::editor::main_space);
-        ws.restrict(GLT::editor::mesh_editor_name, GLT::editor::main_space);
+        ws.restrict(GLT::editor::mesh_report_name, GLT::editor::main_space);
         ws.restrict(GLT::editor::editor_settings_name, GLT::editor::main_space);
         ws.restrict(GLT::editor::game_settings_name, GLT::editor::main_space);
         // layouts saved before the settings were two windows and the Scene was called View
@@ -119,21 +113,30 @@ namespace GLT::editor {
         }
         ws.restrict(GLT::editor::profiler_name, GLT::editor::main_space);
         ws.restrict(GLT::editor::material_window_name, GLT::editor::main_space);
-        ws.nest(GLT::editor::mesh_space, GLT::editor::mesh_editor_name, GLT::editor::mesh_layout());
-        ws.restrict(GLT::editor::mesh_view_name, GLT::editor::mesh_space);
-        ws.restrict(GLT::editor::mesh_details_name, GLT::editor::mesh_space);
-        ws.restrict(GLT::editor::mesh_outliner_name, GLT::editor::mesh_space);
-        // a saved layout from before the outliner: it goes left of the preview
-        match (ws.edit_nested(GLT::editor::mesh_space)) {
-            std::some(l) => {
-                if (!l.contains(GLT::editor::mesh_outliner_name) && !l.is_closed(GLT::editor::mesh_outliner_name)) {
-                    if (!l.dock_next_to(GLT::editor::mesh_outliner_name, GLT::editor::mesh_view_name, std::ui::dock::side::left, 0.3)) {
-                        l.add(GLT::editor::mesh_outliner_name);
-                    }
-                }
-            },
-            std::none => {},
+        // the single mesh editor (meshes have windows of their own now) and the documents of an earlier run go
+        {
+            mut std::darray<std::string> hosts = default;
+            for (std::ui::dock::nested_space& n : ws.nested) {
+                if (n.name.as_str().starts_with(GLT::editor::document_space_prefix)) { hosts.push(n.host.clone()); }
+            }
+            mut std::ui::dock::layout& again = ws.edit();
+            std::array<std::str, 4> old_mesh = ["Mesh editor", "Mesh view", "Mesh details", "Mesh outliner"];
+            for (std::str name : old_mesh) {
+                if (again.contains(name) || again.is_closed(name)) { again.remove(name); }
+                again.closed.retain([name](std::ui::dock::closed_window& c) { return c.name.as_str() != name; });
+            }
+            for (std::string& h : hosts) {
+                if (again.contains(h.as_str()) || again.is_closed(h.as_str())) { again.remove(h.as_str()); }
+                again.closed.retain([&h](std::ui::dock::closed_window& c) { return c.name.as_str() != h.as_str(); });
+            }
+            if (!again.contains(GLT::editor::mesh_report_name) && !again.is_closed(GLT::editor::mesh_report_name)) {
+                again.add(GLT::editor::mesh_report_name);
+                again.close(GLT::editor::mesh_report_name);
+            }
         }
+        ws.nested.retain([](std::ui::dock::nested_space& n) {
+            return n.name.as_str() != GLT::editor::mesh_space && !n.name.as_str().starts_with(GLT::editor::document_space_prefix);
+        });
     }
 
 
@@ -142,10 +145,7 @@ namespace GLT::editor {
 
         ws.set_icon(GLT::editor::viewport_name, std::ui::icon::globe);
         ws.set_icon(GLT::editor::scene_name, std::ui::icon::camera);
-        ws.set_icon(GLT::editor::mesh_editor_name, std::ui::icon::cube);
-        ws.set_icon(GLT::editor::mesh_view_name, std::ui::icon::eye);
-        ws.set_icon(GLT::editor::mesh_details_name, std::ui::icon::list);
-        ws.set_icon(GLT::editor::mesh_outliner_name, std::ui::icon::chart);
+        ws.set_icon(GLT::editor::mesh_report_name, std::ui::icon::chart);
         ws.set_icon("World", std::ui::icon::layers);
         ws.set_icon("Inspector", std::ui::icon::list);
         ws.set_icon("Content", std::ui::icon::folder);
@@ -156,11 +156,129 @@ namespace GLT::editor {
         ws.set_icon(GLT::editor::game_settings_name, std::ui::icon::play);
     }
 
+    // The head of an open prefab's World panel: its file (and whether it changed since it was saved), Save and Close
+    private void prefab_document_bar(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, std::ecs::world& world) {
+
+        bool dirty = world.has_resource<GLT::edit::history>()
+            && (world.resource<GLT::edit::history>().done.length() != st.prefab.saved_steps
+                || !world.resource<GLT::edit::history>().pending.is_empty());
+        if (st.play.session.is_some() && GLT::editor::same_session(st.play.source, st.prefab.session)) { d.text(f"{st.prefab.path.as_str()} · playing"); }
+        else if (dirty) { d.text(f"{st.prefab.path.as_str()} · changed"); }
+        else { d.muted(f"{st.prefab.path.as_str()}"); }
+        mut std::ui::immediate::scope row = d.row();
+        if (row.button("Save")) { st.prefab.save_request = true; }
+        row.tooltip("Saves the prefab: every instance of it follows (Ctrl+S while its window has the focus)");
+        if (row.button("Close")) { st.prefab.close_request = true; }
+        row.tooltip("Closes its window (its tab's × does the same)");
+    }
+
+
+    // Whether a stack outside the editor's window holds `name`
+    private bool outside_holds(mut std::ui::dock::workspace& ws, std::str name) {
+
+        for (std::ui::dock::outside_stack& o : ws.outside()) {
+            for (std::string& w : o.windows) {
+                if (w.as_str() == name) { return true; }
+            }
+        }
+        return false;
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     std::string player_window_name(u32 number) { return std::format(f"Player {number}"); }
+
+
+    void open_document_windows(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names, std::ui::dock::layout start,
+        std::ui::icon symbol) {
+
+        ws.nest(names.space.as_str(), names.window.as_str(), move start);
+        ws.restrict(names.window.as_str(), GLT::editor::main_space);
+        ws.set_icon(names.window.as_str(), symbol);
+        for (std::string& p : names.panels) { ws.restrict(p.as_str(), names.space.as_str()); }
+        mut std::ui::dock::layout& main = ws.edit();
+        if (!main.contains(names.window.as_str())) {
+            if (main.is_closed(names.window.as_str())) { main.reopen(names.window.as_str()); }
+            else if (!main.dock_next_to(names.window.as_str(), GLT::editor::viewport_name, std::ui::dock::side::center, 0.5)) {
+                main.add(names.window.as_str());
+            }
+        }
+        main.activate(names.window.as_str());
+    }
+
+
+    void close_document_windows(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names) {
+
+        mut std::ui::dock::layout& main = ws.edit();
+        if (main.contains(names.window.as_str()) || main.is_closed(names.window.as_str())) { main.remove(names.window.as_str()); }
+        std::string window = names.window.clone();
+        main.closed.retain([&window](std::ui::dock::closed_window& c) { return c.name.as_str() != window.as_str(); });
+        std::string space = names.space.clone();
+        ws.nested.retain([&space](std::ui::dock::nested_space& n) { return n.name.as_str() != space.as_str(); });
+        for (std::string& p : names.panels) { ws.restrict(p.as_str(), ""); }
+        ws.restrict(names.window.as_str(), "");
+    }
+
+
+    bool document_window_closed(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names) {
+
+        if (names.window.is_empty()) { return false; }
+        std::ui::dock::layout& main = ws.current();
+        if (main.is_closed(names.window.as_str())) { return true; }
+        if (main.contains(names.window.as_str())) { return false; }
+        // torn off into a window of its own, or floating in another dockspace: still open
+        return ws.space_of(names.window.as_str()).is_empty() && !GLT::editor::outside_holds(mut ws, names.window.as_str());
+    }
+
+
+    std::string free_window_name(mut std::ui::dock::workspace& ws, std::str title) {
+
+        mut u32 n = 1;
+        while (n < 1000) {
+            std::string name = if (n == 1) { std::string::from(title) } else { std::format(f"{title} {n}") };
+            bool taken = ws.current().contains(name.as_str()) || ws.current().is_closed(name.as_str())
+                || !ws.space_of(name.as_str()).is_empty();
+            if (!taken) { return name; }
+            n += 1;
+        }
+        return std::format(f"{title} {n}");
+    }
+
+
+    std::ui::dock::layout prefab_document_layout(std::str world, std::str view, std::str inspector) {
+
+        return std::ui::dock::split_x(0.2, std::ui::dock::tabs([world]),
+            std::ui::dock::split_x(0.74, std::ui::dock::tabs([view]), std::ui::dock::tabs([inspector])));
+    }
+
+
+    std::ui::dock::layout mesh_document_layout(std::str outliner, std::str view, std::str details) {
+
+        return std::ui::dock::split_x(0.24, std::ui::dock::tabs([outliner]),
+            std::ui::dock::split_x(0.69, std::ui::dock::tabs([view]), std::ui::dock::tabs([details])));
+    }
+
+
+    bool document_focused_main(mut std::ui::dock::workspace& ws) {
+
+        std::string focused = ws.focused_window();
+        if (focused.is_empty()) { return false; }
+        return focused.as_str() == GLT::editor::viewport_name || ws.space_of(focused.as_str()).as_str() == GLT::editor::viewport_space;
+    }
+
+
+    bool document_focused(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names) {
+
+        std::string focused = ws.focused_window();
+        if (focused.is_empty()) { return false; }
+        if (focused.as_str() == names.window.as_str()) { return true; }
+        for (std::string& p : names.panels) {
+            if (p.as_str() == focused.as_str()) { return true; }
+        }
+        return false;
+    }
 
 
     void open_player_window(mut std::ui::dock::workspace& ws, u32 number) {
@@ -249,7 +367,8 @@ namespace GLT::editor {
 
 
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,
-        mut GLT::game::services& services, std::ui::texture image, GLT::editor::icon_set& icons, bool main) {
+        mut std::darray<std::ecs::world>& documents, mut GLT::game::services& services, std::ui::texture image,
+        GLT::editor::icon_set& icons, bool main) {
 
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::viewport_name);
@@ -258,6 +377,11 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope d = space.window(GLT::editor::scene_name);
             if (d.open()) { GLT::editor::viewport(mut d, mut st, icons, main); }
+            // a press on the edited world's View makes it the one the keys go to (and the right button flies its camera)
+            if (st.world.scene_hovered && (st.input.left_pressed || st.input.right_pressed)) {
+                st.active_document = 0;
+                if (st.input.right_pressed && st.play.session.is_none()) { st.world.flying = true; }
+            }
         }
         // the other players' views while Play runs
         for (usize i : 0..st.play.others.length()) {
@@ -266,21 +390,73 @@ namespace GLT::editor {
             if (d.open()) { GLT::editor::player_panel(mut d, mut st, i, main); }
             else { st.play.others[i].hovered = false; }
         }
-        {
-            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_editor_name);
-            _ = w.open();                                   // its own dockspace covers it
+        // each open mesh in a window of its own: its panels draw with it as the shown mesh and its preview
+        usize focused_mesh = st.mesh.active;
+        for (usize i : 0..st.mesh.open.length()) {
+            if (st.mesh.open[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.mesh.open[i].names.clone();
+            st.mesh.active = i;
+            mut GLT::editor::mesh_preview preview = std::take(mut st.mesh.open[i].preview);
+            std::swap(mut st.mesh.preview, mut preview);
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                _ = w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::mesh_view(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::mesh_details(mut w, mut st, mut services); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::mesh_outliner(mut w, mut st, mut services); }
+            }
+            std::swap(mut st.mesh.preview, mut preview);
+            if (i < st.mesh.open.length()) { st.mesh.open[i].preview = move preview; }
         }
+        st.mesh.active = focused_mesh;
         {
-            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_view_name);
-            if (w.open()) { GLT::editor::mesh_view(mut w, mut st); }
+            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_report_name);
+            if (w.open()) { GLT::editor::mesh_report_panel(mut w, mut st, mut services); }
         }
-        {
-            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_details_name);
-            if (w.open()) { GLT::editor::mesh_details(mut w, mut st, mut services); }
-        }
-        {
-            mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_outliner_name);
-            if (w.open()) { GLT::editor::mesh_outliner(mut w, mut st, mut services); }
+        // each open prefab in a window of its own: World, View and Inspector draw its world with its context
+        for (usize i : 0..st.documents.length()) {
+            if (i >= documents.length() || st.documents[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.documents[i].names.clone();
+            u64 id = names.id;
+            mut GLT::editor::edit_context c = std::take(mut st.documents[i].context);
+            GLT::editor::swap_context(mut st, mut c);
+            mut std::ecs::world& own = documents[i];
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                _ = w.open();
+            }
+            {
+                mut std::ui::immediate::scope d = space.window(names.panels[1].as_str());
+                if (d.open()) { GLT::editor::viewport(mut d, mut st, icons, main); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) {
+                    GLT::editor::prefab_document_bar(mut w, mut st, own);
+                    GLT::editor::world_panel(mut w, mut st, mut own, icons);
+                }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::inspector_panel(mut w, mut st, mut own, mut services, icons); }
+            }
+            // a press on its View makes it the one the keys go to; the right button flies its camera from this press on
+            // (route_input only sees the active one's View)
+            if (st.world.scene_hovered && (st.input.left_pressed || st.input.right_pressed)) {
+                st.active_document = id;
+                if (st.input.right_pressed && st.play.session.is_none()) { st.world.flying = true; }
+            }
+            GLT::editor::swap_context(mut st, mut c);
+            st.documents[i].context = move c;
         }
         {
             mut std::ui::immediate::scope w = space.window("World");

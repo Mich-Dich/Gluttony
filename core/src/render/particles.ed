@@ -1,0 +1,253 @@
+import std;
+import render::scene;
+import render::water;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time f32 particle_gravity = 9.81;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The next number of an emitter's generator (splitmix64)
+    private u64 next_random(mut u64& state) {
+
+        state = state +% 0x9E3779B97F4A7C15;
+        mut u64 z = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+        return z ^ (z >> 31);
+    }
+
+
+    // A number from 0 to 1
+    private f32 unit_random(mut u64& state) {
+
+        return cast::round<f32>(cast::round<f64>(GLT::render::next_random(mut state) >> 11) / 9007199254740992.0);
+    }
+
+
+    // A number from -1 to 1
+    private f32 signed_random(mut u64& state) { return GLT::render::unit_random(mut state) * 2.0 - 1.0; }
+
+
+    // `value` made to differ by up to `share` of itself
+    private f32 spread_by(mut u64& state, f32 value, f32 share) {
+
+        return value * (1.0 + share.clamp(0.0, 1.0) * GLT::render::signed_random(mut state)).max(0.0);
+    }
+
+
+    // A direction within `angle` of `axis` (unit), evenly over that cap of the sphere
+    private std::math::vec3 in_cone(mut u64& state, std::math::vec3 axis, f32 angle) {
+
+        f32 cos_max = std::math::cos(std::math::rad(angle.clamp(0.0, std::math::pi)));
+        f32 c = 1.0 - GLT::render::unit_random(mut state) * (1.0 - cos_max);
+        f32 s = std::math::sqrt((1.0 - c * c).max(0.0));
+        f32 turn = GLT::render::unit_random(mut state) * std::math::tau;
+        // two axes across `axis`
+        std::math::vec3 helper = if (std::math::abs(axis.y) < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+        std::math::vec3 u = std::math::normalize(std::math::cross(helper, axis));
+        std::math::vec3 v = std::math::cross(axis, u);
+        return axis * c + (u * std::math::cos(std::math::rad(turn)) + v * std::math::sin(std::math::rad(turn))) * s;
+    }
+
+
+    // Where a new particle starts on the emitter's shape, in its own space
+    private std::math::vec3 on_shape(mut u64& state, GLT::render::particle_emitter& em, std::math::vec3 axis) {
+
+        match (em.shape) {
+            GLT::render::emitter_shape::point => return std::math::vec3::zero(),
+            GLT::render::emitter_shape::sphere => {
+                // evenly in the ball: a direction and the cube root of a share
+                std::math::vec3 d = GLT::render::in_cone(mut state, std::math::vec3::make(0.0, 1.0, 0.0), std::math::pi);
+                f32 r = std::math::pow(GLT::render::unit_random(mut state), 1.0 / 3.0);
+                return std::math::vec3::make(d.x * em.extent.x, d.y * em.extent.y, d.z * em.extent.z) * r;
+            },
+            GLT::render::emitter_shape::box => return std::math::vec3::make(GLT::render::signed_random(mut state) * em.extent.x,
+                GLT::render::signed_random(mut state) * em.extent.y, GLT::render::signed_random(mut state) * em.extent.z),
+            GLT::render::emitter_shape::disc => {
+                f32 r = std::math::sqrt(GLT::render::unit_random(mut state)) * em.extent.x;
+                f32 turn = GLT::render::unit_random(mut state) * std::math::tau;
+                std::math::vec3 helper = if (std::math::abs(axis.y) < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+                std::math::vec3 u = std::math::normalize(std::math::cross(helper, axis));
+                std::math::vec3 v = std::math::cross(axis, u);
+                return (u * std::math::cos(std::math::rad(turn)) + v * std::math::sin(std::math::rad(turn))) * r;
+            },
+        }
+    }
+
+
+    // A new particle of `em`, placed at `place` (the emitter's transform where it is spawned, in its frame; identity
+    // with local_space), moving with the emitter at `moving`, the emitter going `emitter_speed` m/s
+    private GLT::render::particle spawn_one(mut GLT::render::particle_state& s, GLT::render::particle_emitter& em,
+        std::math::mat4x3 place, std::math::vec3 moving, f32 emitter_speed) {
+
+        std::math::vec3 wanted = if (std::math::length(em.direction) > 1e-6) { std::math::normalize(em.direction) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+        std::math::vec3 local_start = GLT::render::on_shape(mut s.random, em, wanted);
+        std::math::vec3 local_dir = GLT::render::in_cone(mut s.random, wanted, cast<f32>(em.spread));
+        std::math::vec3 at = std::math::transform_point(place, local_start);
+        // the direction turned with the emitter, not stretched by its scale (a long emitter throws the same way)
+        mut std::math::mat4x3 turn = place;
+        turn.c0 = if (std::math::length(place.c0) > 1e-6) { std::math::normalize(place.c0) } else { place.c0 };
+        turn.c1 = if (std::math::length(place.c1) > 1e-6) { std::math::normalize(place.c1) } else { place.c1 };
+        turn.c2 = if (std::math::length(place.c2) > 1e-6) { std::math::normalize(place.c2) } else { place.c2 };
+        std::math::vec3 turned = std::math::transform_vector(turn, local_dir);
+        std::math::vec3 heading = if (std::math::length(turned) > 1e-6) { std::math::normalize(turned) } else { local_dir };
+        f32 launch = em.speed.max(0.0) + em.speed_from_motion.max(0.0) * emitter_speed;
+        f32 speed = GLT::render::spread_by(mut s.random, launch, em.speed_spread);
+        return GLT::render::particle{
+            .position = at,
+            .velocity = heading * speed + moving * em.inherit,
+            .age = 0.0,
+            .life = GLT::render::spread_by(mut s.random, em.lifetime, em.lifetime_spread).max(0.01),
+            .size = GLT::render::spread_by(mut s.random, 1.0, em.size_spread),
+            .rotation = GLT::render::unit_random(mut s.random) * std::math::tau,
+            .spin = cast<f32>(em.spin) * (1.0 + em.spin_spread.clamp(0.0, 1.0) * GLT::render::signed_random(mut s.random)),
+        };
+    }
+
+
+    // A place between `a` and `b` (`t` from 0 to 1): the translation mixed, the rest of `b`
+    private std::math::mat4x3 between(std::math::mat4x3 a, std::math::mat4x3 b, f32 t) {
+
+        mut std::math::mat4x3 out = b;
+        out.c3 = a.c3 + (b.c3 - a.c3) * t;
+        return out;
+    }
+
+
+    // One emitter's pass of `seconds`: its particles moved and aged, new ones spawned
+    private void step_emitter(GLT::render::particle_emitter& em, mut GLT::render::particle_state& s, std::math::mat4x3 place,
+        f32 seconds) {
+
+        if (!s.started) {
+            s.random = (cast<u64>(em.seed) + 1) *% 0x2545F4914F6CDD1D;
+            s.last_place = place;
+            s.started = true;
+            s.bursts += em.burst;
+        }
+        // where it moved: new particles spread along the way, given its speed
+        std::math::vec3 moved = place.c3 - s.last_place.c3;
+        if (seconds > 0.0) { s.velocity = moved / seconds; }
+        f32 slow = std::math::exp(-em.drag.max(0.0) * seconds);
+        f32 fall = -GLT::render::particle_gravity * em.gravity * seconds;
+        mut usize write = 0;
+        for (usize i : 0..s.particles.length()) {
+            mut GLT::render::particle p = s.particles[i];
+            p.age += seconds;
+            if (p.age >= p.life) { continue; }
+            p.velocity = p.velocity * slow;
+            p.velocity.y += fall;
+            p.position = p.position + p.velocity * seconds;
+            p.rotation += p.spin * seconds;
+            s.particles[write] = p;
+            write += 1;
+        }
+        s.particles.truncate(write);
+        // how many are due: by time, by distance, and the bursts
+        f32 due = if (em.emitting) { em.rate.max(0.0) * seconds + em.rate_per_meter.max(0.0) * std::math::length(moved) } else { 0.0 };
+        mut f32 wanted = s.carry + due;
+        u32 count = cast::saturate<u32>(wanted.floor());
+        s.carry = wanted - wanted.floor();
+        u32 total = count + std::take(mut s.bursts);
+        usize cap = cast<usize>(em.max_particles);
+        usize room = if (cap > s.particles.length()) { cap - s.particles.length() } else { 0 };
+        usize made = cast<usize>(total).min(room);
+        std::math::mat4x3 from = if (em.local_space) { std::math::mat4x3::identity() } else { s.last_place };
+        std::math::mat4x3 to = if (em.local_space) { std::math::mat4x3::identity() } else { place };
+        std::math::vec3 moving = if (em.local_space) { std::math::vec3::zero() } else { s.velocity };
+        f32 emitter_speed = std::math::length(s.velocity);
+        for (usize k : 0..made) {
+            // spread along the way it moved, each already as old as it would be since it started
+            f32 t = (cast::round<f32>(cast::truncate<u32>(k)) + GLT::render::unit_random(mut s.random)) / cast::round<f32>(cast::truncate<u32>(made));
+            mut GLT::render::particle p = GLT::render::spawn_one(mut s, em, GLT::render::between(from, to, t), moving, emitter_speed);
+            f32 early = (1.0 - t) * seconds;
+            p.age = early;
+            p.position = p.position + p.velocity * early;
+            s.particles.push(p);
+        }
+        s.last_place = place;
+    }
+
+    // Ends the falling particles of `s` that are under the water: their positions through `place` (the emitter's
+    // transform with local_space, else identity) and the emitter's region `frame` in the world
+    private void end_in_water(mut GLT::render::particle_state& s, GLT::render::water_volumes& waters, GLT::world::frame frame,
+        std::math::mat4x3 place) {
+
+        if (waters.volumes.is_empty() || s.particles.is_empty()) { return; }
+        mut usize write = 0;
+        for (usize i : 0..s.particles.length()) {
+            GLT::render::particle p = s.particles[i];
+            mut bool gone = false;
+            if (p.velocity.y < 0.0) {
+                GLT::world::world_point at = frame.to_world(std::math::transform_point(place, p.position));
+                match (GLT::render::water_near(waters, at.at.x, at.at.z)) {
+                    std::some(which) => { gone = GLT::render::under_water(waters.volumes[which], at.at); },
+                    std::none => {},
+                }
+            }
+            if (gone) { continue; }
+            s.particles[write] = p;
+            write += 1;
+        }
+        s.particles.truncate(write);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_particles(mut std::ecs::world& world) {
+
+        world.register_component<GLT::render::particle_emitter>();
+        world.register_component<GLT::render::particle_state>();
+    }
+
+
+    void update_particles(mut std::ecs::world& world, f32 seconds, f32 editor_seconds, bool running) {
+
+        if (world.count_with<GLT::render::particle_emitter>() == 0) { return; }
+        mut std::darray<std::ecs::entity> emitters = default;
+        world.each([mut &emitters](std::ecs::entity e, GLT::render::particle_emitter& em) { emitters.push(e); });
+        for (std::ecs::entity e : emitters) {
+            GLT::render::particle_emitter em = world.get<GLT::render::particle_emitter>(e).clone();
+            f32 dt = if (running) { seconds } else if (em.preview) { editor_seconds } else { 0.0 };
+            if (dt <= 0.0 && world.has<GLT::render::particle_state>(e)) { continue; }
+            std::math::mat4x3 place = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            };
+            if (!world.has<GLT::render::particle_state>(e)) { world.add(e, GLT::render::particle_state{}); }
+            mut GLT::render::particle_state& s = world.get_mut_unmarked<GLT::render::particle_state>(e);
+            GLT::render::step_emitter(em, mut s, place, dt.min(0.25));
+            if (em.end_in_water && world.has_resource<GLT::render::water_volumes>()) {
+                GLT::world::frame frame = GLT::world::frame_of(world, e);
+                std::math::mat4x3 own = if (em.local_space) { place } else { std::math::mat4x3::identity() };
+                GLT::render::water_volumes waters = world.resource<GLT::render::water_volumes>().clone();
+                GLT::render::end_in_water(mut world.get_mut_unmarked<GLT::render::particle_state>(e), waters, frame, own);
+            }
+        }
+        // states whose emitter is gone
+        mut std::darray<std::ecs::entity> orphans = default;
+        world.each([mut &orphans](std::ecs::entity e, GLT::render::particle_state& s) { orphans.push(e); });
+        for (std::ecs::entity e : orphans) {
+            if (!world.has<GLT::render::particle_emitter>(e)) { world.remove<GLT::render::particle_state>(e); }
+        }
+    }
+
+
+    void burst(mut std::ecs::world& world, std::ecs::entity e, u32 count) {
+
+        if (!world.has<GLT::render::particle_emitter>(e)) { return; }
+        if (!world.has<GLT::render::particle_state>(e)) { world.add(e, GLT::render::particle_state{}); }
+        world.get_mut_unmarked<GLT::render::particle_state>(e).bursts += count;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

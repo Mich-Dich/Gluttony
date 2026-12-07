@@ -1,0 +1,1326 @@
+
+import std;
+import render::scene;
+import physics::body;
+import world::naming;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::script {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A glt_script_class as C lays it out (core/include/gluttony/script.h)
+    private struct c_class {
+
+        std::raw_ptr<u8>                            name = default;
+        u32                                         size = 0;
+        u32                                         field_count = 0;
+        std::raw_ptr<u8>                            fields = default;
+        std::raw_ptr<u8>                            language = default;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>> init = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)>> start = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, f32)>> update = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>)>> contact = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>)>> message = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)>> stop = std::none;
+        std::option<std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>> call = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>> destroy = std::none;
+    }
+
+
+    // A glt_field as C lays it out
+    private struct c_field {
+
+        std::raw_ptr<u8>                            name = default;
+        u32                                         field_type = 0;
+        u32                                         flags = 0;
+        u32                                         offset = 0;
+        u32                                         size = 0;
+        f32                                         min = 0.0;
+        f32                                         max = 0.0;
+        f32                                         step = 0.0;
+        u32                                         unused = 0;
+    }
+
+
+    // An entity as C sees it (glt_entity)
+    private struct c_entity {
+
+        u32                                         index = 4294967295;
+        u32                                         generation = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // The C field types (GLT_F32, ...)
+    private compile_time u32 c_f32 = 0;
+    private compile_time u32 c_f64 = 1;
+    private compile_time u32 c_i32 = 2;
+    private compile_time u32 c_u32 = 3;
+    private compile_time u32 c_bool = 4;
+    private compile_time u32 c_vec2 = 5;
+    private compile_time u32 c_vec3 = 6;
+    private compile_time u32 c_vec4 = 7;
+    private compile_time u32 c_text_type = 8;
+    private compile_time u32 c_entity_type = 9;
+    private compile_time u32 c_editable = 1;
+    private compile_time u32 c_persist = 2;
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // Whether V is plain data, copied as bytes (numbers, bools, simple enums and structs of them)
+    private template<type V>
+    compile_time bool plain() {
+
+        if compile_time (std::is_integer<V>() || std::is_float<V>() || std::is_same<V, bool>()) {
+            return true;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            for (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if (a.has_payload) { return false; }
+            }
+            return true;
+        } else if compile_time (std::meta::is_struct<V>()) {
+            mut bool all = true;
+            for compile_time (std::meta::field f : std::meta::fields<V>()) {
+                compile_time type ft = f.type;
+                if compile_time (!GLT::script::plain<ft>()) { all = false; }
+            }
+            return all;
+        } else {
+            return false;
+        }
+    }
+
+
+    // The bytes of a plain value
+    private template<type V>
+    std::darray<u8> bytes_of(V& value) {
+
+        mut std::darray<u8> out = default;
+        out.resize(std::size_of<V>(), 0);
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &out[0]), cast::reinterpret<std::raw_ptr<u8>>(&value), std::size_of<V>()); }
+        return out;
+    }
+
+
+    // A plain value from bytes (none when the size doesn't fit)
+    private template<type V>
+    std::option<V> value_of(std::span<u8> bytes) {
+
+        if (bytes.length() != std::size_of<V>()) { return std::none; }
+        mut V out = V{};
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), bytes.as_ptr(), std::size_of<V>()); }
+        return std::some(out);
+    }
+
+
+    // The name a class is attached by: @behaviour's, else the type's name without its namespace
+    private template<type T>
+    std::string class_name_of() {
+
+        std::static_str given = std::meta::annotation<GLT::script::behaviour, T>().value_or(GLT::script::behaviour{}).name;
+        if (!given.is_empty()) { return std::string::from(given); }
+        return GLT::script::last_part(std::type_name<T>());
+    }
+
+
+    // The script a ref<X> names ("" for anything else)
+    private template<type V>
+    std::string target_of() {
+
+        if compile_time (GLT::script::kind_of<V>() == GLT::script::field_kind::entity && !std::is_same<V, std::ecs::entity>()) {
+            std::str full = std::type_name<V>();
+            usize open = full.find("<").value_or(full.length());
+            std::str inner = if (open + 1 < full.length()) { full.slice(open + 1, full.length() - 1) } else { "" };
+            return GLT::script::last_part(inner);
+        } else {
+            return std::string{};
+        }
+    }
+
+
+    // The exposed fields of T (@editable or @persist) as the host sees them
+    private template<type T>
+    std::darray<GLT::script::field_info> fields_of() {
+
+        mut std::darray<GLT::script::field_info> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<GLT::script::editable>() || f.has<GLT::script::persist>()) {
+                mut GLT::script::field_info info = GLT::script::field_info{
+                    .name = std::string::from(f.name),
+                    .kind = GLT::script::kind_of<ft>(),
+                    .editable = f.has<GLT::script::editable>(),
+                    .persist = f.has<GLT::script::persist>(),
+                    .target = GLT::script::target_of<ft>(),
+                };
+                if compile_time (f.has<GLT::script::editable>()) {
+                    GLT::script::editable about = f.annotation<GLT::script::editable>().expect("has");
+                    info.min = about.min;
+                    info.max = about.max;
+                    info.step = about.step;
+                    info.tooltip = std::string::from(about.tooltip);
+                    info.handle = about.handle;
+                }
+                out.push(move info);
+            }
+        }
+        return out;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // "game::player_controller" as "player_controller"
+    private std::string last_part(std::str full) {
+
+        mut usize from = 0;
+        for (usize i : 0..full.length()) {
+            if (full.byte(i) == 58) { from = i + 1; }
+        }
+        return std::string::from(full.slice(from, full.length()));
+    }
+
+
+    // Bytes as text (they are UTF-8: what encode wrote)
+    // The points of a vec3_list value (three f32 each)
+    private std::darray<std::math::vec3> points_in(GLT::script::field_value& v) {
+
+        mut std::darray<std::math::vec3> out = default;
+        std::span<u8> d = v.data.as_span();
+        usize n = d.length() / 12;
+        for (usize i : 0..n) {
+            out.push(std::math::vec3::make(GLT::script::get_f32(d, i * 12), GLT::script::get_f32(d, i * 12 + 4),
+                GLT::script::get_f32(d, i * 12 + 8)));
+        }
+        return out;
+    }
+
+
+    private std::str text_from(std::span<u8> d) {
+
+        if (d.is_empty()) { return ""; }
+        return unsafe { std::raw::str_from(d.as_ptr(), d.length()) };
+    }
+
+
+    private void put_u64(mut std::darray<u8>& out, u64 v) {
+
+        for (u64 i : 0..8) { out.push(cast::truncate<u8>((v >> (i * 8)) & 0xff)); }
+    }
+
+
+    private u64 get_u64(std::span<u8> bytes, usize at) {
+
+        mut u64 v = 0;
+        for (usize i : 0..8) {
+            if (at + i < bytes.length()) { v = v | (cast<u64>(bytes[at + i]) << (cast<u64>(i) * 8)); }
+        }
+        return v;
+    }
+
+
+    private void put_f32(mut std::darray<u8>& out, f32 v) {
+
+        u32 bits = unsafe { cast::reinterpret<u32>(v) };
+        for (u32 i : 0..4) { out.push(cast::truncate<u8>((bits >> (i * 8)) & 0xff)); }
+    }
+
+
+    private f32 get_f32(std::span<u8> bytes, usize at) {
+
+        mut u32 bits = 0;
+        for (usize i : 0..4) {
+            if (at + i < bytes.length()) { bits = bits | (cast<u32>(bytes[at + i]) << (cast::truncate<u32>(i) * 8)); }
+        }
+        return unsafe { cast::reinterpret<f32>(bits) };
+    }
+
+
+    // A number value's f64 (numbers and integers)
+    private f64 number_in(GLT::script::field_value& v) {
+
+        return match (v.kind) {
+            GLT::script::field_kind::number => unsafe { cast::reinterpret<f64>(GLT::script::get_u64(v.data.as_span(), 0)) },
+            GLT::script::field_kind::integer => cast::round<f64>(unsafe { cast::reinterpret<i64>(GLT::script::get_u64(v.data.as_span(), 0)) }),
+            GLT::script::field_kind::boolean => if (!v.data.is_empty() && v.data[0] != 0) { 1.0 } else { 0.0 },
+            _ => 0.0,
+        };
+    }
+
+
+    // A C string's text (up to its NUL)
+    private std::string c_text(std::raw_ptr<u8> at) {
+
+        if (!at) { return std::string{}; }
+        mut usize n = 0;
+        unsafe { while (*at.offset(n) != 0) { n += 1; } }
+        return std::string::from(unsafe { std::raw::str_from(at, n) });
+    }
+
+
+    // The C class of a table (a copy: it is small)
+    private GLT::script::c_class c_class_of(std::raw_ptr<u8> data) {
+
+        return unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::c_class>>(data) };
+    }
+
+
+    private GLT::script::c_field c_field_of(std::raw_ptr<u8> data, usize index) {
+
+        GLT::script::c_class c = GLT::script::c_class_of(data);
+        return unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::c_field>>(c.fields).offset(index) };
+    }
+
+
+    private GLT::script::field_kind c_kind(u32 field_type) {
+
+        return if (field_type == GLT::script::c_f32 || field_type == GLT::script::c_f64) { GLT::script::field_kind::number }
+            else if (field_type == GLT::script::c_i32 || field_type == GLT::script::c_u32) { GLT::script::field_kind::integer }
+            else if (field_type == GLT::script::c_bool) { GLT::script::field_kind::boolean }
+            else if (field_type == GLT::script::c_vec2) { GLT::script::field_kind::vec2 }
+            else if (field_type == GLT::script::c_vec3) { GLT::script::field_kind::vec3 }
+            else if (field_type == GLT::script::c_vec4) { GLT::script::field_kind::vec4 }
+            else if (field_type == GLT::script::c_text_type) { GLT::script::field_kind::text }
+            else if (field_type == GLT::script::c_entity_type) { GLT::script::field_kind::entity }
+            else { GLT::script::field_kind::other };
+    }
+
+
+    private std::ecs::entity entity_of(GLT::script::c_entity e) {
+
+        return std::ecs::entity{ .index = e.index, .generation = e.generation };
+    }
+
+
+    private GLT::script::c_entity c_entity_of(std::ecs::entity e) {
+
+        return GLT::script::c_entity{ .index = e.index, .generation = e.generation };
+    }
+
+
+    // Runs hook `hook` of instance `i` of `h` (none when it stopped or its code went)
+    private void run_hook(mut std::ecs::world& world, mut GLT::script::host& h, usize i, u32 hook, std::raw_ptr<u8> arg,
+        f32 seconds, f64 elapsed) {
+
+        if (i >= h.instances.length() || h.instances[i].stopped) { return; }
+        std::shared_ptr<GLT::script::class_table> table = h.instances[i].table.clone();
+        std::raw_ptr<mut u8> object = h.instances[i].object;
+        std::ecs::entity self = h.instances[i].entity;
+        bool reloaded = h.instances[i].reloaded;
+        mut GLT::script::context ctx = GLT::script::context{
+            .self = self,
+            .world = world,
+            .host = h,
+            .seconds = seconds,
+            .elapsed = elapsed,
+            .reloaded = reloaded,
+            .instance = i,
+        };
+        GLT::script::class_table& t = *table;
+        (t.run)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &ctx) }, hook, arg);
+    }
+
+
+    // Stops instance `i` (on_stop when it started) and destroys its object; the slot is removed by `sweep`
+    private void stop_instance(mut std::ecs::world& world, mut GLT::script::host& h, usize i, bool reloading, f64 elapsed) {
+
+        if (i >= h.instances.length() || h.instances[i].stopped) { return; }
+        if (h.instances[i].started) {
+            h.instances[i].reloaded = reloading;
+            GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_stop, nullptr, 0.0, elapsed);
+        }
+        std::shared_ptr<GLT::script::class_table> table = h.instances[i].table.clone();
+        GLT::script::class_table& t = *table;
+        (t.destroy)(t.data, h.instances[i].object);
+        h.instances[i].stopped = true;
+        h.instances[i].object = nullptr;
+    }
+
+
+    // Drops the stopped instances
+    private void sweep(mut GLT::script::host& h) {
+
+        h.instances.retain([](GLT::script::live& l) { return !l.stopped; });
+    }
+
+
+    // The values of the fields of instance `l` that `want` picks (editable, persist or both)
+    private std::darray<GLT::script::field_value> values_of(GLT::script::live& l, bool editable, bool persist) {
+
+        mut std::darray<GLT::script::field_value> out = default;
+        GLT::script::class_table& t = *l.table;
+        for (usize f : 0..t.fields.length()) {
+            if (!((editable && t.fields[f].editable) || (persist && t.fields[f].persist))) { continue; }
+            mut GLT::script::field_value v = default;
+            (t.get_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &v) });
+            out.push(move v);
+        }
+        return out;
+    }
+
+
+    // Writes `values` into the fields of the same name of `l` (editable ones only, unless `all`)
+    private void apply_values(GLT::script::live& l, std::span<GLT::script::field_value> values, bool all) {
+
+        GLT::script::class_table& t = *l.table;
+        for (usize f : 0..t.fields.length()) {
+            if (!all && !t.fields[f].editable) { continue; }
+            for (GLT::script::field_value& v : values) {
+                if (v.name.as_str() == t.fields[f].name.as_str()) {
+                    (t.set_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<u8>>(&v) });
+                    break;
+                }
+            }
+        }
+    }
+
+
+    // Makes the instances the scripts components ask for and stops those they don't (or whose entity went)
+    private void reconcile(mut std::ecs::world& world, mut GLT::script::host& h, mut GLT::script::registry& registry,
+        f64 elapsed) {
+
+        mut bool all = h.unsettled || h.seen_classes != registry.generation() || !world.removed<GLT::script::scripts>().is_empty();
+        mut std::darray<std::ecs::entity> touched = default;
+        // changes in the tick the last pass ran in count too (`since` is exclusive)
+        std::ecs::filter changed = std::ecs::filter::make().changed<GLT::script::scripts>().since(if (h.seen_tick > 0) { h.seen_tick - 1 } else { 0 });
+        world.each(changed, [mut &touched](std::ecs::entity e, GLT::script::scripts& s) { touched.push(e); });
+        if (!touched.is_empty()) { all = true; }
+        // entities that went take their scripts with them
+        for (usize i : 0..h.instances.length()) {
+            if (!world.alive(h.instances[i].entity)) { GLT::script::stop_instance(mut world, mut h, i, false, elapsed); }
+        }
+        if (!all) {
+            GLT::script::sweep(mut h);
+            return;
+        }
+        h.unsettled = false;
+        h.seen_classes = registry.generation();
+
+        // what the components ask for
+        mut std::darray<(std::ecs::entity, usize, std::string)> wanted = default;
+        world.each([mut &wanted](std::ecs::entity e, GLT::script::scripts& s) {
+            for (usize i : 0..s.list.length()) {
+                if (s.list[i].enabled) { wanted.push((e, i, s.list[i].name.clone())); }
+            }
+        });
+        // instances nobody asks for any more
+        for (usize i : 0..h.instances.length()) {
+            GLT::script::live& l = h.instances[i];
+            mut bool keep = false;
+            for ((std::ecs::entity, usize, std::string)& w : wanted) {
+                if (w.0 == l.entity && w.1 == l.slot && w.2.as_str() == (*l.table).name.as_str()) { keep = true; }
+            }
+            if (!keep) { GLT::script::stop_instance(mut world, mut h, i, false, elapsed); }
+        }
+        GLT::script::sweep(mut h);
+        // instances to make; the values of those of touched entities again
+        for ((std::ecs::entity, usize, std::string)& w : wanted) {
+            mut std::option<usize> found = std::none;
+            for (usize i : 0..h.instances.length()) {
+                GLT::script::live& l = h.instances[i];
+                if (l.entity == w.0 && l.slot == w.1 && (*l.table).name.as_str() == w.2.as_str()) { found = std::some(i); }
+            }
+            GLT::script::scripts& on = world.get<GLT::script::scripts>(w.0);
+            match (found) {
+                std::some(i) => {
+                    if (touched.contains(w.0)) { GLT::script::apply_values(h.instances[i], on.list[w.1].values.as_span(), false); }
+                    continue;
+                },
+                std::none => {},
+            }
+            std::shared_ptr<GLT::script::class_table> table = match (registry.find(w.2.as_str())) {
+                std::some(t) => move t,
+                std::none => {
+                    if (!h.missing.contains(w.2)) {
+                        std::log::warn(f"script [{w.2.as_str()}] isn't loaded: entity {w.0.index} runs without it");
+                        h.missing.push(w.2.clone());
+                    }
+                    continue;
+                },
+            };
+            GLT::script::class_table& t = *table;
+            mut GLT::script::live made = GLT::script::live{
+                .table = table.clone(),
+                .object = (t.create)(t.data),
+                .entity = w.0,
+                .slot = w.1,
+            };
+            GLT::script::apply_values(made, on.list[w.1].values.as_span(), false);
+            // the state it had before its code was loaded again
+            for (usize k : 0..h.waiting.length()) {
+                GLT::script::kept& before = h.waiting[k];
+                if (before.entity == w.0 && before.slot == w.1 && before.name.as_str() == w.2.as_str()) {
+                    GLT::script::apply_values(made, before.values.as_span(), true);
+                    made.sleep_until = before.sleep_until;
+                    made.reloaded = true;
+                    _ = h.waiting.remove(k);
+                    break;
+                }
+            }
+            h.instances.push(move made);
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type V>
+    compile_time GLT::script::field_kind kind_of() {
+
+        if compile_time (std::is_float<V>()) {
+            return GLT::script::field_kind::number;
+        } else if compile_time (std::is_integer<V>()) {
+            return GLT::script::field_kind::integer;
+        } else if compile_time (std::is_same<V, bool>()) {
+            return GLT::script::field_kind::boolean;
+        } else if compile_time (std::is_same<V, std::math::vec2>()) {
+            return GLT::script::field_kind::vec2;
+        } else if compile_time (std::is_same<V, std::math::vec3>()) {
+            return GLT::script::field_kind::vec3;
+        } else if compile_time (std::is_same<V, std::math::vec4>()) {
+            return GLT::script::field_kind::vec4;
+        } else if compile_time (std::is_same<V, std::darray<std::math::vec3>>()) {
+            return GLT::script::field_kind::vec3_list;
+        } else if compile_time (std::is_same<V, std::string>()) {
+            return GLT::script::field_kind::text;
+        } else if compile_time (std::is_same<V, std::ecs::entity>()) {
+            return GLT::script::field_kind::entity;
+        } else if compile_time (std::meta::is_struct<V>() && std::type_name<V>().starts_with("GLT::script::ref<")) {
+            return GLT::script::field_kind::entity;
+        } else {
+            return GLT::script::field_kind::other;
+        }
+    }
+
+
+    template<type V>
+    GLT::script::field_value encode(std::str name, V& value) {
+
+        compile_time GLT::script::field_kind kind = GLT::script::kind_of<V>();
+        mut GLT::script::field_value out = GLT::script::field_value{ .name = std::string::from(name), .kind = kind };
+        if compile_time (kind == GLT::script::field_kind::number) {
+            f64 wide = cast<f64>(value);
+            GLT::script::put_u64(mut out.data, unsafe { cast::reinterpret<u64>(wide) });
+        } else if compile_time (kind == GLT::script::field_kind::integer) {
+            i64 wide = cast::saturate<i64>(value);
+            GLT::script::put_u64(mut out.data, unsafe { cast::reinterpret<u64>(wide) });
+        } else if compile_time (kind == GLT::script::field_kind::boolean) {
+            out.data.push(if (value) { 1 } else { 0 });
+        } else if compile_time (kind == GLT::script::field_kind::vec2) {
+            GLT::script::put_f32(mut out.data, value.x);
+            GLT::script::put_f32(mut out.data, value.y);
+        } else if compile_time (kind == GLT::script::field_kind::vec3) {
+            GLT::script::put_f32(mut out.data, value.x);
+            GLT::script::put_f32(mut out.data, value.y);
+            GLT::script::put_f32(mut out.data, value.z);
+        } else if compile_time (kind == GLT::script::field_kind::vec4) {
+            GLT::script::put_f32(mut out.data, value.x);
+            GLT::script::put_f32(mut out.data, value.y);
+            GLT::script::put_f32(mut out.data, value.z);
+            GLT::script::put_f32(mut out.data, value.w);
+        } else if compile_time (kind == GLT::script::field_kind::vec3_list) {
+            for (std::math::vec3 p : value) {
+                GLT::script::put_f32(mut out.data, p.x);
+                GLT::script::put_f32(mut out.data, p.y);
+                GLT::script::put_f32(mut out.data, p.z);
+            }
+        } else if compile_time (kind == GLT::script::field_kind::text) {
+            std::str text = value.as_str();
+            for (usize b : 0..text.length()) { out.data.push(text.byte(b)); }
+        } else if compile_time (kind == GLT::script::field_kind::entity) {
+            if compile_time (std::is_same<V, std::ecs::entity>()) { out.entity = value; } else { out.entity = value.entity; }
+        } else {
+            if compile_time (std::archive::supports<V>()) { out.data = std::archive::save(value); }
+        }
+        return out;
+    }
+
+
+    template<type V>
+    void decode(GLT::script::field_value& from, mut V& into) {
+
+        compile_time GLT::script::field_kind kind = GLT::script::kind_of<V>();
+        std::span<u8> d = from.data.as_span();
+        if compile_time (kind == GLT::script::field_kind::number) {
+            f64 n = GLT::script::number_in(from);
+            if compile_time (std::is_same<V, f64>()) { into = n; } else { into = cast::round<V>(n); }
+        } else if compile_time (kind == GLT::script::field_kind::integer) {
+            into = cast::saturate<V>(GLT::script::number_in(from).round());
+        } else if compile_time (kind == GLT::script::field_kind::boolean) {
+            into = GLT::script::number_in(from) != 0.0;
+        } else if compile_time (kind == GLT::script::field_kind::vec2) {
+            if (from.kind != kind) { return; }
+            into = std::math::vec2::make(GLT::script::get_f32(d, 0), GLT::script::get_f32(d, 4));
+        } else if compile_time (kind == GLT::script::field_kind::vec3) {
+            if (from.kind != kind) { return; }
+            into = std::math::vec3::make(GLT::script::get_f32(d, 0), GLT::script::get_f32(d, 4), GLT::script::get_f32(d, 8));
+        } else if compile_time (kind == GLT::script::field_kind::vec4) {
+            if (from.kind != kind) { return; }
+            into = std::math::vec4::make(GLT::script::get_f32(d, 0), GLT::script::get_f32(d, 4), GLT::script::get_f32(d, 8), GLT::script::get_f32(d, 12));
+        } else if compile_time (kind == GLT::script::field_kind::vec3_list) {
+            if (from.kind != kind) { return; }
+            into = GLT::script::points_in(from);
+        } else if compile_time (kind == GLT::script::field_kind::text) {
+            if (from.kind != kind) { return; }
+            into = std::string::from(GLT::script::text_from(d));
+        } else if compile_time (kind == GLT::script::field_kind::entity) {
+            if (from.kind != kind) { return; }
+            if compile_time (std::is_same<V, std::ecs::entity>()) { into = from.entity; } else { into.entity = from.entity; }
+        } else {
+            if compile_time (std::archive::supports<V>()) {
+                if (from.kind != kind || d.is_empty()) { return; }
+                mut V read = V{};
+                if (std::archive::load(d, mut read).is_ok()) { into = move read; }
+            }
+        }
+    }
+
+
+    template<type F>
+    usize release_code(mut std::ecs::world& world, F owns) {
+
+        mut GLT::script::host h = match (world.take_resource<GLT::script::host>()) {
+            std::some(found) => move found,
+            std::none => return 0,
+        };
+        mut usize released = 0;
+        for (usize i : 0..h.instances.length()) {
+            if (h.instances[i].stopped || !owns((*h.instances[i].table).owner)) { continue; }
+            h.waiting.push(GLT::script::kept{
+                .name = (*h.instances[i].table).name.clone(),
+                .entity = h.instances[i].entity,
+                .slot = h.instances[i].slot,
+                .values = GLT::script::values_of(h.instances[i], true, true),
+                .sleep_until = h.instances[i].sleep_until,
+            });
+            GLT::script::stop_instance(mut world, mut h, i, true, 0.0);
+            released += 1;
+        }
+        GLT::script::sweep(mut h);
+        h.unsettled = true;
+        world.set_resource(move h);
+        return released;
+    }
+
+
+    template<type T>
+    std::static_str message_name() {
+
+        std::static_str given = std::meta::annotation<GLT::script::message_type, T>().value_or(GLT::script::message_type{}).name;
+        if (!given.is_empty()) { return given; }
+        return std::type_name<T>();
+    }
+
+
+    template<type T>
+    GLT::script::class_table table_of() {
+
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)> make = [](std::raw_ptr<u8> data) -> std::raw_ptr<mut u8> {
+
+            unsafe {
+                std::raw_ptr<mut T> place = std::raw::allocate<T>(1);
+                std::raw::write(place, T{});
+                return cast::reinterpret<std::raw_ptr<mut u8>>(place);
+            }
+        };
+        return GLT::script::class_table{
+            .name = GLT::script::class_name_of<T>(),
+            .language = std::string::from("Edax"),
+            .fields = GLT::script::fields_of<T>(),
+            .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(make) },
+            .create = make,
+            .destroy = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object) -> void {
+
+                unsafe {
+                    std::raw_ptr<mut T> o = cast::reinterpret<std::raw_ptr<mut T>>(object);
+                    std::raw::drop(o);
+                    std::raw::free(o);
+                }
+            },
+            .run = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, std::raw_ptr<mut u8> context_at, u32 hook,
+                std::raw_ptr<u8> arg) -> void {
+
+                unsafe {
+                    mut T& o = *cast::reinterpret<std::raw_ptr<mut T>>(object);
+                    mut GLT::script::context& ctx = *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(context_at);
+                    if (hook == GLT::script::hook_start) { o.on_start(mut ctx); }
+                    else if (hook == GLT::script::hook_update) { o.on_update(mut ctx, *cast::reinterpret<std::raw_ptr<f32>>(arg)); }
+                    else if (hook == GLT::script::hook_contact) { o.on_contact(mut ctx, *cast::reinterpret<std::raw_ptr<GLT::script::contact>>(arg)); }
+                    else if (hook == GLT::script::hook_message) { o.on_message(mut ctx, *cast::reinterpret<std::raw_ptr<GLT::script::message>>(arg)); }
+                    else if (hook == GLT::script::hook_stop) { o.on_stop(mut ctx); }
+                }
+            },
+            .call = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, std::raw_ptr<mut u8> context_at,
+                std::raw_ptr<mut u8> call_at) -> bool {
+
+                unsafe {
+                    mut T& o = *cast::reinterpret<std::raw_ptr<mut T>>(object);
+                    mut GLT::script::context& ctx = *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(context_at);
+                    mut GLT::script::call& c = *cast::reinterpret<std::raw_ptr<mut GLT::script::call>>(call_at);
+                    for compile_time (std::meta::function m : std::meta::methods<T>()) {
+                        if compile_time (m.has<GLT::script::callable>()) {
+                            if (c.method.as_str() == m.name) {
+                                m.call(mut o, mut ctx, mut c);
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+            },
+            .get_field = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, usize index, std::raw_ptr<mut u8> out) -> void {
+
+                unsafe {
+                    T& o = *cast::reinterpret<std::raw_ptr<T>>(object);
+                    mut GLT::script::field_value& v = *cast::reinterpret<std::raw_ptr<mut GLT::script::field_value>>(out);
+                    mut usize n = 0;
+                    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                        compile_time type ft = f.type;
+                        if compile_time (f.has<GLT::script::editable>() || f.has<GLT::script::persist>()) {
+                            if (n == index) { v = GLT::script::encode<ft>(f.name, f.get(o)); }
+                            n += 1;
+                        }
+                    }
+                }
+            },
+            .set_field = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, usize index, std::raw_ptr<u8> from) -> void {
+
+                unsafe {
+                    mut T& o = *cast::reinterpret<std::raw_ptr<mut T>>(object);
+                    GLT::script::field_value& v = *cast::reinterpret<std::raw_ptr<GLT::script::field_value>>(from);
+                    mut usize n = 0;
+                    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                        compile_time type ft = f.type;
+                        if compile_time (f.has<GLT::script::editable>() || f.has<GLT::script::persist>()) {
+                            if (n == index) { GLT::script::decode<ft>(v, mut f.get(mut o)); }
+                            n += 1;
+                        }
+                    }
+                }
+            },
+        };
+    }
+
+
+    template<type T>
+    void register_class(mut GLT::script::registry& registry) {
+
+        registry.add(GLT::script::table_of<T>());
+    }
+
+
+    template<type R>
+    void register_all(mut R& registry) {
+
+        for compile_time (type t : std::meta::types_with<GLT::script::behaviour>()) {
+            GLT::script::register_class<t>(mut registry);
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void run(mut std::ecs::world& world, mut std::event::router& events, mut GLT::script::registry& registry,
+        f32 seconds, f64 elapsed, bool running) {
+
+        if (!world.has_resource<GLT::script::host>()) {
+            // a world without scripts needs no host
+            mut bool any = false;
+            world.each([mut &any](GLT::script::scripts& s) { any = true; });
+            if (!any) { return; }
+            world.set_resource(GLT::script::host{});
+        }
+        mut GLT::script::host h = world.take_resource<GLT::script::host>().expect("checked");
+        if (h.began.is_none()) {
+            h.began = std::some(events.subscribe<GLT::physics::contact_began>(std::event::inbox_options{}));
+            h.ended = std::some(events.subscribe<GLT::physics::contact_ended>(std::event::inbox_options{}));
+        }
+        mut std::darray<GLT::physics::contact_began> began = default;
+        mut std::darray<GLT::physics::contact_ended> ended = default;
+        match (mut h.began) {
+            std::some(inbox) => { while (inbox.next() is std::some(c)) { began.push(c); } },
+            std::none => {},
+        }
+        match (mut h.ended) {
+            std::some(inbox) => { while (inbox.next() is std::some(c)) { ended.push(c); } },
+            std::none => {},
+        }
+        if (running) {
+            std::trace::zone traced = std::trace::begin("scripts");
+            GLT::script::reconcile(mut world, mut h, mut registry, elapsed);
+
+            // messages sent last pass
+            h.delivering = std::take(mut h.queued);
+            for (usize m : 0..h.delivering.length()) {
+                std::ecs::entity to = h.delivering[m].to;
+                for (usize i : 0..h.instances.length()) {
+                    if (!to.is_null() && !(h.instances[i].entity == to)) { continue; }
+                    std::raw_ptr<u8> arg = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&h.delivering[m]) };
+                    GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_message, arg, seconds, elapsed);
+                }
+            }
+            h.delivering = std::darray<GLT::script::message>{};
+
+            // contacts: each side hears of the other
+            for (GLT::physics::contact_began& c : began) {
+                for (u32 side : 0..2) {
+                    std::ecs::entity self = if (side == 0) { c.a } else { c.b };
+                    GLT::script::contact about = GLT::script::contact{
+                        .other = if (side == 0) { c.b } else { c.a },
+                        .began = true,
+                        .sensor = c.sensor,
+                        .point = c.point,
+                        .normal = if (side == 0) { c.normal } else { c.normal * -1.0 },
+                    };
+                    for (usize i : 0..h.instances.length()) {
+                        if (!(h.instances[i].entity == self) || !h.instances[i].started) { continue; }
+                        GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
+                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
+                    }
+                }
+            }
+            for (GLT::physics::contact_ended& c : ended) {
+                for (u32 side : 0..2) {
+                    std::ecs::entity self = if (side == 0) { c.a } else { c.b };
+                    GLT::script::contact about = GLT::script::contact{ .other = if (side == 0) { c.b } else { c.a }, .began = false };
+                    for (usize i : 0..h.instances.length()) {
+                        if (!(h.instances[i].entity == self) || !h.instances[i].started) { continue; }
+                        GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
+                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
+                    }
+                }
+            }
+
+            // new instances start, then every awake one updates
+            for (usize i : 0..h.instances.length()) {
+                if (h.instances[i].started || h.instances[i].stopped) { continue; }
+                h.instances[i].started = true;
+                GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_start, nullptr, seconds, elapsed);
+                if (i < h.instances.length()) { h.instances[i].reloaded = false; }
+            }
+            for (usize i : 0..h.instances.length()) {
+                if (!h.instances[i].started || h.instances[i].stopped || elapsed < h.instances[i].sleep_until) { continue; }
+                f32 step = seconds;
+                GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_update,
+                    unsafe { cast::reinterpret<std::raw_ptr<u8>>(&step) }, seconds, elapsed);
+            }
+
+            // what the scripts asked to destroy
+            std::darray<std::ecs::entity> doomed = std::take(mut h.doomed);
+            for (std::ecs::entity e : doomed) {
+                for (usize i : 0..h.instances.length()) {
+                    if (h.instances[i].entity == e) { GLT::script::stop_instance(mut world, mut h, i, false, elapsed); }
+                }
+                if (world.alive(e)) { world.destroy(e); }
+            }
+            GLT::script::sweep(mut h);
+            h.seen_tick = world.tick();
+        }
+        world.set_resource(move h);
+    }
+
+
+    void end(mut std::ecs::world& world) {
+
+        match (world.take_resource<GLT::script::host>()) {
+            std::some(found) => {
+                mut GLT::script::host h = move found;
+                for (usize i : 0..h.instances.length()) { GLT::script::stop_instance(mut world, mut h, i, false, 0.0); }
+                GLT::script::sweep(mut h);
+            },
+            std::none => {},
+        }
+    }
+
+
+    bool call_into(mut std::ecs::world& world, mut GLT::script::host& h, usize caller, f32 seconds, f64 elapsed,
+        std::ecs::entity e, std::str script_name, mut GLT::script::call& made) {
+
+        for (usize i : 0..h.instances.length()) {
+            if (i == caller || h.instances[i].stopped || !(h.instances[i].entity == e)) { continue; }
+            if ((*h.instances[i].table).name.as_str() != script_name) { continue; }
+            std::shared_ptr<GLT::script::class_table> table = h.instances[i].table.clone();
+            std::raw_ptr<mut u8> object = h.instances[i].object;
+            mut GLT::script::context inner = GLT::script::context{
+                .self = e,
+                .world = world,
+                .host = h,
+                .seconds = seconds,
+                .elapsed = elapsed,
+                .instance = i,
+            };
+            GLT::script::class_table& t = *table;
+            return (t.call)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &inner) },
+                unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &made) });
+        }
+        return false;
+    }
+
+
+    std::darray<GLT::script::field_value> defaults_of(GLT::script::class_table& table) {
+
+        std::raw_ptr<mut u8> object = (table.create)(table.data);
+        mut std::darray<GLT::script::field_value> out = default;
+        for (usize f : 0..table.fields.length()) {
+            if (!table.fields[f].editable) { continue; }
+            mut GLT::script::field_value v = default;
+            (table.get_field)(table.data, object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &v) });
+            out.push(move v);
+        }
+        (table.destroy)(table.data, object);
+        return out;
+    }
+
+
+    std::string text_of(GLT::script::field_value& v) {
+
+        std::span<u8> d = v.data.as_span();
+        return match (v.kind) {
+            GLT::script::field_kind::number => std::format(f"{GLT::script::number_in(v):.3}"),
+            GLT::script::field_kind::integer => std::format(f"{unsafe { cast::reinterpret<i64>(GLT::script::get_u64(d, 0)) }}"),
+            GLT::script::field_kind::boolean => std::string::from(if (GLT::script::number_in(v) != 0.0) { "true" } else { "false" }),
+            GLT::script::field_kind::vec2 => std::format(f"({GLT::script::get_f32(d, 0):.2}, {GLT::script::get_f32(d, 4):.2})"),
+            GLT::script::field_kind::vec3 => std::format(f"({GLT::script::get_f32(d, 0):.2}, {GLT::script::get_f32(d, 4):.2}, {GLT::script::get_f32(d, 8):.2})"),
+            GLT::script::field_kind::vec4 => std::format(f"({GLT::script::get_f32(d, 0):.2}, {GLT::script::get_f32(d, 4):.2}, {GLT::script::get_f32(d, 8):.2}, {GLT::script::get_f32(d, 12):.2})"),
+            GLT::script::field_kind::text => std::string::from(GLT::script::text_from(d)),
+            GLT::script::field_kind::entity => if (v.entity.is_null()) { std::string::from("none") } else { std::format(f"Entity {v.entity.index}") },
+            GLT::script::field_kind::other => std::format(f"{d.length()} bytes"),
+            GLT::script::field_kind::vec3_list => std::format(f"{d.length() / 12} points"),
+        };
+    }
+
+
+    void register_c_classes(mut GLT::script::registry& registry, std::raw_ptr<u8> list, u32 count) {
+
+        for (u32 which : 0..count) {
+            std::raw_ptr<u8> entry = unsafe { *cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(list).offset(cast<usize>(which)) };
+            GLT::script::c_class described = GLT::script::c_class_of(entry);
+            mut std::darray<GLT::script::field_info> fields = default;
+            for (usize f : 0..cast<usize>(described.field_count)) {
+                GLT::script::c_field about = GLT::script::c_field_of(entry, f);
+                fields.push(GLT::script::field_info{
+                    .name = GLT::script::c_text(about.name),
+                    .kind = GLT::script::c_kind(about.field_type),
+                    .editable = (about.flags & GLT::script::c_editable) != 0,
+                    .persist = (about.flags & GLT::script::c_persist) != 0,
+                    .min = about.min,
+                    .max = about.max,
+                    .step = about.step,
+                });
+            }
+            std::string language = GLT::script::c_text(described.language);
+            registry.add(GLT::script::class_table{
+                .name = GLT::script::c_text(described.name),
+                .language = if (language.is_empty()) { std::string::from("C") } else { language.clone() },
+                .fields = move fields,
+                .owner = entry,
+                .data = entry,
+                .create = [](std::raw_ptr<u8> data) -> std::raw_ptr<mut u8> {
+
+                    GLT::script::c_class c = GLT::script::c_class_of(data);
+                    usize size = cast<usize>(c.size).max(1);
+                    unsafe {
+                        std::raw_ptr<mut u8> at = std::raw::allocate<u8>(size);
+                        for (usize i : 0..size) { std::raw::write(at.offset(i), 0); }
+                        if (c.init is std::some(init)) { init(at); }
+                        return at;
+                    }
+                },
+                .destroy = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object) -> void {
+
+                    GLT::script::c_class c = GLT::script::c_class_of(data);
+                    unsafe {
+                        if (c.destroy is std::some(gone)) { gone(object); }
+                        std::raw::free(object);
+                    }
+                },
+                .run = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, std::raw_ptr<mut u8> context_at, u32 hook,
+                    std::raw_ptr<u8> arg) -> void {
+
+                    GLT::script::c_class c = GLT::script::c_class_of(data);
+                    unsafe {
+                        if (hook == GLT::script::hook_start) { if (c.start is std::some(f)) { f(object, context_at); } }
+                        else if (hook == GLT::script::hook_update) {
+                            if (c.update is std::some(f)) { f(object, context_at, *cast::reinterpret<std::raw_ptr<f32>>(arg)); }
+                        }
+                        else if (hook == GLT::script::hook_contact) { if (c.contact is std::some(f)) { f(object, context_at, arg); } }
+                        else if (hook == GLT::script::hook_message) { if (c.message is std::some(f)) { f(object, context_at, arg); } }
+                        else if (hook == GLT::script::hook_stop) { if (c.stop is std::some(f)) { f(object, context_at); } }
+                    }
+                },
+                .call = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, std::raw_ptr<mut u8> context_at,
+                    std::raw_ptr<mut u8> call_at) -> bool {
+
+                    GLT::script::c_class c = GLT::script::c_class_of(data);
+                    GLT::script::call& made = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::call>>(call_at) };
+                    // the method's name with a NUL for C
+                    mut std::darray<u8> method = default;
+                    std::str name = made.method.as_str();
+                    for (usize b : 0..name.length()) { method.push(name.byte(b)); }
+                    method.push(0);
+                    return match (c.call) {
+                        std::some(f) => unsafe { f(object, context_at, &method[0], call_at) } != 0,
+                        std::none => false,
+                    };
+                },
+                .get_field = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, usize index, std::raw_ptr<mut u8> out) -> void {
+
+                    GLT::script::c_field f = GLT::script::c_field_of(data, index);
+                    mut GLT::script::field_value& v = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::field_value>>(out) };
+                    std::raw_ptr<mut u8> at = unsafe { object.offset(cast<usize>(f.offset)) };
+                    v = GLT::script::field_value{ .name = GLT::script::c_text(f.name), .kind = GLT::script::c_kind(f.field_type) };
+                    unsafe {
+                        if (f.field_type == GLT::script::c_f32) {
+                            f64 n = cast<f64>(*cast::reinterpret<std::raw_ptr<f32>>(at));
+                            GLT::script::put_u64(mut v.data, cast::reinterpret<u64>(n));
+                        } else if (f.field_type == GLT::script::c_f64) {
+                            GLT::script::put_u64(mut v.data, *cast::reinterpret<std::raw_ptr<u64>>(at));
+                        } else if (f.field_type == GLT::script::c_i32) {
+                            i64 n = cast<i64>(*cast::reinterpret<std::raw_ptr<i32>>(at));
+                            GLT::script::put_u64(mut v.data, cast::reinterpret<u64>(n));
+                        } else if (f.field_type == GLT::script::c_u32) {
+                            i64 n = cast<i64>(*cast::reinterpret<std::raw_ptr<u32>>(at));
+                            GLT::script::put_u64(mut v.data, cast::reinterpret<u64>(n));
+                        } else if (f.field_type == GLT::script::c_bool) {
+                            v.data.push(if (*at != 0) { 1 } else { 0 });
+                        } else if (f.field_type == GLT::script::c_vec2 || f.field_type == GLT::script::c_vec3 || f.field_type == GLT::script::c_vec4) {
+                            usize n = if (f.field_type == GLT::script::c_vec2) { 2 } else if (f.field_type == GLT::script::c_vec3) { 3 } else { 4 };
+                            for (usize k : 0..n) { GLT::script::put_f32(mut v.data, *cast::reinterpret<std::raw_ptr<f32>>(at.offset(k * 4))); }
+                        } else if (f.field_type == GLT::script::c_text_type) {
+                            mut usize k = 0;
+                            while (k < cast<usize>(f.size) && *at.offset(k) != 0) {
+                                v.data.push(*at.offset(k));
+                                k += 1;
+                            }
+                        } else if (f.field_type == GLT::script::c_entity_type) {
+                            GLT::script::c_entity e = *cast::reinterpret<std::raw_ptr<GLT::script::c_entity>>(at);
+                            v.entity = GLT::script::entity_of(e);
+                        }
+                    }
+                },
+                .set_field = [](std::raw_ptr<u8> data, std::raw_ptr<mut u8> object, usize index, std::raw_ptr<u8> from) -> void {
+
+                    GLT::script::c_field f = GLT::script::c_field_of(data, index);
+                    GLT::script::field_value& v = unsafe { *cast::reinterpret<std::raw_ptr<GLT::script::field_value>>(from) };
+                    std::raw_ptr<mut u8> at = unsafe { object.offset(cast<usize>(f.offset)) };
+                    std::span<u8> d = v.data.as_span();
+                    unsafe {
+                        if (f.field_type == GLT::script::c_f32) {
+                            std::raw::write(cast::reinterpret<std::raw_ptr<mut f32>>(at), cast::round<f32>(GLT::script::number_in(v)));
+                        } else if (f.field_type == GLT::script::c_f64) {
+                            std::raw::write(cast::reinterpret<std::raw_ptr<mut f64>>(at), GLT::script::number_in(v));
+                        } else if (f.field_type == GLT::script::c_i32) {
+                            std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(at), cast::saturate<i32>(GLT::script::number_in(v).round()));
+                        } else if (f.field_type == GLT::script::c_u32) {
+                            std::raw::write(cast::reinterpret<std::raw_ptr<mut u32>>(at), cast::saturate<u32>(GLT::script::number_in(v).round()));
+                        } else if (f.field_type == GLT::script::c_bool) {
+                            std::raw::write(at, if (GLT::script::number_in(v) != 0.0) { 1 } else { 0 });
+                        } else if (f.field_type == GLT::script::c_vec2 || f.field_type == GLT::script::c_vec3 || f.field_type == GLT::script::c_vec4) {
+                            usize n = if (f.field_type == GLT::script::c_vec2) { 2 } else if (f.field_type == GLT::script::c_vec3) { 3 } else { 4 };
+                            if (d.length() >= n * 4) {
+                                for (usize k : 0..n) { std::raw::write(cast::reinterpret<std::raw_ptr<mut f32>>(at.offset(k * 4)), GLT::script::get_f32(d, k * 4)); }
+                            }
+                        } else if (f.field_type == GLT::script::c_text_type) {
+                            usize room = cast<usize>(f.size);
+                            if (room > 0) {
+                                usize n = d.length().min(room - 1);
+                                for (usize k : 0..n) { std::raw::write(at.offset(k), d[k]); }
+                                std::raw::write(at.offset(n), 0);
+                            }
+                        } else if (f.field_type == GLT::script::c_entity_type) {
+                            std::raw::write(cast::reinterpret<std::raw_ptr<mut GLT::script::c_entity>>(at), GLT::script::c_entity_of(v.entity));
+                        }
+                    }
+                },
+            });
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct message {
+
+        bool is(std::str wanted) { return name.as_str() == wanted; }
+
+
+        template<type T>
+        std::option<T> as() {
+
+            compile_time check (GLT::script::plain<T>()) else f"a message is plain data: {std::type_name<T>()} isn't";
+            if (name.as_str() != GLT::script::message_name<T>()) { return std::none; }
+            return GLT::script::value_of<T>(data.as_span());
+        }
+    }
+
+
+    struct call {
+
+        template<type T>
+        std::option<T> args_as() { return args.as<T>(); }
+
+
+        template<type T>
+        void answer(T value) mut {
+
+            compile_time check (GLT::script::plain<T>()) else f"a reply is plain data: {std::type_name<T>()} isn't";
+            reply = std::some(GLT::script::message{ .name = std::string::from(GLT::script::message_name<T>()), .data = GLT::script::bytes_of(value) });
+        }
+    }
+
+
+    template<type T>
+    struct ref {
+
+        bool is_set() { return !entity.is_null(); }
+
+
+        std::option<mut T&> get(mut GLT::script::context& ctx) { return ctx.script<T>(entity); }
+    }
+
+
+    class registry {
+    public:
+
+        static GLT::script::registry make() { return GLT::script::registry{}; }
+
+
+        void add(GLT::script::class_table table) mut {
+
+            for (usize i : 0..list.length()) {
+                if ((*list[i]).name.as_str() == table.name.as_str()) {
+                    list[i] = std::shared_ptr<GLT::script::class_table>::make(move table);
+                    changes += 1;
+                    return;
+                }
+            }
+            list.push(std::shared_ptr<GLT::script::class_table>::make(move table));
+            changes += 1;
+        }
+
+
+        std::option<std::shared_ptr<GLT::script::class_table>> find(std::str name) {
+
+            for (std::shared_ptr<GLT::script::class_table>& t : list) {
+                if ((*t).name.as_str() == name) { return std::some(t.clone()); }
+            }
+            return std::none;
+        }
+
+
+        std::span<std::shared_ptr<GLT::script::class_table>> classes() { return list.as_span(); }
+
+
+        u64 generation() { return changes; }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            usize before = list.length();
+            list.retain([&owns](std::shared_ptr<GLT::script::class_table>& t) { return !owns((*t).owner); });
+            if (list.length() != before) { changes += 1; }
+            return before - list.length();
+        }
+
+    private:
+        std::darray<std::shared_ptr<GLT::script::class_table>> list = default;
+        u64                                         changes = 1;
+    }
+
+
+    view struct context {
+
+        template<type T>
+        void send(std::ecs::entity to, T value) mut {
+
+            compile_time check (GLT::script::plain<T>()) else f"a message is plain data: {std::type_name<T>()} isn't";
+            this.host.queued.push(GLT::script::message{
+                .name = std::string::from(GLT::script::message_name<T>()),
+                .from = this.self,
+                .to = to,
+                .data = GLT::script::bytes_of(value),
+            });
+        }
+
+
+        template<type T>
+        void broadcast(T value) mut { this.send<T>(std::ecs::entity::null(), value); }
+
+
+        void send_message(GLT::script::message m) mut {
+
+            mut GLT::script::message sent = move m;
+            sent.from = this.self;
+            this.host.queued.push(move sent);
+        }
+
+
+        template<type T>
+        std::option<mut T&> script(std::ecs::entity e) mut {
+
+            std::string wanted = GLT::script::class_name_of<T>();
+            for (usize i : 0..this.host.instances.length()) {
+                GLT::script::live& l = this.host.instances[i];
+                if (i == this.instance || l.stopped || !(l.entity == e)) { continue; }
+                if ((*l.table).name.as_str() != wanted.as_str() || (*l.table).language.as_str() != "Edax") { continue; }
+                mut T& found = unsafe { *cast::reinterpret<std::raw_ptr<mut T>>(l.object) };
+                return std::some(mut found);
+            }
+            return std::none;
+        }
+
+
+        template<type A>
+        std::option<GLT::script::message> call(std::ecs::entity e, std::str script_name, std::str method, A args) mut {
+
+            compile_time check (GLT::script::plain<A>()) else f"call arguments are plain data: {std::type_name<A>()} isn't";
+            mut GLT::script::call made = GLT::script::call{
+                .method = std::string::from(method),
+                .args = GLT::script::message{
+                    .name = std::string::from(GLT::script::message_name<A>()),
+                    .from = this.self,
+                    .to = e,
+                    .data = GLT::script::bytes_of(args)
+                },
+            };
+            if (!GLT::script::call_into(mut this.world, mut this.host, this.instance, this.seconds, this.elapsed, e, script_name, mut made)) { return std::none; }
+            return std::take(mut made.reply);
+        }
+
+
+        template<type V>
+        void set_value(std::ecs::entity e, std::str name, V value) mut {
+
+            GLT::script::field_value v = GLT::script::encode<V>(name, value);
+            if (!this.host.boards.contains(e)) { _ = this.host.boards.insert(e, GLT::script::board{}); }
+            mut GLT::script::board& b = this.host.boards.get_mut(e).expect("inserted");
+            for (mut GLT::script::field_value& old : b.values) {
+                if (old.name.as_str() == name) {
+                    old = move v;
+                    return;
+                }
+            }
+            b.values.push(move v);
+        }
+
+
+        template<type V>
+        std::option<V> get_value(std::ecs::entity e, std::str name) mut {
+
+            match (this.host.boards.get(e)) {
+                std::some(b) => {
+                    for (GLT::script::field_value& v : b.values) {
+                        if (v.name.as_str() == name) {
+                            mut V out = default;
+                            GLT::script::decode<V>(v, mut out);
+                            return std::some(move out);
+                        }
+                    }
+                    return std::none;
+                },
+                std::none => return std::none,
+            }
+        }
+
+
+        void sleep() mut {
+
+            if (this.instance < this.host.instances.length()) { this.host.instances[this.instance].sleep_until = f64::max; }
+        }
+
+
+        void sleep_for(f32 seconds_asleep) mut {
+
+            if (this.instance < this.host.instances.length()) { this.host.instances[this.instance].sleep_until = this.elapsed + cast<f64>(seconds_asleep); }
+        }
+
+
+        void wake(std::ecs::entity e) mut {
+
+            for (mut GLT::script::live& l : this.host.instances) {
+                if (l.entity == e) { l.sleep_until = 0.0; }
+            }
+        }
+
+
+        void disable_self() mut {
+
+            if (this.instance >= this.host.instances.length()) { return; }
+            usize slot = this.host.instances[this.instance].slot;
+            if (this.world.has<GLT::script::scripts>(this.self)) {
+                mut GLT::script::scripts& s = this.world.get_mut<GLT::script::scripts>(this.self);
+                if (slot < s.list.length()) { s.list[slot].enabled = false; }
+            }
+        }
+
+
+        void destroy(std::ecs::entity e) mut {
+
+            if (!this.host.doomed.contains(e)) { this.host.doomed.push(e); }
+        }
+
+
+        std::option<std::ecs::entity> find(std::str name) mut {
+
+            mut std::option<std::ecs::entity> found = std::none;
+            this.world.each([mut &found, name](std::ecs::entity e, GLT::world::name& n) {
+                if (found.is_none() && n.text.as_str() == name) { found = std::some(e); }
+            });
+            return found;
+        }
+
+
+        std::math::vec3 position(std::ecs::entity e) mut {
+
+            return match (this.world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world.c3,
+                std::none => std::math::vec3::make(0.0, 0.0, 0.0),
+            };
+        }
+
+
+        void set_position(std::ecs::entity e, std::math::vec3 at) mut {
+
+            if (!this.world.has<GLT::render::transform>(e)) { return; }
+            this.world.get_mut<GLT::render::transform>(e).world.c3 = at;
+        }
+
+
+        std::math::quat rotation(std::ecs::entity e) mut {
+
+            return match (this.world.find<GLT::render::transform>(e)) {
+                std::some(t) => std::math::quat::from_mat3(std::math::mat3::from_columns(std::math::normalize(t.world.c0),
+                    std::math::normalize(t.world.c1), std::math::normalize(t.world.c2))),
+                std::none => std::math::quat::identity(),
+            };
+        }
+
+
+        void set_rotation(std::ecs::entity e, std::math::quat turn) mut {
+
+            if (!this.world.has<GLT::render::transform>(e)) { return; }
+            std::math::mat4x3 old = this.world.get<GLT::render::transform>(e).world;
+            std::math::vec3 scale = std::math::vec3::make(std::math::length(old.c0), std::math::length(old.c1), std::math::length(old.c2));
+            this.world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::trs(old.c3, turn, scale);
+        }
+
+
+        std::option<mut GLT::physics::simulation&> physics() mut { return GLT::physics::find_mut(mut this.world); }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

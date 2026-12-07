@@ -253,6 +253,497 @@ namespace GLT::editor {
         if (changed) { st.settings_changed = true; }
     }
 
+    // The icons of the entities without a mesh over the image `r`: a click selects one (Ctrl adds it)
+    private void view_icons(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
+        std::ui::rect r) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        f32 size = (26.0 * k).round();
+        f32 picture = (16.0 * k).round();
+        mut std::option<std::ecs::entity> clicked = std::none;
+        bool gizmo_busy = st.gizmo_live.hot != GLT::editor::gizmo_part::none
+            || st.gizmo_live.dragging != GLT::editor::gizmo_part::none;
+        for (GLT::editor::view_icon& v : st.scene.icons) {
+            std::ui::vec2 c = std::ui::vec2{ .x = (r.x + v.at.x * r.width).round(), .y = (r.y + v.at.y * r.height).round() };
+            std::ui::rect at = std::ui::rect{ .x = c.x - size * 0.5, .y = c.y - size * 0.5, .width = size, .height = size };
+            std::ui::immediate::response resp = d.interact(std::hash_combine(std::hash("view icon"),
+                (cast<u64>(v.entity.index) << 32) | cast<u64>(v.entity.generation)), at);
+            bool chosen = v.entity == st.selected || st.outline.selection.contains(v.entity);
+            mut std::ui::painter p = d.painter();
+            p.list.push_clip(r);
+            p.list.circle(c, size * 0.5, t.base.with_alpha(0.65).mix(t.accent.with_alpha(0.65), resp.state.hover * 0.6));
+            if (chosen) { p.list.circle_stroke(c, size * 0.5, t.accent, 2.0); }
+            std::ui::rect inner = std::ui::rect{ .x = c.x - picture * 0.5, .y = c.y - picture * 0.5, .width = picture, .height = picture };
+            match (icons.of(v.picture)) {
+                std::some(texture) => p.list.image(texture, inner, std::ui::rect{ .width = 1.0, .height = 1.0 }, t.text, 0.0),
+                std::none => p.list.circle(c, picture * 0.3, t.text),
+            }
+            p.list.pop_clip();
+            if (resp.clicked && !gizmo_busy) { clicked = std::some(v.entity); }
+        }
+        match (clicked) {
+            std::some(e) => {
+                if (st.input.ctrl) {
+                    if (!st.outline.selection.contains(e)) { st.outline.selection.push(e); }
+                } else {
+                    st.outline.selection = std::darray<std::ecs::entity>::from([e]);
+                }
+                st.selected = e;
+                st.outline.anchor = e;
+            },
+            std::none => {},
+        }
+    }
+
+
+    // ---- the gizmo: drawn over the View's image, from what update_gizmo said of the selection ----
+
+    // The colour of axis `i` (x red, y green, z blue); the highlight while `hot`
+    private std::ui::color axis_color(usize i, bool hot, f32 alpha) {
+
+        std::ui::color c = if (hot) { std::ui::color::hex(0xFFD23F) }
+            else if (i == 0) { std::ui::color::hex(0xE5484D) }
+            else if (i == 1) { std::ui::color::hex(0x6BC43F) }
+            else { std::ui::color::hex(0x4C8DF0) };
+        return c.with_alpha(alpha);
+    }
+
+
+    private GLT::editor::gizmo_part axis_part(usize i) {
+
+        return if (i == 0) { GLT::editor::gizmo_part::axis_x } else if (i == 1) { GLT::editor::gizmo_part::axis_y }
+            else { GLT::editor::gizmo_part::axis_z };
+    }
+
+
+    // The plane facing axis `i`
+    private GLT::editor::gizmo_part plane_part(usize i) {
+
+        return if (i == 0) { GLT::editor::gizmo_part::plane_yz } else if (i == 1) { GLT::editor::gizmo_part::plane_xz }
+            else { GLT::editor::gizmo_part::plane_xy };
+    }
+
+
+    private bool is_axis(GLT::editor::gizmo_part part) {
+
+        return part == GLT::editor::gizmo_part::axis_x || part == GLT::editor::gizmo_part::axis_y
+            || part == GLT::editor::gizmo_part::axis_z;
+    }
+
+
+    // The axis of an axis part, the facing axis of a plane part
+    private usize axis_of(GLT::editor::gizmo_part part) {
+
+        u8 n = cast<u8>(part);
+        return if (n >= 4) { cast<usize>(n - 4) } else if (n >= 1) { cast<usize>(n - 1) } else { 0 };
+    }
+
+
+    // Where `p` (relative to the eye) is on the View's image `r`; none behind the camera
+    private std::option<std::ui::vec2> on_screen(GLT::editor::gizmo_state& g, std::ui::rect r, std::math::vec3 p) {
+
+        std::math::vec4 c = g.view_projection * std::math::vec4::from_xyz(p, 1.0);
+        if (c.w < 0.001) { return std::none; }
+        return std::some(std::ui::vec2{
+            .x = r.x + (0.5 + 0.5 * c.x / c.w) * r.width,
+            .y = r.y + (0.5 - 0.5 * c.y / c.w) * r.height
+        });
+    }
+
+
+    // The direction of the ray through `m` on the image `r` (from the eye, at 0)
+    private std::math::vec3 ray_through(GLT::editor::gizmo_state& g, std::ui::rect r, std::ui::vec2 m) {
+
+        f32 nx = (m.x - r.x) / r.width * 2.0 - 1.0;
+        f32 ny = 1.0 - (m.y - r.y) / r.height * 2.0;
+        std::math::vec4 far = std::math::inverse(g.view_projection) * std::math::vec4::make(nx, ny, 1.0, 1.0);
+        return std::math::normalize(std::math::vec3::make(far.x / far.w, far.y / far.w, far.z / far.w));
+    }
+
+
+    // Where the ray along `dir` meets the plane through `at` facing `normal`; none when it runs along it or away
+    private std::option<std::math::vec3> on_plane(std::math::vec3 dir, std::math::vec3 at, std::math::vec3 normal) {
+
+        f32 facing = std::math::dot(dir, normal);
+        if (std::math::abs(facing) < 0.0001) { return std::none; }
+        f32 t = std::math::dot(at, normal) / facing;
+        if (t <= 0.0) { return std::none; }
+        return std::some(dir * t);
+    }
+
+
+    // How far along the axis through `at` along `axis` (unit) the point nearest the ray along `dir` is
+    private f32 along_axis(std::math::vec3 dir, std::math::vec3 at, std::math::vec3 axis) {
+
+        f32 b = std::math::dot(axis, dir);
+        f32 denominator = 1.0 - b * b;
+        if (denominator < 0.0001) { return 0.0; }
+        return (b * std::math::dot(dir, at) - std::math::dot(axis, at)) / denominator;
+    }
+
+
+    private f32 segment_distance(std::ui::vec2 m, std::ui::vec2 a, std::ui::vec2 b) {
+
+        f32 dx = b.x - a.x;
+        f32 dy = b.y - a.y;
+        f32 length2 = dx * dx + dy * dy;
+        f32 t = if (length2 > 0.0) { (((m.x - a.x) * dx + (m.y - a.y) * dy) / length2).clamp(0.0, 1.0) } else { 0.0 };
+        f32 px = a.x + dx * t - m.x;
+        f32 py = a.y + dy * t - m.y;
+        return std::math::sqrt(px * px + py * py);
+    }
+
+
+    // Whether `m` is inside the convex polygon `points`
+    private bool inside(std::span<std::ui::vec2> points, std::ui::vec2 m) {
+
+        mut i32 sign = 0;
+        for (usize i : 0..points.length()) {
+            std::ui::vec2 a = points[i];
+            std::ui::vec2 b = points[(i + 1) % points.length()];
+            f32 cross = (b.x - a.x) * (m.y - a.y) - (b.y - a.y) * (m.x - a.x);
+            i32 s = if (cross > 0.0) { 1 } else if (cross < 0.0) { -1 } else { 0 };
+            if (s == 0) { continue; }
+            if (sign == 0) { sign = s; } else if (s != sign) { return false; }
+        }
+        return true;
+    }
+
+
+    private f32 snapped(f32 v, f32 step, bool on) {
+
+        return if (on && step > 0.0) { (v / step).round() * step } else { v };
+    }
+
+
+    // The change of a drag of the part `part`, relative to the eye, for the mouse at `m` on the image `r`; and what it
+    // says beside the cursor
+    private void drag_change(mut GLT::editor::state& st, std::ui::rect r, std::ui::vec2 m, f32 k) {
+
+        GLT::editor::gizmo_settings settings = st.gizmo;
+        GLT::editor::tool tool = st.tool;
+        mut GLT::editor::gizmo_state& g = st.gizmo_live;
+        std::math::vec3 dir = GLT::editor::ray_through(g, r, m);
+        std::math::vec3 p = g.from_pivot;
+        std::math::vec3 forward = std::math::normalize(g.eye.c2) * -1.0;
+        bool snap = settings.snap;
+        std::math::mat4x3 around_from = std::math::mat4x3::translation(p);
+        std::math::mat4x3 around_to = std::math::mat4x3::translation(p * -1.0);
+        match (tool) {
+            GLT::editor::tool::translate => {
+                mut std::math::vec3 delta = std::math::vec3::make(0.0, 0.0, 0.0);
+                if (GLT::editor::is_axis(g.dragging)) {
+                    usize i = GLT::editor::axis_of(g.dragging);
+                    f32 moved = GLT::editor::along_axis(dir, p, g.from_axes[i]) - g.from_param;
+                    delta = g.from_axes[i] * GLT::editor::snapped(moved, settings.snap_translate[i], snap);
+                } else if (g.dragging == GLT::editor::gizmo_part::center) {
+                    match (GLT::editor::on_plane(dir, p, forward)) {
+                        std::some(hit) => { delta = hit - g.from_hit; },
+                        std::none => {},
+                    }
+                } else {
+                    usize i = GLT::editor::axis_of(g.dragging);
+                    match (GLT::editor::on_plane(dir, p, g.from_axes[i])) {
+                        std::some(hit) => {
+                            std::math::vec3 moved = hit - g.from_hit;
+                            for (usize j : 0..3) {
+                                if (j == i) { continue; }
+                                f32 along = std::math::dot(moved, g.from_axes[j]);
+                                delta = delta + g.from_axes[j] * GLT::editor::snapped(along, settings.snap_translate[j], snap);
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+                g.change = std::math::mat4x3::translation(delta);
+                std::array<f32, 3> d = [std::math::dot(delta, g.from_axes[0]), std::math::dot(delta, g.from_axes[1]), std::math::dot(delta, g.from_axes[2])];
+                g.readout = std::format(f"x {d[0]:.2}  y {d[1]:.2}  z {d[2]:.2}");
+            },
+            GLT::editor::tool::rotate => {
+                std::math::vec3 toward = std::math::normalize(p * -1.0);
+                std::math::vec3 axis = if (g.dragging == GLT::editor::gizmo_part::view_ring) { forward * -1.0 }
+                    else { g.from_axes[GLT::editor::axis_of(g.dragging)] };
+                // on the ring's plane while it faces the camera enough, else around the gizmo's middle on the image
+                mut f32 radians = 0.0;
+                bool facing = std::math::abs(std::math::dot(axis, toward)) > 0.2 && g.dragging != GLT::editor::gizmo_part::view_ring;
+                match (if (facing) { GLT::editor::on_plane(dir, p, axis) } else { std::none }) {
+                    std::some(hit) => {
+                        std::math::vec3 a = g.from_hit - p;
+                        std::math::vec3 b = hit - p;
+                        radians = cast<f32>(std::math::atan2(std::math::dot(std::math::cross(a, b), axis), std::math::dot(a, b)));
+                    },
+                    std::none => {
+                        match (GLT::editor::on_screen(g, r, p)) {
+                            std::some(c) => {
+                                f32 before = cast<f32>(std::math::atan2(g.from_mouse.y - c.y, g.from_mouse.x - c.x));
+                                f32 now = cast<f32>(std::math::atan2(m.y - c.y, m.x - c.x));
+                                // the image's y points down: clockwise there is counter-clockwise seen from the camera
+                                f32 turned = before - now;
+                                radians = if (std::math::dot(axis, toward) >= 0.0) { turned } else { -turned };
+                            },
+                            std::none => {},
+                        }
+                    },
+                }
+                f32 degrees = GLT::editor::snapped(radians * 57.29578, settings.snap_rotate, snap);
+                std::math::mat3 turn = std::math::mat3::rotation(std::math::rad(degrees / 57.29578), axis);
+                g.change = around_from * std::math::mat4x3::from_mat3(turn) * around_to;
+                g.readout = std::format(f"{degrees:.1}°");
+            },
+            GLT::editor::tool::scale => {
+                mut std::array<f32, 3> factors = [1.0, 1.0, 1.0];
+                if (g.dragging == GLT::editor::gizmo_part::center) {
+                    f32 moved = (m.x - g.from_mouse.x) - (m.y - g.from_mouse.y);
+                    f32 f = GLT::editor::snapped((1.0 + moved / (120.0 * k)).max(0.01), settings.snap_scale, snap).max(0.01);
+                    factors = [f, f, f];
+                } else {
+                    usize i = GLT::editor::axis_of(g.dragging);
+                    f32 moved = GLT::editor::along_axis(dir, p, g.from_axes[i]) - g.from_param;
+                    factors[i] = GLT::editor::snapped((1.0 + moved / g.from_size.max(0.0001)).max(0.01), settings.snap_scale, snap).max(0.01);
+                }
+                mut std::array<std::math::vec3, 3> columns = [
+                    std::math::vec3::make(1.0, 0.0, 0.0),
+                    std::math::vec3::make(0.0, 1.0, 0.0),
+                    std::math::vec3::make(0.0, 0.0, 1.0),
+                ];
+                for (usize j : 0..3) {
+                    std::math::vec3 a = g.from_axes[j];
+                    f32 more = factors[j] - 1.0;
+                    columns[0] = columns[0] + a * (more * a.x);
+                    columns[1] = columns[1] + a * (more * a.y);
+                    columns[2] = columns[2] + a * (more * a.z);
+                }
+                std::math::mat3 stretch = std::math::mat3::from_columns(columns[0], columns[1], columns[2]);
+                g.change = around_from * std::math::mat4x3::from_mat3(stretch) * around_to;
+                g.readout = if (g.dragging == GLT::editor::gizmo_part::center) { std::format(f"× {factors[0]:.2}") }
+                    else { std::format(f"× {factors[0]:.2}  {factors[1]:.2}  {factors[2]:.2}") };
+            },
+        }
+    }
+
+
+    // The gizmo over the image `r`: the tool's handles at the primary selection (the hovered one lit), and dragging
+    // them (left button; Escape puts the selection back)
+    private void gizmo(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, std::ui::rect r) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        if (!st.gizmo_live.shown || r.width < 1.0 || r.height < 1.0) {
+            st.gizmo_live.hot = GLT::editor::gizmo_part::none;
+            if (st.gizmo_live.dragging != GLT::editor::gizmo_part::none) {
+                st.gizmo_live.dragging = GLT::editor::gizmo_part::none;
+                st.gizmo_live.ended = true;
+            }
+            return;
+        }
+        std::ui::vec2 m = d.ctx.in.cursor;
+        std::math::vec3 p = st.gizmo_live.pivot;
+        std::ui::vec2 c = match (GLT::editor::on_screen(st.gizmo_live, r, p)) {
+            std::some(at) => at,
+            std::none => return,
+        };
+        std::math::vec3 forward = std::math::normalize(st.gizmo_live.eye.c2) * -1.0;
+        f32 depth = std::math::dot(p, forward);
+        if (depth <= 0.0) { return; }
+        f32 per_point = depth * 2.0 * st.gizmo_live.tan_half_fov / r.height;
+        f32 size = 110.0 * k * per_point;                     // the handles' length, the same on the image at any distance
+        std::math::vec3 toward = std::math::normalize(p * -1.0);
+        std::array<std::math::vec3, 3> axes = if (st.tool == GLT::editor::tool::scale) { st.gizmo_live.own_axes } else { st.gizmo_live.axes };
+        bool dragging = st.gizmo_live.dragging != GLT::editor::gizmo_part::none;
+        GLT::editor::gizmo_part lit = if (dragging) { st.gizmo_live.dragging } else { st.gizmo_live.hot };
+        bool can_take = !dragging && st.world.scene_hovered && !st.world.flying && r.contains(m);
+        mut GLT::editor::gizmo_part over = GLT::editor::gizmo_part::none;
+        mut f32 best = 7.0 * k;                                // how near the mouse must be to a line
+        mut std::ui::painter painter = d.painter();
+        painter.list.push_clip(r);
+
+        match (st.tool) {
+            GLT::editor::tool::rotate => {
+                // the ring around the view's direction, then one ring per axis (the half facing the camera)
+                f32 ring = 132.0 * k;
+                f32 off_ring = std::math::abs(std::math::sqrt((m.x - c.x) * (m.x - c.x) + (m.y - c.y) * (m.y - c.y)) - ring);
+                bool ring_lit = lit == GLT::editor::gizmo_part::view_ring;
+                painter.list.circle_stroke(c, ring, if (ring_lit) { GLT::editor::axis_color(0, true, 1.0) } else { std::ui::color::white().with_alpha(0.55) },
+                    if (ring_lit) { 3.0 } else { 1.5 });
+                if (can_take && off_ring < best) {
+                    best = off_ring;
+                    over = GLT::editor::gizmo_part::view_ring;
+                }
+                for (usize i : 0..3) {
+                    std::math::vec3 a = axes[i];
+                    std::math::vec3 u = std::math::normalize(std::math::cross(a, if (std::math::abs(a.y) > 0.9) {
+                        std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 1.0, 0.0) }));
+                    std::math::vec3 v = std::math::cross(a, u);
+                    GLT::editor::gizmo_part part = GLT::editor::axis_part(i);
+                    bool on = lit == part;
+                    std::ui::color ink = GLT::editor::axis_color(i, on, 1.0);
+                    mut std::option<std::ui::vec2> last = std::none;
+                    mut bool last_front = false;
+                    for (u32 n : 0..65) {
+                        f32 angle = 6.2831853 * cast::round<f32>(n) / 64.0;
+                        std::math::vec3 offset = (u * std::math::cos(std::math::rad(angle)) + v * std::math::sin(std::math::rad(angle))) * size;
+                        bool front = std::math::dot(offset, forward) < 0.1 * size;
+                        std::option<std::ui::vec2> here = GLT::editor::on_screen(st.gizmo_live, r, p + offset);
+                        match (last) {
+                            std::some(a0) => match (here) {
+                                std::some(a1) => {
+                                    if (front && last_front) {
+                                        painter.list.line(a0, a1, if (on) { 3.5 } else { 2.5 }, ink);
+                                        f32 dist = GLT::editor::segment_distance(m, a0, a1);
+                                        if (can_take && dist < best) {
+                                            best = dist;
+                                            over = part;
+                                        }
+                                    }
+                                },
+                                std::none => {},
+                            },
+                            std::none => {},
+                        }
+                        last = here;
+                        last_front = front;
+                    }
+                }
+            },
+            _ => {
+                // the planes (moving), the axes with their arrows (moving) or boxes (scaling), the middle
+                if (st.tool == GLT::editor::tool::translate) {
+                    for (usize i : 0..3) {
+                        usize j = (i + 1) % 3;
+                        usize l = (i + 2) % 3;
+                        std::array<f32, 4> us = [0.22, 0.42, 0.42, 0.22];
+                        std::array<f32, 4> vs = [0.22, 0.22, 0.42, 0.42];
+                        mut std::darray<std::ui::vec2> quad = default;
+                        for (usize n : 0..4) {
+                            match (GLT::editor::on_screen(st.gizmo_live, r, p + axes[j] * (us[n] * size) + axes[l] * (vs[n] * size))) {
+                                std::some(q) => quad.push(q),
+                                std::none => {},
+                            }
+                        }
+                        if (quad.length() != 4) { continue; }
+                        // edge-on planes are left out
+                        f32 area = std::math::abs((quad[2].x - quad[0].x) * (quad[3].y - quad[1].y) - (quad[3].x - quad[1].x) * (quad[2].y - quad[0].y)) * 0.5;
+                        if (area < 40.0 * k * k) { continue; }
+                        GLT::editor::gizmo_part part = GLT::editor::plane_part(i);
+                        bool on = lit == part;
+                        painter.list.fill_polygon(quad.as_span(), GLT::editor::axis_color(i, on, if (on) { 0.65 } else { 0.32 }));
+                        painter.list.stroke_polygon(quad.as_span(), true, 1.0, GLT::editor::axis_color(i, on, 0.9));
+                        if (can_take && GLT::editor::inside(quad.as_span(), m)) {
+                            best = 0.0;
+                            over = part;
+                        }
+                    }
+                }
+                for (usize i : 0..3) {
+                    std::math::vec3 tip = p + axes[i] * size;
+                    std::ui::vec2 end = match (GLT::editor::on_screen(st.gizmo_live, r, tip)) {
+                        std::some(e) => e,
+                        std::none => continue,
+                    };
+                    f32 dx = end.x - c.x;
+                    f32 dy = end.y - c.y;
+                    f32 shown = std::math::sqrt(dx * dx + dy * dy);
+                    // pointing at the camera: too short to take, drawn faint
+                    bool faint = shown < 14.0 * k;
+                    GLT::editor::gizmo_part part = GLT::editor::axis_part(i);
+                    bool on = lit == part;
+                    std::ui::color ink = GLT::editor::axis_color(i, on, if (faint) { 0.35 } else { 1.0 });
+                    painter.list.line(c, end, if (on) { 4.0 } else { 3.0 }, ink);
+                    if (shown > 0.5) {
+                        f32 ux = dx / shown;
+                        f32 uy = dy / shown;
+                        if (st.tool == GLT::editor::tool::translate) {
+                            f32 head = 16.0 * k;
+                            f32 half = 6.0 * k;
+                            std::array<std::ui::vec2, 3> arrow = [
+                                std::ui::vec2{ .x = end.x + ux * head, .y = end.y + uy * head },
+                                std::ui::vec2{ .x = end.x - uy * half, .y = end.y + ux * half },
+                                std::ui::vec2{ .x = end.x + uy * half, .y = end.y - ux * half },
+                            ];
+                            painter.list.fill_polygon(arrow.as_span(), ink);
+                        } else {
+                            f32 half = 6.0 * k;
+                            painter.list.fill(std::ui::rect{ .x = end.x - half, .y = end.y - half, .width = 2.0 * half, .height = 2.0 * half }, ink, 1.0);
+                        }
+                    }
+                    std::ui::vec2 far = std::ui::vec2{
+                        .x = end.x + (if (shown > 0.5) { dx / shown } else { 0.0 }) * 16.0 * k,
+                        .y = end.y + (if (shown > 0.5) { dy / shown } else { 0.0 }) * 16.0 * k
+                    };
+                    f32 dist = GLT::editor::segment_distance(m, c, far);
+                    if (can_take && !faint && dist < best) {
+                        best = dist;
+                        over = part;
+                    }
+                }
+                // the middle: moves in the view's plane, scales evenly
+                bool middle_lit = lit == GLT::editor::gizmo_part::center;
+                f32 middle = 7.0 * k;
+                if (st.tool == GLT::editor::tool::scale) {
+                    painter.list.fill(std::ui::rect{ .x = c.x - middle, .y = c.y - middle, .width = 2.0 * middle, .height = 2.0 * middle },
+                        if (middle_lit) { GLT::editor::axis_color(0, true, 1.0) } else { std::ui::color::white().with_alpha(0.85) }, 1.5);
+                } else {
+                    painter.list.circle(c, middle, if (middle_lit) { GLT::editor::axis_color(0, true, 1.0) } else { std::ui::color::white().with_alpha(0.85) });
+                }
+                f32 to_middle = std::math::sqrt((m.x - c.x) * (m.x - c.x) + (m.y - c.y) * (m.y - c.y));
+                if (can_take && to_middle < middle + 3.0 * k) { over = GLT::editor::gizmo_part::center; }
+            },
+        }
+
+        // what the drag does, beside the cursor
+        if (dragging && !st.gizmo_live.readout.is_empty()) {
+            f32 w = GLT::editor::pill_width(mut painter, st.gizmo_live.readout.as_str());
+            _ = GLT::editor::pill(mut painter, std::ui::vec2{ .x = (m.x + 18.0 * k).min(r.right() - w - 4.0), .y = m.y + 14.0 * k },
+                st.gizmo_live.readout.as_str(), t.text, t.base.with_alpha(0.75));
+        }
+        painter.list.pop_clip();
+
+        // taking a part, dragging it, letting go
+        bool escape = st.input.escape;
+        bool down = d.ctx.in.mouse_down;
+        bool pressed = d.ctx.in.mouse_pressed;
+        mut bool moving = false;
+        {
+            mut GLT::editor::gizmo_state& g = st.gizmo_live;
+            if (!dragging) { g.hot = over; }
+            if (!dragging && pressed && g.hot != GLT::editor::gizmo_part::none) {
+                g.dragging = g.hot;
+                g.began = true;
+                g.from_pivot = p;
+                g.from_axes = axes;
+                g.from_mouse = m;
+                g.from_size = size;
+                g.change = std::math::mat4x3::identity();
+                std::math::vec3 dir = GLT::editor::ray_through(g, r, m);
+                if (GLT::editor::is_axis(g.dragging)) {
+                    usize i = GLT::editor::axis_of(g.dragging);
+                    g.from_param = GLT::editor::along_axis(dir, p, axes[i]);
+                    // a ring taken: where the mouse is on its plane
+                    g.from_hit = GLT::editor::on_plane(dir, p, axes[i]).value_or(p);
+                } else if (g.dragging == GLT::editor::gizmo_part::center) {
+                    g.from_hit = GLT::editor::on_plane(dir, p, forward).value_or(p);
+                } else if (g.dragging != GLT::editor::gizmo_part::view_ring) {
+                    g.from_hit = GLT::editor::on_plane(dir, p, axes[GLT::editor::axis_of(g.dragging)]).value_or(p);
+                }
+                g.readout = std::string{};
+            } else if (dragging) {
+                if (escape) {
+                    g.cancelled = true;
+                    g.ended = true;
+                    g.dragging = GLT::editor::gizmo_part::none;
+                } else if (!down) {
+                    g.ended = true;
+                    g.dragging = GLT::editor::gizmo_part::none;
+                } else {
+                    moving = true;
+                }
+            }
+        }
+        if (moving) { GLT::editor::drag_change(mut st, r, m, k); }
+    }
+
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -498,26 +989,88 @@ namespace GLT::editor {
                 std::none => {},
             }
         }
-        // the regions' bounds over the image, while there is a world
-        if (main && !st.world.status.is_empty()) {
-            mut f32 x = r.x + pad;
-            if (!st.scene.views.is_empty()) {
-                mut std::ui::painter p = d.painter();
-                std::str label = st.scene.views[st.scene.chosen.min(st.scene.views.length() - 1)].as_str();
-                x += p.measure(label, GLT::editor::ui_text((11.5 * k).round(), on_glass)).x + (38.0 * k).round() + (6.0 * k).round();
+        if (main && shown.is_some()) { GLT::editor::view_icons(mut d, mut st, icons, r); }
+        if (main) { GLT::editor::gizmo(mut d, mut st, r); }
+        GLT::editor::gizmo_overlay(mut d, mut st, icons, r.right() - pad, r.y + pad);
+
+        // a left click on the image (a press let go where it began, on no gizmo handle, icon or button) picks what is
+        // under it: update_pick does it next pass
+        if (main && shown.is_some() && st.play.session.is_none()) {
+            bool free = (d.ctx.hot == 0 || d.ctx.hot == std::hash("scene image")) && st.gizmo_live.hot == GLT::editor::gizmo_part::none
+                && st.gizmo_live.dragging == GLT::editor::gizmo_part::none;
+            if (d.ctx.in.mouse_pressed) {
+                st.scene.left_armed = free && r.contains(d.ctx.in.cursor);
+                st.scene.left_from = d.ctx.in.cursor;
             }
-            f32 w = {
-                mut std::ui::painter p = d.painter();
-                (p.measure("Regions", GLT::editor::ui_text((12.5 * k).round(), t.text)).x + 16.0 * k).round()
-            };
-            std::ui::rect toggle = std::ui::rect{ .x = x, .y = r.y + pad, .width = w, .height = pill_h };
-            if (GLT::editor::gizmo_toggle(mut d, st, toggle, std::hash("scene regions"), st.world.show_bounds,
-                std::none, std::ui::icon::none, "Regions",
-                "The world's regions and links over the view (right button: fly; W A S D, Q E, Shift, wheel; a right click: the View's menu)")) {
-                st.world.show_bounds = !st.world.show_bounds;
+            if (d.ctx.in.mouse_released && std::take(mut st.scene.left_armed)) {
+                f32 dx = d.ctx.in.cursor.x - st.scene.left_from.x;
+                f32 dy = d.ctx.in.cursor.y - st.scene.left_from.y;
+                if (dx * dx + dy * dy < 25.0 && r.width > 0.0 && r.height > 0.0) {
+                    st.scene.pick = std::some(GLT::editor::pick_request{
+                        .at = std::ui::vec2{ .x = (d.ctx.in.cursor.x - r.x) / r.width, .y = (d.ctx.in.cursor.y - r.y) / r.height },
+                        .toggle = d.ctx.in.control,
+                        .add = d.ctx.in.shift,
+                    });
+                }
             }
         }
-        GLT::editor::gizmo_overlay(mut d, mut st, icons, r.right() - pad, r.y + pad);
+
+        // the selected entity's script points (handles): dots a press takes and drags (not a pick then)
+        if (main && shown.is_some() && st.play.session.is_none() && !st.world.handles.is_empty()) {
+            std::ui::color ink = std::ui::color::hex(0xFFB547);
+            f32 size = 5.0;
+            mut std::option<usize> under = std::none;
+            mut f32 nearest = 9.0 * 9.0;
+            for (usize i : 0..st.world.handles.length()) {
+                std::ui::vec2 at = std::ui::vec2{ .x = r.x + st.world.handles[i].at.x * r.width, .y = r.y + st.world.handles[i].at.y * r.height };
+                f32 dx = d.ctx.in.cursor.x - at.x;
+                f32 dy = d.ctx.in.cursor.y - at.y;
+                if (dx * dx + dy * dy < nearest) {
+                    nearest = dx * dx + dy * dy;
+                    under = std::some(i);
+                }
+            }
+            {
+                mut std::ui::painter p = d.painter();
+                p.list.push_clip(r);
+                for (usize i : 0..st.world.handles.length()) {
+                    std::ui::vec2 at = std::ui::vec2{ .x = r.x + st.world.handles[i].at.x * r.width, .y = r.y + st.world.handles[i].at.y * r.height };
+                    bool lit = match (under) {
+                        std::some(u) => u == i,
+                        std::none => false,
+                    };
+                    f32 s = if (lit) { size + 2.0 } else { size };
+                    std::ui::rect dot = std::ui::rect{ .x = at.x - s, .y = at.y - s, .width = s * 2.0, .height = s * 2.0 };
+                    p.list.fill(dot, if (lit) { ink } else { ink.with_alpha(0.75) }, s);
+                    p.list.stroke(dot, std::ui::color::hex(0x101214), s, 1.0);
+                }
+                p.list.pop_clip();
+            }
+            bool gizmo_busy = st.gizmo_live.hot != GLT::editor::gizmo_part::none || st.gizmo_live.dragging != GLT::editor::gizmo_part::none;
+            if (d.ctx.in.mouse_pressed && !gizmo_busy && r.contains(d.ctx.in.cursor)) {
+                match (under) {
+                    std::some(i) => {
+                        st.world.handle_drag = std::some(GLT::editor::handle_drag{
+                            .script = st.world.handles[i].script,
+                            .field = st.world.handles[i].field.clone(),
+                            .index = st.world.handles[i].index,
+                            .start = st.world.handles[i].point,
+                        });
+                        st.scene.left_armed = false;
+                    },
+                    std::none => {},
+                }
+            }
+            if (under.is_some()) { d.tooltip("Drag the point (a field of the entity's script)"); }
+        }
+        if (st.world.handle_drag.is_some()) {
+            if (d.ctx.in.mouse_down && r.width > 0.0 && r.height > 0.0) {
+                st.world.handle_cursor = std::ui::vec2{ .x = (d.ctx.in.cursor.x - r.x) / r.width, .y = (d.ctx.in.cursor.y - r.y) / r.height };
+                st.scene.left_armed = false;
+            } else {
+                st.world.handle_drag = std::none;
+            }
+        }
 
         // a right click on the image (a short press that flew nowhere) opens the View's menu
         if (main) {
@@ -535,10 +1088,12 @@ namespace GLT::editor {
             }
             bool flip = std::take(mut st.scene.menu_asked);
             std::ui::rect anchor = std::ui::rect{ .x = st.scene.menu_at.x, .y = st.scene.menu_at.y, .width = 1.0, .height = 1.0 };
-            mut std::ui::immediate::scope menu = d.popup_at("view menu", anchor, (220.0 * k).round(), flip);
+            mut std::ui::immediate::scope menu = d.popup_at("view menu", anchor, (190.0 * k).round(), flip);
             if (menu.visible) {
-                _ = menu.menu_check("Statistics", mut st.scene.show_stats);
-                _ = menu.menu_check("Regions", mut st.world.show_bounds);
+                _ = menu.toggle("Statistics", mut st.scene.show_stats);
+                _ = menu.toggle("Regions", mut st.world.show_bounds);
+                _ = menu.toggle("Outlines", mut st.scene.show_outlines);
+                _ = menu.toggle("Icons", mut st.scene.show_icons);
             }
         }
 

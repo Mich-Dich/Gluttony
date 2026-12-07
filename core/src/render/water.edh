@@ -1,0 +1,77 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Bodies of water as the renderers see them. A plugin that draws water (the water plugin) describes each body every
+// pass in the world's GLT::render::water_volumes: where its square is, how its water colours the light that crosses it
+// and its waves as they are now. With that a renderer colours what is under the surface by how much water the light
+// went through (from above and from below), draws caustics on it, fills the view with water when the camera is under
+// the surface, and shows deep water where nothing is below the surface.
+//
+// Waves are Gerstner waves whose wave numbers are whole numbers of waves per world_tile meters (the material
+// contract's WORLD_TILE), so water_height gives the same surface as a material that draws them
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // Meters per tile of the world (the material contract's WORLD_TILE)
+    compile_time f64 world_tile = 4096.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A body of water: a square of side 2 * half_size centred on `center`, its level at center.y
+    struct water_volume {
+
+        std::math::vec3<f64>                        center = default;
+        f32                                         half_size = 0.0;        // m
+        std::math::vec3                             absorption = std::math::vec3::make(0.40, 0.08, 0.06);  // per meter, per channel
+        std::math::vec3                             scatter = std::math::vec3::make(0.0, 0.07, 0.12);      // the colour of deep water
+        f32                                         caustics = 1.0;         // how bright the caustics on what is under it are
+        f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
+        std::darray<std::math::vec4>                waves = default;        // n.x, n.z (whole waves per tile), height (m), phase now (rad)
+    }
+
+    // The surface over a world point: its height relative to the level and its normal
+    struct water_point {
+
+        f64                                         height = 0.0;           // m
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // The world's bodies of water, set every pass by the plugin that draws them (none: no water)
+    @std::ecs::resource
+    struct water_volumes {
+
+        std::darray<GLT::render::water_volume>      volumes = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The surface of `v` over the world point (x, z), relative to its level (the waves' points are found that end up
+    // over it)
+    f64 water_height(GLT::render::water_volume& v, f64 x, f64 z);
+
+    // The surface of `v` over (x, z) with its normal (water_height and one more pass over the waves: for floating
+    // things that tilt with the water)
+    GLT::render::water_point water_at(GLT::render::water_volume& v, f64 x, f64 z);
+
+    // Whether the world point (x, z) is over `v`'s square
+    bool over_water(GLT::render::water_volume& v, f64 x, f64 z);
+
+    // The volume over (x, z), else the one whose square is nearest; none without volumes
+    std::option<usize> water_near(GLT::render::water_volumes& all, f64 x, f64 z);
+
+    // Whether `p` (world space) is under the surface of `v` (inside its square)
+    bool under_water(GLT::render::water_volume& v, std::math::vec3<f64> p);
+
+}

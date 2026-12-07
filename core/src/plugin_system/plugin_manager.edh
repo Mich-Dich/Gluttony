@@ -77,9 +77,18 @@ namespace GLT::plugin_manager {
     void end_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx);
 
 
-    // Replaces the active plugin `name` with the build now at its path (hot reload), keeping its @std::hot_reload_state
-    // fields
+    // Replaces the active plugin `name` with the build now at its path (hot reload): it is deactivated as `release`
+    // would (its scripts keep their state, the worlds keep its components as stored data, the services forget its
+    // code) and activated again from the new file, with the same users. Active plugins that depend on it are reloaded
+    // with it (dependents last in, first out). An error when the new build can't be opened: then the plugin stays
+    // inactive until the next reload succeeds, and its users are kept for it
     std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx);
+
+
+    // A plugin found after the start (a project's game code built for the first time): known from now on and
+    // activated (held like a plugin of a phase, until final_cleanup). False when it is known already, a dependency of
+    // it isn't known, or it doesn't activate
+    bool add_plugin(GLT::catalog::plugin_entry& entry, mut GLT::api::lifecycle_context& ctx);
 
 
     // The plugins found, in dependency order. Borrows the manager's list: no function that changes it (acquire,

@@ -1,0 +1,32 @@
+import std;
+import engine::script::script;
+
+
+
+namespace game {
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class {{name}} {
+    public:
+
+        void on_start(mut GLT::script::context& ctx) mut override {
+
+            if (ctx.reloaded) { return; }
+            travelled = 0.0;
+        }
+
+
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+
+            travelled += speed * seconds;
+        }
+
+
+        void on_contact(mut GLT::script::context& ctx, GLT::script::contact& c) mut override { }
+
+
+        void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override { }
+    }
+
+}

@@ -1,6 +1,7 @@
 // Ambient occlusion from the depth prepass, at half the resolution: each texel's view-space position and normal from
-// the depth (the normal from the neighbours with the smaller depth step, so edges don't bend it), then six directions
-// (turned per pixel by interleaved gradient noise) walked in four steps up to the radius on screen. A sample above the
+// the depth (the normal from the neighbours with the smaller depth step, so edges don't bend it), then 4 to 8 directions
+// (turned per pixel by interleaved gradient noise; the settings' quality) walked in 3 to 6 steps up to the radius on
+// screen. A sample above the
 // point's tangent plane hides it by how far above it is, fading with the distance (Alchemy / HBAO style).
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -12,6 +13,8 @@ layout(push_constant, std430) uniform occlusion_constants {
     frame_data frame;
     float radius;           // meters
     float strength;         // 0: off (writes 1)
+    uint directions;        // the samples: directions times steps along each
+    uint steps;
 } pc;
 
 vec3 view_position(ivec2 texel, ivec2 size) {
@@ -51,8 +54,8 @@ void main() {
     float noise = fract(52.9829189 * fract(0.06711056 * float(at.x) + 0.00583715 * float(at.y)));
     float occlusion = 0.0;
     float r2 = pc.radius * pc.radius;
-    const int directions = 6;
-    const int steps = 4;
+    int directions = int(clamp(pc.directions, 2u, 16u));
+    int steps = int(clamp(pc.steps, 1u, 8u));
     for (int i = 0; i < directions; i++) {
         float angle = (float(i) + noise) * (6.2831853 / float(directions));
         vec2 dir = vec2(cos(angle), sin(angle));

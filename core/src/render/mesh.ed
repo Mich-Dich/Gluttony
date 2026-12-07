@@ -129,6 +129,46 @@ namespace GLT::render {
     }
 
 
+    std::option<f32> ray_hit(GLT::render::geometry_data& data, std::math::ray<f32> r) {
+
+        GLT::render::mesh_bounds b = GLT::render::bounds_of(data);
+        std::option<f32> boxed = std::math::intersect(r, b.box);
+        if (boxed.is_none()) { return std::none; }
+        GLT::render::found_field found = match (data.find_field("position")) {
+            std::some(f) => f,
+            std::none => return boxed,
+        };
+        if (data.get_topology() != GLT::render::topology::triangles) { return boxed; }
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(found.field.offset);
+        auto at = [&s, stride, offset](usize i) {
+            std::raw_ptr<f32> p = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(i * stride + offset)) };
+            return unsafe { std::math::vec3::make(*p, *p.offset(1), *p.offset(2)) };
+        };
+        std::span<u32> indices = data.get_indices();
+        usize count = if (indices.is_empty()) { s.count } else { indices.length() };
+        mut std::option<f32> best = std::none;
+        for (usize t : 0..(count / 3)) {
+            usize i0 = if (indices.is_empty()) { t * 3 } else { cast<usize>(indices[t * 3]) };
+            usize i1 = if (indices.is_empty()) { t * 3 + 1 } else { cast<usize>(indices[t * 3 + 1]) };
+            usize i2 = if (indices.is_empty()) { t * 3 + 2 } else { cast<usize>(indices[t * 3 + 2]) };
+            if (i0 >= s.count || i1 >= s.count || i2 >= s.count) { continue; }
+            match (std::math::intersect_triangle(r, at(i0), at(i1), at(i2))) {
+                std::some(hit) => {
+                    bool nearer = match (best) {
+                        std::some(so_far) => hit < so_far,
+                        std::none => true,
+                    };
+                    if (nearer) { best = std::some(hit); }
+                },
+                std::none => {},
+            }
+        }
+        return best;
+    }
+
+
     std::option<std::string> validate_detail(GLT::render::mesh_detail& detail, usize vertex_count, usize part_count) {
 
         usize parts = part_count.max(1);

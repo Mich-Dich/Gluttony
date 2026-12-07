@@ -1,0 +1,776 @@
+import std;
+import render::scene;
+import render::follow;
+import world::space;
+import world::naming;
+import asset::templates;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::prefab {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A prefab's entities loaded into a world of their own: the world and its entities in the asset's order
+    private struct staged {
+
+        std::ecs::world                             world = std::ecs::world::make();
+        std::darray<std::ecs::entity>               order = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private bool same_bytes(std::span<u8> a, std::span<u8> b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) {
+            if (a[i] != b[i]) { return false; }
+        }
+        return true;
+    }
+
+
+    private bool same_overrides(std::span<GLT::prefab::change> a, std::span<GLT::prefab::change> b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) {
+            if (a[i].part != b[i].part || a[i].component != b[i].component || a[i].removed != b[i].removed) { return false; }
+            if (!GLT::prefab::same_bytes(a[i].bytes.as_span(), b[i].bytes.as_span())) { return false; }
+        }
+        return true;
+    }
+
+
+    // Components that are never a prefab's to give or an instance's to override: on every part its id, its region,
+    // the instance mark and its transform (the hierarchy places the parts); on the root also its name and folder
+    private bool kept_out(u64 hash, bool root) {
+
+        if (hash == std::archive::name_hash("glt.prefab.part") || hash == std::archive::name_hash("glt.member")
+            || hash == std::archive::name_hash("glt.prefab.instance") || hash == std::archive::name_hash("glt.transform")) {
+            return true;
+        }
+        return root && (hash == std::archive::name_hash("glt.name") || hash == std::archive::name_hash("glt.folder"));
+    }
+
+
+    private u32 part_of(std::ecs::world& world, std::ecs::entity e) {
+
+        match (world.find<GLT::prefab::part>(e)) {
+            std::some(p) => return p.id,
+            std::none => return u32::max,
+        }
+    }
+
+
+    // The asset's entities in a world like `like` (its component types); none when the bytes can't be read
+    private std::option<GLT::prefab::staged> stage(mut std::ecs::world& like, std::span<u8> bytes) {
+
+        mut GLT::prefab::staged out = GLT::prefab::staged{ .world = like.empty_like() };
+        if (bytes.is_empty()) { return std::some(move out); }
+        mut std::archive::reader in = std::archive::reader::of(bytes);
+        match (out.world.load_entities(mut in)) {
+            std::ok(report) => {
+                for (std::ecs::moved_entity m : report.entities) { out.order.push(m.to); }
+            },
+            std::error(_) => return std::none,
+        }
+        return std::some(move out);
+    }
+
+
+    // Where the part `id` is in the staged order (none: the prefab hasn't it)
+    private std::option<usize> index_of(GLT::prefab::staged& s, u32 id) {
+
+        for (usize k : 0..s.order.length()) {
+            if (GLT::prefab::part_of(s.world, s.order[k]) == id) { return std::some(k); }
+        }
+        return std::none;
+    }
+
+
+    // Every entity of the staged world mapped to itself: handles in canonical bytes stay
+    private std::darray<std::ecs::moved_entity> same_handles(std::span<std::ecs::entity> order) {
+
+        mut std::darray<std::ecs::moved_entity> out = default;
+        for (std::ecs::entity e : order) { out.push(std::ecs::moved_entity{ .from = e, .to = e }); }
+        return out;
+    }
+
+
+    // The parts the instance `root` has now, by id (the root as part 0)
+    private std::hash_map<u32, std::ecs::entity> parts_of(std::ecs::world& world, std::ecs::entity root) {
+
+        mut std::hash_map<u32, std::ecs::entity> out = default;
+        _ = out.insert(GLT::prefab::root_part, root);
+        world.each_descendant(root, [mut &out, &world, root](std::ecs::entity e) {
+            if (e == root || !world.has<GLT::prefab::part>(e) || world.has<GLT::prefab::instance>(e)) { return; }
+            u32 id = world.get<GLT::prefab::part>(e).id;
+            if (id != GLT::prefab::root_part && !out.contains(id)) { _ = out.insert(id, e); }
+        });
+        return out;
+    }
+
+
+    // The prefab of the instance `root`, loaded; none (and a note) when it can't be
+    private std::option<std::asset::ref<GLT::prefab::prefab_asset>> prefab_of(mut std::ecs::world& world,
+        mut std::asset::registry& assets, std::ecs::entity root) {
+
+        if (!world.has<GLT::prefab::instance>(root)) { return std::none; }
+        mut std::asset::ref<GLT::prefab::prefab_asset> r = world.get<GLT::prefab::instance>(root).prefab.clone();
+        match (assets.resolve(mut r)) {
+            std::ok(_) => return std::some(move r),
+            std::error(e) => {
+                std::log::warn(f"prefab [{r.path()}]: {e.to_text().as_str()}");
+                return std::none;
+            },
+        }
+    }
+
+
+    // The instance's prefab staged with its overrides on top (with_overrides), or as the prefab has it
+    private std::option<GLT::prefab::staged> staged_prefab(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::ecs::entity root, bool with_overrides) {
+
+        std::asset::ref<GLT::prefab::prefab_asset> r = match (GLT::prefab::prefab_of(mut world, mut assets, root)) {
+            std::some(found) => move found,
+            std::none => return std::none,
+        };
+        std::darray<u8> bytes = match (assets.get(r)) {
+            std::some(a) => a.entities.clone(),
+            std::none => return std::none,
+        };
+        mut GLT::prefab::staged s = match (GLT::prefab::stage(mut world, bytes.as_span())) {
+            std::some(found) => move found,
+            std::none => {
+                std::log::warn(f"prefab [{r.path()}] is damaged: its instances stay as they are");
+                return std::none;
+            },
+        };
+        if (with_overrides) {
+            std::darray<std::ecs::moved_entity> same = GLT::prefab::same_handles(s.order.as_span());
+            std::darray<GLT::prefab::change> list = world.get<GLT::prefab::instance>(root).overrides.clone();
+            for (GLT::prefab::change& o : list) {
+                match (GLT::prefab::index_of(s, o.part)) {
+                    std::some(k) => {
+                        if (o.removed) { _ = s.world.remove_component(s.order[k], o.component); }
+                        else {
+                            std::ecs::stored_component value = std::ecs::stored_component{ .name_hash = o.component, .bytes = o.bytes.clone() };
+                            _ = s.world.set_component(s.order[k], value, same.as_span());
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+        }
+        return std::some(move s);
+    }
+
+
+    // Makes the instance `root`'s parts: those it lacks (all with `force`, the old ones destroyed first), and gives
+    // the root the prefab's components. Whether it could
+    private bool build(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root, bool force) {
+
+        mut GLT::prefab::staged s = match (GLT::prefab::staged_prefab(mut world, mut assets, root, true)) {
+            std::some(found) => move found,
+            std::none => return false,
+        };
+        if (s.order.is_empty()) { return false; }
+        mut std::hash_map<u32, std::ecs::entity> existing = GLT::prefab::parts_of(world, root);
+        if (force) {
+            mut std::darray<std::ecs::entity> old = default;
+            for (std::map_entry<u32, std::ecs::entity> p : existing.entries()) {
+                if (p.value != root) { old.push(p.value); }
+            }
+            for (std::ecs::entity e : old) { if (world.alive(e)) { world.destroy_recursive(e); } }
+            existing = std::hash_map<u32, std::ecs::entity>{};
+            _ = existing.insert(GLT::prefab::root_part, root);
+        }
+        // the entity each part is, and which are new
+        mut std::darray<std::ecs::entity> real = default;
+        mut std::darray<bool> fresh = default;
+        mut std::darray<std::ecs::moved_entity> renamed = default;
+        for (usize k : 0..s.order.length()) {
+            u32 id = GLT::prefab::part_of(s.world, s.order[k]);
+            mut std::ecs::entity e = if (k == 0) { root } else { std::ecs::entity::null() };
+            mut bool made = false;
+            if (k > 0) {
+                match (existing.get(id)) {
+                    std::some(found) => { e = found; },
+                    std::none => {
+                        e = world.create();
+                        made = true;
+                    },
+                }
+            }
+            real.push(e);
+            fresh.push(made);
+            renamed.push(std::ecs::moved_entity{ .from = s.order[k], .to = e });
+        }
+        // where the parts go: placed relative to the root as the prefab has them
+        std::math::mat4x3 prefab_root = match (s.world.find<GLT::render::transform>(s.order[0])) {
+            std::some(t) => t.world,
+            std::none => std::math::mat4x3::identity(),
+        };
+        std::math::mat4x3 here = match (world.find<GLT::render::transform>(root)) {
+            std::some(t) => t.world,
+            std::none => std::math::mat4x3::identity(),
+        };
+        std::math::mat4x3 moved = here * std::math::inverse(prefab_root);
+        std::option<GLT::world::member> region = match (world.find<GLT::world::member>(root)) {
+            std::some(m) => std::some(m),
+            std::none => std::none,
+        };
+        mut std::darray<u64> on_root = default;
+        for (usize k : 0..s.order.length()) {
+            if (k > 0 && !fresh[k]) { continue; }
+            for (std::ecs::stored_component& c : s.world.components_of(s.order[k])) {
+                if (k == 0) {
+                    if (GLT::prefab::kept_out(c.name_hash, true)) { continue; }
+                    on_root.push(c.name_hash);
+                } else if (c.name_hash == std::archive::name_hash("glt.member")) {
+                    continue;
+                }
+                _ = world.set_component(real[k], c, renamed.as_span());
+            }
+            if (k == 0) { continue; }
+            match (s.world.find<GLT::render::transform>(s.order[k])) {
+                std::some(t) => { world.get_mut<GLT::render::transform>(real[k]).world = moved * t.world; },
+                std::none => {},
+            }
+            match (region) {
+                std::some(m) => world.add(real[k], m),
+                std::none => {},
+            }
+            match (s.world.parent_of(s.order[k])) {
+                std::some(p) => {
+                    for (usize j : 0..s.order.length()) {
+                        if (s.order[j] == p && world.alive(real[j])) { world.set_parent(real[k], real[j]); }
+                    }
+                },
+                std::none => {},
+            }
+        }
+        // what the prefab gave the root before and doesn't any more
+        std::darray<u64> before = world.get<GLT::prefab::instance>(root).root_components.clone();
+        for (u64 h : before) {
+            if (!on_root.contains(h)) { _ = world.remove_component(root, h); }
+        }
+        mut bool same = before.length() == on_root.length();
+        if (same) {
+            for (u64 h : on_root) { if (!before.contains(h)) { same = false; } }
+        }
+        if (!same) { world.get_mut<GLT::prefab::instance>(root).root_components = move on_root; }
+        if (!world.has<GLT::prefab::built>(root)) { world.add(root, GLT::prefab::built{}); }
+        return true;
+    }
+
+
+    // The entities under `list` (with them) that a prefab or its helpers keep, in tree order
+    private std::darray<std::ecs::entity> trees_of(std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        mut std::darray<std::ecs::entity> all = default;
+        for (std::ecs::entity top : list) {
+            if (!world.alive(top)) { continue; }
+            world.each_descendant(top, [mut &all](std::ecs::entity e) { if (!all.contains(e)) { all.push(e); } });
+        }
+        return GLT::prefab::saved_entities(world, all.as_span());
+    }
+
+
+    // `list` copied into a world of their own (numbered from 0, parents kept inside), saved
+    private std::darray<u8> pack_list(mut std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        mut std::ecs::world out = world.empty_like();
+        mut std::darray<std::ecs::entity> made = default;
+        mut std::darray<std::ecs::moved_entity> renamed = default;
+        for (std::ecs::entity e : list) {
+            std::ecs::entity m = out.create();
+            made.push(m);
+            renamed.push(std::ecs::moved_entity{ .from = e, .to = m });
+        }
+        for (usize k : 0..list.length()) {
+            for (std::ecs::stored_component& c : world.components_of(list[k])) {
+                _ = out.set_component(made[k], c, renamed.as_span());
+            }
+            match (world.parent_of(list[k])) {
+                std::some(p) => {
+                    for (usize j : 0..list.length()) {
+                        if (list[j] == p) { out.set_parent(made[k], made[j]); }
+                    }
+                },
+                std::none => {},
+            }
+        }
+        mut std::archive::writer w = std::archive::writer::make();
+        _ = out.save_entities(made.as_span(), mut w);
+        return w.finish();
+    }
+
+
+    // The overrides `list` of the instance `root` made the prefab's (saved), and forgotten by the instance
+    private std::result<void, std::string> apply_list(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::ecs::entity root, std::span<GLT::prefab::change> list) {
+
+        if (list.is_empty()) { return std::ok(); }
+        std::asset::ref<GLT::prefab::prefab_asset> r = match (GLT::prefab::prefab_of(mut world, mut assets, root)) {
+            std::some(found) => move found,
+            std::none => return std::error(std::string::from("its prefab can't be loaded")),
+        };
+        mut GLT::prefab::prefab_asset value = match (assets.get(r)) {
+            std::some(a) => a.clone(),
+            std::none => return std::error(std::string::from("its prefab can't be loaded")),
+        };
+        mut GLT::prefab::staged s = match (GLT::prefab::stage(mut world, value.entities.as_span())) {
+            std::some(found) => move found,
+            std::none => return std::error(std::string::from("its prefab is damaged")),
+        };
+        std::darray<std::ecs::moved_entity> same = GLT::prefab::same_handles(s.order.as_span());
+        for (GLT::prefab::change& o : list) {
+            match (GLT::prefab::index_of(s, o.part)) {
+                std::some(k) => {
+                    if (o.removed) { _ = s.world.remove_component(s.order[k], o.component); }
+                    else {
+                        std::ecs::stored_component c = std::ecs::stored_component{ .name_hash = o.component, .bytes = o.bytes.clone() };
+                        _ = s.world.set_component(s.order[k], c, same.as_span());
+                    }
+                },
+                std::none => {},
+            }
+        }
+        mut std::archive::writer w = std::archive::writer::make();
+        _ = s.world.save_entities(s.order.as_span(), mut w);
+        value.entities = w.finish();
+        if (!assets.replace(r, move value)) { return std::error(std::string::from("its prefab isn't loaded")); }
+        match (assets.save(r.asset())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e.to_text()),
+        }
+        mut GLT::prefab::instance& i = world.get_mut<GLT::prefab::instance>(root);
+        i.overrides.retain([list](GLT::prefab::change& o) {
+            for (GLT::prefab::change& done : list) {
+                if (done.part == o.part && done.component == o.component) { return false; }
+            }
+            return true;
+        });
+        return std::ok();
+    }
+
+
+    private std::string stem_of(std::str path) {
+
+        std::str leaf = GLT::world::folder_leaf(path);
+        mut usize dot = leaf.length();
+        for (usize i : 0..leaf.length()) {
+            if (leaf.byte(i) == 46) { dot = i; }
+        }
+        return std::string::from(leaf.slice(0, dot));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_prefabs(mut std::asset::registry& assets, mut GLT::asset::template_registry& templates) {
+
+        assets.register_kind<GLT::prefab::prefab_asset>();
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Prefab"),
+            .extension = std::string::from("gprefab"),
+            .note = std::string::from("A tree of entities to place in worlds as linked instances: a root to build on"),
+            .create = [](std::str file) -> std::result<void, std::string> {
+                std::string name = GLT::prefab::stem_of(file);
+                GLT::prefab::prefab_asset value = GLT::prefab::empty(name.as_str());
+                mut std::asset::writer w = std::asset::writer::make();
+                w.write("value", value);
+                w.set_name(name.as_str());
+                std::darray<u8> bytes = w.finish(std::asset::header{
+                    .id = std::uuid::time_ordered(),
+                    .kind = std::asset::key_of<GLT::prefab::prefab_asset>(),
+                    .kind_name = std::string::from("glt.prefab"),
+                    .kind_version = 1,
+                    .name = name.clone(),
+                });
+                if (std::filesystem::write_bytes(std::filesystem::path::from(file), bytes.as_span()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+    }
+
+
+    void register_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::prefab::part>();
+        world.register_component<GLT::prefab::instance>();
+        world.register_component<GLT::prefab::built>();
+        world.register_component<GLT::prefab::editor_only>();
+    }
+
+
+    GLT::prefab::prefab_asset empty(std::str name) {
+
+        mut std::ecs::world w = std::ecs::world::make();
+        std::ecs::entity root = w.spawn(GLT::prefab::part{ .id = GLT::prefab::root_part },
+            GLT::render::transform{ .world = std::math::mat4x3::identity() },
+            GLT::world::name{ .text = std::string::from(name) });
+        std::array<std::ecs::entity, 1> list = [root];
+        mut std::archive::writer out = std::archive::writer::make();
+        _ = w.save_entities(list.as_span(), mut out);
+        return GLT::prefab::prefab_asset{ .entities = out.finish(), .next_part = 1 };
+    }
+
+
+    void update_instances(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes) {
+
+        if (world.count_with<GLT::prefab::instance>() == 0) { return; }
+        mut std::darray<std::uuid> reloaded = default;
+        for (std::asset::change& c : changes) {
+            if (c.kind == std::asset::key_of<GLT::prefab::prefab_asset>() && c.what == std::asset::change_kind::reloaded) {
+                reloaded.push(c.asset);
+            }
+        }
+        mut std::darray<std::ecs::entity> wanting = default;
+        mut std::darray<bool> forced = default;
+        world.each([mut &wanting, mut &forced, &world, &reloaded](std::ecs::entity e, GLT::prefab::instance& i) {
+            bool again = !reloaded.is_empty() && reloaded.contains(i.prefab.asset());
+            if (again || !world.has<GLT::prefab::built>(e)) {
+                wanting.push(e);
+                forced.push(again);
+            }
+        });
+        for (usize i : 0..wanting.length()) {
+            // an instance inside an instance's parts isn't supported: it stays as it is
+            if (!world.alive(wanting[i])) { continue; }
+            if (!GLT::prefab::build(mut world, mut assets, wanting[i], forced[i]) && !world.has<GLT::prefab::built>(wanting[i])) {
+                world.add(wanting[i], GLT::prefab::built{});      // tried once: not again every pass
+            }
+        }
+    }
+
+
+    std::result<std::ecs::entity, std::string> spawn(mut std::ecs::world& world, mut std::asset::registry& assets, std::str path,
+        std::math::mat4x3 place) {
+
+        std::asset::ref<GLT::prefab::prefab_asset> r = match (assets.load<GLT::prefab::prefab_asset>(path)) {
+            std::ok(found) => move found,
+            std::error(e) => return std::error(std::format(f"prefab [{path}]: {e.to_text().as_str()}")),
+        };
+        std::string name = match (assets.header_of(r.asset())) {
+            std::some(h) => h.name.clone(),
+            std::none => GLT::prefab::stem_of(path),
+        };
+        std::ecs::entity root = world.spawn(GLT::render::transform{ .world = place }, GLT::world::name{ .text = move name },
+            GLT::prefab::part{ .id = GLT::prefab::root_part }, GLT::prefab::instance{ .prefab = move r });
+        if (!GLT::prefab::build(mut world, mut assets, root, false)) {
+            return std::error(std::format(f"prefab [{path}] can't be built"));
+        }
+        return std::ok(root);
+    }
+
+
+    std::option<std::ecs::entity> instance_of(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::ecs::entity at = e;
+        mut u32 steps = 0;
+        while (world.alive(at) && steps < 256) {
+            if (world.has<GLT::prefab::instance>(at)) { return std::some(at); }
+            match (world.parent_of(at)) {
+                std::some(p) => { at = p; },
+                std::none => return std::none,
+            }
+            steps += 1;
+        }
+        return std::none;
+    }
+
+
+    bool is_generated(std::ecs::world& world, std::ecs::entity e) {
+
+        if (!world.has<GLT::prefab::part>(e) || world.has<GLT::prefab::instance>(e)) { return false; }
+        return GLT::prefab::instance_of(world, e).is_some();
+    }
+
+
+    std::darray<std::ecs::entity> saved_entities(std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        mut std::darray<std::ecs::entity> out = default;
+        for (std::ecs::entity e : list) {
+            if (!GLT::prefab::is_generated(world, e)) { out.push(e); }
+        }
+        return out;
+    }
+
+
+    bool refresh_overrides(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root) {
+
+        if (!world.alive(root) || !world.has<GLT::prefab::instance>(root)) { return false; }
+        GLT::prefab::staged s = match (GLT::prefab::staged_prefab(mut world, mut assets, root, false)) {
+            std::some(found) => move found,
+            std::none => return false,
+        };
+        // the instance's parts copied into a world numbered like the prefab's, so their bytes compare
+        std::hash_map<u32, std::ecs::entity> have = GLT::prefab::parts_of(world, root);
+        mut std::ecs::world mine = world.empty_like();
+        mut std::darray<std::ecs::entity> made = default;
+        mut std::darray<std::ecs::moved_entity> renamed = default;
+        mut std::darray<std::option<std::ecs::entity>> real = default;
+        for (std::ecs::entity p : s.order) {
+            std::ecs::entity m = mine.create();
+            made.push(m);
+            std::option<std::ecs::entity> e = match (have.get(GLT::prefab::part_of(s.world, p))) {
+                std::some(found) => std::some(found),
+                std::none => std::none,
+            };
+            real.push(e);
+            match (e) {
+                std::some(found) => renamed.push(std::ecs::moved_entity{ .from = found, .to = m }),
+                std::none => {},
+            }
+        }
+        for (usize k : 0..s.order.length()) {
+            match (real[k]) {
+                std::some(e) => {
+                    for (std::ecs::stored_component& c : world.components_of(e)) { _ = mine.set_component(made[k], c, renamed.as_span()); }
+                },
+                std::none => {},
+            }
+        }
+        mut std::darray<GLT::prefab::change> found = default;
+        for (usize k : 0..s.order.length()) {
+            if (real[k].is_none()) { continue; }
+            u32 id = GLT::prefab::part_of(s.world, s.order[k]);
+            bool is_root = k == 0;
+            std::darray<std::ecs::stored_component> theirs = s.world.components_of(s.order[k]);
+            std::darray<std::ecs::stored_component> ours = mine.components_of(made[k]);
+            for (std::ecs::stored_component& c : ours) {
+                if (GLT::prefab::kept_out(c.name_hash, is_root)) { continue; }
+                mut bool same = false;
+                for (std::ecs::stored_component& t : theirs) {
+                    if (t.name_hash == c.name_hash) { same = GLT::prefab::same_bytes(t.bytes.as_span(), c.bytes.as_span()); }
+                }
+                if (!same) {
+                    found.push(GLT::prefab::change{ .part = id, .component = c.name_hash, .bytes = c.bytes.clone() });
+                }
+            }
+            for (std::ecs::stored_component& t : theirs) {
+                if (GLT::prefab::kept_out(t.name_hash, is_root)) { continue; }
+                mut bool kept = false;
+                for (std::ecs::stored_component& c : ours) { if (c.name_hash == t.name_hash) { kept = true; } }
+                if (!kept) { found.push(GLT::prefab::change{ .part = id, .component = t.name_hash, .removed = true }); }
+            }
+        }
+        if (GLT::prefab::same_overrides(found.as_span(), world.get<GLT::prefab::instance>(root).overrides.as_span())) { return false; }
+        world.get_mut<GLT::prefab::instance>(root).overrides = move found;
+        return true;
+    }
+
+
+    std::darray<u64> overrides_of(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<u64> out = default;
+        std::ecs::entity root = match (GLT::prefab::instance_of(world, e)) {
+            std::some(r) => r,
+            std::none => return out,
+        };
+        u32 id = if (e == root) { GLT::prefab::root_part } else { GLT::prefab::part_of(world, e) };
+        for (GLT::prefab::change& o : world.get<GLT::prefab::instance>(root).overrides) {
+            if (o.part == id) { out.push(o.component); }
+        }
+        return out;
+    }
+
+
+    void revert(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity e, u64 component) {
+
+        std::ecs::entity root = match (GLT::prefab::instance_of(world, e)) {
+            std::some(r) => r,
+            std::none => return,
+        };
+        u32 id = if (e == root) { GLT::prefab::root_part } else { GLT::prefab::part_of(world, e) };
+        GLT::prefab::staged s = match (GLT::prefab::staged_prefab(mut world, mut assets, root, false)) {
+            std::some(found) => move found,
+            std::none => return,
+        };
+        std::hash_map<u32, std::ecs::entity> have = GLT::prefab::parts_of(world, root);
+        mut std::darray<std::ecs::moved_entity> renamed = default;
+        for (std::ecs::entity p : s.order) {
+            match (have.get(GLT::prefab::part_of(s.world, p))) {
+                std::some(found) => renamed.push(std::ecs::moved_entity{ .from = p, .to = found }),
+                std::none => {},
+            }
+        }
+        mut bool given = false;
+        match (GLT::prefab::index_of(s, id)) {
+            std::some(k) => {
+                for (std::ecs::stored_component& c : s.world.components_of(s.order[k])) {
+                    if (c.name_hash == component) {
+                        _ = world.set_component(e, c, renamed.as_span());
+                        given = true;
+                    }
+                }
+            },
+            std::none => {},
+        }
+        if (!given) { _ = world.remove_component(e, component); }
+        mut GLT::prefab::instance& i = world.get_mut<GLT::prefab::instance>(root);
+        i.overrides.retain([id, component](GLT::prefab::change& o) { return !(o.part == id && o.component == component); });
+    }
+
+
+    std::result<void, std::string> apply(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity e,
+        u64 component) {
+
+        std::ecs::entity root = match (GLT::prefab::instance_of(world, e)) {
+            std::some(r) => r,
+            std::none => return std::error(std::string::from("not part of a prefab instance")),
+        };
+        _ = GLT::prefab::refresh_overrides(mut world, mut assets, root);
+        u32 id = if (e == root) { GLT::prefab::root_part } else { GLT::prefab::part_of(world, e) };
+        mut std::darray<GLT::prefab::change> chosen = default;
+        for (GLT::prefab::change& o : world.get<GLT::prefab::instance>(root).overrides) {
+            if (o.part == id && (component == 0 || o.component == component)) { chosen.push(o.clone()); }
+        }
+        return GLT::prefab::apply_list(mut world, mut assets, root, chosen.as_span());
+    }
+
+
+    void revert_all(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root) {
+
+        if (!world.has<GLT::prefab::instance>(root)) { return; }
+        _ = GLT::prefab::refresh_overrides(mut world, mut assets, root);
+        std::darray<GLT::prefab::change> list = world.get<GLT::prefab::instance>(root).overrides.clone();
+        std::hash_map<u32, std::ecs::entity> have = GLT::prefab::parts_of(world, root);
+        for (GLT::prefab::change& o : list) {
+            match (have.get(o.part)) {
+                std::some(e) => GLT::prefab::revert(mut world, mut assets, e, o.component),
+                std::none => {},
+            }
+        }
+    }
+
+
+    std::result<void, std::string> apply_all(mut std::ecs::world& world, mut std::asset::registry& assets, std::ecs::entity root) {
+
+        if (!world.has<GLT::prefab::instance>(root)) { return std::error(std::string::from("not a prefab instance")); }
+        _ = GLT::prefab::refresh_overrides(mut world, mut assets, root);
+        std::darray<GLT::prefab::change> list = world.get<GLT::prefab::instance>(root).overrides.clone();
+        return GLT::prefab::apply_list(mut world, mut assets, root, list.as_span());
+    }
+
+
+    void unpack(mut std::ecs::world& world, std::ecs::entity root) {
+
+        if (!world.has<GLT::prefab::instance>(root)) { return; }
+        mut std::darray<std::ecs::entity> all = default;
+        world.each_descendant(root, [mut &all](std::ecs::entity e) { all.push(e); });
+        for (std::ecs::entity e : all) {
+            if (world.has<GLT::prefab::part>(e) && (e == root || GLT::prefab::is_generated(world, e))) {
+                world.remove<GLT::prefab::part>(e);
+            }
+        }
+        world.remove<GLT::prefab::instance>(root);
+        if (world.has<GLT::prefab::built>(root)) { world.remove<GLT::prefab::built>(root); }
+    }
+
+
+    std::darray<u8> pack(mut std::ecs::world& world, std::ecs::entity root, mut u32& next_part) {
+
+        std::array<std::ecs::entity, 1> top = [root];
+        std::darray<std::ecs::entity> list = GLT::prefab::trees_of(world, top.as_span());
+        // part ids: the root 0, the others kept while unique, new ones for the rest
+        mut std::darray<u32> used = default;
+        for (std::ecs::entity e : list) {
+            if (e == root) {
+                if (world.has<GLT::prefab::part>(e)) { world.get_mut<GLT::prefab::part>(e).id = GLT::prefab::root_part; }
+                else { world.add(e, GLT::prefab::part{ .id = GLT::prefab::root_part }); }
+                used.push(GLT::prefab::root_part);
+                continue;
+            }
+            u32 id = GLT::prefab::part_of(world, e);
+            if (id == u32::max || id == GLT::prefab::root_part || used.contains(id)) {
+                u32 given = next_part;
+                next_part += 1;
+                if (world.has<GLT::prefab::part>(e)) { world.get_mut<GLT::prefab::part>(e).id = given; }
+                else { world.add(e, GLT::prefab::part{ .id = given }); }
+                used.push(given);
+            } else {
+                used.push(id);
+                if (id >= next_part) { next_part = id + 1; }
+            }
+            // a child that doesn't follow its parent yet does from here on (as it hangs now)
+            match (world.parent_of(e)) {
+                std::some(p) => {
+                    if (!world.has<GLT::render::follow_parent>(e) && !world.has<GLT::render::camera_boom>(e)
+                        && world.has<GLT::render::transform>(e)) {
+                        GLT::render::attach(mut world, e, p);
+                    }
+                },
+                std::none => {},
+            }
+        }
+        return GLT::prefab::pack_list(mut world, list.as_span());
+    }
+
+
+    std::darray<u8> pack_helpers(mut std::ecs::world& world, std::span<std::ecs::entity> list) {
+
+        std::darray<std::ecs::entity> all = GLT::prefab::trees_of(world, list);
+        if (all.is_empty()) { return std::darray<u8>{}; }
+        return GLT::prefab::pack_list(mut world, all.as_span());
+    }
+
+
+    std::result<std::uuid, std::string> create_from(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::ecs::entity root, std::str path) {
+
+        if (!world.alive(root)) { return std::error(std::string::from("nothing to make a prefab of")); }
+        if (GLT::prefab::instance_of(world, root).is_some()) {
+            return std::error(std::string::from("it is part of a prefab instance already: unpack it first"));
+        }
+        mut u32 next = 1;
+        std::darray<u8> bytes = GLT::prefab::pack(mut world, root, mut next);
+        GLT::prefab::prefab_asset value = GLT::prefab::prefab_asset{ .entities = move bytes, .next_part = next };
+        std::string name = GLT::prefab::stem_of(path);
+        std::asset::ref<GLT::prefab::prefab_asset> r = match (assets.add(move value, path, name.as_str())) {
+            std::ok(found) => move found,
+            std::error(e) => return std::error(e.to_text()),
+        };
+        match (assets.save(r.asset())) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(e.to_text()),
+        }
+        // the root's components the prefab gives it, so a later build knows them
+        mut std::darray<u64> on_root = default;
+        for (std::ecs::stored_component& c : world.components_of(root)) {
+            if (!GLT::prefab::kept_out(c.name_hash, true)) { on_root.push(c.name_hash); }
+        }
+        std::uuid id = r.asset();
+        world.add(root, GLT::prefab::instance{ .prefab = move r, .root_components = move on_root });
+        world.add(root, GLT::prefab::built{});
+        return std::ok(id);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

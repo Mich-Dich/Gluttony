@@ -1,0 +1,193 @@
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Particles: an emitter component makes small billboards (spray, smoke, sparks, rain) that live a while, fly, slow down,
+// fall, grow and fade, and the renderer draws them as camera-facing quads (shader/particle.vert/.frag of forward_plus),
+// shaded by the scene's light and fog, with blending (alpha) or adding (glow).
+//
+// update_particles() simulates them every pass, on the CPU, after the hierarchy placed the emitters: in the session's
+// time while it runs, and in the editor's time while it doesn't when the emitter has `preview` (so a prefab shows its
+// spray where it is edited). Particles live in the emitter's region frame (or move with the emitter with
+// `local_space`); new ones are spread along the way the emitter moved since the last pass, so a fast boat leaves a
+// trail without gaps.
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Where an emitter's particles start: at its origin, in a sphere or a box around it (`extent`: the sphere's radius
+    // along each axis, the box's half sizes), or on a disc (radius extent.x, facing the emitter's direction). The
+    // entity's scale stretches the shape too (not the directions particles fly in)
+    enum emitter_shape : u8 {
+
+        point = 0,
+        sphere,
+        box,
+        disc,
+    }
+
+
+    // How particles cover what is behind them: blended by their alpha (spray, smoke, rain), or added (sparks, glow)
+    enum particle_blend : u8 {
+
+        alpha = 0,
+        additive,
+    }
+
+
+    // What a particle looks like: a round spot whose edge fades (spray mist, smoke, glow), or a droplet: a clear bead
+    // lit from one side with a bright glint, its edge sharp (water flung up, rain)
+    enum particle_look : u8 {
+
+        spot = 0,
+        droplet,
+    }
+
+
+    // One particle, in its emitter's region frame (or the emitter's own space with local_space)
+    struct particle {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             velocity = default;
+        f32                                         age = 0.0;              // seconds
+        f32                                         life = 1.0;             // seconds it lives
+        f32                                         size = 1.0;             // its own share of the emitter's sizes
+        f32                                         rotation = 0.0;         // radians
+        f32                                         spin = 0.0;             // radians per second
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code
+    void register_particles(mut std::ecs::world& world);
+
+    // Moves, ages, spawns and ends every emitter's particles: `seconds` of the session's time when it runs, else
+    // `editor_seconds` for emitters with `preview` (the others keep what they have)
+    void update_particles(mut std::ecs::world& world, f32 seconds, f32 editor_seconds, bool running);
+
+    // Spawns `count` particles of `e`'s emitter at once (a splash, a hit), wherever it is
+    void burst(mut std::ecs::world& world, std::ecs::entity e, u32 count);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // Makes particles: `rate` per second while `emitting`, `burst` at once when it starts, up to `max_particles` alive.
+    // Each starts on `shape`, flying along the emitter's `direction` (its own space) within `spread` of it at `speed`
+    // plus `speed_from_motion` m/s per m/s the emitter moves (flung harder the faster a boat goes), plus `inherit` of
+    // the emitter's own velocity, then falls with `gravity` (1: as a stone), slows with `drag`
+    // (per second) and turns with `spin`. Over its life it goes from start to end size and colour (linear, alpha
+    // included). `lit` is how much the scene's light shades it (0: it shines by itself, its colour times `glow`);
+    // `stretch` draws it longer along its velocity (rain, sparks: seconds of motion). Each "spread" makes particles
+    // differ by up to that share. With `end_in_water` a particle ends where it falls into the water (the world's
+    // water_volumes) instead of sinking through it
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.particle_emitter" }
+    struct particle_emitter {
+
+        @std::ui::group{ .name = "Emission" }
+        bool                                        emitting = true;
+        // plays outside Play too (in the editor's time)
+        bool                                        preview = true;
+        @std::ui::range{ .min = 0.0, .max = 2000.0 }
+        @std::ui::unit{ .text = "/s" }
+        f32                                         rate = 20.0;
+        // more particles per meter the emitter moves (a wake that is denser the faster the boat goes)
+        @std::ui::range{ .min = 0.0, .max = 200.0 }
+        @std::ui::unit{ .text = "/m" }
+        f32                                         rate_per_meter = 0.0;
+        @std::ui::range{ .min = 0.0, .max = 2000.0 }
+        u32                                         burst = 0;
+        @std::ui::range{ .min = 1.0, .max = 20000.0 }
+        u32                                         max_particles = 1000;
+        @std::ui::range{ .min = 0.01, .max = 60.0 }
+        @std::ui::unit{ .text = "s" }
+        f32                                         lifetime = 2.0;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         lifetime_spread = 0.3;
+        u32                                         seed = 1;
+
+        @std::ui::group{ .name = "Shape" }
+        GLT::render::emitter_shape                  shape = GLT::render::emitter_shape::point;
+        std::math::vec3                             extent = std::math::vec3::make(0.5, 0.5, 0.5);
+        // particles live in the emitter's space and move with it (a torch's flame), else they stay where they start
+        bool                                        local_space = false;
+
+        @std::ui::group{ .name = "Motion" }
+        std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @std::ui::label{ .text = "Spread (half angle)" }
+        std::math::radians                          spread = std::math::deg(20.0);
+        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        @std::ui::unit{ .text = "m/s" }
+        f32                                         speed = 2.0;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         speed_spread = 0.3;
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        @std::ui::unit{ .text = "m/s per m/s" }
+        f32                                         speed_from_motion = 0.0;
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        f32                                         inherit = 0.0;
+        @std::ui::range{ .min = -2.0, .max = 4.0 }
+        f32                                         gravity = 0.0;
+        @std::ui::range{ .min = 0.0, .max = 20.0 }
+        f32                                         drag = 0.5;
+        @std::ui::label{ .text = "Spin (per second)" }
+        std::math::radians                          spin = std::math::deg(0.0);
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         spin_spread = 1.0;
+        bool                                        end_in_water = false;
+
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         start_size = 0.3;
+        @std::ui::range{ .min = 0.0, .max = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         end_size = 0.8;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         size_spread = 0.3;
+        @std::ui::color_field{ .linear = true }
+        std::math::vec4                             start_color = std::math::vec4::make(1.0, 1.0, 1.0, 0.8);
+        @std::ui::color_field{ .linear = true }
+        std::math::vec4                             end_color = std::math::vec4::make(1.0, 1.0, 1.0, 0.0);
+        GLT::render::particle_look                  look = GLT::render::particle_look::spot;
+        GLT::render::particle_blend                 blend = GLT::render::particle_blend::alpha;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         lit = 1.0;
+        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        f32                                         glow = 1.0;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::unit{ .text = "s" }
+        f32                                         stretch = 0.0;
+        // how far its edge fades out: 0 a hard disc, 1 soft all the way from the middle
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         softness = 0.8;
+    }
+
+
+    // An emitter's living particles and what it keeps between passes
+    @std::ecs::transient
+    struct particle_state {
+
+        std::darray<GLT::render::particle>          particles = default;
+        f32                                         carry = 0.0;            // the share of a particle not spawned yet
+        u64                                         random = 0;             // the generator's state
+        std::math::mat4x3                           last_place = default;   // where the emitter was the pass before
+        std::math::vec3                             velocity = default;     // how fast the emitter moved then (m/s)
+        u32                                         bursts = 0;             // particles asked for at once (burst())
+        bool                                        started = false;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

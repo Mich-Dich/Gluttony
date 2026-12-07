@@ -212,7 +212,8 @@ namespace forward_plus {
         while ((arena.length() % 16) != 0) { arena.push(0); }
         usize at = arena.length();
         GLT::render::packed_parameters& block = m.packed();
-        for (u8 b : block.bytes) { arena.push(b); }
+        arena.resize(at + block.bytes.length(), 0);
+        for (usize i : 0..block.bytes.length()) { arena[at + i] = block.bytes[i]; }
         for (GLT::render::texture_binding& binding : block.textures) {
             u32 index = forward_plus::texture_index(g, mut s, mut ctx, *binding.texture, mut uploaded)?;
             usize sampler = cast<usize>(cast<u8>(binding.wrap)) * 2 + cast<usize>(cast<u8>(binding.filter));
@@ -286,47 +287,65 @@ namespace forward_plus {
         std::span<forward_plus::placement> placements, std::math::vec3 eye,
         std::option<forward_plus::preview_job> preview) {
 
-        mut std::darray<u8> arena = default;
+        std::trace::zone traced = std::trace::begin("forward+ draws");
+        mut std::darray<u8> arena = std::darray<u8>::with_capacity(s.last_arena);
         mut bool uploaded = false;
-        mut std::darray<forward_plus::draw_item> surfaces = default;
+        mut std::darray<forward_plus::draw_item> surfaces = std::darray<forward_plus::draw_item>::with_capacity(s.draws.length());
         mut std::darray<forward_plus::draw_item> blended = default;
+        // a material drawn on a kind of mesh again this frame takes the draw made the first time (its pipelines and
+        // parameter block): by the material's address, the mesh's key and attributes and whether it is lit
+        mut std::hash_map<u64, forward_plus::draw_item> made = std::hash_map<u64, forward_plus::draw_item>::with_capacity(64);
+        mut std::darray<GLT::render::submesh> parts = default;
         for (forward_plus::placement& p : placements) {
             // what the draw needs of the mesh, copied: making pipelines changes the state the mesh is in
             mut usize key = 0;
             mut u32 attributes = 0;
             mut bool lit = true;
             mut bool drawable = false;
-            mut std::darray<GLT::render::submesh> parts = default;
+            parts.clear();
             match (s.meshes.get(p.entity)) {
                 std::some(mesh) => {
                     key = mesh.key;
                     attributes = mesh.attributes;
                     lit = mesh.lit;
                     drawable = mesh.count > 0;
-                    parts = mesh.parts.clone();
+                    for (GLT::render::submesh& part : mesh.parts) { parts.push(part); }
                 },
                 std::none => {},
             }
-            if (!drawable || p.materials.is_empty()) { continue; }
+            std::darray<std::shared_ptr<GLT::render::material_instance>>& materials = *p.materials;
+            if (!drawable || materials.is_empty()) { continue; }
             // one draw per part, with its slot's material (a mesh without parts: one draw of everything)
             if (parts.is_empty()) { parts.push(GLT::render::submesh{}); }
+            std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
             for (usize part_index : 0..parts.length()) {
                 GLT::render::submesh part = parts[part_index];
-                usize slot = if (cast<usize>(part.material_slot) < p.materials.length()) {
+                usize slot = if (cast<usize>(part.material_slot) < materials.length()) {
                     cast<usize>(part.material_slot) } else { 0 };
-                match (forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit, p.materials[slot].clone(),
-                    mut arena, mut uploaded)?) {
-                    std::some(item) => {
-                        mut forward_plus::draw_item d = item;
+                usize address = unsafe { cast::reinterpret<usize>(&(*materials[slot])) };
+                u64 memo = ((cast<u64>(address) *% 0x9E3779B97F4A7C15) ^ (cast<u64>(key) << 32) ^ (cast<u64>(attributes) << 1)
+                    ^ (if (lit) { 1 } else { 0 })) *% 1099511628211;
+                std::option<forward_plus::draw_item> item = match (made.get(memo)) {
+                    std::some(found) => std::some(found),
+                    std::none => {
+                        std::option<forward_plus::draw_item> fresh = forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit,
+                            materials[slot].clone(), mut arena, mut uploaded)?;
+                        if (fresh is std::some(f)) { _ = made.insert(memo, f); }
+                        fresh
+                    },
+                };
+                match (item) {
+                    std::some(found) => {
+                        mut forward_plus::draw_item d = found;
                         d.mesh = forward_plus::mesh_ref::entity(p.entity);
                         d.model = p.model;
                         d.first_index = part.first_index;
                         d.index_count = part.index_count;
                         d.part = cast::truncate<u32>(part_index);
-                        std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
-                        d.distance = std::math::length(at - eye);
-                        if (d.order == forward_plus::draw_order::blended) { blended.push(d); }
-                        else { surfaces.push(d); }
+                        if (d.order == forward_plus::draw_order::blended) {
+                            d.distance = std::math::length(at - eye);
+                            blended.push(d);
+                        } else { surfaces.push(d); }
                     },
                     std::none => {},
                 }
@@ -374,6 +393,7 @@ namespace forward_plus {
             s.slots[at].parameter_capacity = capacity;
         }
         if (!arena.is_empty()) { s.slots[at].parameters.write(0, arena.as_span()); }
+        s.last_arena = arena.length();
         u64 base = s.slots[at].parameters.address();
         for (mut forward_plus::draw_item& d : s.draws) { d.material += base; }
         match (mut s.preview) {

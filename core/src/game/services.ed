@@ -9,6 +9,10 @@ import inspect::registry;
 import input::action;
 import game::spectator;
 import physics::body;
+import script::script;
+import prefab::prefab;
+import render::follow;
+import render::particles;
 
 
 
@@ -58,13 +62,27 @@ namespace GLT::game {
                 .actions = GLT::input::action_registry::make(),
                 .templates = GLT::asset::template_registry::make(),
                 .settings = GLT::settings::settings_registry::make(),
+                .scripts = GLT::script::registry::make(),
             };
             GLT::render::register_meshes(mut out.assets);
             GLT::render::register_materials(mut out.assets);
+            GLT::prefab::register_prefabs(mut out.assets, mut out.templates);
             // how tools (the editor's Inspector) show the engine's components: their fields, by reflection
             GLT::inspect::register_component<GLT::world::name>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::folder>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::transform>(mut out.inspectors);
+            // the editor draws the scripts itself (it knows the classes); a tool without that shows the names
+            GLT::inspect::register_component_with<GLT::script::scripts>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                match (world.find<GLT::script::scripts>(e)) {
+                    std::some(list) => { for (GLT::script::attached& a : list.list) { s.muted(f"{a.name.as_str()}"); } },
+                    std::none => {},
+                }
+                return std::ui::edit{};
+            });
             GLT::inspect::register_component_with<GLT::render::mesh>(mut out.inspectors, [](
                 std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 
@@ -76,7 +94,27 @@ namespace GLT::game {
                 }
                 return std::ui::edit{};
             });
-            GLT::inspect::register_component<GLT::render::light>(mut out.inspectors);
+            // a light shows what its kind uses: the range for point and spot lights, the cone for spot lights, the
+            // shadows' reach for directional ones
+            GLT::inspect::register_component_with<GLT::render::light>(mut out.inspectors, [](std::raw_ptr<mut u8> scope_at,
+                std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
+                if (!world.has<GLT::render::light>(e)) { return std::ui::edit{}; }
+                std::ui::form<GLT::render::light> rules = std::ui::form<GLT::render::light>::annotated()
+                    .visible_if("range", [](GLT::render::light& l) { return l.kind != GLT::render::light_kind::directional; })
+                    .visible_if("inner_angle", [](GLT::render::light& l) { return l.kind == GLT::render::light_kind::spot; })
+                    .visible_if("outer_angle", [](GLT::render::light& l) { return l.kind == GLT::render::light_kind::spot; })
+                    .visible_if("shadow_distance", [](GLT::render::light& l) {
+                        return l.kind == GLT::render::light_kind::directional && l.casts_shadows;
+                    })
+                    .visible_if("shadow_softness", [](GLT::render::light& l) { return l.casts_shadows; });
+                mut GLT::render::light& value = world.get_mut_unmarked<GLT::render::light>(e);
+                std::ui::edit done = s.inspect_fields(mut value, rules);
+                if (done.changed) { world.touch<GLT::render::light>(e); }
+                return done;
+            });
             GLT::inspect::register_component<GLT::render::camera>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::post_process>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::environment>(mut out.inspectors);
@@ -85,8 +123,64 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::render::hidden>(mut out.inspectors);
             GLT::inspect::register_component<GLT::input::possessed>(mut out.inspectors);
             GLT::inspect::register_component<GLT::game::spectator>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::follow_parent>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::camera_boom>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::particle_emitter>(mut out.inspectors);
+            GLT::inspect::register_managed_component<GLT::prefab::part>(mut out.inspectors);
+            GLT::inspect::register_managed_component<GLT::prefab::editor_only>(mut out.inspectors);
+            GLT::inspect::register_managed_component_with<GLT::prefab::instance>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                match (world.find<GLT::prefab::instance>(e)) {
+                    std::some(i) => {
+                        usize n = i.overrides.length();
+                        s.muted(f"{i.prefab.path()} · {n} overrides");
+                    },
+                    std::none => {},
+                }
+                return std::ui::edit{};
+            });
             GLT::inspect::register_component<GLT::physics::collider>(mut out.inspectors);
             GLT::inspect::register_component<GLT::physics::rigid_body>(mut out.inspectors);
+            GLT::inspect::register_component_with<GLT::physics::joint>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
+                if (!world.has<GLT::physics::joint>(e)) { return std::ui::edit{}; }
+                std::ui::form<GLT::physics::joint> rules = std::ui::form<GLT::physics::joint>::annotated()
+                    .visible_if("target", [](GLT::physics::joint& j) { return j.kind == GLT::physics::joint_kind::distance; })
+                    .visible_if("axis", [](GLT::physics::joint& j) {
+                        return j.kind == GLT::physics::joint_kind::hinge || j.kind == GLT::physics::joint_kind::slider;
+                    })
+                    .visible_if("limited", [](GLT::physics::joint& j) {
+                        return j.kind == GLT::physics::joint_kind::hinge || j.kind == GLT::physics::joint_kind::slider;
+                    })
+                    .visible_if("min", [](GLT::physics::joint& j) {
+                        return j.kind == GLT::physics::joint_kind::distance || j.limited;
+                    })
+                    .visible_if("max", [](GLT::physics::joint& j) {
+                        return j.kind == GLT::physics::joint_kind::distance || j.limited;
+                    })
+                    .visible_if("spring_frequency", [](GLT::physics::joint& j) { return j.kind == GLT::physics::joint_kind::distance; })
+                    .visible_if("spring_damping", [](GLT::physics::joint& j) { return j.kind == GLT::physics::joint_kind::distance; });
+                mut GLT::physics::joint& value = world.get_mut_unmarked<GLT::physics::joint>(e);
+                std::ui::edit done = s.inspect_fields(mut value, rules);
+                if (done.changed) { world.touch<GLT::physics::joint>(e); }
+                return done;
+            });
+            GLT::inspect::register_managed_component_with<GLT::physics::height_field>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                if (!world.has<GLT::physics::height_field>(e)) { return std::ui::edit{}; }
+                GLT::physics::height_field& h = world.get<GLT::physics::height_field>(e);
+                s.muted(f"{h.side} x {h.side} heights, {h.spacing} m apart (made by code)");
+                return std::ui::edit{};
+            });
             GLT::inspect::register_managed_component_with<GLT::render::geometry>(mut out.inspectors, [](
                 std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 

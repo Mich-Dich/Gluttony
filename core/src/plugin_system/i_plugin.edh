@@ -114,6 +114,15 @@ namespace GLT::api {
         std::string                                 reason = default;       // for the log
     }
 
+    // Asks the application to replace the active plugin `name` with the build now at its path (hot reload): it is
+    // deactivated (its scripts keep their state, its components become stored data) and activated again from the new
+    // file, between two passes. Claimed by the application
+    @std::event::request
+    struct plugin_reload_requested {
+
+        std::string                                 name = default;
+    }
+
     // The application is closing: the loop runs two more passes, so plugins can still finish work through events (an
     // editor saves the world it edits). Posted once, on the engine's router
     struct application_closing {
