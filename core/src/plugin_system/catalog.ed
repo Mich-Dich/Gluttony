@@ -10,7 +10,7 @@ namespace GLT::catalog {
 
     // CONSTANTS =======================================================================================================
 
-    private compile_time std::array<GLT::catalog::target, 3> known_targets = [
+    private compile_time std::array<GLT::catalog::target, 4> known_targets = [
         GLT::catalog::target{
             .name = "renderer",
             .display_name = "Renderer",
@@ -25,6 +25,11 @@ namespace GLT::catalog {
             .name = "physics",
             .display_name = "Physics",
             .description = "Moves bodies and resolves their collisions"
+        },
+        GLT::catalog::target{
+            .name = "audio",
+            .display_name = "Audio",
+            .description = "Plays the sounds of the sessions and the tools"
         },
     ];
 
@@ -49,7 +54,7 @@ namespace GLT::catalog {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::array<GLT::catalog::target, 3> targets() {
+    std::array<GLT::catalog::target, 4> targets() {
 
         return GLT::catalog::known_targets;
     }
@@ -173,7 +178,7 @@ namespace GLT::catalog {
         }
 
         // one plugin per target: the first named, else the automatic one
-        std::array<GLT::catalog::target, 3> all = GLT::catalog::targets();
+        std::array<GLT::catalog::target, 4> all = GLT::catalog::targets();
         for (GLT::catalog::target& t : all) {
             mut std::option<usize> chosen = std::none;
             for (std::string& name : wanted) {

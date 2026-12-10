@@ -7,7 +7,7 @@ import plugin_system::i_renderer;
 // What plugins an engine has and which of them a project runs: read by the engine (before it activates anything) and by
 // the launcher (its plugin selection), so both see the same plugins and choose the same way.
 //
-// Some plugins fill a target: a part of the engine exactly one plugin provides (the renderer, the world, physics). A
+// Some plugins fill a target: a part of the engine exactly one plugin provides (the renderer, the world, physics, audio). A
 // project runs one plugin per target, picked automatically when the project names none (if the engine has one). Every
 // other plugin is an extension (tools, factories, game code): a project runs any number of them, none to all. Whatever a
 // chosen plugin depends on runs too.
@@ -77,7 +77,7 @@ namespace GLT::catalog {
     // FUNCTION DECLARATION ============================================================================================
 
     // The targets the engine has, in the order a selection screen shows them
-    std::array<GLT::catalog::target, 3> targets();
+    std::array<GLT::catalog::target, 4> targets();
 
 
     // The plugin at `path`, or `none` when it is no plugin of this engine (the log says why)

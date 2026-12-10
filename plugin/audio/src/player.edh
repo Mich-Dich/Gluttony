@@ -1,0 +1,72 @@
+import std;
+import engine::audio::sound;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the audio plugin plays with: a std::audio mixer and the sound assets it was asked for. A sound is decoded the
+// first time it plays and kept while the asset stays the same; a sound marked `stream` plays from its bytes instead. A
+// reloaded asset (changed on disk) is decoded again at its next start; voices playing it go on with the old samples.
+// Works on a device's mixer and on an offline one (tests)
+
+namespace audio_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A sound asset the player was asked for, and its decoded samples once it played
+    struct known_sound {
+
+        std::string                                 path = default;
+        std::asset::ref<GLT::audio::sound_asset>    asset = default;
+        std::option<std::shared_ptr<std::audio::sound>> decoded = std::none;
+    }
+
+
+    // A voice the player started, and the sound it plays
+    struct started_voice {
+
+        std::string                                 path = default;
+        std::audio::voice                           voice = default;
+    }
+
+
+    // Plays the engine's sounds on a mixer
+    class player {
+    public:
+
+        // A player on `mixer` (a device's: mixer::open; or one made with mixer::make)
+        static audio_plugin::player make(std::audio::mixer mixer);
+
+        // Starts `request`'s sound from `assets`; false (and a warning in the log) when it can't be loaded or decoded
+        bool play(mut std::asset::registry& assets, GLT::audio::play_sound& request) mut;
+
+        // Stops the voices of `request`'s sound (or all of them)
+        void stop(GLT::audio::stop_sounds& request) mut;
+
+        // Takes the pass's asset changes: reloaded sounds are decoded again at their next start, unloaded ones forgotten
+        void assets_changed(std::span<std::asset::change> changes) mut;
+
+        // Once per pass: the mixer's update, and the voices that ended forgotten
+        void update() mut;
+
+        // How many voices it started that still play
+        usize playing() mut;
+
+        // The mixer, for what the player doesn't do itself (buses, meters)
+        mut std::audio::mixer& mixer() mut;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

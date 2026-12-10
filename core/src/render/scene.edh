@@ -485,7 +485,7 @@ namespace GLT::render {
         @std::ui::step{ .value = 0.01 }
         f32                                         ambient_intensity = 1.0;
         @std::ui::group{ .name = "Fog" }
-        @std::ui::tooltip{ .text = "The fog's own light, linear RGB (keep it dark in dark spaces: lamps don't light it yet)" }
+        @std::ui::tooltip{ .text = "The fog's own light, linear RGB (keep it dark in dark spaces: in forward_plus lamps don't light it; the path tracer lights it with every light)" }
         std::math::vec3                             fog_color = std::math::vec3::make(0.06, 0.065, 0.075);
         @std::ui::group{ .name = "Fog" }
         @std::ui::step{ .value = 0.0005 }
@@ -504,7 +504,7 @@ namespace GLT::render {
         f32                                         fog_start = 0.0;
         @std::ui::group{ .name = "Fog" }
         @std::ui::range{ .min = 0.0, .max = 1.0 }
-        @std::ui::tooltip{ .text = "How much the fog glows with the light of directional lights it is looked through towards" }
+        @std::ui::tooltip{ .text = "How much the fog glows with the light of directional lights it is looked through towards (the path tracer: the share of the light it takes that it scatters)" }
         f32                                         fog_scattering = 0.5;
     }
 

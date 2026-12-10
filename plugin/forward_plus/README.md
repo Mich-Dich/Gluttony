@@ -77,6 +77,35 @@ The CPU side is traced in zones the Profiler shows: `forward+ materials` (resolv
 | `GLT_FORWARD_SHADOWS=0` | No shadows. |
 | `GLT_FORWARD_FOG=<density>` | The environment's fog this thick (with `GLT_FORWARD_SKY=1` when the world has no environment). |
 
+## Ray traced lighting (optional)
+
+On a GPU with ray tracing the path tracer can light Forward+'s pixels (Game settings, **Ray tracing**, all off by default;
+nothing of it is made while they are off, and without ray tracing they do nothing and say so once in the log):
+
+- **Traced shadows:** the sun's light reaching each pixel's surface comes from rays (four points of the sun's disc, the
+  same every frame, turned per pixel) instead of the shadow maps: exact and soft, no acne, no cascade edges, dimmed and
+  tinted by the water and glass it goes through, and under water focused by the waves (**Traced caustics**: the path
+  tracer's caustics map, 32 m square around the camera; beyond it, or with Traced caustics off, Forward+'s own caustics
+  pattern as without traced shadows). Other lights keep their shadow maps, and so does a pixel whose traced surface isn't the
+  fragment's (glass and water in front: they are drawn over it).
+- **Traced reflections:** a smooth surface (roughness under 0.4) reflects what its mirror reflection meets (the sky
+  without the sun's disc, or that surface lit by its lights, its own light and the light around it), weighed by Schlick's
+  Fresnel and fading out towards roughness 0.4. For glass and water (transmission in a material's path-traced branch)
+  the reflection is traced too and, where it meets a surface (not the sky or other water), reaches the material through
+  the contract's `traced_reflection`: the water plugin's water shows the boat and the coast over its own sky colours.
+
+How: the plugin imports the path tracer's modules (`path_tracer::tracer`, forward_plus/build.ed) and keeps one
+`path_tracer::tracer` attached to its device with `attach_hosted` while a setting asks for it. `extract` hands it the
+world (a new one takes all of it, as on a first frame); each frame `record_lighting` records the path tracer's
+structures and one ray generation over Forward+'s pixels (through their middles, as rasterized) into the frame's
+command buffer, before Forward+'s passes, into a buffer of the slot: per pixel a texel of the sun's light, the
+reflection and the surface's distance, then one per pixel for the glass and water in front. `forward.frag` takes a
+texel only where its distance is the fragment's.
+
+`test/traced_test.ed` (`edaxc test`) checks it offscreen on lavapipe: without shadow maps a ball's shadow only with
+traced shadows, a metal floor mirroring the red ball only with traced reflections, a pool showing its traced
+reflection through `traced_reflection`, and the plain image again once it is off.
+
 ## Not there yet
 
 The rest of `docs/roadmap/renderer.md`: volumetric light (lamps and the sun scattering in the fog), anti-aliasing (TAA), image-based lighting (metals reflect only the lights and the ambient), refraction. Also: clusters of virtual geometry drawn as a cut in shadow views (they draw their level 0), soft shadows that widen with the distance to the caster, a projected-error debug view, compiling material variants on a worker thread (the first frame that needs one waits for it), compressed textures (KTX2).
@@ -88,5 +117,5 @@ through `GLT::settings`; kept in the project's `content/config/settings.cfg`): t
 is cut to it), the detail (scales the error the levels of detail may show), shadows on or off, and for every camera:
 ambient occlusion on or off, its strength and radius (times the camera's) and its quality (4 × 3, 6 × 4 or 8 × 6
 samples), bloom on or off, its strength and spread (times the camera's) and how many levels its chain has (fewer
-are cheaper).
+are cheaper), and the ray traced lighting: traced shadows, traced reflections and the caustics (see above).
 

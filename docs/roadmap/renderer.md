@@ -17,6 +17,7 @@
 | R7 Glass: refraction, lit translucency | planned |
 | R8 Reflections: probes, then SSR | planned |
 | R9 Particles (dust, sparks, thrusters) | planned, needs R7's order-independent transparency |
+| R10 Ray traced lighting (optional) | started: the sun's shadows, reflections, glass and water reflections |
 
 ## R1 Exposure and bloom (done)
 
@@ -71,6 +72,22 @@
 
 - GPU particles (dust in light shafts, sparks, snow, thruster exhaust), sorted or blended with R7's OIT, lit by the clustered lights.
 
+## R10 Ray traced lighting (optional)
+
+- On a GPU with ray tracing, the path tracer lights Forward+'s pixels (Game settings, Ray tracing; all off by default):
+  the plugin imports `path_tracer::tracer`, attaches one to its device (`attach_hosted`) while a setting asks for it,
+  and each frame records the path tracer's structures and one ray generation over its pixels into its own command
+  buffer (`record_lighting`): per pixel the sun's light reaching the surface Forward+ draws as opaque, what it
+  reflects, its distance, and the reflection of the glass or water in front.
+- Done: traced shadows of the sun (soft, through water and glass, the waves' caustics under water; Forward+'s own
+  pattern where the caustics map doesn't reach or they are off), reflections of smooth surfaces (roughness under 0.4),
+  glass and water reflections where they meet a surface (not the sky or other water) through the contract's
+  `traced_reflection` (the water plugin uses it). `plugin/forward_plus/test/traced_test.ed` checks them on lavapipe
+  (the caustics on sand under wavy water too).
+- Next: rough reflections (sampled, filtered), traced ambient occlusion, one bounce of indirect light (the path
+  tracer's ReSTIR GI and denoiser), shadows of the other lights, the shadow maps of the sun left out when every pixel
+  takes the traced light.
+
 ## Not planned
 
-Skeletal animation, ray tracing.
+Skeletal animation.

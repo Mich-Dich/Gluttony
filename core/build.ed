@@ -72,6 +72,13 @@ namespace build {
             .modules = "src"
         });
 
+        // sound assets (storage, conversion, loops, saving, streaming) without a sound card
+        _ = graph.add_test(std::build::edax_target{
+            .name = "sounds_test",
+            .root = "test/sounds_test.ed",
+            .modules = "src"
+        });
+
         // choosing a project's plugins (targets, automatic picks, dependencies) without plugin files
         _ = graph.add_test(std::build::edax_target{
             .name = "catalog_test",

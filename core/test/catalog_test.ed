@@ -59,7 +59,8 @@ i32 main() {
     // nothing named: one per target, automatically (the renderer by priority, else the first)
     std::darray<std::string> nothing = default;
     GLT::catalog::selection empty = GLT::catalog::resolve(found.as_span(), nothing.as_span());
-    run_time check (empty.picked.length() == 3) else "a pick per target";
+    run_time check (empty.picked.length() == 4) else "a pick per target";
+    run_time check (empty.picked[3].as_str() == "") else "no audio plugin: none picked there";
     run_time check (empty.picked[0].as_str() == "forward") else "the renderer with the highest priority";
     run_time check (empty.picked[1].as_str() == "world" && empty.picked[2].as_str() == "jolt") else "the first of the others";
     run_time check (empty.plugins.length() == 3) else "no extensions";

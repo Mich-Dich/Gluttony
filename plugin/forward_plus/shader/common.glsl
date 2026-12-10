@@ -40,6 +40,16 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer li
     light items[];
 };
 
+// The path tracer's lighting texels (path_tracer::lighting_texel, 16 bytes), one per pixel (then one per pixel of the
+// glass and water in front: their reflection, rgb, and their distance)
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer traced_list {
+    uvec4 items[];
+};
+
+const uint TRACED_SHADOWS = 1u;         // the sun's light is the traced one (path_tracer::lighting_shadows)
+const uint TRACED_REFLECTIONS = 2u;     // smooth surfaces reflect what the traced texel holds
+const uint TRACED_CAUSTICS = 4u;        // the traced sun's light holds the waves' caustics (up to traced_reach)
+
 // The frame: the camera, the cluster grid and the lights (directional ones first). Written by the CPU every frame
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer frame_data {
     mat4 view;
@@ -78,7 +88,38 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 water_scatter;         // rgb: the colour of deep water
     vec4 water_shape;           // the crests' lean (chop), how many water_waves
     vec4 water_waves[16];       // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
+    traced_list traced;         // the path tracer's lighting of this frame's pixels (TRACED_* in traced_flags), then
+                                // with TRACED_REFLECTIONS one more each for the glass and water in front
+    uint traced_flags;          // 0: none
+    uint traced_width;          // its pixels across
+    float traced_reach;         // with traced caustics: how far from the camera (x or z, m) they reach
 };
+
+// The path tracer's lighting of a pixel (path_tracer::lighting_texel): the sun's light reaching the pixel's first opaque
+// surface, what that surface reflects, and the surface's distance from the camera (negative: nothing reflected; 0: no
+// surface). `distance` is the fragment's: the texel is the fragment's only where the traced surface is that far (a
+// surface in front of it, glass or water, has its own). False without one
+bool traced_at(frame_data f, ivec2 pixel, float distance, out vec3 sun, out vec3 reflection, out bool reflects) {
+    sun = vec3(1.0);
+    reflection = vec3(0.0);
+    reflects = false;
+    if (f.traced_flags == 0u) {
+        return false;
+    }
+    uvec4 texel = f.traced.items[uint(pixel.y) * f.traced_width + uint(pixel.x)];
+    float traced = uintBitsToFloat(texel.w);
+    float away = abs(traced);
+    if (away <= 0.0 || abs(away - distance) > 0.01 * distance + 0.03) {
+        return false;
+    }
+    vec2 a = unpackHalf2x16(texel.x);
+    vec2 b = unpackHalf2x16(texel.y);
+    vec2 c = unpackHalf2x16(texel.z);
+    sun = vec3(a, b.x);
+    reflection = vec3(b.y, c);
+    reflects = traced > 0.0;
+    return true;
+}
 
 // The fog between the camera and `p` (camera relative): how much of what is there it hides (0 to 1) and its colour.
 // Its density is fog_color.w at the fog's height and falls off exponentially above it (fog.y per meter; 0: the same

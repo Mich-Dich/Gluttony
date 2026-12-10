@@ -1,0 +1,239 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::audio::sound;
+import engine::game::session;
+import player;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The audio plugin: fills the engine's "audio" target with std::audio. It starts the system's sound output (PipeWire,
+// else ALSA; EDAX_AUDIO chooses) and a mixer when it becomes active. Without a sound card it runs on the null system:
+// everything plays, silently, so a machine without sound still runs the game. Requests to play and stop sounds come
+// as GLT::audio::play_sound and stop_sounds on the engine's router and on every session's.
+//
+// GLT_AUDIO_VERBOSE=1 prints what it plays and how many voices play every second
+
+namespace audio_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "audio",
+        .display_name = "Audio",
+        .description = "Plays sounds through std::audio: a mixer on PipeWire or ALSA, silent without a sound card",
+        .category = "audio",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+        .target = "audio",
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The requests of one session's router
+    struct session_requests {
+
+        GLT::game::session_id                                   session = default;
+        std::event::inbox<GLT::audio::play_sound>               plays;
+        std::event::inbox<GLT::audio::stop_sounds>              stops;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The system to play on: the device's, else the null one (nothing is heard, everything runs)
+    private std::audio::system start_system() {
+
+        match (std::audio::system::start()) {
+            std::ok(s) => { return move s; },
+            std::error(e) => {
+                std::log::info(f"audio: no sound output ({std::audio::error_text(e)}): sounds play silently");
+                return std::audio::system::start_with(std::audio::backend::null).expect("the null system always starts");
+            },
+        }
+    }
+
+
+    // The text of a backend, for the log
+    private std::static_str backend_name(std::audio::backend b) {
+
+        return match (b) {
+            std::audio::backend::pipewire => "PipeWire",
+            std::audio::backend::alsa => "ALSA",
+            std::audio::backend::null => "no device",
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class audio_plugin_entry : GLT::api::module {
+    public:
+
+        static audio_plugin_entry make() { return audio_plugin_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            verbose = match (std::env::variable("GLT_AUDIO_VERBOSE")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            mut std::audio::system audio = start_system();
+            std::audio::mixer made = match (std::audio::mixer::open(audio, std::audio::stream_options{}, std::audio::mixer_options{})) {
+                std::ok(m) => move m,
+                std::error(e) => {
+                    std::log::warn(f"audio: the output can't be opened ({std::audio::error_text(e)}): sounds play silently");
+                    audio = std::audio::system::start_with(std::audio::backend::null).expect("the null system always starts");
+                    std::audio::mixer::open(audio, std::audio::stream_options{}, std::audio::mixer_options{})
+                        .expect("the null system always opens")
+                },
+            };
+            std::log::info(f"audio: playing on {backend_name(audio.kind())}");
+            system = std::some(move audio);
+            output = std::some(audio_plugin::player::make(move made));
+            plays = std::some(ctx.events.subscribe<GLT::audio::play_sound>(std::event::inbox_options{}));
+            stops = std::some(ctx.events.subscribe<GLT::audio::stop_sounds>(std::event::inbox_options{}));
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            sessions.clear();
+            plays = std::none;
+            stops = std::none;
+            // the mixer's stream and worker end before the system goes
+            output = std::none;
+            system = std::none;
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override {
+
+            match (mut output) {
+                std::some(p) => {
+                    p.assets_changed(ctx.services.asset_changes.as_span());
+                    match (mut plays) {
+                        std::some(inbox) => {
+                            while (true) {
+                                match (inbox.next()) {
+                                    std::some(request) => { this.start(mut p, mut ctx.services.assets, move request); },
+                                    std::none => { break; },
+                                }
+                            }
+                        },
+                        std::none => {},
+                    }
+                    match (mut stops) {
+                        std::some(inbox) => {
+                            while (true) {
+                                match (inbox.next()) {
+                                    std::some(request) => { p.stop(request); },
+                                    std::none => { break; },
+                                }
+                            }
+                        },
+                        std::none => {},
+                    }
+                    p.update();
+                    if (verbose && ctx.frame % 60 == 0) {
+                        usize voices = p.playing();
+                        std::println(f"audio: {voices} voices");
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            sessions.push(audio_plugin::session_requests{
+                .session = ctx.session,
+                .plays = ctx.events.subscribe<GLT::audio::play_sound>(std::event::inbox_options{}),
+                .stops = ctx.events.subscribe<GLT::audio::stop_sounds>(std::event::inbox_options{}),
+            });
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            match (mut output) {
+                std::some(p) => {
+                    for (usize i : 0..sessions.length()) {
+                        if (sessions[i].session.index != ctx.session.index || sessions[i].session.generation != ctx.session.generation) {
+                            continue;
+                        }
+                        while (true) {
+                            match (sessions[i].plays.next()) {
+                                std::some(request) => { this.start(mut p, mut ctx.services.assets, move request); },
+                                std::none => { break; },
+                            }
+                        }
+                        while (true) {
+                            match (sessions[i].stops.next()) {
+                                std::some(request) => { p.stop(request); },
+                                std::none => { break; },
+                            }
+                        }
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override {
+
+            mut usize i = 0;
+            while (i < sessions.length()) {
+                if (sessions[i].session.index == ctx.session.index && sessions[i].session.generation == ctx.session.generation) {
+                    _ = sessions.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+    private:
+        bool                                                            verbose = false;    // GLT_AUDIO_VERBOSE=1
+        std::option<std::audio::system>                                 system = std::none;
+        std::option<audio_plugin::player>                               output = std::none;
+        std::option<std::event::inbox<GLT::audio::play_sound>>          plays = std::none;  // the engine router's
+        std::option<std::event::inbox<GLT::audio::stop_sounds>>         stops = std::none;
+        std::darray<audio_plugin::session_requests>                     sessions = default;
+
+        // Plays `request` on `p`, logging it when verbose
+        void start(mut audio_plugin::player& p, mut std::asset::registry& assets, GLT::audio::play_sound request) {
+
+            bool started = p.play(mut assets, request);
+            if (verbose) {
+                std::println(f"audio: {request.sound.as_str()} {if (started) { "plays" } else { "can't play" }}");
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

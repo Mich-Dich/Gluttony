@@ -1,0 +1,109 @@
+import std;
+import audio::sound;
+
+
+
+// Sound assets without a sound card: a WAV made into assets with each storage (PCM, QOA, a short one kept automatically
+// as PCM, a long one streamed), converted to mono and to another rate, normalized, looped from the options; the asset
+// saved and loaded again; its samples decoded and streamed. `edaxc test` in core runs it
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+// A stereo WAV of `seconds` of a 440 Hz sine at `amplitude`, 48 kHz
+std::darray<u8> tone(f32 seconds, f32 amplitude) {
+
+    usize frames = cast::truncate<usize>(seconds * 48000.0);
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 2, frames);
+    for (usize i : 0..frames) {
+        f32 v = amplitude * (cast::round<f32>(i) * 6.2831853 * 440.0 / 48000.0).sin();
+        b.samples[i * 2] = v;
+        b.samples[i * 2 + 1] = v * 0.5;
+    }
+    return std::audio::encode_wav(std::audio::sound{ .audio = move b }, std::audio::wav_encoding::float32);
+}
+
+
+i32 main() {
+
+    std::darray<u8> one = tone(1.0, 0.25);
+
+    // the defaults: a second is QOA, not streamed, stereo at the file's rate
+    GLT::audio::sound_asset plain = GLT::audio::make_sound(one.as_span(), GLT::audio::sound_options{}).expect("made");
+    run_time check (plain.info.storage == GLT::audio::sound_storage::qoa && !plain.info.stream) else "a second is QOA";
+    run_time check (plain.info.channels == 2 && plain.info.rate == 48000 && plain.info.frames == 48000) else "as the file";
+    run_time check (!plain.info.looped) else "no loop in the file";
+
+    // a click is PCM; the source's own bytes can't be kept for a WAV (it becomes QOA)
+    std::darray<u8> click = tone(0.05, 0.5);
+    GLT::audio::sound_asset tiny = GLT::audio::make_sound(click.as_span(), GLT::audio::sound_options{}).expect("made");
+    run_time check (tiny.info.storage == GLT::audio::sound_storage::pcm) else "a click is PCM";
+    GLT::audio::sound_asset kept = GLT::audio::make_sound(one.as_span(), GLT::audio::sound_options{ .storage = 3 }).expect("made");
+    run_time check (kept.info.storage == GLT::audio::sound_storage::qoa) else "a WAV isn't kept as it is";
+
+    // mono at 24 kHz, normalized, looped from 0.25 s to 0.75 s, always streamed
+    GLT::audio::sound_options asked = GLT::audio::sound_options{ .channels = 1, .rate = 24000.0, .normalize = true,
+        .looping = 3, .loop_start = 0.25, .loop_end = 0.75, .streaming = 1 };
+    GLT::audio::sound_asset shaped = GLT::audio::make_sound(one.as_span(), asked).expect("made");
+    run_time check (shaped.info.channels == 1 && shaped.info.rate == 24000 && shaped.info.frames == 24000) else "converted";
+    run_time check (shaped.info.looped && shaped.info.loop_start == 6000 && shaped.info.loop_end == 18000) else "looped";
+    run_time check (shaped.info.stream) else "streamed";
+    std::audio::sound back = GLT::audio::decode_sound(shaped).expect("decodes");
+    f32 loudest = std::audio::peak(back.audio.samples.as_span());
+    run_time check ((loudest - 0.891).abs() < 0.02) else f"normalized to -1 dBFS ({loudest})";
+    match (back.loop) {
+        std::some(l) => { run_time check (l.start == 6000 && l.end == 18000) else "the loop decoded"; },
+        std::none => { run_time check (false) else "the loop decoded"; },
+    }
+
+    // saved and loaded through the registry
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-sounds-test-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::audio::register_sounds(mut assets);
+        std::asset::ref<GLT::audio::sound_asset> r = assets.add(move shaped, "sound/tone.gsound", "").expect("added");
+        assets.save(r.asset()).expect("saved");
+    }
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::audio::register_sounds(mut assets);
+        std::asset::ref<GLT::audio::sound_asset> r = assets.load<GLT::audio::sound_asset>("sound/tone.gsound").expect("loaded");
+        GLT::audio::sound_asset& loaded = assets.get(r).expect("there");
+        run_time check (loaded.info.frames == 24000 && loaded.info.loop_end == 18000 && loaded.info.stream) else "the info kept";
+        // streamed: the same samples as decoded
+        mut std::audio::decoder d = GLT::audio::open_sound(loaded).expect("opens");
+        mut std::darray<f32> streamed = default;
+        while (d.read(1000, mut streamed).expect("reads") > 0) {}
+        mut bool same = streamed.length() == back.audio.samples.length();
+        for (usize i : 0..streamed.length().min(back.audio.samples.length())) {
+            if (streamed[i] != back.audio.samples[i]) { same = false; }
+        }
+        run_time check (same) else "streamed like decoded";
+    }
+    remove_tree(root);
+
+    // not a sound
+    std::array<u8, 8> junk = [1, 2, 3, 4, 5, 6, 7, 8];
+    match (GLT::audio::make_sound(junk.as_span(), GLT::audio::sound_options{})) {
+        std::ok(_) => { run_time check (false) else "junk refused"; },
+        std::error(why) => std::println(f"junk: {why.as_str()}"),
+    }
+    std::println("sounds: ok");
+    return 0;
+}

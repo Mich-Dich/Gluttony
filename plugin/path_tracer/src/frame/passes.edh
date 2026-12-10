@@ -1,0 +1,57 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The frame's passes into `target` (`width` x `height`): the paths into the accumulation at `traced_width` x
+    // `traced_height` (unless s.trace is false: it is full), the anti-aliasing scaling it up to the whole size, the
+    // exposure metered from it, the finish (s.finishes[finish]) into `target` and the slot's debug lines over it. `keep`
+    // marks the finish as needed though nothing in the frame reads `target` (an offscreen image the host reads)
+    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        mut path_tracer::render_state& s, rg::texture target, usize finish, u32 width, u32 height, u32 traced_width,
+        u32 traced_height, bool keep);
+
+
+    // The material preview's passes into `target` (`size` pixels square, offscreen): its paths into an accumulation of
+    // its own (unless s.preview_trace is false), finished at a fixed exposure
+    void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        mut path_tracer::render_state& s, rg::texture target, usize finish, u32 size);
+
+
+    // The lighting another renderer asked for (the tracer attached hosted): the hosted ray generation shader over
+    // `width` x `height` pixels (into the lighting texels the frame's data points at, the host's buffer `buffer`)
+    // recorded into `commands`, the caustics map emptied first; a barrier after it for the host's fragment and compute
+    // shaders. Without a scene the buffer is emptied (no surface anywhere)
+    std::result<void, std::string> record_hosted_lighting(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 commands, u64 buffer, u32 width, u32 height);
+
+
+    // The finishing and debug line pipelines for targets of `format` (VkFormat), made the first time they are needed: an
+    // index into s.finishes and s.lines
+    std::result<usize, std::string> finish_for(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s, i32 format);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

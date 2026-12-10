@@ -1,0 +1,265 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::audio {
+
+    // CONSTANTS =======================================================================================================
+
+    // The sound a normalized import is brought to: -1 dBFS
+    private compile_time f32 normal_peak = 0.891250938;
+
+    // Sounds shorter than this (in seconds) are kept as PCM when the import options say `automatic`
+    private compile_time f64 pcm_below = 0.5;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether `file` is compressed (Ogg Vorbis, FLAC or MP3): what `original` storage keeps
+    private bool compressed(std::span<u8> file) {
+
+        usize at = std::audio::id3_size(file);
+        if (file.length() >= at + 4) {
+            std::span<u8> head = file.slice(at, at + 4);
+            if (head[0] == 79 && head[1] == 103 && head[2] == 103 && head[3] == 83) { return true; }      // "OggS"
+            if (head[0] == 102 && head[1] == 76 && head[2] == 97 && head[3] == 67) { return true; }       // "fLaC"
+        }
+        return std::audio::looks_like_mp3(file);
+    }
+
+
+    // A frame count from seconds at `rate`, rounded
+    private u64 frames_of(f64 seconds, u32 rate) {
+
+        return cast::saturate<u64>((seconds.max(0.0) * cast<f64>(rate)).round());
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_sounds(mut std::asset::registry& assets) {
+
+        assets.register_kind_with<GLT::audio::sound_asset, GLT::audio::sound_handler>(GLT::audio::sound_handler{});
+    }
+
+
+    std::darray<u8> default_sound_options() {
+
+        mut std::asset::option_set o = std::asset::option_set::make();
+        o.set_group("Storage");
+        std::array<std::str, 4> storages = ["Automatic", "PCM (16 bits)", "QOA", "As the file (Vorbis, FLAC, MP3)"];
+        o.add_choice("storage", "Kept as", "Automatic: PCM under half a second, the file's own bytes for long compressed files, QOA otherwise",
+            storages.as_span(), 0);
+        std::array<std::str, 3> streams = ["Automatic", "Always", "Never"];
+        o.add_choice("streaming", "Streamed", "Automatic: sounds of 10 seconds and more play from their bytes instead of being decoded first",
+            streams.as_span(), 0);
+        o.set_group("Samples");
+        std::array<std::str, 3> layouts = ["As the file", "Mono", "Stereo"];
+        o.add_choice("channels", "Channels", "Mono for sounds placed in the world", layouts.as_span(), 0);
+        o.add_number("rate", "Rate (Hz)", "0: as the file", 0.0, 0.0, 192000.0);
+        o.add_flag("normalize", "Normalize", "The loudest sample brought to -1 dBFS", false);
+        o.set_group("Loop");
+        std::array<std::str, 4> loops = ["The file's", "None", "The whole sound", "From the start to the end below"];
+        o.add_choice("looping", "Loop", "What a looping voice repeats", loops.as_span(), 0);
+        o.add_number("loop_start", "Loop start (s)", "", 0.0, 0.0, 36000.0);
+        o.add_number("loop_end", "Loop end (s)", "0: the end of the sound", 0.0, 0.0, 36000.0);
+        return o.to_bytes();
+    }
+
+
+    GLT::audio::sound_options read_sound_options(std::span<u8> bytes) {
+
+        std::asset::option_set o = std::asset::option_set::from_bytes(bytes);
+        return GLT::audio::sound_options{
+            .storage = cast::saturate<u32>(o.choice("storage", 0)),
+            .channels = cast::saturate<u32>(o.choice("channels", 0)),
+            .rate = o.number("rate", 0.0),
+            .normalize = o.flag("normalize", false),
+            .looping = cast::saturate<u32>(o.choice("looping", 0)),
+            .loop_start = o.number("loop_start", 0.0),
+            .loop_end = o.number("loop_end", 0.0),
+            .streaming = cast::saturate<u32>(o.choice("streaming", 0)),
+        };
+    }
+
+
+    std::result<GLT::audio::sound_asset, std::string> make_sound(std::span<u8> file, GLT::audio::sound_options options) {
+
+        mut std::audio::sound decoded = match (std::audio::decode(file)) {
+            std::ok(s) => move s,
+            std::error(e) => return std::error(std::string::from(std::audio::decode_error_text(e))),
+        };
+        // the samples as asked: channels, rate, loudness
+        mut bool changed = false;
+        u32 wanted_channels = match (options.channels) {
+            1 => 1,
+            2 => 2,
+            _ => decoded.audio.channels,
+        };
+        if (wanted_channels != decoded.audio.channels) {
+            decoded.audio = std::audio::remix(decoded.audio, wanted_channels);
+            changed = true;
+        }
+        u32 from_rate = decoded.audio.rate;
+        u32 wanted_rate = if (options.rate >= 1.0) { cast::saturate<u32>(options.rate.round()) } else { from_rate };
+        if (wanted_rate != from_rate) {
+            decoded.audio = std::audio::resample(decoded.audio, wanted_rate, std::audio::resample_quality::best);
+            // the file's loop moves with the rate
+            decoded.loop = match (decoded.loop) {
+                std::some(l) => std::some(std::audio::loop_range{
+                    .start = l.start * cast<u64>(wanted_rate) / cast<u64>(from_rate),
+                    .end = l.end * cast<u64>(wanted_rate) / cast<u64>(from_rate),
+                }),
+                std::none => std::none,
+            };
+            changed = true;
+        }
+        if (options.normalize) {
+            f32 loudest = std::audio::peak(decoded.audio.samples.as_span());
+            if (loudest > 0.0) {
+                f32 gain = normal_peak / loudest;
+                for (usize i : 0..decoded.audio.samples.length()) { decoded.audio.samples[i] *= gain; }
+                changed = true;
+            }
+        }
+        u32 rate = decoded.audio.rate;
+        u64 frames = cast<u64>(decoded.audio.frames());
+        mut GLT::audio::sound_info info = GLT::audio::sound_info{ .rate = rate, .channels = decoded.audio.channels, .frames = frames };
+        // the loop
+        match (options.looping) {
+            1 => {},
+            2 => {
+                info.looped = frames > 0;
+                info.loop_end = frames;
+            },
+            3 => {
+                u64 start = frames_of(options.loop_start, rate).min(frames);
+                u64 end = if (options.loop_end > 0.0) { frames_of(options.loop_end, rate).min(frames) } else { frames };
+                if (end > start) {
+                    info.looped = true;
+                    info.loop_start = start;
+                    info.loop_end = end;
+                }
+            },
+            _ => {
+                match (decoded.loop) {
+                    std::some(l) => {
+                        u64 end = l.end.min(frames);
+                        if (end > l.start) {
+                            info.looped = true;
+                            info.loop_start = l.start;
+                            info.loop_end = end;
+                        }
+                    },
+                    std::none => {},
+                }
+            },
+        }
+        f64 seconds = GLT::audio::sound_seconds(info);
+        info.stream = match (options.streaming) {
+            1 => true,
+            2 => false,
+            _ => seconds >= GLT::audio::stream_from,
+        };
+        bool keepable = !changed && compressed(file);
+        info.storage = match (options.storage) {
+            1 => GLT::audio::sound_storage::pcm,
+            2 => GLT::audio::sound_storage::qoa,
+            3 => if (keepable) { GLT::audio::sound_storage::original } else { GLT::audio::sound_storage::qoa },
+            _ => if (seconds < pcm_below) {
+                GLT::audio::sound_storage::pcm
+            } else if (keepable && info.stream) {
+                GLT::audio::sound_storage::original
+            } else {
+                GLT::audio::sound_storage::qoa
+            },
+        };
+        // QOA holds 1 to 255 channels; more are kept as PCM
+        if (info.storage == GLT::audio::sound_storage::qoa && decoded.audio.channels > 255) {
+            info.storage = GLT::audio::sound_storage::pcm;
+        }
+        // a WAV keeps the loop too (its `smpl` chunk), so a streamed PCM sound loops where the options say
+        decoded.loop = if (info.looped) {
+            std::some(std::audio::loop_range{ .start = info.loop_start, .end = info.loop_end })
+        } else {
+            std::none
+        };
+        std::darray<u8> data = match (info.storage) {
+            GLT::audio::sound_storage::pcm => std::audio::encode_wav(decoded, std::audio::wav_encoding::int16),
+            GLT::audio::sound_storage::qoa => std::audio::encode_qoa(decoded),
+            GLT::audio::sound_storage::original => std::darray<u8>::from(file),
+        };
+        return std::ok(GLT::audio::sound_asset{ .info = info, .data = move data });
+    }
+
+
+    std::result<std::audio::sound, std::audio::decode_error> decode_sound(GLT::audio::sound_asset& asset) {
+
+        mut std::audio::sound s = std::audio::decode(asset.data.as_span())?;
+        s.loop = if (asset.info.looped) {
+            std::some(std::audio::loop_range{ .start = asset.info.loop_start, .end = asset.info.loop_end })
+        } else {
+            std::none
+        };
+        return std::ok(move s);
+    }
+
+
+    std::result<std::audio::decoder, std::audio::decode_error> open_sound(GLT::audio::sound_asset& asset) {
+
+        return std::audio::decoder::open(asset.data.clone());
+    }
+
+
+    f64 sound_seconds(GLT::audio::sound_info& info) {
+
+        if (info.rate == 0) { return 0.0; }
+        return cast::round<f64>(info.frames) / cast<f64>(info.rate);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct sound_handler {
+
+        std::result<GLT::audio::sound_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut GLT::audio::sound_info info = default;
+            in.read("info", mut info)?;
+            std::span<u8> data = match (in.bytes("data")) {
+                std::some(b) => b,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+            };
+            return std::ok(GLT::audio::sound_asset{ .info = info, .data = std::darray<u8>::from(data) });
+        }
+
+
+        std::result<void, std::asset::failure> save(GLT::audio::sound_asset& value, mut std::asset::writer& out) mut {
+
+            out.write("info", value.info);
+            out.write_bytes("data", value.data.as_span());
+            return std::ok();
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

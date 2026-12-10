@@ -33,6 +33,30 @@ layout(push_constant, std430) uniform draw_constants {
     info_list infos;
 } pc;
 
+// The contract's traced_reflection: the path tracer's texel for this fragment's glass or water (after the opaque texels
+// in frame.traced), where its distance is the fragment's
+bool traced_reflection(surface_input i, out vec3 light) {
+    light = vec3(0.0);
+#ifdef STAGE_FRAGMENT
+    frame_data f = pc.frame;
+    if ((f.traced_flags & TRACED_REFLECTIONS) == 0u) {
+        return false;
+    }
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    uint pixels = f.traced_width * uint(f.screen.y);
+    uvec4 texel = f.traced.items[pixels + uint(pixel.y) * f.traced_width + uint(pixel.x)];
+    float traced = uintBitsToFloat(texel.w);
+    float distance = length(i.world_position - f.camera_position.xyz);
+    if (traced <= 0.0 || abs(traced - distance) > 0.01 * distance + 0.03) {
+        return false;
+    }
+    light = vec3(unpackHalf2x16(texel.x), unpackHalf2x16(texel.y).x);
+    return true;
+#else
+    return false;
+#endif
+}
+
 // The colours of the debug views: std::geometry::level_color and cluster_color, the same hash and hues
 vec3 debug_hue(float h) {
     return clamp(vec3(abs(h * 6.0 - 3.0) - 1.0, 2.0 - abs(h * 6.0 - 2.0), 2.0 - abs(h * 6.0 - 4.0)), 0.0, 1.0);

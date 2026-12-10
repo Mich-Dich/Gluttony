@@ -13,6 +13,7 @@ import script::script;
 import prefab::prefab;
 import render::follow;
 import render::particles;
+import audio::sound;
 
 
 
@@ -67,6 +68,7 @@ namespace GLT::game {
             GLT::render::register_meshes(mut out.assets);
             GLT::render::register_materials(mut out.assets);
             GLT::prefab::register_prefabs(mut out.assets, mut out.templates);
+            GLT::audio::register_sounds(mut out.assets);
             // how tools (the editor's Inspector) show the engine's components: their fields, by reflection
             GLT::inspect::register_component<GLT::world::name>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::folder>(mut out.inspectors);

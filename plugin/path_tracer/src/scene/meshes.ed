@@ -1,0 +1,813 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace layout = std::graphics::layout;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // What the mesh buffers are read as: storage (the hit shaders) and build inputs (the structures)
+    private compile_time u32 mesh_usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        | vk::VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private u32 u32_at(std::span<u8> bytes, usize at) {
+
+        return cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at + 2]) << 16)
+            | (cast<u32>(bytes[at + 3]) << 24);
+    }
+
+
+    private u32 u16_at(std::span<u8> bytes, usize at) {
+
+        return cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8);
+    }
+
+
+    // Component `c` of a value of `format` starting at `at`, as a float; none for components it can't read
+    private std::option<f32> component_at(std::span<u8> bytes, usize at, layout::format format, usize c) {
+
+        return match (format.component) {
+            layout::component::float32 => std::some(std::bit_cast<f32>(path_tracer::u32_at(bytes, at + c * 4))),
+            layout::component::unorm8 => std::some(cast<f32>(bytes[at + c]) / 255.0),
+            layout::component::uint8 => std::some(cast<f32>(bytes[at + c])),
+            layout::component::unorm16 => std::some(cast::round<f32>(path_tracer::u16_at(bytes, at + c * 2)) / 65535.0),
+            layout::component::uint16 => std::some(cast::round<f32>(path_tracer::u16_at(bytes, at + c * 2))),
+            _ => std::none,
+        };
+    }
+
+
+    // The field `name` of every element as `components` floats (missing components `fill`); none when the geometry
+    // hasn't it or its components can't be read
+    private std::option<std::darray<f32>> read_field(GLT::render::geometry_data& data, std::str name, usize components, f32 fill) {
+
+        GLT::render::found_field found = match (data.find_field(name)) {
+            std::some(f) => f,
+            std::none => return std::none,
+        };
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(found.field.offset);
+        usize have = cast<usize>(found.field.format.count);
+        std::span<u8> bytes = s.bytes.as_span();
+        mut std::darray<f32> out = std::darray<f32>::with_capacity(s.count * components);
+        for (usize i : 0..s.count) {
+            usize at = i * stride + offset;
+            for (usize c : 0..components) {
+                if (c < have) {
+                    match (path_tracer::component_at(bytes, at, found.field.format, c)) {
+                        std::some(v) => out.push(v),
+                        std::none => return std::none,
+                    }
+                } else {
+                    out.push(fill);
+                }
+            }
+        }
+        return std::some(move out);
+    }
+
+
+    // A colour of 4 floats (0 to 1) as unorm8 x 4 bits
+    private u32 pack_color(f32 r, f32 g, f32 b, f32 a) {
+
+        return cast::saturate<u32>(r.clamp(0.0, 1.0) * 255.0 + 0.5) | (cast::saturate<u32>(g.clamp(0.0, 1.0) * 255.0 + 0.5) << 8)
+            | (cast::saturate<u32>(b.clamp(0.0, 1.0) * 255.0 + 0.5) << 16) | (cast::saturate<u32>(a.clamp(0.0, 1.0) * 255.0 + 0.5) << 24);
+    }
+
+
+    private std::result<vk::buffer<GLT::platform::vulkan>, std::string> make_buffer(vk::device<GLT::platform::vulkan>& g,
+        usize bytes, std::static_str name) {
+
+        return vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+            .size = cast<u64>(bytes.max(16)),
+            .usage = path_tracer::mesh_usage,
+            .memory = vk::memory_usage::gpu_upload,
+            .name = name
+        });
+    }
+
+
+    // The geometry of a part as a structure's build input
+    private vk::triangle_geometry geometry_of(path_tracer::gpu_mesh& mesh, path_tracer::gpu_part& part) {
+
+        return vk::triangle_geometry{
+            .vertices = mesh.positions.address(),
+            .vertex_stride = 12,
+            .vertex_count = cast::truncate<u32>(mesh.positions.size() / 12),
+            .indices = mesh.indices.address() + cast<u64>(part.first_index) * 4,
+            .triangle_count = part.triangles,
+            .opaque = false,
+            // (a shadow ray through glass is dimmed once per surface)
+            .any_hit_once = true,
+        };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
+        GLT::render::geometry_data& data, u64 serial) {
+
+        bool strip = match (data.get_topology()) {
+            GLT::render::topology::triangles => false,
+            GLT::render::topology::triangle_strip => true,
+            _ => { return std::error(std::string::from("only triangles are traced")); },
+        };
+        usize count = data.get_element_count();
+        std::darray<f32> positions = match (path_tracer::read_field(data, "position", 3, 0.0)) {
+            std::some(p) => move p,
+            std::none => { return std::error(std::string::from("it has no \"position\" of float components")); },
+        };
+        std::option<std::darray<f32>> normals = path_tracer::read_field(data, "normal", 3, 0.0);
+        std::option<std::darray<f32>> uvs = path_tracer::read_field(data, "uv", 2, 0.0);
+        std::option<std::darray<f32>> tangents = path_tracer::read_field(data, "tangent", 4, 1.0);
+        std::option<std::darray<f32>> colors = path_tracer::read_field(data, "color", 4, 1.0);
+        u32 white = path_tracer::pack_color(1.0, 1.0, 1.0, 1.0);
+        mut std::darray<path_tracer::gpu_vertex> vertices = std::darray<path_tracer::gpu_vertex>::with_capacity(count);
+        for (usize i : 0..count) {
+            mut path_tracer::gpu_vertex v = path_tracer::gpu_vertex{};
+            if (normals is std::some(n)) { v.normal_u = std::math::vec4::make(n[i * 3], n[i * 3 + 1], n[i * 3 + 2], 0.0); }
+            if (uvs is std::some(t)) {
+                v.normal_u.w = t[i * 2];
+                v.v_color.x = t[i * 2 + 1];
+            }
+            if (tangents is std::some(t)) { v.tangent = std::math::vec4::make(t[i * 4], t[i * 4 + 1], t[i * 4 + 2], t[i * 4 + 3]); }
+            u32 bits = match (colors) {
+                std::some(c) => path_tracer::pack_color(c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]),
+                std::none => white,
+            };
+            v.v_color.y = std::bit_cast<f32>(bits);
+            vertices.push(v);
+        }
+
+        // the indices as a triangle list (strips unrolled, every second triangle turned back), its parts
+        std::span<u32> given = data.get_indices();
+        mut std::darray<u32> listed = default;
+        if (given.is_empty()) {
+            for (usize i : 0..count) { listed.push(cast::truncate<u32>(i)); }
+        } else {
+            for (u32 i : given) { listed.push(i); }
+        }
+        mut std::darray<GLT::render::submesh> parts = default;
+        if (strip) {
+            mut std::darray<u32> unrolled = default;
+            for (usize i : 2..listed.length()) {
+                if ((i % 2) == 0) {
+                    unrolled.push(listed[i - 2]);
+                    unrolled.push(listed[i - 1]);
+                } else {
+                    unrolled.push(listed[i - 1]);
+                    unrolled.push(listed[i - 2]);
+                }
+                unrolled.push(listed[i]);
+            }
+            listed = move unrolled;
+            parts.push(GLT::render::submesh{ .first_index = 0, .index_count = cast::truncate<u32>(listed.length()) });
+        } else if (data.get_submeshes().is_empty()) {
+            parts.push(GLT::render::submesh{ .first_index = 0, .index_count = cast::truncate<u32>(listed.length()) });
+        } else {
+            for (GLT::render::submesh& part : data.get_submeshes()) { parts.push(part); }
+        }
+        // an index past the vertices would be read by the GPU: such a geometry isn't traced
+        for (u32 i : listed) {
+            if (cast<usize>(i) >= count) { return std::error(std::format(f"index {i} is past its {count} vertices")); }
+        }
+
+        mut vk::buffer<GLT::platform::vulkan> position_buffer = path_tracer::make_buffer(g, positions.length() * 4, "path tracer positions")?;
+        position_buffer.write(0, positions.as_span());
+        mut vk::buffer<GLT::platform::vulkan> vertex_buffer = path_tracer::make_buffer(g, vertices.length() * std::size_of<path_tracer::gpu_vertex>(), "path tracer vertices")?;
+        vertex_buffer.write(0, vertices.as_span());
+        mut vk::buffer<GLT::platform::vulkan> index_buffer = path_tracer::make_buffer(g, listed.length() * 4, "path tracer indices")?;
+        index_buffer.write(0, listed.as_span());
+
+        mut path_tracer::gpu_mesh mesh = path_tracer::gpu_mesh{
+            .positions = move position_buffer,
+            .vertices = move vertex_buffer,
+            .indices = move index_buffer,
+            .serial = serial,
+        };
+        for (GLT::render::submesh& part : parts) {
+            u32 first = part.first_index.min(cast::truncate<u32>(listed.length()));
+            u32 triangles = (part.index_count.min(cast::truncate<u32>(listed.length()) - first)) / 3;
+            if (triangles == 0) { continue; }
+            vk::triangle_geometry geometry = vk::triangle_geometry{
+                .vertices = mesh.positions.address(),
+                .vertex_count = cast::truncate<u32>(count),
+                .indices = mesh.indices.address() + cast<u64>(first) * 4,
+                .triangle_count = triangles,
+                .opaque = false,
+                .any_hit_once = true,
+            };
+            std::array<vk::triangle_geometry, 1> one = [geometry];
+            vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_trace_compactable);
+            mesh.parts.push(path_tracer::gpu_part{
+                .structure = vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::bottom,
+                    sizes.structure, "path tracer mesh part")?,
+                .first_index = first,
+                .triangles = triangles,
+                .material_slot = part.material_slot,
+            });
+            mesh.triangles += cast<u64>(triangles);
+        }
+        if (mesh.parts.is_empty()) { return std::error(std::string::from("it has no triangles")); }
+        return std::ok(move mesh);
+    }
+
+
+    std::result<void, std::string> ensure_scratch(vk::device<GLT::platform::vulkan>& g, mut path_tracer::frame_slot& slot, u64 bytes) {
+
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        u64 needed = bytes + alignment;
+        if (needed <= slot.scratch_capacity) { return std::ok(); }
+        mut u64 capacity = slot.scratch_capacity.max(1u64 << 20);
+        while (capacity < needed) { capacity *= 2; }
+        slot.scratch = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+            .size = capacity,
+            .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .memory = vk::memory_usage::gpu_only,
+            .name = "path tracer scratch"
+        })?;
+        slot.scratch_capacity = capacity;
+        return std::ok();
+    }
+
+
+    std::result<void, std::string> record_builds(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer) {
+
+        if (s.unbuilt.is_empty()) { return std::ok(); }
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+
+        // every part gets its own scratch, so the builds run side by side
+        mut u64 total = 0;
+        mut usize part_count = 0;
+        for (std::ecs::entity e : s.unbuilt) {
+            match (s.meshes.get(e)) {
+                std::some(mesh) => {
+                    for (path_tracer::gpu_part& part : mesh.parts) {
+                        std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                        vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_trace_compactable);
+                        total += vk::align_address(sizes.build_scratch, alignment);
+                        part_count += 1;
+                    }
+                },
+                std::none => {},
+            }
+        }
+        if (part_count == 0) {
+            s.unbuilt.clear();
+            return std::ok();
+        }
+        usize at = cast<usize>(s.slot);
+        path_tracer::ensure_scratch(g, mut s.slots[at], total)?;
+        mut u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment);
+        mut std::darray<u64> built = default;
+        mut std::darray<std::ecs::entity> meshes = default;
+        mut std::darray<u64> serials = default;
+        for (std::ecs::entity e : s.unbuilt) {
+            match (s.meshes.get(e)) {
+                std::some(mesh) => {
+                    for (path_tracer::gpu_part& part : mesh.parts) {
+                        std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                        vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_trace_compactable);
+                        vk::build_bottom(g, command_buffer, part.structure, one.as_span(), scratch, vk::build_flags::fast_trace_compactable);
+                        scratch += vk::align_address(sizes.build_scratch, alignment);
+                        built.push(part.structure.handle());
+                    }
+                    meshes.push(e);
+                    serials.push(mesh.serial);
+                },
+                std::none => {},
+            }
+        }
+        vk::build_barrier(g, command_buffer);
+        mut vk::compaction_queries<GLT::platform::vulkan> queries = vk::compaction_queries<GLT::platform::vulkan>::make(g,
+            cast::truncate<u32>(built.length()))?;
+        queries.write(command_buffer, built.as_span());
+        s.compactions.push(path_tracer::pending_compaction{
+            .queries = move queries,
+            .meshes = move meshes,
+            .serials = move serials,
+        });
+        s.unbuilt.clear();
+        return std::ok();
+    }
+
+
+    std::result<bool, std::string> record_compactions(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer) {
+
+        mut bool any = false;
+        mut usize i = 0;
+        while (i < s.compactions.length()) {
+            std::option<std::darray<u64>> measured = s.compactions[i].queries.read();
+            std::darray<u64> sizes = match (move measured) {
+                std::some(found) => move found,
+                std::none => {
+                    i += 1;
+                    continue;
+                },
+            };
+            path_tracer::pending_compaction done = s.compactions.remove(i);
+            mut usize next = 0;
+            for (usize m : 0..done.meshes.length()) {
+                match (s.meshes.get_mut(done.meshes[m])) {
+                    std::some(mesh) => {
+                        if (mesh.serial != done.serials[m]) { continue; }
+                        for (mut path_tracer::gpu_part& part : mesh.parts) {
+                            u64 size = sizes[next];
+                            next += 1;
+                            if (size == 0 || size >= part.structure.size()) { continue; }
+                            mut vk::acceleration_structure<GLT::platform::vulkan> small =
+                                vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::bottom, size,
+                                "path tracer mesh part (compacted)")?;
+                            vk::compact(g, command_buffer, part.structure, small);
+                            part.structure = move small;
+                            any = true;
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+        }
+        if (any) { vk::build_barrier(g, command_buffer); }
+        return std::ok(any);
+    }
+
+
+    std::result<bool, std::string> ensure_deformed(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        std::ecs::entity entity, u64 frame) {
+
+        u64 serial = match (s.meshes.get(entity)) {
+            std::some(mesh) => mesh.serial,
+            std::none => return std::ok(false),
+        };
+        match (s.deformed.get_mut(entity)) {
+            std::some(d) => {
+                if (d.serial == serial) {
+                    bool last_frame = d.used + 1 == frame;
+                    d.used = frame;
+                    return std::ok(last_frame);
+                }
+            },
+            std::none => {},
+        }
+        mut path_tracer::deformed_mesh made = path_tracer::deformed_mesh{ .serial = serial, .used = frame };
+        match (s.meshes.get(entity)) {
+            std::some(mesh) => {
+                for (u32 slot : 0..path_tracer::frames_in_flight) {
+                    mut path_tracer::deformed_copy copy = path_tracer::deformed_copy{
+                        .positions = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                            .size = mesh.positions.size(),
+                            .usage = path_tracer::mesh_usage,
+                            .memory = vk::memory_usage::gpu_only,
+                            .name = "path tracer moved positions"
+                        })?,
+                        .vertices = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                            .size = mesh.vertices.size(),
+                            .usage = path_tracer::mesh_usage,
+                            .memory = vk::memory_usage::gpu_only,
+                            .name = "path tracer moved vertices"
+                        })?,
+                    };
+                    for (path_tracer::gpu_part& part : mesh.parts) {
+                        std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                        vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_build_updatable);
+                        copy.parts.push(vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::bottom,
+                            sizes.structure, "path tracer moved part")?);
+                    }
+                    made.copies.push(move copy);
+                }
+            },
+            std::none => {},
+        }
+        _ = s.deformed.insert(entity, move made);
+        return std::ok(false);
+    }
+
+
+    void drop_unused_deformed(mut path_tracer::render_state& s, u64 frame) {
+
+        mut std::darray<std::ecs::entity> unused = default;
+        for (std::map_entry<std::ecs::entity, path_tracer::deformed_mesh> e : s.deformed.entries()) {
+            if (e.value.used != frame) { unused.push(e.key); }
+        }
+        for (std::ecs::entity e : unused) { _ = s.deformed.remove(e); }
+    }
+
+
+    std::result<void, std::string> record_deforms(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, u64 globals) {
+
+        if (s.deform_jobs.is_empty()) { return std::ok(); }
+        usize at = cast<usize>(s.slot);
+
+        // this slot's copies were read by the frame before last: its traces end before they are written again
+        vk::VkMemoryBarrier2 read_before = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        };
+        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &before); }
+
+        // vertex() over every vertex of each moved mesh
+        s.table.bind(command_buffer, vk::VK_PIPELINE_BIND_POINT_COMPUTE, s.deform_layout.handle(), 0);
+        for (path_tracer::deform_job& job : s.deform_jobs) {
+            match (s.meshes.get(job.entity)) {
+                std::some(mesh) => {
+                    match (s.deformed.get(job.entity)) {
+                        std::some(d) => {
+                            match (s.variants[job.variant].deform) {
+                                std::some(p) => p.bind(command_buffer),
+                                std::none => { continue; },
+                            }
+                            u32 count = cast::truncate<u32>(mesh.positions.size() / 12);
+                            s.deform_layout.push(command_buffer, path_tracer::deform_constants{
+                                .frame = globals,
+                                .source_positions = mesh.positions.address(),
+                                .source_vertices = mesh.vertices.address(),
+                                .target_positions = d.copies[at].positions.address(),
+                                .target_vertices = d.copies[at].vertices.address(),
+                                .material = job.block,
+                                .model = job.model,
+                                .count = count,
+                            });
+                            unsafe { g.vk().vkCmdDispatch(command_buffer, (count + 63) / 64, 1, 1); }
+                        },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+        }
+        vk::VkMemoryBarrier2 moved = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+            .dstAccessMask = vk::VK_ACCESS_2_SHADER_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+        };
+        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &moved };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+
+        // their structures from the moved positions: refitted, or built again every refits_before_rebuild frames (each
+        // its own scratch: side by side)
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        mut u64 total = 0;
+        for (path_tracer::deform_job& job : s.deform_jobs) {
+            match (s.meshes.get(job.entity)) {
+                std::some(mesh) => {
+                    for (path_tracer::gpu_part& part : mesh.parts) {
+                        std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                        vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_build_updatable);
+                        total += vk::align_address(sizes.build_scratch.max(sizes.update_scratch), alignment);
+                    }
+                },
+                std::none => {},
+            }
+        }
+        path_tracer::ensure_scratch(g, mut s.slots[at], total)?;
+        mut u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment);
+        mut std::darray<std::ecs::entity> refitted = default;
+        mut std::darray<std::ecs::entity> rebuilt = default;
+        for (path_tracer::deform_job& job : s.deform_jobs) {
+            match (s.meshes.get(job.entity)) {
+                std::some(mesh) => {
+                    match (s.deformed.get(job.entity)) {
+                        std::some(d) => {
+                            path_tracer::deformed_copy& copy = d.copies[at];
+                            bool refit = copy.built && copy.refits < path_tracer::refits_before_rebuild;
+                            for (usize i : 0..mesh.parts.length()) {
+                                mut vk::triangle_geometry geometry = path_tracer::geometry_of(mesh, mesh.parts[i]);
+                                geometry.vertices = copy.positions.address();
+                                std::array<vk::triangle_geometry, 1> one = [geometry];
+                                vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_build_updatable);
+                                if (refit) {
+                                    vk::update_bottom(g, command_buffer, copy.parts[i], one.as_span(), scratch);
+                                } else {
+                                    vk::build_bottom(g, command_buffer, copy.parts[i], one.as_span(), scratch, vk::build_flags::fast_build_updatable);
+                                }
+                                scratch += vk::align_address(sizes.build_scratch.max(sizes.update_scratch), alignment);
+                            }
+                            if (refit) { refitted.push(job.entity); } else { rebuilt.push(job.entity); }
+                        },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+        }
+        for (std::ecs::entity e : refitted) {
+            match (s.deformed.get_mut(e)) {
+                std::some(d) => { d.copies[at].refits += 1; },
+                std::none => {},
+            }
+        }
+        for (std::ecs::entity e : rebuilt) {
+            match (s.deformed.get_mut(e)) {
+                std::some(d) => {
+                    d.copies[at].refits = 0;
+                    d.copies[at].built = true;
+                },
+                std::none => {},
+            }
+        }
+        vk::build_barrier(g, command_buffer);
+        return std::ok();
+    }
+
+
+    std::result<void, std::string> record_shape_builds(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer) {
+
+        if (s.shapes_built) { return std::ok(); }
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        mut u64 total = 0;
+        for (path_tracer::gpu_mesh& mesh : s.shapes) {
+            for (path_tracer::gpu_part& part : mesh.parts) {
+                std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                total += vk::align_address(vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_trace).build_scratch, alignment);
+            }
+        }
+        usize at = cast<usize>(s.slot);
+        path_tracer::ensure_scratch(g, mut s.slots[at], total)?;
+        mut u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment);
+        for (path_tracer::gpu_mesh& mesh : s.shapes) {
+            for (path_tracer::gpu_part& part : mesh.parts) {
+                std::array<vk::triangle_geometry, 1> one = [path_tracer::geometry_of(mesh, part)];
+                vk::build_sizes sizes = vk::bottom_sizes(g, one.as_span(), vk::build_flags::fast_trace);
+                vk::build_bottom(g, command_buffer, part.structure, one.as_span(), scratch, vk::build_flags::fast_trace);
+                scratch += vk::align_address(sizes.build_scratch, alignment);
+            }
+        }
+        vk::build_barrier(g, command_buffer);
+        s.shapes_built = true;
+        return std::ok();
+    }
+
+
+    std::result<void, std::string> record_preview_scene(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, vk::structure_instance instance) {
+
+        usize at = cast<usize>(s.slot);
+        if (s.slots[at].preview_scene.is_none()) {
+            vk::build_sizes sizes = vk::top_sizes(g, 1, vk::build_flags::fast_trace);
+            s.slots[at].preview_scene = std::some(vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::top,
+                sizes.structure, "path tracer preview scene")?);
+        }
+        std::array<vk::structure_instance, 1> one = [instance];
+        s.slots[at].preview_structure_instances.write(0, one.as_span());
+        vk::build_sizes sizes = vk::top_sizes(g, 1, vk::build_flags::fast_trace);
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        // after the main scene's scratch: both builds may run at once
+        vk::build_sizes main_sizes = vk::top_sizes(g, s.slots[at].scene_capacity.max(1), vk::build_flags::fast_trace);
+        u64 offset = vk::align_address(main_sizes.build_scratch, alignment);
+        path_tracer::ensure_scratch(g, mut s.slots[at], offset + sizes.build_scratch)?;
+        u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment) + offset;
+        u64 instances = s.slots[at].preview_structure_instances.address();
+        match (mut s.slots[at].preview_scene) {
+            std::some(scene) => {
+                vk::build_top(g, command_buffer, scene, instances, 1, scratch, vk::build_flags::fast_trace, false);
+            },
+            std::none => {},
+        }
+        vk::build_barrier(g, command_buffer);
+        return std::ok();
+    }
+
+
+    std::result<void, std::string> record_scene(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer) {
+
+        usize at = cast<usize>(s.slot);
+        if (s.slots[at].scene_version == s.scene_version && s.slots[at].scene.is_some()) { return std::ok(); }
+        u32 count = cast::truncate<u32>(s.structure_instances.length());
+        if (count > s.slots[at].scene_capacity || s.slots[at].scene.is_none()) {
+            mut u32 capacity = s.slots[at].scene_capacity.max(64);
+            while (capacity < count) { capacity *= 2; }
+            vk::build_sizes sizes = vk::top_sizes(g, capacity, vk::build_flags::fast_trace);
+            s.slots[at].scene = std::some(vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::top,
+                sizes.structure, "path tracer scene")?);
+            s.slots[at].scene_capacity = capacity;
+        }
+        vk::build_sizes sizes = vk::top_sizes(g, s.slots[at].scene_capacity, vk::build_flags::fast_trace);
+        path_tracer::ensure_scratch(g, mut s.slots[at], sizes.build_scratch)?;
+        if (count > 0) { s.slots[at].structure_instances.write(0, s.structure_instances.as_span()); }
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment);
+        u64 instances = s.slots[at].structure_instances.address();
+        match (mut s.slots[at].scene) {
+            std::some(scene) => {
+                vk::build_top(g, command_buffer, scene, instances, count, scratch, vk::build_flags::fast_trace, false);
+            },
+            std::none => {},
+        }
+        vk::build_barrier(g, command_buffer);
+        s.slots[at].scene_version = s.scene_version;
+        return std::ok();
+    }
+
+    std::result<void, std::string> record_emissions(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, u64 globals, u64 frame) {
+
+        // the counts of frames done (the GPU finished them: frames_in_flight later)
+        mut std::darray<u64> done = default;
+        for (std::map_entry<u64, path_tracer::emitter_cache> e : s.emitter_caches.entries()) {
+            if (e.value.count.is_none() && frame >= e.value.recorded + cast<u64>(path_tracer::frames_in_flight) + 1) { done.push(e.key); }
+        }
+        for (u64 key : done) {
+            match (s.emitter_caches.get_mut(key)) {
+                std::some(cache) => {
+                    std::darray<u32> read = cache.counter.read<u32>(0, 1);
+                    cache.count = std::some(read[0]);
+                },
+                std::none => {},
+            }
+        }
+        if (frame > path_tracer::texture_idle_frames) {
+            mut std::darray<u64> idle = default;
+            for (std::map_entry<u64, path_tracer::emitter_cache> e : s.emitter_caches.entries()) {
+                if (e.value.used + path_tracer::texture_idle_frames < frame) { idle.push(e.key); }
+            }
+            for (u64 key : idle) { _ = s.emitter_caches.remove(key); }
+        }
+        if (s.emission_jobs.is_empty()) { return std::ok(); }
+
+        s.table.bind(command_buffer, vk::VK_PIPELINE_BIND_POINT_COMPUTE, s.emission_layout.handle(), 0);
+        for (path_tracer::emission_job& job : s.emission_jobs) {
+            match (s.meshes.get(job.entity)) {
+                std::some(mesh) => {
+                    path_tracer::gpu_part& part = mesh.parts[job.part];
+                    u64 triangles = cast<u64>(part.triangles.max(1));
+                    mut vk::buffer<GLT::platform::vulkan> counter = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                        .size = 4,
+                        .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        .memory = vk::memory_usage::readback,
+                        .name = "path tracer emitting triangles"
+                    })?;
+                    std::array<u32, 1> zero = [0];
+                    counter.write(0, zero.as_span());
+                    path_tracer::emitter_cache cache = path_tracer::emitter_cache{
+                        .emission = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                            .size = triangles * 16,
+                            .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                            .memory = vk::memory_usage::gpu_only,
+                            .name = "path tracer triangle light"
+                        })?,
+                        .list = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                            .size = triangles * 4,
+                            .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                            .memory = vk::memory_usage::gpu_only,
+                            .name = "path tracer emitting triangle list"
+                        })?,
+                        .counter = move counter,
+                        .recorded = frame,
+                        .used = frame,
+                    };
+                    match (s.variants[job.variant].emission) {
+                        std::some(p) => p.bind(command_buffer),
+                        std::none => { continue; },
+                    }
+                    s.emission_layout.push(command_buffer, path_tracer::emission_constants{
+                        .frame = globals,
+                        .positions = mesh.positions.address(),
+                        .vertices = mesh.vertices.address(),
+                        .indices = mesh.indices.address(),
+                        .material = job.block,
+                        .emission = cache.emission.address(),
+                        .list = cache.list.address(),
+                        .counter = cache.counter.address(),
+                        .model = job.model,
+                        .first_index = part.first_index,
+                        .triangles = part.triangles,
+                    });
+                    unsafe { g.vk().vkCmdDispatch(command_buffer, (part.triangles + 63) / 64, 1, 1); }
+                    _ = s.emitter_caches.insert(job.key, move cache);
+                },
+                std::none => {},
+            }
+        }
+        vk::VkMemoryBarrier2 written = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_HOST_BIT,
+            .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_HOST_READ_BIT,
+        };
+        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &written };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+        return std::ok();
+    }
+
+
+    std::result<void, std::string> record_particles(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, std::span<path_tracer::gpu_particle> particles) {
+
+        usize at = cast<usize>(s.slot);
+        bool had = s.slots[at].particles_in_scene;
+        s.slots[at].particles_in_scene = !particles.is_empty();
+        if (particles.is_empty()) {
+            if (had) { s.slots[at].scene_version = 0; }
+            return std::ok();
+        }
+        s.slots[at].scene_version = 0;
+        usize count = particles.length();
+        if (count > s.slots[at].particle_capacity) {
+            mut usize capacity = s.slots[at].particle_capacity.max(64);
+            while (capacity < count) { capacity *= 2; }
+            s.slots[at].particles = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(capacity * std::size_of<path_tracer::gpu_particle>()),
+                .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "path tracer particles"
+            })?;
+            s.slots[at].particle_boxes = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                .size = cast<u64>(capacity * 24),
+                .usage = vk::VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                .memory = vk::memory_usage::gpu_upload,
+                .name = "path tracer particle boxes"
+            })?;
+            s.slots[at].particle_capacity = capacity;
+        }
+        // each particle's box: its ellipsoid's (`radius` across the axis, the half length along it)
+        mut std::darray<f32> boxes = std::darray<f32>::with_capacity(count * 6);
+        for (path_tracer::gpu_particle& p : particles) {
+            f32 r = p.center_radius.w;
+            f32 l = p.axis_length.w.max(r);
+            std::math::vec3 u = std::math::vec3::make(p.axis_length.x, p.axis_length.y, p.axis_length.z);
+            f32 grow = l * l - r * r;
+            f32 ex = std::math::sqrt(r * r + grow * u.x * u.x);
+            f32 ey = std::math::sqrt(r * r + grow * u.y * u.y);
+            f32 ez = std::math::sqrt(r * r + grow * u.z * u.z);
+            boxes.push(p.center_radius.x - ex);
+            boxes.push(p.center_radius.y - ey);
+            boxes.push(p.center_radius.z - ez);
+            boxes.push(p.center_radius.x + ex);
+            boxes.push(p.center_radius.y + ey);
+            boxes.push(p.center_radius.z + ez);
+        }
+        s.slots[at].particles.write(0, particles);
+        s.slots[at].particle_boxes.write(0, boxes.as_span());
+
+        // the structure of the boxes, built again every frame (made larger when they outgrew it)
+        std::array<vk::box_geometry, 1> geometry = [vk::box_geometry{
+            .boxes = s.slots[at].particle_boxes.address(),
+            .count = cast::truncate<u32>(count),
+            .opaque = false,
+            .any_hit_once = true,
+        }];
+        u32 wanted = cast::truncate<u32>(count);
+        if (s.slots[at].particle_structure.is_none() || wanted > s.slots[at].particle_structure_capacity) {
+            mut u32 capacity = s.slots[at].particle_structure_capacity.max(64);
+            while (capacity < wanted) { capacity *= 2; }
+            std::array<vk::box_geometry, 1> sized = [vk::box_geometry{ .boxes = 0, .count = capacity, .opaque = false, .any_hit_once = true }];
+            vk::build_sizes made = vk::bottom_box_sizes(g, sized.as_span(), vk::build_flags::fast_build);
+            s.slots[at].particle_structure = std::some(vk::acceleration_structure<GLT::platform::vulkan>::make(g,
+                vk::structure_level::bottom, made.structure, "path tracer particles")?);
+            s.slots[at].particle_structure_capacity = capacity;
+        }
+        vk::build_sizes sizes = vk::bottom_box_sizes(g, geometry.as_span(), vk::build_flags::fast_build);
+        path_tracer::ensure_scratch(g, mut s.slots[at], sizes.build_scratch)?;
+        u64 alignment = cast<u64>(g.info().min_scratch_alignment.max(1));
+        u64 scratch = vk::align_address(s.slots[at].scratch.address(), alignment);
+        mut u64 address = 0;
+        match (s.slots[at].particle_structure) {
+            std::some(structure) => {
+                vk::build_bottom_boxes(g, command_buffer, structure, geometry.as_span(), scratch, vk::build_flags::fast_build);
+                address = structure.address();
+            },
+            std::none => {},
+        }
+        vk::build_barrier(g, command_buffer);
+        std::array<f32, 12> identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        s.structure_instances.push(vk::structure_instance::make(identity, address, 0,
+            cast::truncate<u8>(path_tracer::instance_mask_opaque), 0, 0));
+        return std::ok();
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

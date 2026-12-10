@@ -4,11 +4,13 @@ import engine::render::scene;
 import engine::render::material;
 import factory::image;
 import factory::material_text;
+import factory::sound;
+import engine::audio::sound;
 
 
 
-// The engine's factories without a window: a registry importing a PNG and the text form of a material and an instance
-// into assets that load again. `edaxc test` in plugin/engine_factory runs it
+// The engine's factories without a window: a registry importing a PNG, the text form of a material and an instance,
+// and a WAV (with options: mono, looped) into assets that load again. `edaxc test` in plugin/engine_factory runs it
 
 compile_time std::str material_text =
     "material {\n    blend = masked;\n}\n\nparameters {\n    texture look = \"asset/texture/rock.png\" { usage = color; }\n}\n\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = sample_texture(params.look, i.uv).rgb;\n}\n";
@@ -45,6 +47,8 @@ i32 main() {
         GLT::render::register_materials(mut assets);
         assets.register_factory(engine_factory::image_factory{});
         assets.register_factory(engine_factory::material_text_factory{});
+        GLT::audio::register_sounds(mut assets);
+        assets.register_factory(engine_factory::sound_factory{});
 
         _ = std::filesystem::create_directories(root / "source");
         std::filesystem::path png = root / "source" / "red.png";
@@ -91,6 +95,26 @@ i32 main() {
         }
         run_time check (assets.header_of(rock.asset()).expect("loaded").source.as_str().ends_with("rock.material"))
             else "the source is kept in the header";
+
+        // a WAV of a second, imported as mono and looped whole
+        mut std::audio::buffer b = std::audio::buffer::silent(44100, 2, 44100);
+        for (usize k : 0..88200) { b.samples[k] = 0.25 * (cast::round<f32>(k / 2) * 0.0627).sin(); }
+        std::filesystem::path wav = root / "source" / "hum.wav";
+        _ = std::filesystem::write_bytes(wav, std::audio::encode_wav(std::audio::sound{ .audio = move b }, std::audio::wav_encoding::int16).as_span());
+        run_time check (assets.imports_for(wav).length() == 1 && assets.imports_for(wav)[0].kind.as_str() == "glt.sound")
+            else "a WAV is imported as a sound";
+        mut std::asset::option_set options = std::asset::option_set::from_bytes(GLT::audio::default_sound_options().as_span());
+        run_time check (options.set("channels", std::asset::option_value::choice(1)) && options.set("looping", std::asset::option_value::choice(2)))
+            else "the sound's options";
+        _ = assets.import(wav, "glt.sound", "sound/hum.gsound", std::some(options.to_bytes())).expect("the sound is imported");
+        std::asset::ref<GLT::audio::sound_asset> hum = assets.load<GLT::audio::sound_asset>("sound/hum.gsound").expect("the sound loads");
+        GLT::audio::sound_asset& h = assets.get(hum).expect("loaded");
+        run_time check (h.info.channels == 1 && h.info.rate == 44100 && h.info.frames == 44100) else "mono, as long";
+        run_time check (h.info.looped && h.info.loop_start == 0 && h.info.loop_end == 44100) else "looped whole";
+        run_time check (h.info.storage == GLT::audio::sound_storage::qoa && !h.info.stream) else "a second: QOA, decoded";
+        std::audio::sound played = GLT::audio::decode_sound(h).expect("decodes");
+        run_time check (played.audio.frames() == 44100 && (std::audio::peak(played.audio.samples.as_span()) - 0.25).abs() < 0.01)
+            else "the samples";
     }
     remove_tree(root);
 

@@ -1,0 +1,188 @@
+import std;
+import engine::audio::sound;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace audio_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class player {
+    public:
+
+        static audio_plugin::player make(std::audio::mixer mixer) {
+
+            return audio_plugin::player{ .output = move mixer, .sounds = default, .voices = default };
+        }
+
+
+        bool play(mut std::asset::registry& assets, GLT::audio::play_sound& request) mut {
+
+            usize at = match (this.find(mut assets, request.sound.as_str())) {
+                std::some(i) => i,
+                std::none => return false,
+            };
+            std::audio::voice_options options = std::audio::voice_options{
+                .volume = request.volume.max(0.0),
+                .pan = request.pan.clamp(-1.0, 1.0),
+                .pitch = request.pitch.clamp(0.01, 16.0),
+                .loop = request.loop,
+            };
+            GLT::audio::sound_asset& asset = match (assets.get(this.sounds[at].asset)) {
+                std::some(a) => a,
+                std::none => {
+                    std::log::warn(f"audio: {request.sound.as_str()} is no longer loaded");
+                    return false;
+                },
+            };
+            mut std::audio::voice started = default;
+            if (asset.info.stream) {
+                // played from its bytes (at the mixer's rate: a stream can't change its pitch)
+                std::audio::decoder music = match (GLT::audio::open_sound(asset)) {
+                    std::ok(d) => move d,
+                    std::error(e) => {
+                        std::log::warn(f"audio: {request.sound.as_str()} can't be read ({std::audio::decode_error_text(e)})");
+                        return false;
+                    },
+                };
+                started = this.output.stream(move music, options);
+            } else {
+                if (this.sounds[at].decoded.is_none()) {
+                    match (GLT::audio::decode_sound(asset)) {
+                        std::ok(s) => { this.sounds[at].decoded = std::some(std::shared_ptr<std::audio::sound>::make(move s)); },
+                        std::error(e) => {
+                            std::log::warn(f"audio: {request.sound.as_str()} can't be decoded ({std::audio::decode_error_text(e)})");
+                            return false;
+                        },
+                    }
+                }
+                match (this.sounds[at].decoded) {
+                    std::some(s) => { started = this.output.play(s, options); },
+                    std::none => return false,
+                }
+            }
+            this.voices.push(audio_plugin::started_voice{ .path = request.sound.clone(), .voice = started });
+            return true;
+        }
+
+
+        void stop(GLT::audio::stop_sounds& request) mut {
+
+            f32 fade = request.seconds.max(0.0);
+            if (request.sound.is_empty()) {
+                this.output.stop_all(fade);
+                this.voices.clear();
+                return;
+            }
+            mut usize i = 0;
+            while (i < this.voices.length()) {
+                if (this.voices[i].path.as_str() == request.sound.as_str()) {
+                    this.output.stop(this.voices[i].voice, fade);
+                    _ = this.voices.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+
+        void assets_changed(std::span<std::asset::change> changes) mut {
+
+            for (std::asset::change& c : changes) {
+                mut usize i = 0;
+                while (i < this.sounds.length()) {
+                    if (this.sounds[i].asset.asset() != c.asset) {
+                        i += 1;
+                        continue;
+                    }
+                    match (c.what) {
+                        std::asset::change_kind::reloaded => {
+                            this.sounds[i].decoded = std::none;
+                            i += 1;
+                        },
+                        std::asset::change_kind::unloaded => { _ = this.sounds.swap_remove(i); },
+                        std::asset::change_kind::loaded => { i += 1; },
+                    }
+                }
+            }
+        }
+
+
+        void update() mut {
+
+            this.output.update();
+            mut usize i = 0;
+            while (i < this.voices.length()) {
+                if (this.output.playing(this.voices[i].voice)) {
+                    i += 1;
+                } else {
+                    _ = this.voices.swap_remove(i);
+                }
+            }
+        }
+
+
+        usize playing() mut {
+
+            mut usize count = 0;
+            for (audio_plugin::started_voice& v : this.voices) {
+                if (this.output.playing(v.voice)) { count += 1; }
+            }
+            return count;
+        }
+
+
+        mut std::audio::mixer& mixer() mut { return this.output; }
+
+    private:
+        std::audio::mixer                           output;
+        std::darray<audio_plugin::known_sound>      sounds;
+        std::darray<audio_plugin::started_voice>    voices;
+
+        // The index of the known sound `path`, loading it the first time
+        std::option<usize> find(mut std::asset::registry& assets, std::str path) mut {
+
+            for (usize i : 0..this.sounds.length()) {
+                if (this.sounds[i].path.as_str() == path) { return std::some(i); }
+            }
+            std::asset::ref<GLT::audio::sound_asset> loaded = match (assets.load<GLT::audio::sound_asset>(path)) {
+                std::ok(r) => move r,
+                std::error(e) => {
+                    std::log::warn(f"audio: {path} can't be loaded ({e.to_text().as_str()})");
+                    return std::none;
+                },
+            };
+            this.sounds.push(audio_plugin::known_sound{ .path = std::string::from(path), .asset = move loaded });
+            return std::some(this.sounds.length() - 1);
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

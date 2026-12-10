@@ -1,0 +1,89 @@
+// What a material sends out of each triangle of a mesh part (its surface() at the triangle's middle: emissive), for
+// the lights: every triangle's light into `emission` (rgb, a 1 where it emits), and the triangles that emit appended
+// to `list` (their count in `counter`). One invocation per triangle; run once per part and material values.
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer emission_out {
+    vec4 items[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer triangle_out {
+    uint items[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer counter_out {
+    uint count;
+};
+
+layout(push_constant, std430) uniform emission_constants {
+    frame_data frame;
+    position_list positions;
+    vertex_list vertices;
+    index_list indices;
+    uint64_t material;
+    emission_out emission;
+    triangle_out list;
+    counter_out counter;
+    vec4 model[3];              // the instance's model, row by row
+    uint first_index;
+    uint triangles;
+    uint pad_0;
+    uint pad_1;
+} pc;
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (t >= pc.triangles) {
+        return;
+    }
+    params = material_parameters(pc.material);
+    uint first = pc.first_index + t * 3u;
+    uint i0 = pc.indices.items[first];
+    uint i1 = pc.indices.items[first + 1u];
+    uint i2 = pc.indices.items[first + 2u];
+    shading_vertex a = pc.vertices.items[i0];
+    shading_vertex b = pc.vertices.items[i1];
+    shading_vertex c = pc.vertices.items[i2];
+    vec3 centre = (pc.positions.items[i0] + pc.positions.items[i1] + pc.positions.items[i2]) / 3.0;
+    mat3 linear = transpose(mat3(pc.model[0].xyz, pc.model[1].xyz, pc.model[2].xyz));
+    vec3 n = transpose(inverse(linear)) * ((a.normal_u.xyz + b.normal_u.xyz + c.normal_u.xyz) / 3.0);
+
+    surface_input i;
+    i.world_position = vec3(dot(pc.model[0], vec4(centre, 1.0)), dot(pc.model[1], vec4(centre, 1.0)), dot(pc.model[2], vec4(centre, 1.0)));
+    i.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+    i.world_tangent = vec4(0.0);
+    i.uv = (vec2(a.normal_u.w, a.v_color.x) + vec2(b.normal_u.w, b.v_color.x) + vec2(c.normal_u.w, c.v_color.x)) / 3.0;
+    i.color = (unpackUnorm4x8(floatBitsToUint(a.v_color.y)) + unpackUnorm4x8(floatBitsToUint(b.v_color.y))
+        + unpackUnorm4x8(floatBitsToUint(c.v_color.y))) / 3.0;
+    i.view_direction = i.world_normal;
+    i.screen_uv = vec2(0.5);
+    i.time = pc.frame.time;
+    i.front_facing = true;
+    i.camera_world = pc.frame.camera_world.xyz;
+    i.camera_tile = pc.frame.camera_tile.xyz;
+    surface_output o;
+    o.base_color = vec3(1.0);
+    o.metallic = 0.0;
+    o.roughness = 0.5;
+    o.specular = 0.5;
+    o.emissive = vec3(0.0);
+    o.opacity = 1.0;
+    o.normal = vec3(0.0, 0.0, 1.0);
+    o.occlusion = 1.0;
+    o.transmission = 0.0;
+    o.ior = 1.5;
+    o.absorption = vec3(0.0);
+    o.scattering = vec3(0.0);
+    o.translucency = 0.0;
+    pt_footprint = 0.0;
+    surface(i, o);
+
+    vec3 light_of = max(o.emissive, vec3(0.0)) * clamp(o.opacity, 0.0, 1.0);
+    bool emits = pt_luminance(light_of) > 1e-4;
+    pc.emission.items[t] = vec4(light_of, emits ? 1.0 : 0.0);
+    if (emits) {
+        uint at = atomicAdd(pc.counter.count, 1u);
+        pc.list.items[at] = t;
+    }
+}

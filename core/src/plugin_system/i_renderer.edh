@@ -80,8 +80,9 @@ namespace GLT::api {
         u32                                         lod_draws = 0;          // draws of a level of detail other than 0
         u32                                         nodes = 0;              // cluster hierarchy nodes tested (virtual geometry)
         u32                                         occluded = 0;           // instances and clusters hidden behind others (occlusion culling)
+        u32                                         samples = 0;            // paths per pixel the image is the average of (accumulating renderers)
         f32                                         gpu_ms = 0.0;           // the frame's passes on the GPU
-        f32                                         geometry_ms = 0.0;      // its culling, depth prepass and forward pass
+        f32                                         geometry_ms = 0.0;      // the passes that draw the geometry (culling, prepass and forward pass; or the traces)
         std::option<f32>                            exposure_ev = std::none;    // the exposure the image was finished with, in stops (EV)
         std::option<f32>                            scene_ev = std::none;       // the scene's metered brightness (log2 of its average luminance)
     }

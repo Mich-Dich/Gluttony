@@ -1,0 +1,93 @@
+// One step of the edge-avoiding à-trous filter (Dammertz et al. 2010, as SVGF uses it): a 5 x 5 B3 spline kernel with
+// its taps `step` pixels apart, a tap counting less the more its normal, distance or brightness differ from the
+// pixel's. The brightness test is relative to the noise left in the pixel's history (its variance, shader/variance.comp,
+// blurred over 3 x 3): where the history is noisy taps of other brightness still count, where it converged only alike
+// ones do, so smooth areas blur and edges in the light stay. Each step filters the variance too (by the squared
+// weights), so the next step trusts the filtered light more. Steps 1, 2, 4, 8 cover 61 pixels.
+// The last step (`last`) puts the image together: the filtered light (the history itself, over the albedo, once it
+// holds `fade_to` frames: a converged image needs no blur) times the albedo, plus what the first surface sends itself.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba32f) uniform readonly image2D source;      // rgb the light, a its variance
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2D target;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D geometry;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D albedo;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D emitted;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D lit;        // rgb the image, a the frames (the last step)
+layout(set = 0, binding = 6, rgba32f) uniform readonly image2D history;
+
+layout(push_constant, std430) uniform denoise_constants {
+    int step;                   // 0: no filtering (only the last step's putting together)
+    uint last;
+    float fade_from;            // history frames where the filter starts to give way to the history
+    float fade_to;
+} pc;
+
+float bright(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(source);
+    if (any(greaterThanEqual(at, size))) {
+        return;
+    }
+    vec4 center = imageLoad(source, at);
+    vec4 g = imageLoad(geometry, at);
+    vec3 filtered = center.rgb;
+    if (pc.step > 0 && g.w > 0.0) {
+        const float kernel[3] = float[3](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
+        // the noise left: the variance around the pixel (3 x 3, Gaussian)
+        float variance = 0.0;
+        float gauss_sum = 0.0;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                ivec2 tap = clamp(at + ivec2(x, y), ivec2(0), size - 1);
+                int d = abs(x) + abs(y);
+                float w = d == 0 ? 0.25 : (d == 1 ? 0.125 : 0.0625);
+                variance += imageLoad(source, tap).a * w;
+                gauss_sum += w;
+            }
+        }
+        float spread = sqrt(max(variance / gauss_sum, 0.0));
+        float l0 = bright(center.rgb);
+        vec3 sum = vec3(0.0);
+        float filtered_variance = 0.0;
+        float weights = 0.0;
+        for (int y = -2; y <= 2; y++) {
+            for (int x = -2; x <= 2; x++) {
+                ivec2 tap = at + ivec2(x, y) * pc.step;
+                if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) {
+                    continue;
+                }
+                vec4 tg = imageLoad(geometry, tap);
+                if (tg.w <= 0.0) {
+                    continue;
+                }
+                vec4 c = imageLoad(source, tap);
+                float wn = pow(max(dot(g.xyz, tg.xyz), 0.0), 32.0);
+                float wz = exp(-abs(g.w - tg.w) / (0.01 * g.w * float(pc.step) + 0.02));
+                float wl = exp(-abs(bright(c.rgb) - l0) / (4.0 * spread + 1e-4));
+                float w = kernel[abs(x)] * kernel[abs(y)] * wn * wz * wl;
+                sum += c.rgb * w;
+                filtered_variance += c.a * w * w;
+                weights += w;
+            }
+        }
+        if (weights > 1e-6) {
+            filtered = sum / weights;
+            center.a = filtered_variance / (weights * weights);
+        }
+    }
+    if (pc.last == 0u) {
+        imageStore(target, at, vec4(filtered, center.a));
+        return;
+    }
+    vec4 raw = imageLoad(history, at);
+    vec4 a = imageLoad(albedo, at);
+    vec3 light = mix(filtered, raw.rgb / max(a.rgb, vec3(1e-3)), smoothstep(pc.fade_from, pc.fade_to, raw.a));
+    vec3 own = imageLoad(emitted, at).rgb;
+    imageStore(lit, at, vec4((a.a > 0.0 ? light * a.rgb : vec3(0.0)) + own, raw.a));
+}

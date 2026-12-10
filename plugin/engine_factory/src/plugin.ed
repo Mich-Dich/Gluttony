@@ -3,6 +3,7 @@ import std;
 import engine::plugin_system::i_plugin;
 import factory::image;
 import factory::material_text;
+import factory::sound;
 
 
 
@@ -62,6 +63,7 @@ namespace engine_factory {
 
             ctx.services.assets.register_factory(engine_factory::image_factory{});
             ctx.services.assets.register_factory(engine_factory::material_text_factory{});
+            ctx.services.assets.register_factory(engine_factory::sound_factory{});
         }
 
 

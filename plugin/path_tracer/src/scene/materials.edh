@@ -1,0 +1,71 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace shaders = std::graphics::shaders;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What turns a frame's placements into instances: the compiler for material variants, the uploads of textures,
+    // where compile errors are reported, what a material that doesn't compile is traced with, and the frame (for the
+    // textures' last use)
+    view struct instance_context {
+
+        mut shaders::compiler&                                      compiler;
+        mut vk::uploader<GLT::platform::vulkan>&                    uploads;
+        GLT::render::material_reports&                              reports;
+        std::shared_ptr<GLT::render::material_instance>             fallback;
+        u64                                                         frame = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A shader of the renderer that runs no material (ray generation, miss, metering, finishing), compiled: the header,
+    // s.device_defines, the contract and common.glsl when `traced`, then `body`
+    std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
+        mut shaders::compiler& c, std::str defines, bool traced, std::str body, std::str name, shaders::stage stage);
+
+
+    // This frame's instances: per placement whose mesh is on the GPU, one per part, with its material's variant
+    // (compiled the first time; ctx.fallback when it doesn't compile, reported once) and parameter block (its textures
+    // uploaded the first time) into s.instances and s.structure_instances; the blocks into the slot's buffer.
+    // s.scene_version moves on when the structure's instances changed. A new variant makes the pipeline again
+    std::result<void, std::string> prepare_instances(vk::device<GLT::platform::vulkan>& g,
+        mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
+        std::span<path_tracer::placement> placements);
+
+
+    // The preview's instance: `job`'s material (its variant compiled, its block into the slot's preview buffer) on its
+    // shape, into the slot's preview instance buffer; the structure's instance of it. s.preview_hash says what it shows
+    std::result<vk::structure_instance, std::string> prepare_preview(vk::device<GLT::platform::vulkan>& g,
+        mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx, path_tracer::preview_job& job);
+
+
+    // The ray tracing pipeline of every variant and its binding table, made when the variants changed since it was
+    std::result<void, std::string> ensure_pipeline(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s);
+
+
+    // Frees the textures no hit used for texture_idle_frames
+    void drop_idle_textures(mut path_tracer::render_state& s, u64 frame);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

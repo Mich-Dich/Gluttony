@@ -1445,7 +1445,7 @@ namespace GLT::editor {
             pl.vline("camera", camera, cam_tint);
         }
         GLT::editor::directions_grid(mut body, st, st.mesh.open[at].analysis, GLT::editor::drawn_system(st, g));
-        body.muted(f"x: the camera's distance from the sphere's middle as log2 of sphere radii (0 = 1 r, 3 = 8 r, 6 = 64 r). ms: the measured GPU time of culling, the depth prepass and the forward pass.");
+        body.muted(f"x: the camera's distance from the sphere's middle as log2 of sphere radii (0 = 1 r, 3 = 8 r, 6 = 64 r). ms: the GPU time the renderer spends drawing the geometry.");
     }
 
 

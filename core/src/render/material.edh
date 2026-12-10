@@ -60,9 +60,10 @@ namespace GLT::render {
     // CONSTANTS =======================================================================================================
 
     // The engine's materials, always there: the standard metallic-roughness surface (entities without a material),
-    // an unlit one, and what a broken material is drawn with
+    // an unlit one, glass, and what a broken material is drawn with
     compile_time std::static_str standard_material = "engine:standard";
     compile_time std::static_str unlit_material = "engine:unlit";
+    compile_time std::static_str glass_material = "engine:glass";
     compile_time std::static_str error_material = "engine:error";
 
     // The engine's textures: plain colours and a flat normal (texture parameters fall back to them)

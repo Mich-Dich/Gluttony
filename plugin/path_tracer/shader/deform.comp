@@ -1,0 +1,57 @@
+// A material's vertex() over every vertex of a mesh (waves, wind): the mesh's vertices placed by the instance's model
+// (relative to the camera, as forward_plus's mesh.vert places them), moved by vertex(), written as the positions and
+// attributes the instance's structures are built from and its hit shaders read. One invocation per vertex.
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer moved_positions {
+    vec3 items[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer moved_vertices {
+    shading_vertex items[];
+};
+
+layout(push_constant, std430) uniform deform_constants {
+    frame_data frame;
+    position_list source_positions;
+    vertex_list source_vertices;
+    moved_positions target_positions;
+    moved_vertices target_vertices;
+    uint64_t material;
+    vec4 model[3];              // the instance's model, row by row
+    uint count;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) {
+        return;
+    }
+    params = material_parameters(pc.material);
+    vec3 p = pc.source_positions.items[i];
+    shading_vertex s = pc.source_vertices.items[i];
+    mat3 linear = transpose(mat3(pc.model[0].xyz, pc.model[1].xyz, pc.model[2].xyz));
+
+    vertex_data v;
+    v.world_position = vec3(dot(pc.model[0], vec4(p, 1.0)), dot(pc.model[1], vec4(p, 1.0)), dot(pc.model[2], vec4(p, 1.0)));
+    vec3 n = transpose(inverse(linear)) * s.normal_u.xyz;
+    v.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0);
+    vec3 t = linear * s.tangent.xyz;
+    v.world_tangent = dot(t, t) > 1e-12 ? vec4(normalize(t), s.tangent.w < 0.0 ? -1.0 : 1.0) : vec4(0.0);
+    v.uv = vec2(s.normal_u.w, s.v_color.x);
+    v.color = unpackUnorm4x8(floatBitsToUint(s.v_color.y));
+    v.time = pc.frame.time;
+    v.camera_world = pc.frame.camera_world.xyz;
+    v.camera_tile = pc.frame.camera_tile.xyz;
+#ifdef MATERIAL_HAS_VERTEX
+    vertex(v);
+#endif
+
+    pc.target_positions.items[i] = v.world_position;
+    shading_vertex moved;
+    moved.normal_u = vec4(v.world_normal, v.uv.x);
+    moved.tangent = v.world_tangent;
+    moved.v_color = vec4(v.uv.y, uintBitsToFloat(packUnorm4x8(clamp(v.color, 0.0, 1.0))), 0.0, 0.0);
+    pc.target_vertices.items[i] = moved;
+}

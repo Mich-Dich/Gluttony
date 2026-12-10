@@ -15,6 +15,7 @@ parameters {
     float   metallic = 0                        { group = "Surface"; min = 0; max = 1; }
     float   roughness = 0.6                     { group = "Surface"; min = 0; max = 1; }
     float   specular = 0.5                      { group = "Surface"; min = 0; max = 1; description = "How much non-metals reflect head-on"; }
+    float   translucency = 0                    { group = "Surface"; min = 0; max = 1; description = "How much of its diffuse light a thin surface (a leaf, paper, a curtain) lets out of its other side (the path tracer)"; }
     texture orm_map = "engine:white"            { group = "Surface"; usage = linear; description = "Occlusion (red), roughness (green) and metallic (blue), multiplied"; }
     texture normal_map = "engine:flat_normal"   { group = "Normal"; usage = normal; }
     float   normal_strength = 1                 { group = "Normal"; min = 0; max = 2; }
@@ -37,6 +38,7 @@ void surface(surface_input i, inout surface_output o) {
     o.roughness = params.roughness * orm.g;
     o.metallic = params.metallic * orm.b;
     o.specular = params.specular;
+    o.translucency = params.translucency;
     o.normal = unpack_normal(sample_texture(params.normal_map, uv), params.normal_strength);
     o.emissive = params.emissive.rgb * params.emissive_intensity;
 }

@@ -1,0 +1,73 @@
+// The exposure for the next frames, from the denoised image: the average log2 luminance of a 64 x 64 grid of its
+// pixels (the darkest 10 % and the brightest 2 % left out), kept within [min_ev, max_ev], brought to a key brightness
+// (middle grey in bright scenes, less in dark ones) plus the compensation, reached over adapt_brighter / adapt_darker
+// seconds. Manual: 2^(manual_ev + compensation). One workgroup.
+
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D lit;        // the denoised image
+
+layout(push_constant, std430) uniform meter_constants {
+    exposure_data data;
+    float min_ev;
+    float max_ev;
+    float delta_time;
+    float compensation;
+    float adapt_brighter;
+    float adapt_darker;
+    float manual_ev;
+    uint mode;                  // 0 automatic, 1 manual
+} pc;
+
+const float LOW_EV = -16.0;
+const float RANGE_EV = 32.0;
+
+shared uint bins[256];
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    bins[i] = 0u;
+    barrier();
+    ivec2 size = imageSize(lit);
+    for (uint k = 0u; k < 16u; k++) {
+        uint cell = i * 16u + k;                       // 4096 cells: 64 x 64
+        ivec2 at = ivec2((vec2(cell % 64u, cell / 64u) + 0.5) / 64.0 * vec2(size));
+        float l = exposure_luminance(imageLoad(lit, at).rgb);
+        uint b = l <= 0.0 ? 0u : uint(clamp((log2(l) - LOW_EV) / RANGE_EV * 255.0 + 1.0, 1.0, 255.0));
+        atomicAdd(bins[b], 1u);
+    }
+    barrier();
+    if (i == 0u) {
+        float low = 4096.0 * 0.10;
+        float high = 4096.0 * 0.98;
+        float before = 0.0;
+        float sum = 0.0;
+        float taken = 0.0;
+        for (uint b = 0u; b < 256u; b++) {
+            float n = float(bins[b]);
+            float take = clamp(before + n, low, high) - clamp(before, low, high);
+            before += n;
+            sum += take * (b == 0u ? LOW_EV : LOW_EV + (float(b) - 0.5) / 255.0 * RANGE_EV);
+            taken += take;
+        }
+        float average = taken > 0.0 ? sum / taken : pc.data.average_ev;
+        float metered = clamp(average, pc.min_ev, pc.max_ev);
+        float key = clamp(1.03 - 2.0 / (2.0 + log(exp2(metered) + 1.0) / log(10.0) * 10.0), 0.045, 0.18);
+        float target = log2(key) - metered + pc.compensation;
+        float now;
+        if (pc.mode == 1u) {
+            now = pc.manual_ev + pc.compensation;
+        } else if (pc.data.exposure <= 0.0 || pc.data.frames == 0u) {
+            now = target;
+        } else {
+            float current = log2(pc.data.exposure);
+            float seconds = target < current ? pc.adapt_brighter : pc.adapt_darker;
+            float k = 1.0 - exp(-pc.delta_time / max(seconds, 0.001));
+            now = mix(current, target, clamp(k, 0.0, 1.0));
+        }
+        pc.data.exposure = exp2(clamp(now, -24.0, 24.0));
+        pc.data.average_ev = average;
+        pc.data.target_ev = target;
+        pc.data.frames = pc.data.frames + 1u;
+    }
+}

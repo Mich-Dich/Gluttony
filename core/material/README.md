@@ -89,7 +89,7 @@ the instance broken.
 
 - Content files: paths relative to the content folder, `material/stone.gmat`, `material/stone_wet.gminst`,
   `texture/rock.gtex`.
-- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:error`; textures
+- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:glass` (tint, roughness, index of refraction, transmission, the inside's colour after a distance), `engine:error`; textures
   `engine:white`, `engine:black`, `engine:grey`, `engine:flat_normal`, `engine:checker`.
 - From code: any name with a `:` (`demo:gold`), added with `add_material`, `add_instance`, `add_texture`.
 
@@ -103,13 +103,23 @@ What a material's code can use, the same in every renderer:
   `camera_tile` (which tile). `camera_world + world_position` is a world position that stays precise however far out
   the camera is, for anything that repeats every 4096 m or a fraction of it (waves, tiling patterns).
 - `surface_output` with the defaults the renderer fills in: base colour (white), metallic (0), roughness (0.5),
-  specular (0.5 = 4 %), emissive (black), opacity (1), normal (tangent space, (0, 0, 1)), occlusion (1).
+  specular (0.5 = 4 %), emissive (black), opacity (1), normal (tangent space, (0, 0, 1)), occlusion (1),
+  transmission (0), ior (1.5), absorption (black), scattering (black), translucency (0).
 - `vertex_data`: world position (relative to the camera), normal, tangent, uv, colour, time, `camera_world` and
   `camera_tile`.
 - `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
+- `traced_reflection(i, light)`: for glass and water (transmission over 0 in the path tracer's branch), the surface
+  forward_plus traced in this fragment's mirror reflection when its ray traced reflections are on (the boat, the coast:
+  lit); false where it meets the sky or other water, or otherwise. The water uses it over its own sky colours.
 
 Unlit surfaces show base colour plus emissive. Translucent ones blend by opacity (drawn after the opaque ones, back to
 front), additive ones add their light times opacity, masked ones leave holes where opacity is under the cutoff.
+Transmission (glass, water) is the path tracer's: it bends the light by `ior` into the inside, which takes
+`absorption` of it per metre and sends `scattering` of it off in other directions (water's blue under the sun).
+Translucency is the path tracer's too: that share of a thin surface's diffuse light leaves its other side (a leaf
+lit from behind glows; forward_plus ignores it). The path tracer defines `PATH_TRACED`: a material that fakes reflections or the light in water in its own code can
+leave that to it (`#ifdef PATH_TRACED`). forward_plus ignores the three; for a glass both draw well, make it translucent with a low
+opacity and transmission 1 (the path tracer then refracts instead of blending).
 
 ## In code
 

@@ -53,7 +53,7 @@ namespace GLT::api {
         bool                                        ticks = false;          // whether on_update is called every frame
 
         std::span<std::str>                         dependencies;           // must be active before this one
-        // the part of the engine it fills (GLT::catalog::targets: "renderer", "world", "physics"; a project runs one
+        // the part of the engine it fills (GLT::catalog::targets: "renderer", "world", "physics", "audio"; a project runs one
         // plugin per target), "" for an extension (a project runs any number)
         std::str                                    target = "";
     }

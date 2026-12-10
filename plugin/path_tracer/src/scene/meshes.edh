@@ -1,0 +1,98 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A geometry on the GPU (its buffers written now) with a bottom-level structure made, not built, per part; `serial`
+    // tells it from a later mesh of the same entity. Triangle lists and strips are traced; the error says why a
+    // geometry isn't (points, lines, patches, no "position")
+    std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
+        GLT::render::geometry_data& data, u64 serial);
+
+
+    // Records building the structures of the meshes in s.unbuilt into `command_buffer` (scratch from the slot's buffer,
+    // grown when needed), a barrier after them, and the query of their compacted sizes
+    std::result<void, std::string> record_builds(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer);
+
+
+    // Records compacting the structures whose sizes a finished frame measured, into `command_buffer`, and puts the
+    // compacted ones in their place (the old ones go once the GPU is done with them). True when any was
+    std::result<bool, std::string> record_compactions(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer);
+
+
+    // Records building the slot's top-level structure of s.structure_instances (made again when it holds too few), and
+    // a barrier after it; nothing when the slot's structure is of this scene_version already
+    std::result<void, std::string> record_scene(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer);
+
+
+    // Records working out what this frame's emission jobs' parts send out (shader/emission.comp, their caches made),
+    // a barrier after them; `globals` is the frame's data. Then reads back the emitting triangles' counts of caches whose
+    // frame is done (`frame` is this one's) and frees caches no instance used for texture_idle_frames
+    std::result<void, std::string> record_emissions(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, u64 globals, u64 frame);
+
+
+    // The particles (`particles`, relative to the camera) into the slot's buffers, their boxes' structure built (made
+    // again when it holds too few) with a barrier after it, and its instance added to s.structure_instances (hit
+    // offset 0: the particles' groups). The slot's top-level structure is built again whenever particles are shown or
+    // were last time
+    std::result<void, std::string> record_particles(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, std::span<path_tracer::gpu_particle> particles);
+
+
+    // Records building the structures of s.shapes (the previews' shapes) once, a barrier after them
+    std::result<void, std::string> record_shape_builds(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer);
+
+
+    // Records building the slot's preview structure of `instance` (one), and a barrier after it
+    std::result<void, std::string> record_preview_scene(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, vk::structure_instance instance);
+
+
+    // The moved copies of `entity`'s mesh (made, or made again when its mesh is a new one), marked used in `frame`; true
+    // when the other slot's copy holds last frame's (it was moved in frame - 1)
+    std::result<bool, std::string> ensure_deformed(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        std::ecs::entity entity, u64 frame);
+
+
+    // Frees the moved copies no instance used this frame (`frame`)
+    void drop_unused_deformed(mut path_tracer::render_state& s, u64 frame);
+
+
+    // Records this frame's deformations (s.deform_jobs) into the slot's copies, then building their structures, with
+    // the barriers between; `globals` is the frame's data
+    std::result<void, std::string> record_deforms(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 command_buffer, u64 globals);
+
+
+    // Room for `bytes` of scratch in the slot's buffer (aligned to the device's scratch alignment)
+    std::result<void, std::string> ensure_scratch(vk::device<GLT::platform::vulkan>& g, mut path_tracer::frame_slot& slot, u64 bytes);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

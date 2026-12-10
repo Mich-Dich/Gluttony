@@ -1,0 +1,119 @@
+import std;
+import engine::audio::sound;
+import player;
+
+
+
+// The audio plugin's player without a sound card: sound assets in a registry played on an offline mixer (heard in the
+// rendered samples), decoded once and kept, streamed when the asset says so, stopped by name and all at once, a
+// reloaded asset decoded again, a missing one refused; and the null system the plugin falls back to. `edaxc test` in
+// plugin/audio runs it
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+// A mono sound asset of `seconds` of a sine at `amplitude`, 48 kHz, stored as `options` say
+GLT::audio::sound_asset tone(f32 seconds, f32 amplitude, GLT::audio::sound_options options) {
+
+    usize frames = cast::truncate<usize>(seconds * 48000.0);
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 1, frames);
+    for (usize i : 0..frames) { b.samples[i] = amplitude * (cast::round<f32>(i) * 0.0575).sin(); }
+    std::darray<u8> wav = std::audio::encode_wav(std::audio::sound{ .audio = move b }, std::audio::wav_encoding::float32);
+    return GLT::audio::make_sound(wav.as_span(), options).expect("made");
+}
+
+
+i32 main() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-audio-test-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::audio::register_sounds(mut assets);
+        std::asset::ref<GLT::audio::sound_asset> beep = assets.add(tone(0.5, 0.5, GLT::audio::sound_options{}),
+            "sound/beep.gsound", "").expect("added");
+        assets.save(beep.asset()).expect("saved");
+        std::asset::ref<GLT::audio::sound_asset> song = assets.add(tone(2.0, 0.25, GLT::audio::sound_options{ .streaming = 1 }),
+            "music/song.gsound", "").expect("added");
+        assets.save(song.asset()).expect("saved");
+
+        (std::audio::mixer made, std::audio::mixer_renderer renderer) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut auto out = std::audio::offline(std::audio::stream_options{ .channels = 1 },
+            [mut move renderer](std::span<mut f32> samples, std::audio::block_info b) { renderer.render(samples, b); });
+        mut audio_plugin::player p = audio_plugin::player::make(move made);
+
+        // a sound plays: heard at its amplitude, then it ends
+        run_time check (p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/beep.gsound") })) else "plays";
+        p.update();
+        std::darray<f32> first = out.render(12000);
+        f32 heard = std::audio::peak(first.as_span());
+        run_time check ((heard - 0.5).abs() < 0.02) else f"heard at its level ({heard})";
+        run_time check (p.playing() == 1) else "one voice";
+        _ = out.render(24000);
+        p.update();
+        run_time check (p.playing() == 0) else "ended after half a second";
+
+        // played twice, at half volume: decoded once (the same samples), each voice at a quarter
+        run_time check (p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/beep.gsound"), .volume = 0.5 }))
+            else "plays again";
+        p.update();
+        std::darray<f32> half = out.render(4800);
+        run_time check ((std::audio::peak(half.as_span()) - 0.25).abs() < 0.02) else "at half volume";
+
+        // stopped by name, with a short fade
+        p.stop(GLT::audio::stop_sounds{ .sound = std::string::from("sound/beep.gsound"), .seconds = 0.01 });
+        p.update();
+        _ = out.render(2400);
+        std::darray<f32> after = out.render(2400);
+        run_time check (std::audio::peak(after.as_span()) < 0.001) else "stopped";
+
+        // streamed music, looping, and stopped with everything
+        run_time check (p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("music/song.gsound"), .loop = true }))
+            else "streams";
+        p.update();
+        // the worker reads ahead: give it a moment, as a device's pace would
+        std::thread::sleep(std::time::duration::milliseconds(200));
+        std::darray<f32> music = out.render(48000);
+        f32 loud = std::audio::peak(music.as_span().slice(24000, 48000));
+        run_time check ((loud - 0.25).abs() < 0.02) else f"the stream is heard ({loud})";
+        p.stop(GLT::audio::stop_sounds{ .seconds = 0.0 });
+        p.update();
+        _ = out.render(1200);
+        run_time check (std::audio::peak(out.render(2400).as_span()) < 0.001 && p.playing() == 0) else "everything stopped";
+
+        // the asset changes (as on disk): the next start plays the new samples
+        run_time check (assets.replace(beep, tone(0.5, 0.125, GLT::audio::sound_options{}))) else "replaced";
+        std::darray<std::asset::change> changes = assets.take_changes();
+        p.assets_changed(changes.as_span());
+        run_time check (p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/beep.gsound") })) else "plays the new one";
+        p.update();
+        run_time check ((std::audio::peak(out.render(4800).as_span()) - 0.125).abs() < 0.02) else "the reloaded samples";
+
+        // a sound that isn't there
+        run_time check (!p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/none.gsound") })) else "refused";
+    }
+    remove_tree(root);
+
+    // what the plugin falls back to without a sound card: the null system, with a mixer that runs
+    std::audio::system silent = std::audio::system::start_with(std::audio::backend::null).expect("the null system");
+    mut std::audio::mixer quiet = std::audio::mixer::open(silent, std::audio::stream_options{}, std::audio::mixer_options{}).expect("opens");
+    quiet.update();
+
+    std::println("audio: every check passed");
+    return 0;
+}

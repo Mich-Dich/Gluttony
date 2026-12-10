@@ -1,5 +1,7 @@
 
 import std;
+import path_tracer::tracer;
+import path_tracer::frame::state;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
@@ -21,25 +23,6 @@ import material::variants;
 // FORWARD DECLARATIONS ================================================================================================
 
 
-// The Forward+ renderer: clustered light culling and metallic-roughness shading with Vulkan 1.3, surfaces made of the
-// engine's materials (engine::render::material). Every frame:
-//   1. a depth prepass of the opaque and masked triangles,
-//   2. light culling in a compute pass: the view is cut into clusters (64 x 64 pixel tiles, 24 depth slices growing
-//      with the distance) and each cluster lists the point and spot lights whose spheres touch it,
-//   3. the forward pass: each fragment runs its material's surface() and shades with the directional lights and its
-//      cluster's lights, into an HDR target; translucent and additive surfaces follow, back to front,
-//   4. tonemapping (exposure, ACES) into the window or the offscreen image.
-// A material is compiled into its own shaders (per switch values, settings and the mesh's attributes) the first time a
-// draw needs it; one that doesn't compile is reported to the material library and drawn with the error material.
-// Textures go into one bindless table. Offscreen, it also draws the material previews the host asks for.
-// It draws into the main window on its own device, or offscreen on the host's device (an editor's viewport), where it
-// offers the views Lit, Light complexity (a heatmap of the lights per cluster), Base colour, Normals, Wireframe (the
-// triangles' edges over the lit image), UV checker and Triangles (a colour per triangle).
-// Geometries need a "position"; "normal", "color", "uv" and "tangent" are used when they are there (no normal: the
-// triangle's own). GLSL is embedded and compiled with std::graphics::shaders; buffers reach the shaders through device
-// addresses. GLT_VALIDATION=1 turns on the validation layer (own device), GLT_FORWARD_VIEW=<n> picks a view in a
-// window.
-
 namespace vk = std::graphics::vulkan;
 namespace rg = std::graphics::graph;
 namespace shaders = std::graphics::shaders;
@@ -49,75 +32,9 @@ namespace forward_plus {
 
     // CONSTANTS =======================================================================================================
 
-    @std::plugin_export
-    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
-        .name = "forward_plus",
-        .display_name = "Forward+ renderer",
-        .description = "clustered Forward+: lit surfaces, point, spot and directional lights",
-        .category = "renderer",
-        .version = std::version{ .major = 0, .minor = 1 },
-        .load_phase = GLT::api::phase::on_demand,
-        .dependencies = [],
-        .target = "renderer",
-    };
-
-    @std::plugin_export
-    compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{
-        .graphics = std::graphics::api_name::vulkan,
-        .technique = "forward+ (clustered)",
-        .description = "metallic-roughness surfaces lit by many lights, culled per cluster",
-        .priority = 20,
-    };
-
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
-
-    // What the game settings window shows of the renderer: limits that trade looks for speed
-    @GLT::settings::page{ .title = "Renderer", .note = "How far and how richly Forward+ draws (every camera)",
-        .window = GLT::settings::window::game }
-    struct render_settings {
-
-        @std::ui::unit{ .text = "m" }
-        @std::ui::range{ .min = 50.0, .max = 100000.0 }
-        @std::ui::tooltip{ .text = "Nothing further than this is drawn (a camera's far plane is cut to it)" }
-        f32                                         draw_distance = 20000.0;
-        @std::ui::range{ .min = 0.25, .max = 4.0 }
-        @std::ui::tooltip{ .text = "Levels of detail: above 1 coarser and faster, below 1 finer" }
-        f32                                         detail = 1.0;
-        @std::ui::tooltip{ .text = "Lights cast shadows (those set to)" }
-        bool                                        shadows = true;
-        @std::ui::group{ .name = "Ambient occlusion" }
-        @std::ui::tooltip{ .text = "Screen-space ambient occlusion (where the camera's post process asks for it)" }
-        bool                                        ambient_occlusion = true;
-        @std::ui::group{ .name = "Ambient occlusion" }
-        @std::ui::range{ .min = 0.0, .max = 3.0 }
-        @std::ui::tooltip{ .text = "Times the camera's strength: how dark the corners and crevices get" }
-        f32                                         occlusion_strength = 1.0;
-        @std::ui::group{ .name = "Ambient occlusion" }
-        @std::ui::range{ .min = 0.25, .max = 4.0 }
-        @std::ui::tooltip{ .text = "Times the camera's radius: how far around a point is looked at for what hides it" }
-        f32                                         occlusion_radius = 1.0;
-        @std::ui::group{ .name = "Ambient occlusion" }
-        @std::ui::tooltip{ .text = "Samples per pixel: low 4 directions x 3 steps, medium 6 x 4, high 8 x 6" }
-        forward_plus::quality                       occlusion_quality = forward_plus::quality::medium;
-        @std::ui::group{ .name = "Bloom" }
-        @std::ui::tooltip{ .text = "Bright light glows (where the camera's post process asks for it)" }
-        bool                                        bloom = true;
-        @std::ui::group{ .name = "Bloom" }
-        @std::ui::range{ .min = 0.0, .max = 4.0 }
-        @std::ui::tooltip{ .text = "Times the camera's bloom: how much of the glow is mixed in" }
-        f32                                         bloom_strength = 1.0;
-        @std::ui::group{ .name = "Bloom" }
-        @std::ui::range{ .min = 0.0, .max = 2.0 }
-        @std::ui::tooltip{ .text = "Times the camera's bloom radius: how far the glow spreads (the wide levels weigh more)" }
-        f32                                         bloom_spread = 1.0;
-        @std::ui::group{ .name = "Bloom" }
-        @std::ui::range{ .min = 2.0, .max = 6.0 }
-        @std::ui::tooltip{ .text = "Levels of the bloom's chain: fewer are faster and the glow reaches less far" }
-        u32                                         bloom_levels = 6;
-    }
-
 
     // The image an offscreen frame draws into, and which of the renderer's images it is
     private struct output_image {
@@ -253,7 +170,6 @@ namespace forward_plus {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
-    @std::plugin_entry
     class forward_plus_plugin : GLT::api::renderer {
     public:
 
@@ -669,6 +585,39 @@ namespace forward_plus {
 
             framebuffer = ctx.framebuffer;
             settings = ctx.services.settings.get<forward_plus::render_settings>();
+            // the ray traced lighting: the path tracer attached to this renderer's device when first asked for, let go
+            // when no longer; it reads the same world
+            bool want_rays = settings.traced_shadows || settings.traced_reflections;
+            mut bool rays_new = false;
+            if (want_rays && rays.is_none() && !rays_failed) {
+                match (gpu) {
+                    std::some(g) => {
+                        mut path_tracer::tracer made = path_tracer::tracer::make();
+                        match (made.attach_hosted(g.clone())) {
+                            std::ok(_) => {
+                                rays = std::some(move made);
+                                rays_new = true;
+                            },
+                            std::error(e) => {
+                                std::log::warn(f"forward+: no ray traced lighting: {e.as_str()}");
+                                rays_failed = true;
+                            },
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+            if (!want_rays && rays.is_some()) {
+                rays = std::none;                       // (its destructor waits for the GPU and lets go)
+            }
+            // (a new one takes the whole world, as on a first frame)
+            bool first = ctx.first;
+            ctx.first = first || rays_new;
+            match (mut rays) {
+                std::some(r) => r.extract(mut ctx),
+                std::none => {},
+            }
+            ctx.first = first;
             elapsed += ctx.delta_time;
             frame_delta = ctx.delta_time;
             mut std::darray<forward_plus::upload> found = default;
@@ -907,6 +856,8 @@ namespace forward_plus {
             frames = std::none;
             swapchain = std::none;
             target = std::none;
+            rays = std::none;
+            rays_failed = false;
             gpu = std::none;
         }
 
@@ -995,6 +946,11 @@ namespace forward_plus {
 
         u64                                                     frames_drawn = 0;
         bool                                                    failed = false;                 // an error was logged (once)
+        // the ray traced lighting (render_settings' traced_*): the path tracer lighting this renderer's pixels, made when
+        // first asked for; `rays_failed` once it couldn't be (no ray tracing: asked for again after a new attach)
+        std::option<path_tracer::tracer>                        rays = std::none;
+        bool                                                    rays_failed = false;
+        bool                                                    rays_drawn = false;             // this frame's texels were recorded
         std::darray<std::ecs::entity>                           warned = default;               // geometries it can't draw, told once
 
 
@@ -1333,6 +1289,10 @@ namespace forward_plus {
             s.occlusion_quality = settings.occlusion_quality;
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);
             {
+                std::trace::zone traced = std::trace::begin("forward+ ray traced lighting");
+                record_rays(g, mut s, f);
+            }
+            {
                 std::trace::zone traced = std::trace::begin("forward+ frame data");
                 write_globals(mut s, f.width.max(1), f.height.max(1))?;
             }
@@ -1359,6 +1319,60 @@ namespace forward_plus {
             if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap, inputs); }
             frame_graph.execute(f.commands, mut s)?;
             return std::ok(true);
+        }
+
+
+        // The path tracer's lighting of this frame's pixels recorded into `f.commands` (its texel buffer of the slot made for
+        // the frame's size): rays_drawn when it was. A failure is told once and the ray traced lighting let go
+        void record_rays(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s, vk::frame f) mut {
+
+            rays_drawn = false;
+            if (rays.is_none()) { return; }
+            usize at = cast<usize>(s.slot);
+            u32 width = f.width.max(1);
+            u32 height = f.height.max(1);
+            u64 bytes = cast<u64>(width) * cast<u64>(height) * path_tracer::lighting_texel_bytes * 2;
+            if (s.slots[at].traced.is_none() || s.slots[at].traced_bytes < bytes) {
+                match (vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                    .size = bytes,
+                    .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    .memory = vk::memory_usage::gpu_only,
+                    .name = "forward+ traced lighting"
+                })) {
+                    std::ok(b) => {
+                        s.slots[at].traced = std::some(move b);
+                        s.slots[at].traced_bytes = bytes;
+                    },
+                    std::error(e) => {
+                        std::log::warn(f"forward+: no ray traced lighting: {e.as_str()}");
+                        return;
+                    },
+                }
+            }
+            path_tracer::lighting_request request = match (s.slots[at].traced) {
+                std::some(b) => path_tracer::lighting_request{
+                    .output = b.address(),
+                    .buffer = b.handle(),
+                    .width = width,
+                    .height = height,
+                    .flags = (if (settings.traced_shadows) { path_tracer::lighting_shadows } else { 0 })
+                        | (if (settings.traced_reflections) { path_tracer::lighting_reflections } else { 0 }),
+                    .caustics = settings.traced_caustics,
+                },
+                std::none => return,
+            };
+            std::result<void, std::string> recorded = match (mut rays) {
+                std::some(r) => r.record_lighting(f, request),
+                std::none => std::ok(),
+            };
+            match (recorded) {
+                std::ok(_) => { rays_drawn = true; },
+                std::error(e) => {
+                    std::log::warn(f"forward+: ray traced lighting stopped: {e.as_str()}");
+                    rays = std::none;
+                    rays_failed = true;
+                },
+            }
         }
 
 
@@ -1511,6 +1525,19 @@ namespace forward_plus {
                     view_frame.view_projection = s.shadows[v].view_projection;
                     std::array<forward_plus::frame_globals, 1> one_view = [view_frame];
                     s.slots[at].shadow_globals.write(cast<u64>(v) * forward_plus::shadow_globals_stride, one_view.as_span());
+                }
+            }
+            if (rays_drawn) {
+                match (s.slots[at].traced) {
+                    std::some(b) => {
+                        s.globals.traced = b.address();
+                        s.globals.traced_width = width;
+                        s.globals.traced_flags = (if (settings.traced_shadows) { path_tracer::lighting_shadows } else { 0 })
+                            | (if (settings.traced_reflections) { path_tracer::lighting_reflections } else { 0 })
+                            | (if (settings.traced_caustics) { forward_plus::traced_caustics_flag } else { 0 });
+                        s.globals.traced_reach = path_tracer::caustics_extent * 0.5;
+                    },
+                    std::none => {},
                 }
             }
             std::array<forward_plus::frame_globals, 1> one = [s.globals];

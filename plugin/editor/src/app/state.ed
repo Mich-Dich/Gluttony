@@ -112,8 +112,11 @@ namespace GLT::editor {
         f64 t = cast::round<f64>(s.triangles);
         std::string triangles = if (t >= 1000000.0) { std::format(f"{t / 1000000.0:.2} M") }
             else if (t >= 1000.0) { std::format(f"{t / 1000.0:.1} k") } else { std::format(f"{s.triangles}") };
+        // counts a renderer doesn't measure stay 0 and aren't shown (a path tracer has no draws)
         mut std::string text = if (s.clusters > 0) { std::format(f"{s.drawn} draws ({s.clusters} clusters) · {triangles.as_str()} triangles") }
-            else { std::format(f"{s.drawn} of {s.draws} draws · {triangles.as_str()} triangles") };
+            else if (s.draws > 0) { std::format(f"{s.drawn} of {s.draws} draws · {triangles.as_str()} triangles") }
+            else { std::format(f"{triangles.as_str()} triangles") };
+        if (s.samples > 0) { text.push_str(std::format(f" · {s.samples} samples").as_str()); }
         if (s.occluded > 0) { text.push_str(std::format(f" · {s.occluded} occluded").as_str()); }
         if (s.nodes > 0) { text.push_str(std::format(f" · {s.nodes} nodes tested").as_str()); }
         if (s.lod_draws > 0) { text.push_str(std::format(f" · {s.lod_draws} at a lower level").as_str()); }

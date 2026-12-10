@@ -174,7 +174,8 @@ i32 main() {
         }
         run_time check (at_line) else "the compile error's line is the file's";
         run_time check (!(*library.find(GLT::render::standard_material)).broken()
-            && !(*library.find(GLT::render::unlit_material)).broken()) else "the engine's materials compile";
+            && !(*library.find(GLT::render::unlit_material)).broken()
+            && !(*library.find(GLT::render::glass_material)).broken()) else "the engine's materials compile";
     }
 
     // the compiler's messages

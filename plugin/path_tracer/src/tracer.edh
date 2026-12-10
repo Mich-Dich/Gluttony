@@ -1,0 +1,151 @@
+
+import std;
+import engine::plugin_system::i_renderer;
+import engine::platform::window_types;
+import engine::settings::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // What another renderer can ask the tracer to light (lighting_request.flags): the sun's light reaching its surfaces,
+    // what its smooth surfaces reflect
+    compile_time u32                                lighting_shadows = 1;
+    compile_time u32                                lighting_reflections = 2;
+    // A pixel's lighting in the buffer the host gives: four u32 (shader/common.glsl's lighting_list): the sun's light
+    // reaching the pixel's first opaque surface (rgb as half floats), what it reflects (rgb), its distance from the
+    // camera as a float (negative: nothing reflected; 0: no surface). With lighting_reflections one more per pixel
+    // after them: the glass or water in front's reflection (rgb as half floats) and its distance (0: none). The
+    // buffer holds two texels per pixel
+    compile_time u64                                lighting_texel_bytes = 16;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What another renderer asks the tracer to light in its frame (record_lighting): a buffer of lighting texels, one per
+    // pixel of its `width` x `height` image (its device address and VkBuffer, the host's: it reads them in its frame
+    // after; made with storage and transfer destination use), what to work out (lighting_*) and whether the sun's light
+    // under water is focused by the waves (the caustics map)
+    struct lighting_request {
+
+        u64                                         output = 0;
+        u64                                         buffer = 0;
+        u32                                         width = 0;
+        u32                                         height = 0;
+        u32                                         flags = 0;
+        bool                                        caustics = true;
+    }
+
+
+    // What the game settings window shows of the path tracer: how many paths, how deep, how long it accumulates
+    @GLT::settings::page{ .title = "Path tracer", .note = "How many paths the path tracer traces and how far they go (every camera)",
+        .window = GLT::settings::window::game }
+    struct trace_settings {
+
+        @std::ui::range{ .min = 0.25, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of the image's width and height the paths are traced at: the anti-aliasing scales it up to the whole size (0.5 traces a quarter of the pixels: about 4 times as fast, a little softer)" }
+        f32                                         render_scale = 0.5;
+        @std::ui::range{ .min = 1.0, .max = 16.0 }
+        @std::ui::tooltip{ .text = "Paths per pixel each frame: more converge faster and cost as much more" }
+        u32                                         samples_per_frame = 1;
+        @std::ui::range{ .min = 1.0, .max = 16.0 }
+        @std::ui::tooltip{ .text = "The most surfaces a path bounces off: more light reaches deep into rooms" }
+        u32                                         bounces = 4;
+        @std::ui::range{ .min = 1.0, .max = 65536.0 }
+        @std::ui::tooltip{ .text = "Paths per pixel the image is the average of at most: tracing stops there until something changes" }
+        u32                                         sample_limit = 4096;
+        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        @std::ui::tooltip{ .text = "The most light a bounce adds to a path (0: no limit): lower removes bright speckles and darkens a little" }
+        f32                                         indirect_clamp = 20.0;
+        @std::ui::range{ .min = 1.0, .max = 16.0 }
+        @std::ui::tooltip{ .text = "Bounces before dim paths may end early (Russian roulette)" }
+        u32                                         roulette_after = 3;
+        @std::ui::tooltip{ .text = "Smooths the image (an edge-aware filter of the light): off shows the paths as they are" }
+        bool                                        denoise = true;
+        @std::ui::range{ .min = 1.0, .max = 128.0 }
+        @std::ui::tooltip{ .text = "Frames a pixel's light is the average of while things move: more is smoother and lags more behind" }
+        u32                                         history_frames = 24;
+        @std::ui::tooltip{ .text = "Smooths jagged edges while things move (temporal anti-aliasing): off shows each frame's edges as traced" }
+        bool                                        anti_aliasing = true;
+        @std::ui::range{ .min = 1.0, .max = 32.0 }
+        @std::ui::tooltip{ .text = "Lights tried at each surface before one is traced to (the one that lights it most likely wins): more helps with many lights" }
+        u32                                         light_candidates = 8;
+        @std::ui::tooltip{ .text = "Reuses the lights that lit last frame's pixel and its neighbours (ReSTIR): far less noise with many lights, a little bias" }
+        bool                                        reuse_lights = true;
+        @std::ui::tooltip{ .text = "Reuses the light that came back from the first bounce of last frame's pixel and its neighbours (ReSTIR GI): far less noise where light arrives only by bounces, a little bias" }
+        bool                                        reuse_bounces = true;
+        @std::ui::tooltip{ .text = "Glowing surfaces light the scene like lamps (their triangles are sampled as lights): off, they only light what paths happen to meet them from" }
+        bool                                        glowing_lights = true;
+        @std::ui::tooltip{ .text = "The sun's light focused by the waves onto what is under the water (a map of where its rays through the surface land, 32 m around the camera)" }
+        bool                                        caustics = true;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The path tracer: every pixel path traced on ray tracing hardware (VK_KHR_ray_tracing_pipeline), denoised, and
+    // accumulated over the frames while nothing changes. Every frame:
+    //   1. the structures: a bottom-level one per part of each new mesh (compacted once built), a top-level one of every
+    //      instance relative to the camera when they changed,
+    //   2. the paths (shader/trace.rgen): from the camera, bouncing off up to `bounces` surfaces; at each a light is
+    //      sampled with a shadow ray, emissive surfaces and the sky add where paths meet them, glass and water bend
+    //      them through. Each material variant is a hit group: its surface() in the closest-hit shader, any-hit
+    //      shaders for masked, blended and light passing materials,
+    //   3. the history (it follows the surfaces) and an edge-aware filter of the light guided by the noise left in it
+    //      (SVGF), temporal anti-aliasing of the image, the exposure metered from it, and the finish (forward_plus's
+    //      tonemapping curves) into the window or the offscreen image.
+    // Materials with vertex() (waves) move their meshes on the GPU first; the structures are built from the moved copy.
+    // It draws into the main window on its own device, or offscreen on the host's device (an editor's viewport), where
+    // it offers the views Lit, Base colour, Normals, Roughness, Emissive, Samples (how long each pixel's history is) and
+    // Bounces. GLSL is embedded and compiled with std::graphics::shaders; buffers reach the shaders through device
+    // addresses. GLT_VALIDATION=1 turns on the validation layer (own device), GLT_PATH_TRACER_VIEW=<n> picks a view in a
+    // window. The plugin (plugin.ed) hands the engine's calls to it; a test drives it without the engine
+    class tracer : unsafe std::sendable {
+    public:
+
+        static path_tracer::tracer make();
+
+        // Frames drawn so far
+        u64 frames_done();
+
+        // The history starts again with the next frame (as when the look changes)
+        void restart_history() mut;
+
+        // GLT::api::renderer's: the device and what draws with it (offscreen: on the host's device); an error says why
+        // it can't trace (no ray tracing on the GPU)
+        std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut;
+
+        // The tracer as the ray traced lighting of another renderer (forward_plus) on its device `g`: nothing of its own
+        // is drawn, record_lighting traces into the host's frames; an error says why it can't (no ray tracing)
+        std::result<void, std::string> attach_hosted(vk::device<GLT::platform::vulkan> g) mut;
+
+        // Main thread: what the next frame traces, copied out of the world
+        void extract(mut GLT::api::extract_context& ctx) mut;
+
+        // Render thread, hosted: the scene's structures and the lighting `request` asks for recorded into the host's frame
+        // `f` (its slot and command buffer), with a barrier after it for the host's fragment and compute shaders. The
+        // camera and the scene are extract's
+        std::result<void, std::string> record_lighting(vk::frame f, path_tracer::lighting_request request) mut;
+
+        // Render thread: the frame traced and finished into the window or the offscreen image
+        void render(mut GLT::api::render_context& ctx) mut;
+
+        // Waits for the GPU and frees what attach made
+        void detach() mut;
+
+        ~tracer();
+    }
+
+}

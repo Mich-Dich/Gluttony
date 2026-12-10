@@ -111,6 +111,11 @@ namespace GLT {
                     found.push(entry.clone());
                 }
             }
+            // a renderer named on the command line is the project's renderer this run (named first: it wins its target)
+            match (opts.renderer) {
+                std::some(r) => { if (!r.is_empty() && r.as_str() != "none") { named.insert(0, r.clone()); } },
+                std::none => {},
+            }
             GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
             for (std::string& note : chosen.notes) { std::log::info(f"plugins: {note.as_str()}"); }
             _ = GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());

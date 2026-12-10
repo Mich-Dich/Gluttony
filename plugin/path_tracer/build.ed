@@ -1,0 +1,38 @@
+import std;
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& graph) {
+
+        // the engine's modules (its plugin and renderer API, the scene components) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
+        std::build::target path_tracer = graph.add_plugin(std::build::edax_target{
+            .name = "path_tracer",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        graph.import_modules(path_tracer, core, "engine");
+        // the tracer for other renderers as `path_tracer::...` (forward_plus's ray traced lighting)
+        graph.export_modules(path_tracer, "path_tracer", "src");
+        std::trace::add_options(mut graph, path_tracer);              // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // the renderer offscreen on a real device (lavapipe in CI): a small scene traced, read back and checked
+        std::build::target test = graph.add_test(std::build::edax_target{
+            .name = "render_test",
+            .root = "test/render_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(test, core, "engine");
+
+        // a sea to look at (not a check): PNGs and numbers of water traced still, with the camera and a ball moving
+        std::build::target sea = graph.add_executable(std::build::edax_target{
+            .name = "sea_scene",
+            .root = "test/sea_scene.ed",
+            .modules = "src"
+        });
+        graph.import_modules(sea, core, "engine");
+
+        // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
+        graph.output_dir("../../build/engine/{mode}/plugin");
+    }
+}

@@ -1,0 +1,1355 @@
+// A pixel's paths: `samples` per frame from the camera, each bouncing off up to `bounces` surfaces. At every surface one
+// light is sampled (next-event estimation, a shadow ray to a light chosen at random), then the surface model picks the
+// next direction (GGX's visible normals or a cosine). Emissive surfaces and the sky add where a path meets them.
+// What the denoiser needs comes out separately: the light the first surface sends back (`noisy`; the filter divides it
+// by the albedo, so it keeps the textures sharp), the albedo, what the first surface sends itself (its emission, or the
+// sky, and what glass and water the camera sees reflect), its normal and distance, where it was last frame (motion),
+// and the views' values.
+// With HOSTED_LIGHTING (the tracer lighting another renderer's image: path_tracer::tracer::record_lighting) main() is
+// another: per pixel of the host's image the first surface it draws as opaque, the sun's light reaching it and what it
+// reflects, into the frame's lighting buffer.
+
+layout(set = 1, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 1, binding = 3) uniform samplerCube sky_cube;
+#ifndef HOSTED_LIGHTING
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D noisy;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image2D first_surface;   // the debug views' values
+layout(set = 1, binding = 4, rgba32f) uniform writeonly image2D geometry;        // normal, distance (0: nothing)
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D albedo;          // a: 1 where a surface is
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D emitted;
+layout(set = 1, binding = 7, rgba32f) uniform writeonly image2D motion;          // xyz last frame's place, w 1: a surface
+#endif
+
+layout(push_constant, std430) uniform trace_constants {
+    frame_data frame;
+} pc;
+
+layout(location = 0) rayPayloadEXT radiance_payload payload;
+layout(location = 1) rayPayloadEXT shadow_payload shadow;
+
+const float T_MIN = 0.0;
+const float T_MAX = 1.0e7;
+
+// The light of the sky towards `dir`; `seen` when the path sees it directly (the sun's disc shows only then: lights
+// sampled at surfaces carry the sun's light already)
+vec3 sky_light(vec3 dir, bool seen, bool primary) {
+    frame_data f = pc.frame;
+    vec3 sky = f.ambient_above.w > 0.5 ? textureLod(sky_cube, dir, 0.0).rgb : f.sky_color.rgb;
+    // the environment's ambient light reaches surfaces from the sky's directions: from above and below
+    vec3 ambient = primary ? vec3(0.0) : mix(f.ambient_below.rgb, f.ambient_above.rgb, smoothstep(-0.2, 0.2, dir.y));
+    vec3 light_of = sky + ambient;
+    if (seen && f.sun.z >= 0.0) {
+        light s = f.lights.items[uint(f.sun.z)];
+        float c = dot(dir, -s.direction_kind.xyz);
+        if (c > f.sun.x) {
+            light_of += s.color_intensity.rgb * f.sun.y;
+        }
+    }
+    return light_of;
+}
+
+// The light a surface just hit sends itself (its emission, an unlit one's colour), weighed by its opacity
+vec3 first_emission() {
+    float opacity = (payload.flags & INSTANCE_BLENDED) != 0u ? clamp(payload.opacity, 0.0, 1.0) : 1.0;
+    vec3 emission = payload.emissive;
+    if ((payload.flags & INSTANCE_UNLIT) != 0u) {
+        emission += payload.base_color;
+    }
+    return emission * opacity;
+}
+
+// Whether the point being shaded is in the air (not in water or glass): its shadow rays go through the fog
+bool path_in_air = true;
+
+// The largest light kept in the half-float images (16-bit floats hold up to 65504)
+const float HALF_MAX = 60000.0;
+
+// The light the environment's fog scatters goes on mostly forwards (Henyey-Greenstein's g)
+const float FOG_PHASE = 0.6;
+
+// The fog's optical depth along `dir` from `origin` (camera relative) over `distance`: its density at its height,
+// exponentially thinner above it (thicker below), integrated in closed form
+float fog_depth(vec3 origin, vec3 dir, float distance) {
+    frame_data f = pc.frame;
+    float density = f.fog_color.w;
+    if (density <= 0.0) {
+        return 0.0;
+    }
+    float a = density * exp(clamp(-f.fog.y * (origin.y - f.fog.x), -80.0, 40.0));
+    float kd = f.fog.y * dir.y;
+    float length_now = min(distance, 1.0e6);
+    if (abs(kd * length_now) < 1e-4) {
+        return a * length_now;
+    }
+    return a * (1.0 - exp(min(-kd * length_now, 80.0))) / kd;
+}
+
+// How far along `dir` from `origin` the fog's optical depth reaches `depth` (1e30: never, the fog thins out first)
+float fog_distance(vec3 origin, vec3 dir, float depth) {
+    frame_data f = pc.frame;
+    float a = f.fog_color.w * exp(clamp(-f.fog.y * (origin.y - f.fog.x), -80.0, 40.0));
+    float kd = f.fog.y * dir.y;
+    if (a <= 0.0) {
+        return 1.0e30;
+    }
+    if (abs(kd) < 1e-6) {
+        return depth / a;
+    }
+    float x = depth * kd / a;
+    if (x >= 1.0) {
+        return 1.0e30;
+    }
+    return -log(1.0 - x) / kd;
+}
+
+// Henyey-Greenstein's phase function: the share of light going along `dir` that scatters towards a direction at
+// cosine `c` from it, per steradian (g 0: alike in every direction, towards 1: forwards)
+float phase_of(float c, float g) {
+    float d = 1.0 + g * g - 2.0 * g * c;
+    return (1.0 - g * g) / (4.0 * PI * d * sqrt(max(d, 1e-8)));
+}
+
+// A direction the light going along `dir` scatters into, by phase_of (so the path's weight stays)
+vec3 phase_direction(vec3 dir, float g, vec2 u) {
+    float c;
+    if (abs(g) < 1e-3) {
+        c = 1.0 - 2.0 * u.x;
+    } else {
+        float q = (1.0 - g * g) / (1.0 - g + 2.0 * g * u.x);
+        c = clamp((1.0 + g * g - q * q) / (2.0 * g), -1.0, 1.0);
+    }
+    float s = sqrt(max(1.0 - c * c, 0.0));
+    float phi = 2.0 * PI * u.y;
+    vec3 t;
+    vec3 b;
+    basis_of(dir, t, b);
+    return normalize(t * (s * cos(phi)) + b * (s * sin(phi)) + dir * c);
+}
+
+// What of the light reaches `origin` from `origin + dir * distance`: 0 behind something, what glass and water and
+// their insides let through between, and the fog in the air
+vec3 transmitted(vec3 origin, vec3 dir, float distance) {
+    shadow.visible = 0u;
+    shadow.through = vec3(1.0);
+    shadow.optical = vec3(0.0);
+    traceRayEXT(scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xff, 1, 2, 1,
+        origin, T_MIN, dir, distance, 1);
+    if (shadow.visible != 1u) {
+        return vec3(0.0);
+    }
+    float fog = path_in_air ? fog_depth(origin, dir, distance) : 0.0;
+    return shadow.through * exp(-max(shadow.optical, vec3(0.0)) - fog);
+}
+
+// A light's number: the frame's lights first, then (with EMITTING) the emitting triangles, numbered across the parts
+const uint EMITTING = 0x80000000u;
+
+// Where emitting triangle `number` sends light towards `p` from, for its point `uv` (uniform on the triangle): the
+// direction, how far, and the light arriving (its light times its cosine towards p, over the distance squared, times
+// its area: the chance of the point is 1 / area)
+bool triangle_toward(uint number, vec2 uv, vec3 p, out vec3 to_light, out float distance, out vec3 radiance) {
+    frame_data f = pc.frame;
+    radiance = vec3(0.0);
+    to_light = vec3(0.0, 1.0, 0.0);
+    distance = 0.0;
+    // the part whose triangles include `number`: the last one starting at or before it
+    uint low = 0u;
+    uint high = f.emitter_count;
+    while (high - low > 1u) {
+        uint middle = (low + high) / 2u;
+        if (f.emitters.items[middle].start <= number) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    emitter e = f.emitters.items[low];
+    if (number < e.start || number - e.start >= e.count) {
+        return false;
+    }
+    uint t = e.list.items[number - e.start];
+    uint first = e.first_index + t * 3u;
+    vec3 corners[3];
+    for (uint k = 0u; k < 3u; k++) {
+        vec4 at = vec4(e.positions.items[e.indices.items[first + k]], 1.0);
+        corners[k] = vec3(dot(e.model[0], at), dot(e.model[1], at), dot(e.model[2], at));
+    }
+    float r = sqrt(uv.x);
+    vec3 q = corners[0] * (1.0 - r) + corners[1] * (r * (1.0 - uv.y)) + corners[2] * (r * uv.y);
+    vec3 face = cross(corners[1] - corners[0], corners[2] - corners[0]);
+    float area = 0.5 * length(face);
+    vec3 d = q - p;
+    float d2 = dot(d, d);
+    if (area <= 0.0 || d2 <= 1e-8) {
+        return false;
+    }
+    distance = sqrt(d2);
+    to_light = d / distance;
+    float facing = dot(face, -to_light) / (2.0 * area);
+    if (e.two_sided != 0u) {
+        facing = abs(facing);
+    }
+    if (facing <= 0.0) {
+        return false;
+    }
+    radiance = e.emission.items[t].rgb * facing * area / d2;
+    distance *= 0.999;
+    return dot(radiance, radiance) > 0.0;
+}
+
+// Where light `index` sends light towards `p` from, for its sample point `uv` (a sun's disc: a direction in it; an
+// emitting triangle: a point on it): the direction to it, how far (T_MAX: infinitely), and the light arriving. False
+// when none arrives
+bool light_toward(uint index, vec2 uv, vec3 p, out vec3 to_light, out float distance, out vec3 radiance) {
+    if ((index & EMITTING) != 0u) {
+        return triangle_toward(index & ~EMITTING, uv, p, to_light, distance, radiance);
+    }
+    frame_data f = pc.frame;
+    light l = f.lights.items[index];
+    uint kind = uint(l.direction_kind.w + 0.5);
+    radiance = l.color_intensity.rgb;
+    if (kind == LIGHT_DIRECTIONAL) {
+        // the sun's disc (the first directional light's) gives soft shadows; the others are points at infinity
+        vec3 axis = -normalize(l.direction_kind.xyz);
+        to_light = (f.sun.z >= 0.0 && index == uint(f.sun.z)) ? cone_direction(axis, f.sun.w, uv) : axis;
+        distance = T_MAX;
+    } else {
+        vec3 d = l.position_range.xyz - p;
+        float d2 = max(dot(d, d), 1e-8);
+        distance = sqrt(d2);
+        to_light = d / distance;
+        float range = l.position_range.w;
+        // forward_plus's falloff: the square of the distance, to 0 at the range
+        float ratio = distance / range;
+        float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+        radiance *= window * window / d2;
+        if (kind == LIGHT_SPOT) {
+            float c = dot(-to_light, normalize(l.direction_kind.xyz));
+            radiance *= smoothstep(l.cone.x, l.cone.y, c);
+        }
+        distance *= 0.999;
+    }
+    return dot(radiance, radiance) > 0.0;
+}
+
+// The surface `s` at a point: what a light sample is weighed by (metallic below 0: a point inside a medium, which
+// scatters by phase_of with g in `roughness`, `v` back along the light's way there)
+struct shading_point {
+    vec3 p;
+    vec3 n;
+    vec3 v;
+    vec3 base;
+    float metallic;
+    float roughness;
+    float specular;
+    float translucency;
+    float transmission;         // the share of glass or water: only its boundary's reflection sees the lights
+    float eta;                  // the index of refraction before the boundary over the one behind it
+};
+
+// What light `index` at `uv` sends to the eye off `sp` without its shadow, and the target value resampling weighs
+// candidates by (its brightness)
+vec3 unshadowed(shading_point sp, uint index, vec2 uv, out vec3 to_light, out float distance) {
+    vec3 radiance;
+    bool inside = sp.metallic < 0.0;
+    bool behind_too = inside || sp.translucency > 0.0;
+    if (!light_toward(index, uv, sp.p, to_light, distance, radiance) || (!behind_too && dot(sp.n, to_light) <= 0.0)) {
+        return vec3(0.0);
+    }
+    if (inside) {
+        return radiance * phase_of(dot(-sp.v, to_light), sp.roughness);
+    }
+    vec3 surface = evaluate_thin(sp.base, sp.metallic, sp.roughness, sp.specular, sp.translucency, sp.n, sp.v, to_light);
+    if (sp.transmission > 0.0) {
+        surface = surface * (1.0 - sp.transmission)
+            + dielectric_reflection(sp.n, sp.v, to_light, sp.roughness, sp.eta) * sp.transmission;
+    }
+    return radiance * surface;
+}
+
+// A reservoir being filled (weighted reservoir sampling): the light chosen and where on it, its target value, the sum
+// of the candidates' weights and how many candidates it stands for
+struct picking {
+    uint light;
+    vec2 uv;
+    float target;
+    float weights;
+    float count;
+};
+
+void consider(inout picking r, uint light_index, vec2 uv, float target, float weight, float count, inout uint seed) {
+    r.weights += weight;
+    r.count += count;
+    if (weight > 0.0 && random_float(seed) * r.weights <= weight) {
+        r.light = light_index;
+        r.uv = uv;
+        r.target = target;
+    }
+}
+
+// The chance a candidate is an emitting triangle (else one of the frame's lights): half when there are both
+float triangle_share() {
+    frame_data f = pc.frame;
+    if (f.emitter_triangles == 0u) {
+        return 0.0;
+    }
+    return f.light_count == 0u ? 1.0 : 0.5;
+}
+
+// Whether the frame has light `index` (a reused reservoir's may be gone)
+bool has_light(uint index) {
+    frame_data f = pc.frame;
+    return (index & EMITTING) != 0u ? (index & ~EMITTING) < f.emitter_triangles : index < f.light_count;
+}
+
+// `light_candidates` lights chosen at random (and where on them): the frame's lights and the emitting triangles, each
+// kind by triangle_share(), uniform within it; one kept by its brightness at `sp` (resampled importance sampling,
+// Talbot et al. 2005)
+picking resample_lights(shading_point sp, inout uint seed) {
+    frame_data f = pc.frame;
+    picking r = picking(0u, vec2(0.0), 0.0, 0.0, 0.0);
+    uint candidates = max(f.light_candidates, 1u);
+    float share = triangle_share();
+    for (uint i = 0u; i < candidates; i++) {
+        bool triangle = random_float(seed) < share;
+        uint index;
+        float chance;
+        if (triangle) {
+            index = EMITTING | min(uint(random_float(seed) * float(f.emitter_triangles)), f.emitter_triangles - 1u);
+            chance = share / float(f.emitter_triangles);
+        } else {
+            index = min(uint(random_float(seed) * float(f.light_count)), f.light_count - 1u);
+            chance = (1.0 - share) / float(f.light_count);
+        }
+        vec2 uv = random_vec2(seed);
+        vec3 to_light;
+        float distance;
+        float target = pt_luminance(unshadowed(sp, index, uv, to_light, distance));
+        // the candidate's weight: its target over the chance it was drawn
+        consider(r, index, uv, target, target / chance, 1.0, seed);
+    }
+    return r;
+}
+
+// The light the reservoir's choice sends off `sp` through its shadow ray (dimmed by glass on the way), weighed by the
+// reservoir (its weight sum over its candidates and the choice's target); `weight` out: that factor, 0 when the light
+// is shadowed
+// How much the waves focus the sun's light at `p` (camera relative) under the water: last frame's caustics map there (a
+// tent 1.5 cells wide each way around p itself, not around its cell: no blocks) over what flat water would bring, where
+// the rays that landed there came down to about the same height (else 1: what is above the floor or below it isn't
+// where they landed), fading to 1 at the map's edges
+float caustics_at(vec3 p) {
+    frame_data f = pc.frame;
+    if (f.caustics_size == 0u || uint64_t(f.previous_caustics) == 0ul || f.caustics_rays.w <= 0.0) {
+        return 1.0;
+    }
+    vec4 area = f.previous_caustics_area;
+    if (p.y >= area.w) {
+        return 1.0;
+    }
+    vec2 uv = (p.xz - area.xy) / area.z;
+    if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        return 1.0;
+    }
+    int size = int(f.caustics_size);
+    vec2 at_cells = uv * float(size) - 0.5;
+    ivec2 first = ivec2(floor(at_cells)) - 1;
+    float rays = 0.0;
+    float heights = 0.0;
+    float weights = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            ivec2 at = clamp(first + ivec2(x, y), ivec2(0), ivec2(size - 1));
+            vec2 off = abs(vec2(first + ivec2(x, y)) - at_cells);
+            float w = max(1.5 - off.x, 0.0) * max(1.5 - off.y, 0.0);
+            if (w <= 0.0) {
+                continue;
+            }
+            uint i = uint(at.y * size + at.x);
+            uint landed = f.previous_caustics.items[i];
+            rays += float(landed) * w;
+            heights += float(int(f.previous_caustics.items[uint(size * size) + i])) / 64.0 * w;
+            weights += w;
+        }
+    }
+    float focus = rays / (weights * f.caustics_rays.w);
+    // (the rays' heights: an average over those that landed, compared with where p is below the level)
+    float alike = rays > 0.0 ? 1.0 - smoothstep(1.0, 2.5, abs(heights / rays - (p.y - area.w))) : 1.0;
+    float edge = smoothstep(0.0, 0.08, min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)));
+    return max(1.0 + (focus - 1.0) * alike * edge * f.caustics_strength, 0.0);
+}
+
+// Whether a light sampled since this was last cleared was focused by the caustics map (it changes every frame)
+bool met_caustics = false;
+
+vec3 shade_choice(shading_point sp, vec3 offset_origin, picking r, out float weight) {
+    weight = 0.0;
+    if (r.target <= 0.0 || r.count <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 to_light;
+    float distance;
+    vec3 light_of = unshadowed(sp, r.light, r.uv, to_light, distance);
+    if (dot(light_of, light_of) <= 0.0) {
+        return vec3(0.0);
+    }
+    // (a light behind a thin surface: its shadow ray leaves from the back)
+    bool behind = sp.metallic >= 0.0 && dot(sp.n, to_light) < 0.0;
+    vec3 through = transmitted(behind ? offset_ray(sp.p, -sp.n) : offset_origin, to_light, distance);
+    if (dot(through, through) <= 0.0) {
+        return vec3(0.0);
+    }
+    // the sun through water (or glass) above: as much as the waves focus here
+    if (r.light == uint(pc.frame.sun.z) && pc.frame.sun.z >= 0.0
+        && (any(notEqual(shadow.through, vec3(1.0))) || any(notEqual(shadow.optical, vec3(0.0))))) {
+        through *= caustics_at(sp.p);
+        met_caustics = true;
+    }
+    weight = r.weights / (r.count * r.target);
+    return light_of * through * weight;
+}
+
+vec2 oct_wrap(vec2 v) {
+    return (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+}
+
+uint pack_normal(vec3 n) {
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 e = n.z >= 0.0 ? n.xy : oct_wrap(n.xy);
+    return packUnorm2x16(e * 0.5 + 0.5);
+}
+
+vec3 unpack_normal(uint bits) {
+    vec2 e = unpackUnorm2x16(bits) * 2.0 - 1.0;
+    vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        n.xy = oct_wrap(n.xy);
+    }
+    return normalize(n);
+}
+
+// Takes reservoir `q` (last frame's, of this pixel's surface or a neighbour's) into `r` when it was chosen for a
+// surface like `sp`'s: its light re-weighed by its brightness here, its candidates capped at `cap`
+void reuse(inout picking r, shading_point sp, reservoir q, float cap, inout uint seed) {
+    frame_data f = pc.frame;
+    if (q.count <= 0.0) {
+        return;
+    }
+    float expected = length(sp.p);
+    if (abs(q.distance - expected) > 0.1 * expected + 0.05 || dot(unpack_normal(q.normal), sp.n) < 0.9) {
+        return;
+    }
+    // its candidates count even when its light is gone or gives nothing here (as for the bounces)
+    float count = min(q.count, cap);
+    float target = 0.0;
+    if (q.weight > 0.0 && has_light(q.light)) {
+        vec3 to_light;
+        float distance;
+        target = pt_luminance(unshadowed(sp, q.light, vec2(q.u, q.v), to_light, distance));
+    }
+    consider(r, q.light, vec2(q.u, q.v), target, target * q.weight * count, count, seed);
+}
+
+// The lights at a path's first lit surface (ReSTIR DI, Bitterli et al. 2020): this frame's candidates, last frame's
+// reservoir where the surface was (`previous`, relative to last frame's camera) and a few of its neighbours', one light
+// kept and traced to; the reservoir is stored for the next frame (its weight 0 when the light was shadowed)
+vec3 reuse_lights(shading_point sp, vec3 offset_origin, vec3 previous, inout uint seed) {
+    frame_data f = pc.frame;
+    picking r = resample_lights(sp, seed);
+    float cap = 20.0 * float(max(f.light_candidates, 1u));
+    float spatial_cap = 2.0 * float(max(f.light_candidates, 1u));
+    vec2 size = f.screen.xy;
+    if (uint64_t(f.previous_reservoirs) != 0ul && f.accumulated > 0u) {
+        vec4 clip = f.previous_view_projection * vec4(previous, 1.0);
+        if (clip.w > 0.0) {
+            vec2 place = (clip.xy / clip.w * 0.5 + 0.5) * size;
+            if ((f.reuse & REUSE_TEMPORAL) != 0u && all(greaterThanEqual(place, vec2(0.0))) && all(lessThan(place, size))) {
+                uvec2 at = uvec2(place);
+                reuse(r, sp, f.previous_reservoirs.items[at.y * uint(size.x) + at.x], cap, seed);
+            }
+            if ((f.reuse & REUSE_SPATIAL) != 0u) {
+                for (uint k = 0u; k < 3u; k++) {
+                    vec2 offset = (random_vec2(seed) * 2.0 - 1.0) * 8.0;
+                    vec2 near = place + offset;
+                    if (any(lessThan(near, vec2(0.0))) || any(greaterThanEqual(near, size))) {
+                        continue;
+                    }
+                    uvec2 at = uvec2(near);
+                    reuse(r, sp, f.previous_reservoirs.items[at.y * uint(size.x) + at.x], spatial_cap, seed);
+                }
+            }
+        }
+    }
+    float weight;
+    vec3 light_of = shade_choice(sp, offset_origin, r, weight);
+    if (uint64_t(f.reservoirs) != 0ul) {
+        uvec2 pixel = gl_LaunchIDEXT.xy;
+        f.reservoirs.items[pixel.y * uint(size.x) + pixel.x] = reservoir(r.light, min(r.count, cap), weight, r.uv.x, r.uv.y,
+            length(sp.p), pack_normal(sp.n), 0.0);
+    }
+    return light_of;
+}
+
+// A bounce reservoir being filled: the point chosen, its normal and light, its target value at the surface, the sum
+// of the candidates' weights and how many they stand for, and whether it came from another pixel or frame (then its
+// visibility from here is traced)
+struct bounce_picking {
+    vec3 point;
+    vec3 normal;
+    vec3 light;
+    float target;
+    float weights;
+    float count;
+    bool reused;
+};
+
+void consider_bounce(inout bounce_picking r, vec3 point, vec3 normal, vec3 light_of, float target, float weight, float count,
+    bool reused, inout uint seed) {
+    r.weights += weight;
+    r.count += count;
+    if (weight > 0.0 && random_float(seed) * r.weights <= weight) {
+        r.point = point;
+        r.normal = normal;
+        r.light = light_of;
+        r.target = target;
+        r.reused = reused;
+    }
+}
+
+// What light `light_of` coming back from `point` sends to the eye off `sp`
+vec3 bounce_value(shading_point sp, vec3 point, vec3 light_of) {
+    vec3 d = point - sp.p;
+    float d2 = dot(d, d);
+    if (d2 <= 1e-10) {
+        return vec3(0.0);
+    }
+    vec3 l = d * inversesqrt(d2);
+    return evaluate_surface(sp.base, sp.metallic, sp.roughness, sp.specular, sp.n, sp.v, l) * light_of;
+}
+
+// Takes bounce reservoir `q` (last frame's: its points moved by the camera's move) into `r` when it was chosen for a
+// surface like `sp`'s: its light re-weighed here, times the change of solid angle its point covers seen from here
+// instead of from where it was chosen (the Jacobian of ReSTIR GI), its candidates capped at `cap`
+void reuse_bounce(inout bounce_picking r, shading_point sp, gi_reservoir q, float cap, inout uint seed) {
+    frame_data f = pc.frame;
+    if (q.count <= 0.0) {
+        return;
+    }
+    vec3 origin = q.origin - f.eye_motion.xyz;
+    float expected = length(sp.p);
+    if (abs(length(origin) - expected) > 0.1 * expected + 0.05 || dot(unpack_normal(q.origin_normal), sp.n) < 0.9) {
+        return;
+    }
+    // from here on the reservoir was filled on a surface like this one: its candidates count even when its point gives
+    // nothing here (dropping them would leave too few for the others' weights: too bright)
+    float count = min(q.count, cap);
+    float weight = 0.0;
+    float target = 0.0;
+    vec3 point = q.point - f.eye_motion.xyz;
+    if (q.weight > 0.0) {
+        vec3 to_new = sp.p - point;
+        vec3 to_old = origin - point;
+        float new2 = dot(to_new, to_new);
+        float old2 = dot(to_old, to_old);
+        float cos_new = new2 > 1e-10 ? abs(dot(q.normal, to_new)) * inversesqrt(new2) : 0.0;
+        float cos_old = old2 > 1e-10 ? abs(dot(q.normal, to_old)) * inversesqrt(old2) : 0.0;
+        float jacobian = cos_old > 1e-4 ? (cos_new * old2) / (cos_old * new2) : 0.0;
+        if (jacobian >= 0.1 && jacobian <= 10.0) {
+            target = pt_luminance(bounce_value(sp, point, q.light));
+            weight = target * q.weight * count * jacobian;
+        }
+    }
+    consider_bounce(r, point, q.normal, q.light, target, weight, count, true, seed);
+}
+
+// The light coming back from the first bounce at a path's first surface (ReSTIR GI, Ouyang et al. 2021): this path's
+// own bounce (towards `dir` with chance `pdf`, back from `point` with `light_of`), last frame's reservoir where the
+// surface was and a few of its neighbours', one kept (its visibility traced when it came from elsewhere); stored for the
+// next frame
+vec3 reuse_bounces(shading_point sp, vec3 offset_origin, vec3 previous, vec3 dir, float pdf, vec3 point, vec3 normal,
+    vec3 light_of, inout uint seed) {
+    frame_data f = pc.frame;
+    bounce_picking r = bounce_picking(vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, false);
+    float own_target = pdf > 0.0 ? pt_luminance(bounce_value(sp, point, light_of)) : 0.0;
+    consider_bounce(r, point, normal, light_of, own_target, pdf > 0.0 ? own_target / pdf : 0.0, 1.0, false, seed);
+    vec2 size = f.screen.xy;
+    if (uint64_t(f.previous_gi_reservoirs) != 0ul && f.accumulated > 0u) {
+        vec4 clip = f.previous_view_projection * vec4(previous, 1.0);
+        if (clip.w > 0.0) {
+            vec2 place = (clip.xy / clip.w * 0.5 + 0.5) * size;
+            if (all(greaterThanEqual(place, vec2(0.0))) && all(lessThan(place, size))) {
+                uvec2 at = uvec2(place);
+                reuse_bounce(r, sp, f.previous_gi_reservoirs.items[at.y * uint(size.x) + at.x], 20.0, seed);
+            }
+            for (uint k = 0u; k < 3u; k++) {
+                vec2 near = place + (random_vec2(seed) * 2.0 - 1.0) * 16.0;
+                if (any(lessThan(near, vec2(0.0))) || any(greaterThanEqual(near, size))) {
+                    continue;
+                }
+                uvec2 at = uvec2(near);
+                reuse_bounce(r, sp, f.previous_gi_reservoirs.items[at.y * uint(size.x) + at.x], 4.0, seed);
+            }
+        }
+    }
+    float weight = r.target > 0.0 && r.count > 0.0 ? r.weights / (r.count * r.target) : 0.0;
+    vec3 result = vec3(0.0);
+    if (weight > 0.0) {
+        vec3 d = r.point - sp.p;
+        float distance = length(d);
+        vec3 through = r.reused ? transmitted(offset_origin, d / distance, min(distance * 0.999, T_MAX)) : vec3(1.0);
+        if (dot(through, through) <= 0.0) {
+            weight = 0.0;
+        } else {
+            result = bounce_value(sp, r.point, r.light) * through * weight;
+        }
+    }
+    if (uint64_t(f.gi_reservoirs) != 0ul) {
+        uvec2 pixel = gl_LaunchIDEXT.xy;
+        f.gi_reservoirs.items[pixel.y * uint(size.x) + pixel.x] = gi_reservoir(r.point, weight, r.normal, min(r.count, 20.0),
+            r.light, pack_normal(sp.n), sp.p, 0.0);
+    }
+    return result;
+}
+
+// The lights at a surface without reuse: the candidates alone
+vec3 sample_lights(shading_point sp, vec3 offset_origin, inout uint seed) {
+    picking r = resample_lights(sp, seed);
+    float weight;
+    return shade_choice(sp, offset_origin, r, weight);
+}
+
+// What a surface the camera's reflection off glass or water meets sends back towards it (along `dir`): its own light, the
+// lights at it and the sky's and environment's light around it (not traced further: what it shows has to come the same
+// every frame, so the reflection doesn't flicker or drag behind as the water moves). Glass or water met again (a wave
+// beyond) shows the sky it reflects and, through the rest, its inside lit by the sky and the sun once (single
+// scattering of a deep inside). `rough_off` is whether the reflection was off a rough boundary (its lights sampled
+// there: a triangle the lights sample isn't added again)
+vec3 reflected_surface(vec3 origin, vec3 dir, bool rough_off, inout uint seed) {
+    frame_data f = pc.frame;
+    vec3 emission = first_emission();
+    if (rough_off && (payload.flags & HIT_SAMPLED_LIGHT) != 0u && f.emitter_triangles > 0u) {
+        emission = vec3(0.0);
+    }
+    if ((payload.flags & INSTANCE_UNLIT) != 0u) {
+        return emission;
+    }
+    vec3 p = origin + dir * payload.t;
+    vec3 n = payload.normal;
+    if (payload.transmission > 0.0) {
+        float eta = (payload.flags & HIT_BACK_FACE) != 0u ? payload.ior : 1.0 / max(payload.ior, 1.0);
+        float reflected = dielectric_fresnel(max(dot(n, -dir), 0.0), eta);
+        vec3 extinction = payload.absorption + payload.scattering;
+        vec3 albedo_inside = payload.scattering / max(extinction, vec3(1e-6));
+        vec3 sun_light = vec3(0.0);
+        if (f.sun.z >= 0.0) {
+            light s = f.lights.items[uint(f.sun.z)];
+            sun_light = s.color_intensity.rgb * max(-s.direction_kind.y, 0.0) / (4.0 * PT_PI);
+        }
+        vec3 inside = albedo_inside * (0.5 * sky_light(vec3(0.0, 1.0, 0.0), false, false) + sun_light);
+        return emission + reflected * sky_light(reflect(dir, n), false, false)
+            + (1.0 - reflected) * payload.transmission * inside;
+    }
+    vec3 direct = vec3(0.0);
+    if (f.light_count > 0u || f.emitter_triangles > 0u) {
+        shading_point sp = shading_point(p, n, -dir, payload.base_color, payload.metallic, payload.roughness, payload.specular,
+            payload.translucency, 0.0, 1.0);
+        direct = sample_lights(sp, offset_ray(p, payload.geometric), seed);
+    }
+    // the sky over it and the ground's light under it, as a dull surface takes them
+    vec3 around = 0.5 * (1.0 + n.y) * sky_light(vec3(0.0, 1.0, 0.0), false, false) + 0.5 * (1.0 - n.y) * f.ambient_below.rgb;
+    return emission + direct + payload.base_color * (1.0 - payload.metallic) * around;
+}
+
+// The caustics map: this launch's share of the sun's rays (a square grid at the water's level, each ray through a random
+// point of its cell, started far above it along the sun's direction), each through the first surface that lets light
+// through (the instance mask: nothing else stops it, that's the shadow rays' part) and bent there by its normal and
+// index (the waves), then on to what it lands on: counted in the map's cell there, with the height it landed at
+void trace_caustics(uint thread, uint threads, inout uint seed) {
+    frame_data f = pc.frame;
+    if (f.caustics_size == 0u || uint64_t(f.caustics) == 0ul || f.sun.z < 0.0) {
+        return;
+    }
+    vec3 down = f.lights.items[uint(f.sun.z)].direction_kind.xyz;
+    if (down.y >= -0.05) {
+        return;
+    }
+    uint side = f.caustics_photons;
+    uint size = f.caustics_size;
+    for (uint i = thread; i < side * side; i += threads) {
+        vec2 spot = (vec2(float(i % side), float(i / side)) + random_vec2(seed)) / float(side);
+        vec3 at_level = vec3(f.caustics_rays.x + spot.x * f.caustics_rays.z, f.caustics_area.w, f.caustics_rays.y + spot.y * f.caustics_rays.z);
+        vec3 origin = at_level - down * 40.0;
+        payload.cone_width = 0.0;
+        payload.cone_spread = 0.0;
+        payload.seed = pcg_hash(seed + i);
+        payload.flags = 0u;
+        payload.opacity = 1.0;
+        payload.transmission = 0.0;
+        payload.translucency = 0.0;
+        traceRayEXT(scene, gl_RayFlagsNoneEXT, MASK_REFRACTS, 0, 2, 0, origin, T_MIN, down, 80.0, 0);
+        if (payload.t < 0.0 || payload.transmission <= 0.0 || (payload.flags & HIT_BACK_FACE) != 0u) {
+            continue;
+        }
+        vec3 p = origin + down * payload.t;
+        vec3 n = payload.normal;
+        vec3 bent = refract(down, n, 1.0 / max(payload.ior, 1.0));
+        if (dot(bent, bent) <= 0.0 || dot(bent, payload.geometric) >= 0.0) {
+            continue;
+        }
+        vec3 start = offset_ray(p, -payload.geometric);
+        payload.flags = 0u;
+        payload.opacity = 1.0;
+        payload.transmission = 0.0;
+        payload.translucency = 0.0;
+        traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xff, 0, 2, 0, start, T_MIN, bent, 300.0, 0);
+        if (payload.t < 0.0) {
+            continue;
+        }
+        vec3 q = start + bent * payload.t;
+        vec2 uv = (q.xz - f.caustics_area.xy) / f.caustics_area.z;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+            continue;
+        }
+        uvec2 cell = min(uvec2(uv * float(size)), uvec2(size - 1u));
+        uint index = cell.y * size + cell.x;
+        atomicAdd(f.caustics.items[index], 1u);
+        atomicAdd(f.caustics.items[size * size + index], uint(int(round(clamp(q.y - f.caustics_area.w, -1000.0, 1000.0) * 64.0))));
+    }
+}
+
+#ifdef HOSTED_LIGHTING
+
+// A pixel of the host's image (through its middle, as the host rasterizes): the first surface the host draws as opaque
+// (glass and water, which it draws over that, aren't in the way: the instance mask), the sun's light reaching it (four
+// points of its disc, the same every frame and turned per pixel, so soft edges don't flicker; dimmed by what it goes
+// through, focused by the waves' caustics under water) and, on a smooth surface, what it reflects (the sky without the
+// sun's disc, the host draws the sun's highlight itself; a surface met: its own light, its lights and the light around
+// it). Written as path_tracer::lighting_texel
+void main() {
+    frame_data f = pc.frame;
+    uvec2 pixel = gl_LaunchIDEXT.xy;
+    uint seed = pcg_hash(pixel.x + pcg_hash(pixel.y + pcg_hash(f.frame)));
+    trace_caustics(pixel.y * gl_LaunchSizeEXT.x + pixel.x, gl_LaunchSizeEXT.x * gl_LaunchSizeEXT.y, seed);
+    vec2 ndc = (vec2(pixel) + 0.5) * f.screen.zw * 2.0 - 1.0;
+    vec4 aim = f.inverse_projection * vec4(ndc, 1.0, 1.0);
+    vec3 dir = normalize((f.camera_to_world * vec4(normalize(aim.xyz / aim.w), 0.0)).xyz);
+    vec3 sun_through = vec3(1.0);
+    vec3 reflected = vec3(0.0);
+    bool reflects = false;
+    float distance = 0.0;
+    payload.cone_width = 0.0;
+    payload.cone_spread = f.pixel_spread;
+    payload.seed = seed;
+    payload.flags = 0u;
+    payload.opacity = 1.0;
+    payload.transmission = 0.0;
+    payload.translucency = 0.0;
+    traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xffu ^ MASK_REFRACTS, 0, 2, 0, vec3(0.0), T_MIN, dir, T_MAX, 0);
+    if (payload.t >= 0.0) {
+        distance = payload.t;
+        vec3 p = dir * payload.t;
+        vec3 n = payload.normal;
+        vec3 geometric = payload.geometric;
+        float roughness = payload.roughness;
+        if ((f.lighting_flags & LIGHTING_SHADOWS) != 0u && f.sun.z >= 0.0) {
+            light s = f.lights.items[uint(f.sun.z)];
+            vec3 to_sun = normalize(-s.direction_kind.xyz);
+            vec3 t;
+            vec3 b;
+            basis_of(to_sun, t, b);
+            float turn = float(pcg_hash(pixel.x * 73u + pixel.y * 9277u) & 1023u) / 1024.0 * 2.0 * PT_PI;
+            vec3 sum = vec3(0.0);
+            for (uint k = 0u; k < 4u; k++) {
+                float angle = turn + float(k) * 0.5 * PT_PI;
+                float radius = sqrt((float(k) + 0.5) / 4.0) * f.sun.w;
+                vec3 d = normalize(to_sun + (t * cos(angle) + b * sin(angle)) * radius);
+                path_in_air = dot(f.camera_absorption.xyz, f.camera_absorption.xyz) <= 0.0;
+                vec3 through = transmitted(offset_ray(p, geometric), d, T_MAX);
+                if (any(notEqual(shadow.through, vec3(1.0))) || any(notEqual(shadow.optical, vec3(0.0)))) {
+                    through *= caustics_at(p);
+                }
+                sum += through;
+            }
+            sun_through = sum * 0.25;
+        }
+        if ((f.lighting_flags & LIGHTING_REFLECTIONS) != 0u && roughness < 0.4) {
+            vec3 r = reflect(dir, n);
+            float across = dot(r, geometric);
+            if (across <= 0.0) {
+                r = normalize(r - geometric * (2.0 * across - 1e-3));
+            }
+            vec3 r_origin = offset_ray(p, geometric);
+            payload.cone_width = f.pixel_spread * distance;
+            payload.cone_spread = f.pixel_spread + roughness * roughness * 0.5;
+            payload.seed = pcg_hash(seed + 7177u);
+            payload.flags = 0u;
+            payload.opacity = 1.0;
+            payload.transmission = 0.0;
+            payload.translucency = 0.0;
+            traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xff, 0, 2, 0, r_origin, T_MIN, r, T_MAX, 0);
+            reflected = payload.t < 0.0 ? sky_light(r, false, false) : reflected_surface(r_origin, r, false, seed);
+            reflects = true;
+        }
+    }
+    sun_through = min(sun_through, vec3(HALF_MAX));
+    reflected = min(reflected, vec3(HALF_MAX));
+    f.lighting.items[pixel.y * f.lighting_width + pixel.x] = uvec4(packHalf2x16(sun_through.rg),
+        packHalf2x16(vec2(sun_through.b, reflected.r)), packHalf2x16(reflected.gb), floatBitsToUint(reflects ? distance : -distance));
+
+    // the glass or water in front of it (which the host draws over it): the surface its mirror reflection meets, for its
+    // material's traced_reflection. Only a surface that lets no light through: the sky and the waves beyond are the
+    // material's own (it knows how its water and its sky look; the traced ones are another renderer's idea of them)
+    if ((f.lighting_flags & LIGHTING_REFLECTIONS) != 0u) {
+        float glass = 0.0;
+        vec3 mirrored = vec3(0.0);
+        payload.cone_width = 0.0;
+        payload.cone_spread = f.pixel_spread;
+        payload.seed = pcg_hash(seed + 31u);
+        payload.flags = 0u;
+        payload.opacity = 1.0;
+        payload.transmission = 0.0;
+        payload.translucency = 0.0;
+        traceRayEXT(scene, gl_RayFlagsNoneEXT, MASK_REFRACTS, 0, 2, 0, vec3(0.0), T_MIN, dir, distance > 0.0 ? distance : T_MAX, 0);
+        if (payload.t >= 0.0 && payload.transmission > 0.0 && (payload.flags & HIT_BACK_FACE) == 0u) {
+            float at = payload.t;
+            vec3 p = dir * payload.t;
+            vec3 geometric = payload.geometric;
+            vec3 r = reflect(dir, payload.normal);
+            float across = dot(r, geometric);
+            if (across <= 0.0) {
+                r = normalize(r - geometric * (2.0 * across - 1e-3));
+            }
+            vec3 r_origin = offset_ray(p, geometric);
+            payload.cone_width = f.pixel_spread * at;
+            payload.cone_spread = f.pixel_spread;
+            payload.seed = pcg_hash(seed + 7177u);
+            payload.flags = 0u;
+            payload.opacity = 1.0;
+            payload.transmission = 0.0;
+            payload.translucency = 0.0;
+            traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xff, 0, 2, 0, r_origin, T_MIN, r, T_MAX, 0);
+            if (payload.t >= 0.0 && !(payload.transmission > 0.0)) {
+                glass = at;
+                mirrored = min(reflected_surface(r_origin, r, false, seed), vec3(HALF_MAX));
+            }
+        }
+        uint pixels = f.lighting_width * uint(f.screen.y);
+        f.lighting.items[pixels + pixel.y * f.lighting_width + pixel.x] = uvec4(packHalf2x16(mirrored.rg),
+            packHalf2x16(vec2(mirrored.b, 0.0)), 0u, floatBitsToUint(glass));
+    }
+}
+
+#else
+
+void main() {
+    frame_data f = pc.frame;
+    uvec2 pixel = gl_LaunchIDEXT.xy;
+    vec2 size = f.screen.xy;
+    uint seed = pcg_hash(pixel.x + pcg_hash(pixel.y + pcg_hash(f.frame)));
+    trace_caustics(pixel.y * gl_LaunchSizeEXT.x + pixel.x, gl_LaunchSizeEXT.x * gl_LaunchSizeEXT.y, seed);
+
+    vec3 lighting = vec3(0.0);           // the samples' light at their first surface
+    vec3 own = vec3(0.0);                // what their first surface sent itself
+    vec4 first_values = vec4(0.0);
+    float first_t = 0.0;
+    vec3 first_normal = vec3(0.0);
+    vec3 first_albedo = vec3(0.0);
+    vec3 first_previous = vec3(0.0);
+    vec3 first_direction = vec3(0.0);
+    uint first_flags = 0u;
+    uint deepest = 0u;
+    bool stored = false;                 // this pixel's reservoir written
+    bool stored_bounce = false;          // and its bounce reservoir
+    for (uint s = 0u; s < f.samples; s++) {
+        // a ray through a random point of the pixel (the first sample of a new accumulation through its middle)
+        vec2 jitter = (f.accumulated == 0u && s == 0u) ? vec2(0.5) : random_vec2(seed);
+        vec2 ndc = (vec2(pixel) + jitter) * f.screen.zw * 2.0 - 1.0;
+        vec4 target = f.inverse_projection * vec4(ndc, 1.0, 1.0);
+        vec3 dir = normalize((f.camera_to_world * vec4(normalize(target.xyz / target.w), 0.0)).xyz);
+        vec3 origin = vec3(0.0);
+
+        vec3 radiance = vec3(0.0);
+        vec3 sample_own = vec3(0.0);
+        vec3 sample_albedo = vec3(1.0);
+        vec3 throughput = vec3(1.0);
+        float cone_width = 0.0;
+        float cone_spread = f.pixel_spread;
+        bool specular_bounce = true;     // the last bounce saw directly what it hits (the camera, a mirror)
+        bool first = true;               // the path is still before its first surface
+        uint bounce = 0u;                // surfaces the path bounced off (not those it went through)
+        uint crossings = 0u;             // translucent surfaces it went through
+        uint passes = 0u;                // smooth boundaries of glass and water it went through or off (up to 8 don't
+                                         // count as bounces: a droplet's insides take a few)
+        bool passed = false;
+        vec3 seen_through = vec3(1.0);   // what the camera's way to its surface lets through (fog, water)
+        // the first bounce resampled (ReSTIR GI): the path's light before it, its throughput after it, the surface, the
+        // direction and its chance, and where the light came back from
+        bool resampled = false;
+        bool returned = false;
+        vec3 medium = f.camera_absorption.xyz;              // what the inside the path is in (glass, water) takes per metre
+        vec3 medium_scattering = f.camera_scattering.xyz;   // and sends off in other directions
+        float medium_ior = dot(medium, medium) > 0.0 ? 1.333 : 1.0;    // its index of refraction (the camera's water)
+        // the inside around it (glass in water: the water; one level kept, air beyond)
+        vec3 outer_absorption = vec3(0.0);
+        vec3 outer_scattering = vec3(0.0);
+        float outer_ior = 1.0;
+        vec3 before_bounce = vec3(0.0);
+        vec3 after_bounce = vec3(1.0);
+        shading_point bounce_at;
+        vec3 bounce_origin = vec3(0.0);
+        vec3 bounce_previous = vec3(0.0);
+        vec3 bounce_dir = vec3(0.0);
+        float bounce_pdf = 0.0;
+        vec3 return_point = vec3(0.0);
+        vec3 return_normal = vec3(0.0);
+        while (true) {
+            // a path whose light is all but gone (deep in water that takes it) stops: what it could still bring can't
+            // be seen
+            if (max(throughput.r, max(throughput.g, throughput.b)) < 1e-4) {
+                break;
+            }
+            payload.cone_width = cone_width;
+            payload.cone_spread = cone_spread;
+            payload.seed = pcg_hash(seed + bounce * 16u + crossings + passes * 97u);
+            payload.flags = 0u;
+            payload.opacity = 1.0;
+            payload.transmission = 0.0;
+            payload.translucency = 0.0;
+            traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xff, 0, 2, 0, origin, T_MIN, dir, T_MAX, 0);
+            if (resampled && !returned) {
+                // where the first bounce's light comes back from (the sky: far along the direction)
+                returned = true;
+                return_point = payload.t < 0.0 ? origin + dir * 1.0e4 : origin + dir * payload.t;
+                return_normal = payload.t < 0.0 ? -dir : payload.geometric;
+            }
+
+            // the camera's ray: its surface is the pixel's first surface whatever happens on the way (so the history
+            // follows it), and what the fog and the water it's in let through to it is worked out here, not by chance,
+            // so its own light and the sky behind don't flicker. Seen through fog or water, the sky is a far surface
+            // (its light scattered on the way then has a place to stay in the history).
+            bool in_fog = f.fog_color.w > 0.0 && dot(medium, medium) <= 0.0 && dot(medium_scattering, medium_scattering) <= 0.0;
+            if (first) {
+                float far_t = payload.t < 0.0 ? 1.0e4 : payload.t;
+                float start = min(f.fog.z, far_t);
+                seen_through = exp(-(medium + medium_scattering) * far_t)
+                    * (in_fog ? exp(-fog_depth(origin + dir * start, dir, far_t - start)) : 1.0);
+                bool hazy = in_fog || dot(medium + medium_scattering, medium + medium_scattering) > 0.0;
+                if (payload.t >= 0.0) {
+                    // the albedo the light is divided by: never 0, so dark surfaces keep their light
+                    sample_albedo = mix(max(payload.base_color, vec3(0.04)), vec3(1.0), payload.transmission);
+                } else {
+                    sample_albedo = vec3(1.0);
+                }
+                if (s == 0u && (payload.t >= 0.0 || hazy)) {
+                    first_t = far_t;
+                    first_normal = payload.t >= 0.0 ? payload.normal : -dir;
+                    first_albedo = sample_albedo;
+                    first_previous = payload.t >= 0.0 ? payload.previous : dir * far_t + f.eye_motion.xyz;
+                    first_direction = dir;
+                    first_flags = payload.t >= 0.0 ? payload.flags : 0u;
+                    // the view's value: base colour, normal, roughness, emissive
+                    if (payload.t >= 0.0) {
+                        if (f.view_mode == 1u) {
+                            first_values = vec4(payload.base_color, 1.0);
+                        } else if (f.view_mode == 2u) {
+                            first_values = vec4(payload.normal * 0.5 + 0.5, 1.0);
+                        } else if (f.view_mode == 3u) {
+                            first_values = vec4(vec3(payload.roughness), 1.0);
+                        } else if (f.view_mode == 4u) {
+                            first_values = vec4(payload.emissive, 1.0);
+                        }
+                    }
+                }
+            }
+
+            // where the light scatters on the way, if it does: inside water or glass that scatters, by the distance one
+            // channel picked at random would go, weighed against all three's chances (spectral MIS); in the air, in
+            // the environment's fog (grey: where its optical depth reaches what a random number asks, from its start
+            // on the camera's rays; its own light where it scatters). There the lights are sampled and the path goes
+            // on in a direction by the medium's phase function. A medium that only takes light dims the way below.
+            bool scatters = false;
+            vec3 x = vec3(0.0);
+            float d = 0.0;
+            float g = 0.0;
+            float t_end = payload.t < 0.0 ? 1.0e30 : payload.t;
+            if (dot(medium_scattering, medium_scattering) > 0.0) {
+                vec3 extinction = medium + medium_scattering;
+                float sigma = extinction[min(uint(random_float(seed) * 3.0), 2u)];
+                d = sigma > 0.0 ? -log(max(1.0 - random_float(seed), 1e-30)) / sigma : 1.0e30;
+                if (d < t_end) {
+                    vec3 kept = exp(-extinction * d);
+                    throughput *= medium_scattering * kept / max(dot(extinction * kept, vec3(1.0 / 3.0)), 1e-30);
+                    scatters = true;
+                } else {
+                    vec3 kept = exp(-extinction * min(t_end, 1.0e4));
+                    throughput *= kept / max(dot(kept, vec3(1.0 / 3.0)), 1e-30);
+                }
+            } else if (in_fog) {
+                float start = (bounce == 0u && first) ? min(f.fog.z, t_end) : 0.0;
+                float travel = fog_distance(origin + dir * start, dir, -log(max(1.0 - random_float(seed), 1e-30)));
+                d = start + travel;
+                if (travel < 1.0e29 && d < t_end) {
+                    radiance += throughput * f.fog_color.rgb;
+                    throughput *= f.fog.w;
+                    g = FOG_PHASE;
+                    scatters = true;
+                }
+            }
+            if (scatters) {
+                x = origin + dir * d;
+                cone_width += cone_spread * d;
+                deepest = max(deepest, bounce + 1u);
+                if (first) {
+                    // the light scattered before the camera's ray met its surface: that surface's own light (or the
+                    // sky's) as much of it as comes through
+                    first = false;
+                    sample_own = seen_through * (payload.t < 0.0 ? sky_light(dir, true, true) : first_emission());
+                }
+                path_in_air = dot(medium, medium) <= 0.0 && dot(medium_scattering, medium_scattering) <= 0.0;
+                shading_point inside = shading_point(x, -dir, -dir, vec3(1.0), -1.0, g, 0.0, 0.0, 0.0, 1.0);
+                vec3 direct = (f.light_count > 0u || f.emitter_triangles > 0u) ? sample_lights(inside, x, seed) : vec3(0.0);
+                float l = pt_luminance(direct);
+                if (bounce > 0u && f.indirect_clamp > 0.0 && l > f.indirect_clamp) {
+                    direct *= f.indirect_clamp / l;
+                }
+                radiance += throughput * direct;
+                if (bounce == f.bounces) {
+                    break;
+                }
+                bounce++;
+                dir = phase_direction(dir, g, random_vec2(seed));
+                origin = x;
+                specular_bounce = false;
+                cone_spread += 0.5;
+                float keep = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
+                if (float(bounce) >= f.roulette) {
+                    if (random_float(seed) >= keep) {
+                        break;
+                    }
+                    throughput /= keep;
+                }
+                continue;
+            }
+
+            if (payload.t < 0.0) {
+                // (a way out of water or glass that never ends: all of it taken, but where the inside takes nothing)
+                if (dot(medium_scattering, medium_scattering) <= 0.0) {
+                    throughput *= exp(-medium * 1.0e4);
+                }
+                vec3 sky = sky_light(dir, specular_bounce, bounce == 0u);
+                if (first) {
+                    sample_own = seen_through * sky;
+                    if (s == 0u) {
+                        first_values = vec4(sample_own, 0.0);
+                    }
+                } else {
+                    radiance += throughput * sky;
+                }
+                break;
+            }
+            vec3 p = origin + dir * payload.t;
+            if (dot(medium_scattering, medium_scattering) <= 0.0) {
+                throughput *= exp(-medium * payload.t);
+            }
+            vec3 v = -dir;
+            // a shading normal turned away from the eye (a ray grazing a smooth sphere's outline): bent back until it
+            // faces it a little, so the point is lit rather than black
+            vec3 n = payload.normal;
+            float facing_eye = dot(n, v);
+            if (facing_eye < 0.02) {
+                n = normalize(n + v * (0.02 - facing_eye));
+            }
+            vec3 base = payload.base_color;
+            deepest = max(deepest, bounce + 1u);
+
+            // a translucent surface sends its light weighed by its opacity (as blending does), and the path goes on
+            // through it with the rest's chance: the first surface stays the same however the path goes on
+            bool blended = (payload.flags & INSTANCE_BLENDED) != 0u;
+            float opacity = blended ? clamp(payload.opacity, 0.0, 1.0) : 1.0;
+            vec3 emission = payload.emissive * opacity;
+            // a triangle the lights sample, met after a rough bounce: the bounce before took its light already
+            if (!first && !specular_bounce && (payload.flags & HIT_SAMPLED_LIGHT) != 0u && f.emitter_triangles > 0u) {
+                emission = vec3(0.0);
+            }
+            bool unlit = (payload.flags & INSTANCE_UNLIT) != 0u;
+            if (unlit) {
+                emission += base * opacity;
+            }
+            // the camera's own ray at its surface: glass and water there reflect into the light that isn't accumulated
+            bool camera_surface = first;
+            if (first) {
+                sample_own = seen_through * emission;
+            } else {
+                radiance += throughput * emission;
+            }
+            first = false;
+            if (blended && crossings < 8u && random_float(seed) >= opacity) {
+                crossings++;
+                origin = offset_ray(p, -payload.geometric);
+                cone_width += cone_spread * payload.t;
+                continue;
+            }
+            if (unlit || bounce == f.bounces) {
+                break;
+            }
+
+            float metallic = payload.metallic;
+            float roughness = payload.roughness;
+            float specular = payload.specular;
+            vec3 next_origin = offset_ray(p, payload.geometric);
+            // glass or water the camera sees directly: what its boundary reflects (the lights, the sky, what it shows)
+            // is worked out in full every frame and kept out of the history, which only holds the light that came
+            // through it: a reflection doesn't move with the surface, so averaged over frames it would smear
+            bool reflection_apart = camera_surface && payload.transmission > 0.0 && roughness < 0.3;
+
+            // the lights: at the first sample's first lit surface reused across frames and pixels
+            vec3 direct = vec3(0.0);
+            met_caustics = false;
+            if (f.light_count > 0u || f.emitter_triangles > 0u) {
+                path_in_air = dot(medium, medium) <= 0.0 && dot(medium_scattering, medium_scattering) <= 0.0;
+                shading_point sp = shading_point(p, n, v, base, metallic, roughness, specular, payload.translucency,
+                    payload.transmission, (payload.flags & HIT_BACK_FACE) != 0u ? payload.ior / outer_ior : medium_ior / payload.ior);
+                if (s == 0u && bounce == 0u && passes == 0u && (f.reuse & (REUSE_TEMPORAL | REUSE_SPATIAL)) != 0u) {
+                    direct = reuse_lights(sp, next_origin, payload.previous, seed);
+                    stored = true;
+                } else {
+                    direct = sample_lights(sp, next_origin, seed);
+                }
+            }
+            if (bounce > 0u && f.indirect_clamp > 0.0) {
+                float l = pt_luminance(throughput * direct);
+                if (l > f.indirect_clamp) {
+                    direct *= f.indirect_clamp / l;
+                }
+            }
+            if (reflection_apart) {
+                sample_own += seen_through * direct;
+            } else {
+                radiance += throughput * direct;
+            }
+            // (the camera's surface lit by the waves' caustics: its light changes every frame, as a moving one's)
+            if (camera_surface && met_caustics && s == 0u) {
+                first_flags |= INSTANCE_CHANGED;
+            }
+
+            // the next direction: through the boundary or off it (by the transmission's chance; its specular_bounce
+            // stays: lights it leads to are met as the bounce before would have met them), or the surface model's
+            vec3 l;
+            if (payload.transmission > 0.0 && random_float(seed) < payload.transmission) {
+                vec3 t;
+                vec3 b;
+                basis_of(n, t, b);
+                vec3 ve = vec3(dot(v, t), dot(v, b), dot(v, n));
+                float alpha = alpha_of(roughness);
+                vec3 hl = ggx_visible_normal(ve, alpha, random_vec2(seed));
+                vec3 h = normalize(t * hl.x + b * hl.y + n * hl.z);
+                // (from the inside the path is in to what is behind the surface: the outer inside when leaving)
+                bool leaving = (payload.flags & HIT_BACK_FACE) != 0u;
+                float eta = leaving ? payload.ior / outer_ior : medium_ior / payload.ior;
+                vec3 bent = refract(-v, h, eta);
+                float reflected = dot(bent, bent) <= 0.0 ? 1.0 : dielectric_fresnel(max(dot(v, h), 0.0), eta);
+                bool reflects = random_float(seed) < reflected;
+                float split = 1.0;
+                // the camera's ray on glass or water: where its reflection reaches the sky, the sky's share comes in
+                // here and the path goes on through (sky and deep water mix smoothly instead of as specks of either)
+                if (bounce == 0u && reflected < 1.0) {
+                    vec3 r = reflect(-v, h);
+                    float r_across = dot(r, payload.geometric);
+                    if (r_across <= 0.0) {
+                        r = normalize(r - payload.geometric * (2.0 * r_across + 1e-3));
+                    }
+                    radiance_payload hit_here = payload;
+                    payload.cone_width = cone_width + cone_spread * hit_here.t;
+                    payload.cone_spread = cone_spread;
+                    payload.seed = pcg_hash(seed + 7177u);
+                    payload.flags = 0u;
+                    payload.opacity = 1.0;
+                    payload.transmission = 0.0;
+                    payload.translucency = 0.0;
+                    vec3 r_origin = offset_ray(p, hit_here.geometric);
+                    traceRayEXT(scene, gl_RayFlagsNoneEXT, 0xff, 0, 2, 0, r_origin, T_MIN, r, T_MAX, 0);
+                    bool to_sky = payload.t < 0.0;
+                    // what the reflection meets: the camera's glass or water shows it in full (outside the history)
+                    vec3 met = reflection_apart && !to_sky ? reflected_surface(r_origin, r, roughness >= 0.05, seed) : vec3(0.0);
+                    payload = hit_here;
+                    if (reflection_apart) {
+                        vec3 shown = to_sky ? sky_light(r, roughness < 0.05 && specular_bounce, false) : met;
+                        sample_own += seen_through * (reflected * smith_g1(abs(dot(n, r)), alpha * alpha)) * shown;
+                        reflects = false;
+                        split = 1.0 - reflected;
+                    } else if (to_sky) {
+                        radiance += throughput * (reflected * smith_g1(abs(dot(n, r)), alpha * alpha))
+                            * sky_light(r, roughness < 0.05 && specular_bounce, false);
+                        reflects = false;
+                        split = 1.0 - reflected;
+                    }
+                }
+                l = reflects ? reflect(-v, h) : normalize(bent);
+                // a ripple's normal can send the way to the wrong side of the surface: mirrored back across it (rather
+                // than lost, which leaves black specks on wavy water)
+                float across = dot(l, payload.geometric);
+                if (reflects ? across <= 0.0 : across >= 0.0) {
+                    l = normalize(l - payload.geometric * (2.0 * across + (reflects ? 1e-3 : -1e-3)));
+                }
+                // off a rough boundary its lights were sampled (dielectric_reflection); off a near mirror paths meet them
+                if (reflects && roughness >= 0.05) {
+                    specular_bounce = false;
+                }
+                if (roughness < 0.1 && passes < 8u) {
+                    passes++;
+                    passed = true;
+                }
+                // the visible normals' weight (Smith's masking towards l), the colour on the way in
+                throughput *= smith_g1(abs(dot(n, l)), alpha * alpha) * split
+                    * (reflects || leaving ? vec3(1.0) : clamp(base, vec3(0.0), vec3(1.0)));
+                if (!reflects) {
+                    // going in, the inside it was in is kept (glass in water); going out, it is back in that one
+                    if (leaving) {
+                        medium = outer_absorption;
+                        medium_scattering = outer_scattering;
+                        medium_ior = outer_ior;
+                        outer_absorption = vec3(0.0);
+                        outer_scattering = vec3(0.0);
+                        outer_ior = 1.0;
+                    } else {
+                        outer_absorption = medium;
+                        outer_scattering = medium_scattering;
+                        outer_ior = medium_ior;
+                        medium = payload.absorption;
+                        medium_scattering = payload.scattering;
+                        medium_ior = payload.ior;
+                    }
+                    next_origin = offset_ray(p, -payload.geometric);
+                }
+            } else {
+                float chance = specular_chance(base, metallic, specular, n, v);
+                // a thin translucent surface: half its translucency's chance through to its other side (Lambert)
+                float through_chance = payload.translucency * (1.0 - metallic) * 0.5;
+                if (through_chance > 0.0 && random_float(seed) < through_chance) {
+                    l = cosine_direction(-n, random_vec2(seed));
+                    if (dot(l, payload.geometric) >= 0.0) {
+                        break;
+                    }
+                    throughput *= evaluate_thin(base, metallic, roughness, specular, payload.translucency, n, v, l)
+                        / (through_chance * -dot(n, l) / PT_PI);
+                    next_origin = offset_ray(p, -payload.geometric);
+                    specular_bounce = false;
+                } else {
+                    bool chose_specular = random_float(seed) < chance;
+                    if (chose_specular) {
+                        vec3 t;
+                        vec3 b;
+                        basis_of(n, t, b);
+                        vec3 ve = vec3(dot(v, t), dot(v, b), dot(v, n));
+                        vec3 h = ggx_visible_normal(ve, alpha_of(roughness), random_vec2(seed));
+                        vec3 hw = normalize(t * h.x + b * h.y + n * h.z);
+                        l = reflect(-v, hw);
+                    } else {
+                        l = cosine_direction(n, random_vec2(seed));
+                    }
+                    float pdf = surface_pdf(base, metallic, roughness, specular, n, v, l, chance);
+                    if (pdf <= 1e-6 || dot(l, payload.geometric) <= 0.0) {
+                        break;
+                    }
+                    if (s == 0u && bounce == 0u && passes == 0u && (f.reuse & REUSE_BOUNCES) != 0u && roughness >= 0.25
+                        && dot(medium_scattering, medium_scattering) <= 0.0 && payload.translucency <= 0.0) {
+                        resampled = true;
+                        before_bounce = radiance;
+                        bounce_at = shading_point(p, n, v, base, metallic, roughness, specular, 0.0, 0.0, 1.0);
+                        bounce_origin = next_origin;
+                        bounce_previous = payload.previous;
+                        bounce_dir = l;
+                        bounce_pdf = pdf;
+                    }
+                    throughput *= evaluate_thin(base, metallic, roughness, specular, payload.translucency, n, v, l)
+                        / (pdf * (1.0 - through_chance));
+                    if (resampled && bounce == 0u) {
+                        after_bounce = throughput;
+                    }
+                    specular_bounce = chose_specular && roughness < 0.1;
+                }
+            }
+
+            // Russian roulette: dim paths end early, the others carry more
+            if (float(bounce) >= f.roulette) {
+                float keep = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+                if (random_float(seed) > keep) {
+                    break;
+                }
+                throughput /= keep;
+            }
+
+            // the cone grows by the distance it went and spreads more off rough surfaces
+            cone_width += cone_spread * payload.t;
+            cone_spread += roughness * roughness * 0.5;
+            origin = next_origin;
+            dir = l;
+            if (!passed) {
+                bounce++;
+            }
+            passed = false;
+        }
+        if (resampled) {
+            // the light that came back along the first bounce, resampled with last frame's and the neighbours'
+            vec3 came_back = (radiance - before_bounce) / max(after_bounce, vec3(1e-6));
+            if (!returned || any(isnan(came_back)) || any(isinf(came_back))) {
+                came_back = vec3(0.0);
+                return_point = bounce_at.p + bounce_dir;
+                return_normal = -bounce_dir;
+            }
+            path_in_air = dot(f.camera_absorption.xyz, f.camera_absorption.xyz) <= 0.0;
+            radiance = before_bounce + reuse_bounces(bounce_at, bounce_origin, bounce_previous, bounce_dir, bounce_pdf,
+                return_point, return_normal, max(came_back, vec3(0.0)), seed);
+            stored_bounce = true;
+        }
+        if (!(any(isnan(radiance)) || any(isinf(radiance)))) {
+            lighting += radiance;
+            own += sample_own;
+        }
+    }
+
+    // no lit surface: an empty reservoir (last frame's mustn't be taken for this one)
+    if (!stored && (f.reuse & (REUSE_TEMPORAL | REUSE_SPATIAL)) != 0u && uint64_t(f.reservoirs) != 0ul) {
+        f.reservoirs.items[pixel.y * uint(size.x) + pixel.x] = reservoir(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0);
+    }
+    if (!stored_bounce && (f.reuse & REUSE_BOUNCES) != 0u && uint64_t(f.gi_reservoirs) != 0ul) {
+        f.gi_reservoirs.items[pixel.y * uint(size.x) + pixel.x] = gi_reservoir(vec3(0.0), 0.0, vec3(0.0), 0.0, vec3(0.0), 0u,
+            vec3(0.0), 0.0);
+    }
+    ivec2 at = ivec2(pixel);
+    float n = float(max(f.samples, 1u));
+    bool hit = first_t > 0.0;
+    // (kept inside what the half floats hold: a larger value becomes infinite there and spoils the filter's sums)
+    imageStore(noisy, at, vec4(hit ? min(lighting / n, vec3(HALF_MAX)) : vec3(0.0), 1.0));
+    imageStore(emitted, at, vec4(min(own / n, vec3(HALF_MAX)), 1.0));
+    imageStore(albedo, at, vec4(first_albedo, hit ? 1.0 : 0.0));
+    imageStore(geometry, at, vec4(first_normal, first_t));
+    // w: 1 a surface that stood still, 2 one that moved (its history holds fewer frames), 3 one whose look changed
+    vec3 first_now = first_direction * first_t + f.eye_motion.xyz;
+    bool moved = length(first_previous - first_now) > 0.002 + 0.001 * first_t || (first_flags & INSTANCE_CHANGED) != 0u;
+    float kind = (first_flags & INSTANCE_RESTART) != 0u ? 3.0 : (moved ? 2.0 : 1.0);
+    // where the pixel's middle was last frame: the sample's own point went through a random spot of the pixel, so its
+    // place last frame is moved by the way to where the middle's ray meets the surface's plane (else the history would
+    // be read off-centre every frame and blur a little more each time)
+    if (hit) {
+        vec2 middle = (vec2(pixel) + 0.5) * f.screen.zw * 2.0 - 1.0;
+        vec4 aim = f.inverse_projection * vec4(middle, 1.0, 1.0);
+        vec3 middle_dir = normalize((f.camera_to_world * vec4(normalize(aim.xyz / aim.w), 0.0)).xyz);
+        vec3 hit_point = first_direction * first_t;
+        float facing = dot(middle_dir, first_normal);
+        if (abs(facing) > 0.05) {
+            vec3 middle_point = middle_dir * (dot(hit_point, first_normal) / facing);
+            vec3 shift = middle_point - hit_point;
+            if (dot(shift, shift) < first_t * first_t * 0.01) {
+                first_previous += shift;
+            }
+        }
+    }
+    imageStore(motion, at, vec4(first_previous, hit ? kind : 0.0));
+    if (f.view_mode == 6u) {
+        first_values = vec4(vec3(float(deepest)), 1.0);
+    }
+    imageStore(first_surface, at, first_values);
+}
+
+#endif

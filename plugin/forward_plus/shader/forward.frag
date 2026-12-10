@@ -312,9 +312,36 @@ void main() {
         color *= exp(-f.water_absorption.rgb * under);   // the sky's light comes down through the water too
     }
     vec3 world_at = f.camera_world.xyz + v_world + f.camera_tile.xyz * 4096.0;      // the tile too: no jump at a tile's edge
+    // the path tracer's lighting of this pixel (when it is this fragment's surface): the sun's light that reaches it
+    // (through water and glass, with the caustics) instead of the shadow maps, and what a smooth surface reflects
+    vec3 traced_sun;
+    vec3 traced_reflection;
+    bool traced_reflects;
+    bool traced = traced_at(f, ivec2(gl_FragCoord.xy), length(v_world - f.camera_position.xyz), traced_sun, traced_reflection,
+        traced_reflects);
+    if (traced && traced_reflects && (f.traced_flags & TRACED_REFLECTIONS) != 0u && roughness < 0.4) {
+        float n_dot_v = clamp(dot(n, v), 0.0, 1.0);
+        vec3 reflected = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+        color += reflected * traced_reflection * occluded * (1.0 - smoothstep(0.25, 0.4, roughness));
+    }
     for (uint i = 0u; i < f.directional_count; i++) {
         light l = f.lights.items[i];
         vec3 to_sun = -l.direction_kind.xyz;
+        if (traced && (f.traced_flags & TRACED_SHADOWS) != 0u && float(i) == f.sun.z) {
+            vec3 arriving = l.color_intensity.rgb * traced_sun;
+            // under water where the traced caustics don't reach (or are off): this renderer's own pattern
+            if (under > 0.0) {
+                vec2 off = abs(v_world.xz - f.camera_position.xz);
+                float own = (f.traced_flags & TRACED_CAUSTICS) == 0u ? 1.0
+                    : smoothstep(f.traced_reach * 0.84, f.traced_reach, max(off.x, off.y));
+                float focused = water_caustics(world_at.xz, f.time) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.04);
+                arriving *= 1.0 + 2.5 * focused * own;
+            }
+            if (dot(arriving, arriving) > 0.0) {
+                color += shade(n, v, to_sun, arriving, base, metallic, roughness, f0);
+            }
+            continue;
+        }
         float lit = light_shadow(l, v_world, g, dot(g, to_sun), view_depth);
         if (lit > 0.0) {
             vec3 arriving = l.color_intensity.rgb * lit;

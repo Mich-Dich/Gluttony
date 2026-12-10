@@ -1,0 +1,125 @@
+// The history: this frame's light (`noisy`) blended into last frame's history where the surface was last frame. A
+// pixel's surface is followed by where it was (`motion`: the camera's move and its instance's), last frame's history
+// read there (bilinear, each tap only where last frame saw the same surface: its distance and normal agree), and the new
+// light weighs 1 / (frames in the history). Where none of the four is (an edge, whose pixels' random spots meet one
+// surface or the other) the same surface one pixel further on is taken. The history holds at most `still` frames where
+// the surface stood still (many: the image converges), `moving` where it moved (few: an old history lags behind).
+// Next to the light, its brightness's first two moments (mean, mean of squares) are blended the same way: their
+// difference is the noise left in the history, which guides the filter (SVGF, Schied et al. 2017).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D noisy;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D geometry;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D motion;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D previous_history;
+layout(set = 0, binding = 4, rgba32f) uniform readonly image2D previous_geometry;
+layout(set = 0, binding = 5, rgba32f) uniform writeonly image2D history;      // rgb the light, a the frames in it
+layout(set = 0, binding = 6, rgba32f) uniform readonly image2D previous_moments;
+layout(set = 0, binding = 7, rgba32f) uniform writeonly image2D moments;      // x the brightness's mean, y its square's
+
+layout(push_constant, std430) uniform temporal_constants {
+    mat4 previous_view_projection;  // last frame's camera (at its origin)
+    float still;                    // the most frames a history holds where the surface stood still
+    float moving;                   // where it moved
+    uint reset;                     // 1: no history (the look changed, the images are new)
+} pc;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(noisy);
+    if (any(greaterThanEqual(at, size))) {
+        return;
+    }
+    vec3 fresh = imageLoad(noisy, at).rgb;
+    // a firefly (a rare path that found a small bright light): no brighter than 4 times its brightest neighbour
+    float neighbours = 0.0;
+    for (int k = 0; k < 9; k++) {
+        ivec2 tap = clamp(at + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), size - 1);
+        if (k != 4) {
+            neighbours = max(neighbours, dot(imageLoad(noisy, tap).rgb, vec3(0.2126, 0.7152, 0.0722)));
+        }
+    }
+    float own = dot(fresh, vec3(0.2126, 0.7152, 0.0722));
+    if (own > 4.0 * neighbours + 1e-3) {
+        fresh *= (4.0 * neighbours + 1e-3) / own;
+    }
+    vec4 g = imageLoad(geometry, at);
+    vec4 m = imageLoad(motion, at);
+    float l = dot(fresh, vec3(0.2126, 0.7152, 0.0722));
+    vec2 fresh_moments = vec2(l, l * l);
+    if (g.w <= 0.0 || m.w <= 0.0 || m.w > 2.5 || pc.reset == 1u) {
+        imageStore(history, at, vec4(fresh, g.w > 0.0 ? 1.0 : 0.0));
+        imageStore(moments, at, vec4(fresh_moments, 0.0, 0.0));
+        return;
+    }
+
+    // where the surface was on last frame's image
+    vec4 clip = pc.previous_view_projection * vec4(m.xyz, 1.0);
+    vec3 old = vec3(0.0);
+    vec2 old_moments = vec2(0.0);
+    float old_frames = 0.0;
+    float weights = 0.0;
+    if (clip.w > 0.0) {
+        vec2 place = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
+        ivec2 base = ivec2(floor(place));
+        vec2 f = place - vec2(base);
+        float expected = length(m.xyz);
+        for (int k = 0; k < 4; k++) {
+            ivec2 tap = base + ivec2(k & 1, k >> 1);
+            if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) {
+                continue;
+            }
+            vec4 pg = imageLoad(previous_geometry, tap);
+            if (pg.w <= 0.0 || abs(pg.w - expected) > 0.03 * expected + 0.03 || dot(pg.xyz, g.xyz) < 0.85) {
+                continue;
+            }
+            float w = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y);
+            vec4 h = imageLoad(previous_history, tap);
+            old += h.rgb * w;
+            old_moments += imageLoad(previous_moments, tap).xy * w;
+            old_frames += h.a * w;
+            weights += w;
+        }
+    }
+    if (weights < 0.01 && clip.w > 0.0) {
+        // none of the four was the same surface (an edge: last frame this pixel's random spot met the surface behind):
+        // the same surface a pixel further, so edges keep a history and the anti-aliasing can smooth them
+        vec2 place = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
+        ivec2 base = ivec2(floor(place));
+        float expected = length(m.xyz);
+        for (int y = -1; y <= 2; y++) {
+            for (int x = -1; x <= 2; x++) {
+                ivec2 tap = base + ivec2(x, y);
+                if ((x == 0 || x == 1) && (y == 0 || y == 1)) {
+                    continue;
+                }
+                if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) {
+                    continue;
+                }
+                vec4 pg = imageLoad(previous_geometry, tap);
+                if (pg.w <= 0.0 || abs(pg.w - expected) > 0.03 * expected + 0.03 || dot(pg.xyz, g.xyz) < 0.85) {
+                    continue;
+                }
+                vec4 h = imageLoad(previous_history, tap);
+                old += h.rgb;
+                old_moments += imageLoad(previous_moments, tap).xy;
+                old_frames += h.a;
+                weights += 1.0;
+            }
+        }
+    }
+    if (weights < 0.01) {
+        imageStore(history, at, vec4(fresh, 1.0));
+        imageStore(moments, at, vec4(fresh_moments, 0.0, 0.0));
+        return;
+    }
+    old /= weights;
+    old_moments /= weights;
+    float cap = m.w > 1.5 ? pc.moving : pc.still;
+    float frames = min(old_frames / weights + 1.0, max(cap, 1.0));
+    vec3 blended = mix(old, fresh, 1.0 / frames);
+    imageStore(history, at, vec4(blended, frames));
+    // the moments keep at least a fifth of the new frame: the noise they measure follows changes in the light
+    imageStore(moments, at, vec4(mix(old_moments, fresh_moments, max(1.0 / frames, 0.2)), 0.0, 0.0));
+}

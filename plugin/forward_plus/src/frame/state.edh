@@ -87,6 +87,7 @@ namespace forward_plus {
 
     compile_time u32                                                shadow_culling = 1;
 
+    compile_time u32                                                traced_caustics_flag = 4;                               // frame_globals.traced_flags: the traced sun holds the caustics (TRACED_CAUSTICS)
     compile_time u64                                                shadow_globals_stride = 1024;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
 
     compile_time usize                                              water_waves = 16;                                      // frame_globals.water_waves: the largest waves of the water nearest the camera
@@ -140,6 +141,10 @@ namespace forward_plus {
         std::math::vec4                                             water_scatter = default;    // rgb: the colour of deep water
         std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves
         std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
+        u64                                                         traced = 0;                 // the path tracer's lighting texels, one per pixel (path_tracer::lighting_request)
+        u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
+        u32                                                         traced_width = 0;           // its pixels across
+        f32                                                         traced_reach = 0.0;         // with traced caustics: how far from the camera (x or z, m) they reach
     }
 
 
@@ -647,6 +652,8 @@ namespace forward_plus {
         vk::buffer<GLT::platform::vulkan>                           shadow_globals;     // per shadow view its frame_globals (shadow_globals_stride apart)
         vk::buffer<GLT::platform::vulkan>                           shadow_views;       // shadow_view each
         vk::buffer<GLT::platform::vulkan>                           preview_lights;
+        std::option<vk::buffer<GLT::platform::vulkan>>              traced = std::none;         // the path tracer's lighting texels (ray traced lighting on)
+        u64                                                         traced_bytes = 0;
         vk::descriptor_arena<GLT::platform::vulkan>                 sets;
         forward_plus::slot_buffer                                   hierarchy;          // hierarchy_header, then node_work entries
         forward_plus::slot_buffer                                   visibility;         // per record and cluster: seen (GPU written; read in this slot's next frame)

@@ -802,7 +802,11 @@ namespace GLT::editor {
                 f64 tri = cast::round<f64>(s.triangles);
                 std::string triangles = if (tri >= 1000000.0) { std::format(f"{tri / 1000000.0:.2} M") }
                     else if (tri >= 1000.0) { std::format(f"{tri / 1000.0:.1} k") } else { std::format(f"{s.triangles}") };
-                std::format(f"{s.drawn} draws · {triangles.as_str()} triangles · {s.occluded} occluded")
+                mut std::string line = if (s.draws > 0) { std::format(f"{s.drawn} draws · {triangles.as_str()} triangles") }
+                    else { std::format(f"{triangles.as_str()} triangles") };
+                if (s.occluded > 0) { line.push_str(std::format(f" · {s.occluded} occluded").as_str()); }
+                if (s.samples > 0) { line.push_str(std::format(f" · {s.samples} samples").as_str()); }
+                move line
             },
             std::none => std::string{},
         };

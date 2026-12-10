@@ -1,0 +1,144 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Sound: the contract between the audio plugin (which plays), the importers (which make sound assets) and game code.
+// Core keeps what a sound is; the plugin that fills the engine's "audio" target owns the output and the mixer, so
+// another audio plugin can take its place.
+//
+// A sound asset (`.gsound`) holds an encoded file (16-bit WAV, QOA, or the source's own Ogg Vorbis, FLAC or MP3 bytes)
+// with what the importer settled: rate, channels, length, the loop and whether it streams. Short sounds are decoded
+// once when they are first played; long ones stream from their bytes.
+//
+// Game code and tools play a sound by posting `play_sound` on the engine's router or a session's:
+//
+//     ctx.events.poster().post(GLT::audio::play_sound{ .sound = std::string::from("sound/door.gsound") });
+//
+// Without an audio plugin nothing listens and nothing plays.
+
+namespace GLT::audio {
+
+    // CONSTANTS =======================================================================================================
+
+    // Sounds at least this long (in seconds) stream when the import options say `automatic`
+    compile_time f64 stream_from = 10.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How a sound asset keeps its samples
+    enum sound_storage : u8 {
+
+        pcm,                                                        // a 16-bit WAV: tiny UI clicks, no decoding cost
+        qoa,                                                        // QOA (3.2 bits a sample): short effects
+        original,                                                   // the source's own Ogg Vorbis, FLAC or MP3 bytes: music
+    }
+
+
+    // What a .gsound file says about its sound (the chunk "info"; the encoded file is the chunk "data")
+    struct sound_info {
+
+        GLT::audio::sound_storage                   storage = GLT::audio::sound_storage::qoa;
+        u32                                         rate = 48000;
+        u32                                         channels = 1;
+        u64                                         frames = 0;
+        bool                                        looped = false;         // whether loop_start and loop_end are used
+        u64                                         loop_start = 0;
+        u64                                         loop_end = 0;           // the frame after the loop
+        bool                                        stream = false;         // played from its bytes, not decoded first
+    }
+
+
+    // A sound asset: an encoded file and what the importer settled about it
+    @std::asset::kind{ .name = "glt.sound", .extension = "gsound", .version = 1 }
+    struct sound_asset {
+
+        GLT::audio::sound_info                      info = default;
+        std::darray<u8>                             data = default;
+    }
+
+
+    // Reads and writes .gsound files (the registry's handler of glt.sound)
+    struct sound_handler {
+
+        std::result<GLT::audio::sound_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::audio::sound_asset& value, mut std::asset::writer& out) mut;
+    }
+
+
+    // The import options of sounds (the factory's option set and what an import reads back)
+    struct sound_options {
+
+        u32                                         storage = 0;            // 0 automatic, 1 pcm, 2 qoa, 3 the source's own bytes
+        u32                                         channels = 0;           // 0 as the source, 1 mono, 2 stereo
+        f64                                         rate = 0.0;             // Hz; 0: as the source
+        bool                                        normalize = false;      // the loudest sample brought to -1 dBFS
+        u32                                         looping = 0;            // 0 the file's loop, 1 none, 2 the whole sound, 3 loop_start to loop_end
+        f64                                         loop_start = 0.0;       // seconds
+        f64                                         loop_end = 0.0;         // seconds; 0: the end
+        u32                                         streaming = 0;          // 0 automatic (from stream_from seconds), 1 always, 2 never
+    }
+
+
+    // Plays a sound once (or looping, until stop_sounds): posted on the engine's router or a session's, played by the
+    // audio plugin
+    struct play_sound {
+
+        std::string                                 sound = default;        // content-relative path of a .gsound
+        f32                                         volume = 1.0;
+        f32                                         pan = 0.0;              // -1 left to 1 right
+        f32                                         pitch = 1.0;
+        bool                                        loop = false;           // the asset's loop (or the whole sound) again and again
+    }
+
+
+    // Stops every playing voice of `sound` (or every voice when it is empty), fading out over `seconds`
+    struct stop_sounds {
+
+        std::string                                 sound = default;
+        f32                                         seconds = 0.05;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers glt.sound in `assets` (the application does it when it starts)
+    void register_sounds(mut std::asset::registry& assets);
+
+
+    // The import options a factory starts from, described for tools (std::asset::option_set's bytes)
+    std::darray<u8> default_sound_options();
+
+
+    // The import options in `bytes` (the defaults where an option is missing)
+    GLT::audio::sound_options read_sound_options(std::span<u8> bytes);
+
+
+    // Makes the asset of the sound file `file` (WAV, QOA, FLAC, Ogg Vorbis or MP3) with `options`: converted, normalized
+    // and looped as they say, then stored as they say. `original` keeps the file's own bytes only when the samples
+    // aren't changed (no conversion, no normalizing) and the file is compressed; otherwise it becomes QOA
+    std::result<GLT::audio::sound_asset, std::string> make_sound(std::span<u8> file, GLT::audio::sound_options options);
+
+
+    // The sound's samples, decoded (with its loop)
+    std::result<std::audio::sound, std::audio::decode_error> decode_sound(GLT::audio::sound_asset& asset);
+
+
+    // A decoder over a copy of the sound's bytes, for streaming
+    std::result<std::audio::decoder, std::audio::decode_error> open_sound(GLT::audio::sound_asset& asset);
+
+
+    // How long the sound plays, in seconds
+    f64 sound_seconds(GLT::audio::sound_info& info);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

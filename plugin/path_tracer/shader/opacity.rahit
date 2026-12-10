@@ -1,0 +1,11 @@
+// A radiance ray's any hit on a masked or blended instance: holes under the cutoff (blended surfaces always count: the
+// ray generation shader lets the path through them)
+
+layout(location = 0) rayPayloadInEXT radiance_payload payload;
+
+void main() {
+    hit_surface h = surface_at_hit(payload.cone_width + payload.cone_spread * gl_HitTEXT);
+    if (!hit_counts(h, payload.seed, false)) {
+        ignoreIntersectionEXT;
+    }
+}

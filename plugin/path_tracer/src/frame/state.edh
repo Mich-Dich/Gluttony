@@ -1,0 +1,704 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import engine::plugin_system::i_renderer;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+namespace shaders = std::graphics::shaders;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time u32                                frames_in_flight = 2;                       // frames the CPU records ahead of the GPU
+
+    compile_time i32                                offscreen_format = vk::VK_FORMAT_R8G8B8A8_UNORM;
+
+    // The rays a path shoots: radiance (to the next surface) and shadow (to a light); each instance has a hit group of
+    // each, in that order, so an instance's hit offset is its variant times ray_types
+    compile_time u32                                ray_types = 2;
+
+    // The views offered, in frame_data.view_mode order
+    compile_time std::array<std::str, 7>            view_names = ["Lit", "Base colour", "Normals", "Roughness", "Emissive", "Samples", "Bounces"];
+
+    compile_time u32                                samples_view = 5;
+    compile_time u32                                bounces_view = 6;
+
+    // The pipeline's fixed groups: the ray generation, the two miss shaders, the hit group of shadow rays on opaque
+    // instances (empty: a shadow ray stops at the first hit), and the particles' groups of radiance and shadow rays
+    // (procedural: shader/particle.glsl)
+    compile_time u32                                raygen_group = 0;
+    compile_time u32                                radiance_miss_group = 1;
+    compile_time u32                                shadow_miss_group = 2;
+    compile_time u32                                opaque_shadow_group = 3;
+    compile_time u32                                particle_group = 4;
+    compile_time u32                                particle_shadow_group = 5;
+    compile_time u32                                fixed_groups = 6;
+
+    // Where hit groups start in the binding table: the particles' first (their instance's hit offset is 0), then each
+    // variant's, ray_types apart
+    compile_time u32                                variant_hit_base = 2;
+
+    // flags of gpu_instance (shader/common.glsl's INSTANCE_*)
+    compile_time u32                                instance_unlit = 1;
+    compile_time u32                                instance_two_sided = 2;
+    compile_time u32                                instance_masked = 4;
+    compile_time u32                                instance_blended = 8;
+    compile_time u32                                instance_changed = 16;
+    compile_time u32                                instance_restart = 32;
+    compile_time u32                                instance_emitter = 64;      // its emitting triangles are lights (gpu_instance.emission)
+    compile_time u32                                instance_refracts = 256;    // its material may let light through (o.transmission)
+
+    compile_time u32                                filter_steps = 4;           // the à-trous filter's steps (1, 2, 4, 8 pixels apart)
+    compile_time f32                                filter_fade_from = 16.0;    // history frames where the filter starts to give way
+    compile_time f32                                filter_fade_to = 256.0;     // and where only the history is left
+    compile_time f32                                taa_blend = 0.1;            // the least share of a frame's image in the anti-aliasing
+
+    // frame_data.reuse: the first surfaces' reservoirs are reused from last frame (where the surface was) and from
+    // last frame's neighbours; with neither the reservoir buffers aren't touched
+    compile_time u32                                reuse_temporal = 1;
+    compile_time u32                                reuse_spatial = 2;
+    compile_time u32                                reuse_bounces = 4;          // the first bounce's light (ReSTIR GI)
+
+    // The caustics map (shader/trace.rgen): light from the sun through the water's surface, where it lands under it,
+    // counted on a square of the world around the camera
+    compile_time u32                                caustics_texels = 512;      // the map's cells along a side
+    compile_time f32                                caustics_extent = 32.0;     // m, the map's side
+    compile_time u32                                caustics_photons = 1024;    // rays from the sun along a side of the square they start on
+    compile_time f32                                caustics_spread = 1.5;      // that square's side over the map's
+    compile_time u32                                instance_mask_refracts = 2; // the structures' instance mask of what may let light through (only this bit)
+    compile_time u32                                instance_mask_opaque = 0xfd;    // and of everything else (every other bit)
+
+    compile_time u64                                texture_idle_frames = 240;  // a texture no instance used for this many frames is freed
+
+    compile_time u32                                refits_before_rebuild = 60; // a moved mesh's structures refitted this many times, then built
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A vertex's attributes besides its position, as the hit shaders read them (shader/common.glsl's shading_vertex)
+    struct gpu_vertex {
+
+        std::math::vec4                             normal_u = default;     // xyz the normal (0: none), w the uv's u
+        std::math::vec4                             tangent = default;      // w the bitangent's sign (0: none)
+        std::math::vec4                             v_color = default;      // x the uv's v, y the colour's bits (unorm8 x 4)
+    }
+
+
+    // An instance of a mesh part (shader/common.glsl's instance_data): the buffers of its mesh, its material's parameter
+    // block, its first index and its flags
+    struct gpu_instance {
+
+        u64                                         vertices = 0;
+        u64                                         indices = 0;
+        u64                                         positions = 0;
+        u64                                         material = 0;
+        u64                                         previous_positions = 0; // a moved mesh's positions last frame (0: `previous` places it)
+        u32                                         first_index = 0;
+        u32                                         flags = 0;
+        f32                                         alpha_cutoff = 0.5;
+        u32                                         pad_0 = 0;
+        u64                                         emission = 0;           // its part's light per triangle (vec4; 0: not a light)
+        std::array<f32, 12>                         previous = default;     // last frame's model relative to last frame's eye, row by row
+    }
+
+
+    // A particle relative to the camera (shader/common.glsl's particle): an ellipsoid round its middle, `radius` across
+    // its motion and `length` along it (a sphere when they are equal), or a soft disc facing the ray
+    struct gpu_particle {
+
+        std::math::vec4                             center_radius = default;
+        std::math::vec4                             axis_length = default;  // xyz the direction it is stretched along (0: none)
+        std::math::vec4                             color = default;        // linear, straight alpha
+        std::math::vec4                             motion_flags = default; // xyz how far it moved since last frame, w flags (1 added, 2 a droplet)
+        std::math::vec4                             look = default;         // x lit, y softness
+    }
+
+
+    // A light relative to the camera (shader/common.glsl's light)
+    struct gpu_light {
+
+        std::math::vec4                             position_range = default;
+        std::math::vec4                             color_intensity = default;
+        std::math::vec4                             direction_kind = default;
+        std::math::vec4                             cone = default;
+    }
+
+
+    // The frame as the shaders read it (shader/common.glsl's frame_data)
+    struct frame_data {
+
+        std::math::mat4                             camera_to_world = default;
+        std::math::mat4                             inverse_projection = default;
+        std::math::vec4                             screen = default;
+        std::math::vec4                             camera_world = default;
+        std::math::vec4                             camera_tile = default;
+        std::math::vec4                             ambient_above = default;
+        std::math::vec4                             ambient_below = default;
+        std::math::vec4                             sky_color = default;
+        std::math::vec4                             sun = default;
+        u64                                         lights = 0;
+        u64                                         instances = 0;
+        u32                                         light_count = 0;
+        u32                                         frame = 0;
+        u32                                         accumulated = 0;
+        u32                                         samples = 1;
+        u32                                         bounces = 4;
+        u32                                         view_mode = 0;
+        f32                                         time = 0.0;
+        f32                                         pixel_spread = 0.0;
+        f32                                         indirect_clamp = 0.0;
+        f32                                         roulette = 3.0;
+        u64                                         particles = 0;
+        std::math::vec4                             eye_motion = default;   // how far the camera moved since last frame
+        std::math::vec4                             camera_absorption = default;    // the medium the camera is in (water): rgb per metre
+        std::math::vec4                             camera_scattering = default;
+        std::math::vec4                             fog_color = default;    // the environment's fog: its own light (rgb), its density
+        std::math::vec4                             fog = default;          // its height relative to the camera, falloff, start, how much it scatters
+        u32                                         particle_count = 0;
+        u32                                         light_candidates = 1;   // lights tried per surface (resampled importance sampling)
+        u32                                         reuse = 0;              // reuse_* bits: the first surfaces' reservoirs
+        u32                                         pad_0 = 0;
+        u64                                         reservoirs = 0;         // this frame's, one per pixel (0: none)
+        u64                                         previous_reservoirs = 0;
+        std::math::mat4                             previous_view_projection = default; // last frame's camera (at its origin)
+        u64                                         emitters = 0;           // this frame's gpu_emitter, one per emitting part
+        u32                                         emitter_count = 0;
+        u32                                         emitter_triangles = 0;  // the emitting triangles of all of them
+        u64                                         gi_reservoirs = 0;      // this frame's bounce reservoirs, one per pixel (0: none)
+        u64                                         previous_gi_reservoirs = 0;
+        // the caustics map's corner (x, z) relative to the camera, its side, the water's level relative to the camera
+        std::math::vec4                             caustics_area = default;
+        std::math::vec4                             previous_caustics_area = default;   // last frame's, relative to this frame's camera
+        // the sun's rays' square: its corner (x, z), its side, the rays a cell gets on flat water
+        std::math::vec4                             caustics_rays = default;
+        u64                                         caustics = 0;           // this frame's map (0: none): every cell's rays, then their heights
+        u64                                         previous_caustics = 0;  // last frame's (0: none)
+        u32                                         caustics_size = 0;      // cells along a side
+        u32                                         caustics_photons = 0;   // rays along a side
+        f32                                         caustics_strength = 0.0;    // the water's caustics (water_volume.caustics)
+        u32                                         lighting_flags = 0;     // lighting_* (another renderer's lighting)
+        u64                                         lighting = 0;           // its lighting_texel per pixel of its image
+        u32                                         lighting_width = 0;     // its pixels across
+        u32                                         lighting_pad = 0;
+    }
+
+
+    // A pixel's bounce reservoir at its first surface (shader/common.glsl's gi_reservoir, ReSTIR GI): the point the
+    // light came back from (relative to the camera of its frame), its normal, the light it sent back, how many
+    // candidates it stands for and its weight, and the surface it was chosen for
+    struct gpu_gi_reservoir {
+
+        std::math::vec4                             point_weight = default;
+        std::math::vec4                             normal_count = default;
+        std::math::vec4                             light_origin_normal = default;  // w the origin's normal (octahedral bits)
+        std::math::vec4                             origin = default;
+    }
+
+
+    // A mesh part whose triangles emit, as the lights sample it (shader/common.glsl's emitter): where it is (relative
+    // to the camera), its mesh's buffers, its emitting triangles and each triangle's light, and where its triangles
+    // start in the frame's numbering of all emitting triangles
+    struct gpu_emitter {
+
+        std::array<f32, 12>                         model = default;        // row by row
+        u64                                         positions = 0;
+        u64                                         indices = 0;
+        u64                                         list = 0;               // the emitting triangles (u32, of the part)
+        u64                                         emission = 0;           // every triangle's light (vec4)
+        u32                                         first_index = 0;
+        u32                                         start = 0;
+        u32                                         count = 0;
+        u32                                         two_sided = 0;
+    }
+
+
+    // The emission pass's push constants (shader/emission.comp)
+    struct emission_constants {
+
+        u64                                         frame = 0;
+        u64                                         positions = 0;
+        u64                                         vertices = 0;
+        u64                                         indices = 0;
+        u64                                         material = 0;
+        u64                                         emission = 0;
+        u64                                         list = 0;
+        u64                                         counter = 0;
+        std::array<f32, 12>                         model = default;
+        u32                                         first_index = 0;
+        u32                                         triangles = 0;
+        u32                                         pad_0 = 0;
+        u32                                         pad_1 = 0;
+    }
+
+
+    // What a part's material sends out of its triangles, worked out once for its material values (shader/emission.comp):
+    // each triangle's light, the emitting ones, their count (read back once the frame that wrote it is done)
+    struct emitter_cache {
+
+        vk::buffer<GLT::platform::vulkan>           emission;
+        vk::buffer<GLT::platform::vulkan>           list;
+        vk::buffer<GLT::platform::vulkan>           counter;            // readback, one u32
+        std::option<u32>                            count = std::none;
+        u64                                         recorded = 0;       // the frame it was worked out in
+        u64                                         used = 0;           // the frame an instance last used it
+    }
+
+
+    // A part's emission to work out this frame: which cache, the part, its variant and parameter block (an offset into
+    // the frame's parameters, then its address), where it is
+    struct emission_job {
+
+        u64                                         key = 0;
+        std::ecs::entity                            entity = default;
+        usize                                       part = 0;
+        usize                                       variant = 0;
+        u64                                         block = 0;
+        std::array<f32, 12>                         model = default;
+    }
+
+
+    // A pixel's light reservoir at its first surface (shader/common.glsl's reservoir, ReSTIR DI): the light chosen and
+    // where on it, how many candidates it stands for and its weight, and the surface it was chosen for (to tell whether
+    // a neighbour's or last frame's fits)
+    struct gpu_reservoir {
+
+        u32                                         light = 0;
+        f32                                         count = 0.0;
+        f32                                         weight = 0.0;
+        f32                                         u = 0.0;
+        f32                                         v = 0.0;
+        f32                                         distance = 0.0;
+        u32                                         normal = 0;             // octahedral, 2 x 16 bits
+        f32                                         pad = 0.0;
+    }
+
+
+    // The ray tracing shaders' push constants: the frame's data by address
+    struct trace_constants {
+
+        u64                                         frame = 0;
+    }
+
+
+    // A point of a debug line relative to the camera, and its colour (shader/lines.vert)
+    struct gpu_debug_vertex {
+
+        std::math::vec4                             position = default;
+        std::math::vec4                             color = default;
+    }
+
+
+    // The debug lines' push constants (shader/lines.vert, lines.frag)
+    struct line_constants {
+
+        std::math::mat4                             view_projection = default;
+        u32                                         tested = 0;             // 1: hidden behind the first surface
+        u32                                         pad_0 = 0;
+        u32                                         pad_1 = 0;
+        u32                                         pad_2 = 0;
+    }
+
+
+    // The deformation's push constants (shader/deform.comp)
+    struct deform_constants {
+
+        u64                                         frame = 0;
+        u64                                         source_positions = 0;
+        u64                                         source_vertices = 0;
+        u64                                         target_positions = 0;
+        u64                                         target_vertices = 0;
+        u64                                         material = 0;
+        std::array<f32, 12>                         model = default;        // row by row
+        u32                                         count = 0;
+        u32                                         pad_0 = 0;
+        u32                                         pad_1 = 0;
+        u32                                         pad_2 = 0;
+    }
+
+
+    // The history's push constants (shader/temporal.comp)
+    struct temporal_constants {
+
+        std::math::mat4                             previous_view_projection = default;
+        f32                                         still = 1.0;
+        f32                                         moving = 1.0;
+        u32                                         reset = 0;
+        u32                                         pad = 0;
+    }
+
+
+    // The anti-aliasing's push constants (shader/taa.comp)
+    struct taa_constants {
+
+        std::math::mat4                             previous_view_projection = default;
+        f32                                         blend = 0.1;
+        u32                                         reset = 0;
+        f32                                         pad_0 = 0.0;
+        f32                                         pad_1 = 0.0;
+    }
+
+
+    // A filter step's push constants (shader/denoise.comp)
+    struct denoise_constants {
+
+        i32                                         step = 0;
+        u32                                         last = 0;
+        f32                                         fade_from = 16.0;
+        f32                                         fade_to = 256.0;
+    }
+
+
+    // How a frame's history goes on: last frame's camera (at its origin), the most frames it holds where surfaces stood
+    // still and where they moved, or none at all
+    struct history_settings {
+
+        std::math::mat4                             previous_view_projection = default;
+        f32                                         still = 1.0;
+        f32                                         moving = 1.0;
+        bool                                        reset = true;
+    }
+
+
+    // The images of one frame's chain in the render graph (the camera's, or the material preview's)
+    struct frame_images {
+
+        rg::texture                                 noisy = default;            // the light the first surface sends back, this frame
+        rg::texture                                 albedo = default;
+        rg::texture                                 emitted = default;
+        rg::texture                                 motion = default;
+        rg::texture                                 first = default;            // the views' values (kept)
+        rg::texture                                 geometry = default;         // normal and distance, this frame's parity (kept)
+        rg::texture                                 previous_geometry = default;
+        rg::texture                                 history = default;          // this frame's parity (kept)
+        rg::texture                                 previous_history = default;
+        rg::texture                                 moments = default;          // the light's brightness's moments, this frame's parity (kept)
+        rg::texture                                 previous_moments = default;
+        rg::texture                                 composed = default;         // the image before anti-aliasing
+        rg::texture                                 filter_a = default;
+        rg::texture                                 filter_b = default;
+        rg::texture                                 lit = default;              // the image, before exposure, this frame's parity (kept)
+        rg::texture                                 previous_lit = default;
+    }
+
+
+    // The exposure metering's push constants (shader/meter.comp)
+    struct meter_constants {
+
+        u64                                         data = 0;
+        f32                                         min_ev = -8.0;
+        f32                                         max_ev = 10.0;
+        f32                                         delta_time = 0.0;
+        f32                                         compensation = 0.0;
+        f32                                         adapt_brighter = 0.8;
+        f32                                         adapt_darker = 3.0;
+        f32                                         manual_ev = 0.0;
+        u32                                         mode = 0;
+    }
+
+
+    // The finishing pass's push constants (shader/finish.frag)
+    struct finish_constants {
+
+        u64                                         data = 0;
+        u32                                         view_mode = 0;
+        u32                                         tonemapper = 1;
+        f32                                         vignette = 0.0;
+        f32                                         sample_limit = 1.0;
+        f32                                         bounce_limit = 1.0;
+        f32                                         fixed_exposure = 0.0;   // above 0: instead of the metered one
+    }
+
+
+    // One part of a mesh on the GPU: its bottom-level structure over the part's triangles
+    struct gpu_part {
+
+        vk::acceleration_structure<GLT::platform::vulkan> structure;
+        u32                                         first_index = 0;
+        u32                                         triangles = 0;
+        u32                                         material_slot = 0;
+    }
+
+
+    // A geometry on the GPU: positions (3 floats, what the structures are built from), the other attributes, the
+    // indices (a list without indices gets 0, 1, 2, ...) and a structure per part
+    struct gpu_mesh {
+
+        vk::buffer<GLT::platform::vulkan>           positions;
+        vk::buffer<GLT::platform::vulkan>           vertices;
+        vk::buffer<GLT::platform::vulkan>           indices;
+        std::darray<path_tracer::gpu_part>          parts = default;
+        u64                                         triangles = 0;
+        u64                                         serial = 0;
+    }
+
+
+    // Structures built in one frame and the query of their compacted sizes, read once that frame has finished
+    struct pending_compaction {
+
+        vk::compaction_queries<GLT::platform::vulkan> queries;
+        std::darray<std::ecs::entity>               meshes = default;   // whose parts, in order
+        std::darray<u64>                            serials = default;  // of those meshes (a newer one isn't compacted)
+    }
+
+
+    // An entity's geometry to upload (main thread → render thread)
+    struct upload {
+
+        std::ecs::entity                            entity = default;
+        std::shared_ptr<GLT::render::geometry_data> data;
+    }
+
+
+    // Where an entity is drawn this frame (relative to the camera) and was last frame (relative to that frame's camera),
+    // with what, per material slot
+    struct placement {
+
+        std::ecs::entity                            entity = default;
+        std::math::mat4x3                           model = default;
+        std::math::mat4x3                           previous = default;
+        std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>> materials;
+    }
+
+
+    // A material preview to trace this frame: the material on one of render_state.shapes (placed relative to the
+    // preview's camera), `size` pixels square
+    struct preview_job {
+
+        std::shared_ptr<GLT::render::material_instance> material;
+        usize                                       shape = 0;
+        std::math::mat4x3                           model = default;
+        u32                                         size = 256;
+    }
+
+
+    // The shaders of a material variant: its closest-hit shader, for masked and blended materials the any-hit shaders
+    // of radiance and shadow rays, and for materials with vertex() the deformation (a compute pipeline)
+    struct variant_shaders {
+
+        vk::shader<GLT::platform::vulkan>           closest;
+        std::option<vk::shader<GLT::platform::vulkan>> any_hit = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>> shadow_hit = std::none;
+        std::option<vk::pipeline<GLT::platform::vulkan>> deform = std::none;
+        // what its triangles send out (a compute pipeline), for materials that may emit (their code sets o.emissive)
+        std::option<vk::pipeline<GLT::platform::vulkan>> emission = std::none;
+    }
+
+
+    // A mesh as one entity's material moves it (vertex()), in one frame slot: the moved positions and attributes
+    // (relative to the camera), a structure per part made from them every frame: refitted to the moved positions, and
+    // built again every refits_before_rebuild frames (a refitted structure slows rays as its triangles wander)
+    struct deformed_copy {
+
+        vk::buffer<GLT::platform::vulkan>           positions;
+        vk::buffer<GLT::platform::vulkan>           vertices;
+        std::darray<vk::acceleration_structure<GLT::platform::vulkan>> parts = default;
+        bool                                        built = false;          // its structures were built once (they can be refitted)
+        u32                                         refits = 0;             // since they were last built
+    }
+
+
+    // An entity's moved mesh: a copy per frame slot (the GPU may still read the other), and which mesh it copies
+    struct deformed_mesh {
+
+        std::darray<path_tracer::deformed_copy>     copies = default;
+        u64                                         serial = 0;             // the gpu_mesh's
+        u64                                         used = 0;               // the frame it was last deformed in
+    }
+
+
+    // A deformation recorded this frame: whose mesh, by which variant, placed where, with the parameter block at
+    // `block` in the slot's parameter buffer
+    struct deform_job {
+
+        std::ecs::entity                            entity = default;
+        usize                                       variant = 0;
+        std::array<f32, 12>                         model = default;
+        u64                                         block = 0;
+    }
+
+
+    // A variant compiled (its index into render_state.variants) or not
+    enum variant_state : u8 {
+
+        ready(usize),
+        failed,
+    }
+
+
+    // A texture on the GPU, its table index and the frame a hit last used it
+    struct gpu_texture {
+
+        vk::gpu_image<GLT::platform::vulkan>        image;
+        u32                                         index = 0;
+        u64                                         used = 0;
+    }
+
+
+    // What one frame in flight writes and the GPU reads while it runs: the frame's data, the lights, the instances, the
+    // materials' parameter blocks, the top-level structure and its instances, the descriptor sets
+    struct frame_slot {
+
+        vk::buffer<GLT::platform::vulkan>           globals;
+        vk::buffer<GLT::platform::vulkan>           lights;
+        usize                                       light_capacity = 0;
+        vk::buffer<GLT::platform::vulkan>           instances;
+        vk::buffer<GLT::platform::vulkan>           structure_instances;
+        usize                                       instance_capacity = 0;
+        vk::buffer<GLT::platform::vulkan>           parameters;
+        usize                                       parameter_capacity = 0;
+        std::option<vk::acceleration_structure<GLT::platform::vulkan>> scene = std::none;
+        u32                                         scene_capacity = 0;     // instances the structure was made for
+        u64                                         scene_version = 0;      // render_state.scene_version it was built from
+        vk::buffer<GLT::platform::vulkan>           scratch;
+        u64                                         scratch_capacity = 0;
+        vk::descriptor_arena<GLT::platform::vulkan> sets;
+        // the material preview's scene: its frame, lights, instance, structure and parameter block
+        vk::buffer<GLT::platform::vulkan>           preview_globals;
+        vk::buffer<GLT::platform::vulkan>           preview_lights;
+        vk::buffer<GLT::platform::vulkan>           preview_instances;
+        vk::buffer<GLT::platform::vulkan>           preview_structure_instances;
+        vk::buffer<GLT::platform::vulkan>           preview_parameters;
+        usize                                       preview_parameter_capacity = 0;
+        std::option<vk::acceleration_structure<GLT::platform::vulkan>> preview_scene = std::none;
+        // the emitting parts as the lights sample them (gpu_emitter)
+        vk::buffer<GLT::platform::vulkan>           emitters;
+        usize                                       emitter_capacity = 0;   // bytes
+        // the particles: what the shaders read of them, their boxes, the structure of the boxes (built every frame)
+        vk::buffer<GLT::platform::vulkan>           particles;
+        vk::buffer<GLT::platform::vulkan>           particle_boxes;
+        usize                                       particle_capacity = 0;  // particles
+        std::option<vk::acceleration_structure<GLT::platform::vulkan>> particle_structure = std::none;
+        u32                                         particle_structure_capacity = 0;    // particles it was made for
+        bool                                        particles_in_scene = false; // the slot's top-level structure has their instance
+        vk::buffer<GLT::platform::vulkan>           debug_lines;
+        usize                                       debug_capacity = 0;     // bytes
+        u32                                         debug_tested = 0;       // vertices hidden behind surfaces, then
+        u32                                         debug_on_top = 0;       // those over everything
+    }
+
+
+    // What the render thread draws with: everything made from the device (made at attach), the meshes, materials and
+    // textures, and this frame's values
+    struct render_state {
+
+        // made at attach
+        vk::pipeline_layout<GLT::platform::vulkan>  trace_layout;
+        vk::set_layout<GLT::platform::vulkan>       trace_set;          // the scene, the accumulation, the views' values, the sky
+        vk::shader<GLT::platform::vulkan>           raygen;
+        vk::shader<GLT::platform::vulkan>           radiance_miss;
+        vk::shader<GLT::platform::vulkan>           shadow_miss;
+        vk::shader<GLT::platform::vulkan>           particle_intersection;
+        vk::shader<GLT::platform::vulkan>           particle_hit;
+        vk::shader<GLT::platform::vulkan>           particle_shadow;
+        vk::set_layout<GLT::platform::vulkan>       image_set;          // meter, finish, lines: the image, the views' values, the geometry
+        vk::set_layout<GLT::platform::vulkan>       compute_set;        // history and filter: storage images
+        vk::pipeline_layout<GLT::platform::vulkan>  compute_layout;
+        vk::pipeline<GLT::platform::vulkan>         temporal;
+        vk::pipeline<GLT::platform::vulkan>         denoise;
+        vk::pipeline<GLT::platform::vulkan>         variance;
+        vk::pipeline<GLT::platform::vulkan>         anti_alias;
+        vk::pipeline_layout<GLT::platform::vulkan>  meter_layout;
+        vk::pipeline<GLT::platform::vulkan>         meter;
+        vk::pipeline_layout<GLT::platform::vulkan>  finish_layout;
+        vk::shader<GLT::platform::vulkan>           finish_vertex;
+        vk::shader<GLT::platform::vulkan>           finish_fragment;
+        std::darray<vk::pipeline<GLT::platform::vulkan>> finishes = default;   // per target format
+        std::darray<i32>                            finish_formats = default;
+        vk::buffer<GLT::platform::vulkan>           exposure;           // the metering's state (shader/exposure.glsl)
+        // the light reservoirs (gpu_reservoir per pixel): this frame's and last frame's by parity, for `reservoir_pixels`
+        std::darray<vk::buffer<GLT::platform::vulkan>> reservoirs = default;
+        std::darray<vk::buffer<GLT::platform::vulkan>> gi_reservoirs = default; // the bounces' (gpu_gi_reservoir), the same way
+        u64                                         reservoir_pixels = 0;
+        // the caustics maps: this frame's and last frame's by parity (2 x caustics_texels² u32 each), and whether last
+        // frame's was made
+        std::darray<vk::buffer<GLT::platform::vulkan>> caustic_maps = default;
+        bool                                        caustics_made = false;
+        vk::bindless<GLT::platform::vulkan>         table;
+        std::darray<vk::sampler<GLT::platform::vulkan>> material_samplers = default;
+        std::darray<u32>                            sampler_indices = default;  // the materials' samplers in the table, by wrap * 2 + filter
+        vk::sampler<GLT::platform::vulkan>          linear;
+        vk::pipeline_layout<GLT::platform::vulkan>  line_layout;
+        vk::shader<GLT::platform::vulkan>           line_vertex;
+        vk::shader<GLT::platform::vulkan>           line_fragment;
+        std::darray<vk::pipeline<GLT::platform::vulkan>> lines = default;      // per target format, as finishes
+        vk::gpu_image<GLT::platform::vulkan>        sky_cube;
+        std::darray<path_tracer::frame_slot>        slots = default;
+        vk::pipeline_layout<GLT::platform::vulkan>  deform_layout;      // the bindless textures, deform_constants
+        vk::pipeline_layout<GLT::platform::vulkan>  emission_layout;    // the bindless textures, emission_constants
+        std::option<vk::pipeline_cache<GLT::platform::vulkan>> cache = std::none;
+
+        // the pipeline of every variant compiled so far, and its binding table (made again when a variant is added)
+        std::option<vk::pipeline<GLT::platform::vulkan>> pipeline = std::none;
+        std::option<vk::shader_binding_table<GLT::platform::vulkan>> table_of_groups = std::none;
+        usize                                       pipeline_variants = 0;
+
+        // meshes, materials, textures
+        std::hash_map<std::ecs::entity, path_tracer::gpu_mesh> meshes = std::hash_map<std::ecs::entity, path_tracer::gpu_mesh>::with_capacity(64);
+        std::darray<path_tracer::pending_compaction> compactions = default;
+        std::darray<std::ecs::entity>               unbuilt = default;  // meshes made this frame whose structures are built in it
+        u64                                         mesh_serial = 0;    // meshes made so far
+        std::darray<path_tracer::variant_shaders>   variants = default;
+        std::hash_map<std::ecs::entity, path_tracer::deformed_mesh> deformed = std::hash_map<std::ecs::entity, path_tracer::deformed_mesh>::with_capacity(8);
+        std::darray<path_tracer::deform_job>        deform_jobs = default;  // this frame's
+        // emitting parts: what each part's material sends out (by part, mesh, values and variant), this frame's work and
+        // lights
+        std::hash_map<u64, path_tracer::emitter_cache> emitter_caches = std::hash_map<u64, path_tracer::emitter_cache>::with_capacity(32);
+        std::darray<path_tracer::emission_job>      emission_jobs = default;
+        std::darray<path_tracer::gpu_emitter>       emitters = default;
+        u32                                         emitter_triangles = 0;
+        std::darray<bool>                           variant_any_hit = default;
+        std::darray<bool>                           variant_refracts = default;     // its code sets o.transmission
+        std::hash_map<u64, path_tracer::variant_state> variant_of = std::hash_map<u64, path_tracer::variant_state>::with_capacity(32);
+        std::hash_map<u64, path_tracer::gpu_texture> textures = std::hash_map<u64, path_tracer::gpu_texture>::with_capacity(64);
+        std::string                                 device_defines = default;
+        std::darray<path_tracer::gpu_mesh>          shapes = default;   // the previews' sphere, cube and plane
+        bool                                        shapes_built = false;
+
+        // this frame
+        u32                                         slot = 0;
+        path_tracer::frame_data                     globals = default;
+        std::darray<path_tracer::gpu_instance>      instances = default;
+        std::darray<vk::structure_instance>         structure_instances = default;
+        u64                                         scene_version = 0;  // moves on whenever the structure's instances change
+        u64                                         scene_hash = 0;     // of the structure's instances it was moved on for
+        u64                                         motion_hash = 0;    // of where this frame's instances are
+        u64                                         look_hash = 0;      // of what they look like (which materials, flags)
+        // last frame's parameter blocks per part: their hash, and 1 when they had changed then too
+        std::hash_map<std::ecs::entity, std::darray<u64>> block_hashes = std::hash_map<std::ecs::entity, std::darray<u64>>::with_capacity(64);
+        std::math::vec3                             eye_delta = default;  // where the camera was last frame from where it is
+        u64                                         triangles = 0;      // of the instances
+        std::darray<path_tracer::gpu_particle>      particles = default;    // this frame's
+        bool                                        trace = true;       // false: the history is full and nothing changed, only finish
+        bool                                        filter = true;      // the à-trous filter (off: the history alone)
+        bool                                        smooth_edges = true; // the temporal anti-aliasing
+        u32                                         parity = 0;         // which geometry and history images are this frame's
+        path_tracer::history_settings               history = default;
+        u32                                         preview_parity = 0;
+        path_tracer::history_settings               preview_history = default;
+        f32                                         sample_limit = 1.0; // the samples view's full scale (the accumulation's limit)
+        GLT::render::post_process                   post = default;
+        f32                                         frame_seconds = 0.0;
+        std::math::mat4                             view_projection = default;  // of the camera at the origin (debug lines)
+        std::option<path_tracer::preview_job>       preview = std::none;        // the preview traced this frame
+        u64                                         preview_hash = 0;           // of what its accumulation shows
+        bool                                        preview_trace = false;      // false: its accumulation is full
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

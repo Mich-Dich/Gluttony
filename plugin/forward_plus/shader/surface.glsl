@@ -57,6 +57,11 @@ surface_output evaluate_surface(out vec3 n) {
     o.opacity = 1.0;
     o.normal = vec3(0.0, 0.0, 1.0);
     o.occlusion = 1.0;
+    o.transmission = 0.0;
+    o.ior = 1.5;
+    o.absorption = vec3(0.0);
+    o.scattering = vec3(0.0);
+    o.translucency = 0.0;
     surface(i, o);
 
     // the tangent frame: the mesh's tangents, else one from the texture coordinates' derivatives

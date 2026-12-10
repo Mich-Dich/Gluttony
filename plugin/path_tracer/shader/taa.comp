@@ -1,0 +1,116 @@
+// Temporal anti-aliasing of the put-together image (`composed`), and its scaling up to the image's size when the paths
+// are traced at fewer pixels (`result` larger than `composed`): each pixel's light this frame read off the traced image
+// where it falls in it (between its pixels), last frame's result read where the pixel's surface was (`motion`; the sky:
+// where the pixel was), held inside the colours of the traced pixel's 3 x 3 neighbours this frame (in YCoCg, pulled
+// towards their middle: no ghosts of what moved away), then blended with this frame's by `blend` (at least, more while
+// the history is young). Edges the paths' random sub-pixel positions leave jagged in a moving image smooth out, and the
+// scaled-up image gathers detail over the frames; a still image is the history's average already and stays as it is.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D composed;     // rgb the image, a the history's frames (traced size)
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D previous;     // last frame's result (the image's size)
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D motion;       // xyz where the surface was, w 0: sky (traced size)
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D result;      // the image's size
+
+layout(push_constant, std430) uniform taa_constants {
+    mat4 previous_view_projection;  // last frame's camera (at its origin)
+    float blend;                    // the least share of this frame's image
+    uint reset;                     // 1: no last frame
+    float pad_0;
+    float pad_1;
+} pc;
+
+vec3 to_ycocg(vec3 c) {
+    return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
+}
+
+vec3 from_ycocg(vec3 c) {
+    return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+// The traced image between its pixels (`place` in its pixels, 0 the first one's middle)
+vec4 composed_at(vec2 place, ivec2 size) {
+    ivec2 base = ivec2(floor(place));
+    vec2 f = place - vec2(base);
+    vec4 sum = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        ivec2 tap = clamp(base + ivec2(k & 1, k >> 1), ivec2(0), size - 1);
+        sum += imageLoad(composed, tap) * (((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y));
+    }
+    return sum;
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(result);
+    if (any(greaterThanEqual(at, size))) {
+        return;
+    }
+    ivec2 traced = imageSize(composed);
+    vec2 to_traced = vec2(traced) / vec2(size);
+    vec2 in_traced = (vec2(at) + 0.5) * to_traced - 0.5;
+    ivec2 nearest = clamp(ivec2(floor(in_traced + 0.5)), ivec2(0), traced - 1);
+    vec4 now = composed_at(in_traced, traced);
+    now.a = imageLoad(composed, nearest).a;
+    if (pc.reset == 1u) {
+        imageStore(result, at, now);
+        return;
+    }
+    // the neighbourhood's colours
+    vec3 low = vec3(1e30);
+    vec3 high = vec3(-1e30);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec3 c = to_ycocg(imageLoad(composed, clamp(nearest + ivec2(x, y), ivec2(0), traced - 1)).rgb);
+            low = min(low, c);
+            high = max(high, c);
+        }
+    }
+    // where the pixel was last frame: its surface's place (the nearest traced pixel's, moved by how far this pixel is
+    // from it), the same pixel for the sky
+    vec2 place = vec2(at);
+    vec4 m = imageLoad(motion, nearest);
+    if (m.w > 0.0) {
+        vec4 clip = pc.previous_view_projection * vec4(m.xyz, 1.0);
+        if (clip.w <= 0.0) {
+            imageStore(result, at, now);
+            return;
+        }
+        vec2 apart = (vec2(at) + 0.5) - (vec2(nearest) + 0.5) / to_traced;
+        place = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5 + apart;
+    }
+    if (any(lessThan(place, vec2(-0.5))) || any(greaterThan(place, vec2(size) - 0.5))) {
+        imageStore(result, at, now);
+        return;
+    }
+    ivec2 base = ivec2(floor(place));
+    vec2 f = place - vec2(base);
+    vec3 old = vec3(0.0);
+    float weights = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 tap = base + ivec2(k & 1, k >> 1);
+        if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, size))) {
+            continue;
+        }
+        float w = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y);
+        old += imageLoad(previous, tap).rgb * w;
+        weights += w;
+    }
+    if (weights < 0.01) {
+        imageStore(result, at, now);
+        return;
+    }
+    // (pulled towards the box's middle until inside it, not clamped channel by channel: that can leave a colour the
+    // neighbours don't have, below zero in red, green or blue: black specks on edges)
+    vec3 middle = 0.5 * (low + high);
+    vec3 reach = max(0.5 * (high - low), vec3(1e-5));
+    vec3 offset = to_ycocg(old / weights) - middle;
+    vec3 units = abs(offset / reach);
+    float outside = max(units.x, max(units.y, units.z));
+    old = max(from_ycocg(outside > 1.0 ? middle + offset / outside : middle + offset), vec3(0.0));
+    // (the sky has no history of its own: the least share; a history just started, at most half: a pixel on an edge
+    // whose history starts again often doesn't flicker with it)
+    float share = now.a > 0.0 ? max(pc.blend, min(1.0 / now.a, 0.5)) : pc.blend;
+    imageStore(result, at, vec4(mix(old, now.rgb, share), now.a));
+}

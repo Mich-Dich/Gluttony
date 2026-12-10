@@ -13,7 +13,19 @@ namespace build {
             .modules = "src"
         });
         graph.import_modules(forward_plus, core, "engine");
+        // the path tracer's modules as `path_tracer::...`: its tracer lights the scene by rays when asked (optional)
+        std::build::project tracer = graph.dependency(std::build::local{ .path = "../path_tracer" });
+        graph.import_modules(forward_plus, tracer, "path_tracer");
         std::trace::add_options(mut graph, forward_plus);              // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // the ray traced lighting offscreen on a real device (lavapipe in CI): traced shadows and reflections checked
+        std::build::target traced = graph.add_test(std::build::edax_target{
+            .name = "traced_test",
+            .root = "test/traced_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(traced, core, "engine");
+        graph.import_modules(traced, tracer, "path_tracer");
 
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
         graph.output_dir("../../build/engine/{mode}/plugin");

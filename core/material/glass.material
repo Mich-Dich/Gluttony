@@ -1,0 +1,33 @@
+// The engine's glass ("engine:glass"): the path tracer bends the light through it by the index of refraction and lets
+// its inside take some of it on the way; forward_plus blends it by the tint's alpha.
+
+material {
+    blend = translucent;
+    shading = lit;
+    two_sided = false;
+    alpha_cutoff = 0.5;
+}
+
+parameters {
+    color   tint = (1, 1, 1, 0.15)              { group = "Base"; description = "The colour light takes on entering; alpha is the opacity where it is blended (forward_plus)"; }
+    float   roughness = 0                       { group = "Surface"; min = 0; max = 1; description = "0: clear, higher: frosted"; }
+    float   ior = 1.5                           { group = "Surface"; min = 1; max = 3; description = "Index of refraction: water 1.33, glass 1.5, diamond 2.4"; }
+    float   transmission = 1                    { group = "Surface"; min = 0; max = 1; description = "How much of the light it doesn't reflect goes through"; }
+    color   inside_color = (1, 1, 1, 1)         { group = "Inside"; description = "The colour white light turns after inside_distance metres inside"; }
+    float   inside_distance = 0                 { group = "Inside"; min = 0; max = 100; description = "0: the inside takes nothing"; }
+    texture normal_map = "engine:flat_normal"   { group = "Normal"; usage = normal; }
+    float   normal_strength = 1                 { group = "Normal"; min = 0; max = 2; }
+}
+
+void surface(surface_input i, inout surface_output o) {
+    o.base_color = params.tint.rgb;
+    o.opacity = params.tint.a;
+    o.roughness = params.roughness;
+    o.metallic = 0.0;
+    o.specular = 0.5;
+    o.normal = unpack_normal(sample_texture(params.normal_map, i.uv), params.normal_strength);
+    o.transmission = params.transmission;
+    o.ior = params.ior;
+    o.absorption = params.inside_distance > 0.0
+        ? -log(clamp(params.inside_color.rgb, vec3(0.001), vec3(1.0))) / params.inside_distance : vec3(0.0);
+}

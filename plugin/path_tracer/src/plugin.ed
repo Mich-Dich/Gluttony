@@ -1,0 +1,85 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_renderer;
+import engine::settings::registry;
+import tracer;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The path tracer as a renderer plugin: what it is (exported for the engine to read without loading it) and the
+// engine's calls handed to path_tracer::tracer (tracer.edh)
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "path_tracer",
+        .display_name = "Path tracer",
+        .description = "real-time path tracing on ray tracing hardware: light, shadows and reflections as they are",
+        .category = "renderer",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::on_demand,
+        .dependencies = [],
+        .target = "renderer",
+    };
+
+    @std::plugin_export
+    compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{
+        .graphics = std::graphics::api_name::vulkan,
+        .technique = "path tracing",
+        .description = "every pixel path traced on ray tracing hardware, converging while the view is still",
+        .priority = 10,
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class path_tracer_plugin : GLT::api::renderer {
+    public:
+
+        static path_tracer_plugin make() { return path_tracer_plugin{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::log::info(f"path tracer: activated in project [{ctx.project.name.as_str()}]");
+            GLT::settings::add<path_tracer::trace_settings>(mut ctx.services.settings);
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::log::info(f"path tracer: deactivated after {traced.frames_done()} frames");
+        }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut override { return traced.attach(ctx); }
+
+
+        void extract(mut GLT::api::extract_context& ctx) mut override { traced.extract(mut ctx); }
+
+
+        void render(mut GLT::api::render_context& ctx) mut override { traced.render(mut ctx); }
+
+
+        void detach() mut override { traced.detach(); }
+
+    private:
+        path_tracer::tracer                                     traced = path_tracer::tracer::make();
+    }
+
+}

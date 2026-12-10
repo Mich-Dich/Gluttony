@@ -6,7 +6,8 @@
 //     void surface(surface_input i, inout surface_output o)      the surface at a point: always
 //     void vertex(inout vertex_data v)                           moves vertices (wind, waves): optional
 // and reads its parameters through `params` (params.roughness, params.base_color_map), its switches as constants
-// (`if (use_detail)` is decided when the shader is compiled).
+// (`if (use_detail)` is decided when the shader is compiled). The path tracer defines PATH_TRACED, for materials that
+// fake in their own code what it does by itself (reflections, light through water): `#ifdef PATH_TRACED`.
 
 const float PI = 3.14159265358979;
 
@@ -47,6 +48,14 @@ struct surface_output {
     float opacity;              // 1; translucent and additive materials blend by it, masked ones compare it with the cutoff
     vec3  normal;               // in tangent space: (0, 0, 1) is the mesh's own normal
     float occlusion;            // 1; how much ambient light reaches the point
+    float transmission;         // 0; how much of the light it doesn't reflect goes through it, bent by `ior` (glass and
+                                // water: 1). The path tracer refracts it; forward_plus ignores it (it blends by opacity)
+    float ior;                  // 1.5; the index of refraction behind the surface (water 1.33, glass 1.5, diamond 2.4)
+    vec3  absorption;           // black; what the inside takes of the light going through it, per metre and channel
+    vec3  scattering;           // black; what the inside sends off in other directions, per metre and channel (water's
+                                // blue, milk, smoke): the path tracer's light inside lit by the sun through the surface
+    float translucency;         // 0; how much of its diffuse light a thin surface (a leaf, paper, a curtain) sends out of
+                                // its other side instead, tinted by its colour: lit from behind it glows (path tracer)
 };
 
 // What vertex() may change before the vertex is projected, in world space
@@ -68,6 +77,13 @@ vec4 sample_texture_level(texture_slot t, vec2 uv, float level);
 
 // The size of `t`'s first mip level in texels
 vec2 texture_size(texture_slot t);
+
+// What the renderer traced for this fragment of glass or water (o.transmission > 0 in the path tracer's eyes): the light
+// of the surface its mirror reflection meets (the boat, the coast: lit, not the sky or other water), when forward_plus's
+// ray traced reflections are on and this fragment is the surface traced. False otherwise (the reflection meets the sky
+// or a wave; the path tracer reflects by itself; vertex(); other renderers): the material shows its own idea of what it
+// reflects then
+bool traced_reflection(surface_input i, out vec3 light);
 
 // A tangent-space normal from a normal map's texel (0 to 1 becomes -1 to 1), its slope scaled by `strength`
 vec3 unpack_normal(vec4 texel, float strength) {

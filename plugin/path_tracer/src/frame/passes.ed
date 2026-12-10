@@ -1,0 +1,638 @@
+
+import std;
+import engine::platform::window_types;
+import engine::render::scene;
+import frame::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+
+namespace path_tracer {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private void write_storage(mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, u64 set,
+        u32 binding, rg::texture t) {
+
+        usize at = cast<usize>(st.slot);
+        st.slots[at].sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(t), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+
+    // The set of metering, finishing and the debug lines: the image, the views' values, the first surface's normal and
+    // distance
+    private u64 image_set_of(mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx,
+        rg::texture lit, rg::texture first, rg::texture geometry) {
+
+        u64 set = st.slots[cast<usize>(st.slot)].sets.allocate(st.image_set.handle());
+        path_tracer::write_storage(mut st, mut ctx, set, 0, lit);
+        path_tracer::write_storage(mut st, mut ctx, set, 1, first);
+        path_tracer::write_storage(mut st, mut ctx, set, 2, geometry);
+        return set;
+    }
+
+
+    // The images of a frame's chain (the camera's, or the material preview's), `width` x `height` the traced pixels and
+    // `out_width` x `out_height` the image's (lit): last frame's geometry and history are the ones of the other parity
+    private path_tracer::frame_images images_of(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        bool preview, u32 parity, u32 width, u32 height, u32 out_width, u32 out_height) {
+
+        rg::texture_desc wide = rg::texture_desc{ .format = rg::pixel_format::rgba32_float, .width = width, .height = height };
+        rg::texture_desc half = rg::texture_desc{ .format = rg::pixel_format::rgba16_float, .width = width, .height = height };
+        rg::texture_desc whole = rg::texture_desc{ .format = rg::pixel_format::rgba16_float, .width = out_width, .height = out_height };
+        mut rg::texture_desc d = wide;
+        mut path_tracer::frame_images images = path_tracer::frame_images{};
+        d = half;
+        d.name = if (preview) { "path tracer preview noisy" } else { "path tracer noisy" };
+        images.noisy = graph.create_texture(d);
+        d.name = if (preview) { "path tracer preview albedo" } else { "path tracer albedo" };
+        images.albedo = graph.create_texture(d);
+        d.name = if (preview) { "path tracer preview emitted" } else { "path tracer emitted" };
+        images.emitted = graph.create_texture(d);
+        d.name = if (preview) { "path tracer preview first surface" } else { "path tracer first surface" };
+        images.first = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview composed" } else { "path tracer composed" };
+        images.composed = graph.create_texture(d);
+        bool even_lit = (parity % 2) == 0;
+        d = whole;
+        d.name = if (preview) { "path tracer preview image 0" } else { "path tracer image 0" };
+        rg::texture lit_0 = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview image 1" } else { "path tracer image 1" };
+        rg::texture lit_1 = graph.persistent_texture(d);
+        images.lit = if (even_lit) { lit_0 } else { lit_1 };
+        images.previous_lit = if (even_lit) { lit_1 } else { lit_0 };
+        d = wide;
+        d.name = if (preview) { "path tracer preview motion" } else { "path tracer motion" };
+        images.motion = graph.create_texture(d);
+        d.name = if (preview) { "path tracer preview filter a" } else { "path tracer filter a" };
+        images.filter_a = graph.create_texture(d);
+        d.name = if (preview) { "path tracer preview filter b" } else { "path tracer filter b" };
+        images.filter_b = graph.create_texture(d);
+        bool even = (parity % 2) == 0;
+        d.name = if (preview) { "path tracer preview geometry 0" } else { "path tracer geometry 0" };
+        rg::texture geometry_0 = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview geometry 1" } else { "path tracer geometry 1" };
+        rg::texture geometry_1 = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview history 0" } else { "path tracer history 0" };
+        rg::texture history_0 = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview history 1" } else { "path tracer history 1" };
+        rg::texture history_1 = graph.persistent_texture(d);
+        images.geometry = if (even) { geometry_0 } else { geometry_1 };
+        images.previous_geometry = if (even) { geometry_1 } else { geometry_0 };
+        d.name = if (preview) { "path tracer preview moments 0" } else { "path tracer moments 0" };
+        rg::texture moments_0 = graph.persistent_texture(d);
+        d.name = if (preview) { "path tracer preview moments 1" } else { "path tracer moments 1" };
+        rg::texture moments_1 = graph.persistent_texture(d);
+        images.history = if (even) { history_0 } else { history_1 };
+        images.previous_history = if (even) { history_1 } else { history_0 };
+        images.moments = if (even) { moments_0 } else { moments_1 };
+        images.previous_moments = if (even) { moments_1 } else { moments_0 };
+        return images;
+    }
+
+
+    // The trace pass: the camera's scene, or the material preview's (`preview`), into the frame's images
+    private void add_trace(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        path_tracer::frame_images images, u32 width, u32 height, bool preview) {
+
+        mut auto pass = graph.ray_tracing_pass(if (preview) { "preview trace" } else { "trace" });
+        pass.storage(images.noisy, rg::access_kind::storage_write);
+        pass.storage(images.first, rg::access_kind::storage_write);
+        pass.storage(images.geometry, rg::access_kind::storage_write);
+        pass.storage(images.albedo, rg::access_kind::storage_write);
+        pass.storage(images.emitted, rg::access_kind::storage_write);
+        pass.storage(images.motion, rg::access_kind::storage_write);
+        rg::texture used_albedo = images.albedo;
+        rg::texture used_emitted = images.emitted;
+        rg::texture used_first = images.first;
+        rg::texture used_geometry = images.geometry;
+        rg::texture used_motion = images.motion;
+        rg::texture used_noisy = images.noisy;
+        pass.run([used_albedo, used_emitted, used_first, used_geometry, used_motion, used_noisy, width, height,
+            preview](mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            usize at = cast<usize>(st.slot);
+            u64 scene = if (preview) {
+                match (st.slots[at].preview_scene) {
+                    std::some(structure) => structure.handle(),
+                    std::none => 0,
+                }
+            } else {
+                match (st.slots[at].scene) {
+                    std::some(structure) => structure.handle(),
+                    std::none => 0,
+                }
+            };
+            if (scene == 0) { return; }
+            u64 frame = if (preview) { st.slots[at].preview_globals.address() } else { st.slots[at].globals.address() };
+            match (st.pipeline) {
+                std::some(p) => p.bind(ctx.commands()),
+                std::none => return,
+            }
+            st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, st.trace_layout.handle(), 0);
+            u64 set = st.slots[at].sets.allocate(st.trace_set.handle());
+            st.slots[at].sets.write_structure(set, 0, scene);
+            path_tracer::write_storage(mut st, mut ctx, set, 1, used_noisy);
+            path_tracer::write_storage(mut st, mut ctx, set, 2, used_first);
+            st.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.sky_cube.view(),
+                st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            path_tracer::write_storage(mut st, mut ctx, set, 4, used_geometry);
+            path_tracer::write_storage(mut st, mut ctx, set, 5, used_albedo);
+            path_tracer::write_storage(mut st, mut ctx, set, 6, used_emitted);
+            path_tracer::write_storage(mut st, mut ctx, set, 7, used_motion);
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+                    st.trace_layout.handle(), 1, 1, &set, 0, nullptr);
+            }
+            // this frame's caustics map starts empty (the frame before last read it: its traces end first)
+            bool caustics = !preview && st.globals.caustics != 0 && st.caustic_maps.length() == 2;
+            if (caustics) {
+                vk::VkMemoryBarrier2 read_before = vk::VkMemoryBarrier2{
+                    .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                    .dstStageMask = vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                };
+                vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
+                u64 map = st.caustic_maps[cast<usize>(st.parity % 2)].handle();
+                unsafe {
+                    ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), &before);
+                    ctx.vk().vkCmdFillBuffer(ctx.commands(), map, 0, vk::VK_WHOLE_SIZE, 0);
+                }
+            }
+            // last frame's traces wrote the light reservoirs (and the caustics map) this one reads (and read the ones it
+            // writes); the map was just emptied
+            vk::VkMemoryBarrier2 reservoirs = vk::VkMemoryBarrier2{
+                .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | vk::VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            };
+            vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &reservoirs };
+            unsafe { ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), &dependency); }
+            st.trace_layout.push(ctx.commands(), path_tracer::trace_constants{ .frame = frame });
+            match (st.table_of_groups) {
+                std::some(t) => t.trace(ctx.commands(), width, height, 1),
+                std::none => {},
+            }
+        });
+    }
+
+
+    // The history and its moments (shader/temporal.comp), the noise left in it (shader/variance.comp), the filter's
+    // steps (shader/denoise.comp), the last putting the image together, and (not for the preview: it stands still) the
+    // anti-aliasing (shader/taa.comp) into images.lit, scaled up to its size
+    private void add_denoise(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        path_tracer::frame_images images, u32 width, u32 height, u32 out_width, u32 out_height, bool preview) {
+
+        u32 groups_x = (width + 7) / 8;
+        u32 groups_y = (height + 7) / 8;
+        {
+            mut auto pass = graph.compute_pass(if (preview) { "preview history" } else { "history" });
+            pass.storage(images.noisy, rg::access_kind::storage_read);
+            pass.storage(images.geometry, rg::access_kind::storage_read);
+            pass.storage(images.motion, rg::access_kind::storage_read);
+            pass.storage(images.previous_history, rg::access_kind::storage_read);
+            pass.storage(images.previous_geometry, rg::access_kind::storage_read);
+            pass.storage(images.previous_moments, rg::access_kind::storage_read);
+            pass.storage(images.history, rg::access_kind::storage_write);
+            pass.storage(images.moments, rg::access_kind::storage_write);
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_history = images.history;
+            rg::texture used_moments = images.moments;
+            rg::texture used_motion = images.motion;
+            rg::texture used_noisy = images.noisy;
+            rg::texture used_previous_geometry = images.previous_geometry;
+            rg::texture used_previous_history = images.previous_history;
+            rg::texture used_previous_moments = images.previous_moments;
+            pass.run([used_geometry, used_history, used_moments, used_motion, used_noisy, used_previous_geometry,
+                used_previous_history, used_previous_moments, groups_x, groups_y, preview]
+                (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                usize at = cast<usize>(st.slot);
+                u64 set = st.slots[at].sets.allocate(st.compute_set.handle());
+                path_tracer::write_storage(mut st, mut ctx, set, 0, used_noisy);
+                path_tracer::write_storage(mut st, mut ctx, set, 1, used_geometry);
+                path_tracer::write_storage(mut st, mut ctx, set, 2, used_motion);
+                path_tracer::write_storage(mut st, mut ctx, set, 3, used_previous_history);
+                path_tracer::write_storage(mut st, mut ctx, set, 4, used_previous_geometry);
+                path_tracer::write_storage(mut st, mut ctx, set, 5, used_history);
+                path_tracer::write_storage(mut st, mut ctx, set, 6, used_previous_moments);
+                path_tracer::write_storage(mut st, mut ctx, set, 7, used_moments);
+                st.temporal.bind(ctx.commands());
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                }
+                path_tracer::history_settings h = if (preview) { st.preview_history } else { st.history };
+                st.compute_layout.push(ctx.commands(), path_tracer::temporal_constants{
+                    .previous_view_projection = h.previous_view_projection,
+                    .still = h.still,
+                    .moving = h.moving,
+                    .reset = if (h.reset) { 1 } else { 0 },
+                });
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups_x, groups_y, 1); }
+            });
+        }
+
+        // the noise left in the history, beside its light: the filter's first input (filter b)
+        {
+            mut auto pass = graph.compute_pass(if (preview) { "preview variance" } else { "variance" });
+            pass.storage(images.history, rg::access_kind::storage_read);
+            pass.storage(images.geometry, rg::access_kind::storage_read);
+            pass.storage(images.moments, rg::access_kind::storage_read);
+            pass.storage(images.albedo, rg::access_kind::storage_read);
+            pass.storage(images.filter_b, rg::access_kind::storage_write);
+            rg::texture used_albedo = images.albedo;
+            rg::texture used_filter_b = images.filter_b;
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_history = images.history;
+            rg::texture used_moments = images.moments;
+            pass.run([used_albedo, used_filter_b, used_geometry, used_history, used_moments, groups_x, groups_y]
+                (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                usize at = cast<usize>(st.slot);
+                u64 set = st.slots[at].sets.allocate(st.compute_set.handle());
+                path_tracer::write_storage(mut st, mut ctx, set, 0, used_history);
+                path_tracer::write_storage(mut st, mut ctx, set, 1, used_filter_b);
+                path_tracer::write_storage(mut st, mut ctx, set, 2, used_geometry);
+                path_tracer::write_storage(mut st, mut ctx, set, 3, used_moments);
+                path_tracer::write_storage(mut st, mut ctx, set, 4, used_albedo);
+                st.variance.bind(ctx.commands());
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                }
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups_x, groups_y, 1); }
+            });
+        }
+
+        // the filter's steps from filter b, from one filter image into the other; the last puts the image together
+        // (into images.composed, or images.lit for the preview)
+        rg::texture put_into = if (preview) { images.lit } else { images.composed };
+        mut rg::texture from = images.filter_b;
+        mut rg::texture into = images.filter_a;
+        for (u32 k : 0..path_tracer::filter_steps + 1) {
+            bool last = k == path_tracer::filter_steps;
+            mut auto pass = graph.compute_pass(if (preview) { "preview denoise" } else { "denoise" });
+            pass.storage(from, rg::access_kind::storage_read);
+            pass.storage(images.geometry, rg::access_kind::storage_read);
+            if (last) {
+                pass.storage(images.albedo, rg::access_kind::storage_read);
+                pass.storage(images.emitted, rg::access_kind::storage_read);
+                pass.storage(images.history, rg::access_kind::storage_read);
+                pass.storage(put_into, rg::access_kind::storage_write);
+            } else {
+                pass.storage(into, rg::access_kind::storage_write);
+            }
+            rg::texture used_albedo = images.albedo;
+            rg::texture used_emitted = images.emitted;
+            rg::texture used_filter_a = images.filter_a;
+            rg::texture used_filter_b = images.filter_b;
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_history = images.history;
+            pass.run([used_albedo, used_emitted, used_filter_a, used_filter_b, used_geometry, used_history, groups_x,
+                groups_y, k, put_into](mut path_tracer::render_state& st,
+                mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+
+                // step k reads the image the step before wrote (the variance pass's: filter b): a and b take turns
+                bool putting = k == path_tracer::filter_steps;
+                i32 step = if (putting) { 0 } else { 1 << cast::truncate<i32>(k) };
+                rg::texture source = if ((k % 2) == 1) { used_filter_a } else { used_filter_b };
+                rg::texture target = if ((k % 2) == 0) { used_filter_a } else { used_filter_b };
+                usize at = cast<usize>(st.slot);
+                u64 set = st.slots[at].sets.allocate(st.compute_set.handle());
+                path_tracer::write_storage(mut st, mut ctx, set, 0, source);
+                path_tracer::write_storage(mut st, mut ctx, set, 1, if (putting) { used_filter_a } else { target });
+                path_tracer::write_storage(mut st, mut ctx, set, 2, used_geometry);
+                path_tracer::write_storage(mut st, mut ctx, set, 3, used_albedo);
+                path_tracer::write_storage(mut st, mut ctx, set, 4, used_emitted);
+                // (the image only for the last step: before it, the image may not be ready for storage yet)
+                path_tracer::write_storage(mut st, mut ctx, set, 5, if (putting) { put_into } else { target });
+                path_tracer::write_storage(mut st, mut ctx, set, 6, used_history);
+                st.denoise.bind(ctx.commands());
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                }
+                // off: the last step alone, without filtering
+                i32 used = if (st.filter) { step } else { 0 };
+                st.compute_layout.push(ctx.commands(), path_tracer::denoise_constants{
+                    .step = used,
+                    .last = if (putting) { 1 } else { 0 },
+                    .fade_from = path_tracer::filter_fade_from,
+                    .fade_to = path_tracer::filter_fade_to,
+                });
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups_x, groups_y, 1); }
+            });
+            from = into;
+            into = if (into.id == images.filter_a.id) { images.filter_b } else { images.filter_a };
+        }
+        if (preview) { return; }
+
+        // the anti-aliasing: last frame's result where each pixel was, held to this frame's neighbours, at the image's
+        // size (the traced image scaled up)
+        u32 out_groups_x = (out_width + 7) / 8;
+        u32 out_groups_y = (out_height + 7) / 8;
+        mut auto pass = graph.compute_pass("anti-aliasing");
+        pass.storage(images.composed, rg::access_kind::storage_read);
+        pass.storage(images.previous_lit, rg::access_kind::storage_read);
+        pass.storage(images.motion, rg::access_kind::storage_read);
+        pass.storage(images.lit, rg::access_kind::storage_write);
+        rg::texture used_composed = images.composed;
+        rg::texture used_lit = images.lit;
+        rg::texture used_motion = images.motion;
+        rg::texture used_previous_lit = images.previous_lit;
+        pass.run([used_composed, used_lit, used_motion, used_previous_lit, out_groups_x, out_groups_y]
+            (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            usize at = cast<usize>(st.slot);
+            u64 set = st.slots[at].sets.allocate(st.compute_set.handle());
+            path_tracer::write_storage(mut st, mut ctx, set, 0, used_composed);
+            path_tracer::write_storage(mut st, mut ctx, set, 1, used_previous_lit);
+            path_tracer::write_storage(mut st, mut ctx, set, 2, used_motion);
+            path_tracer::write_storage(mut st, mut ctx, set, 3, used_lit);
+            st.anti_alias.bind(ctx.commands());
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+            }
+            st.compute_layout.push(ctx.commands(), path_tracer::taa_constants{
+                .previous_view_projection = st.history.previous_view_projection,
+                .blend = path_tracer::taa_blend,
+                .reset = if (st.history.reset || !st.smooth_edges) { 1 } else { 0 },
+            });
+            unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), out_groups_x, out_groups_y, 1); }
+        });
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<void, std::string> record_hosted_lighting(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        u64 commands, u64 buffer, u32 width, u32 height) {
+
+        usize at = cast<usize>(s.slot);
+        u64 scene = match (s.slots[at].scene) {
+            std::some(structure) => structure.handle(),
+            std::none => 0,
+        };
+        // (written by the host's frame before last: its shaders end first)
+        vk::VkMemoryBarrier2 read_before = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                | vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+            .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
+            .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+                | vk::VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        };
+        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
+        unsafe { g.vk().vkCmdPipelineBarrier2(commands, &before); }
+        bool ready = scene != 0 && s.pipeline.is_some() && s.table_of_groups.is_some();
+        if (ready) {
+            match (s.pipeline) {
+                std::some(p) => p.bind(commands),
+                std::none => {},
+            }
+            s.table.bind(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 0);
+            u64 set = s.slots[at].sets.allocate(s.trace_set.handle());
+            s.slots[at].sets.write_structure(set, 0, scene);
+            s.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, s.sky_cube.view(),
+                s.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            unsafe {
+                g.vk().vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 1, 1, &set,
+                    0, nullptr);
+            }
+            if (s.globals.caustics != 0 && s.caustic_maps.length() == 2) {
+                unsafe { g.vk().vkCmdFillBuffer(commands, s.caustic_maps[cast<usize>(s.parity % 2)].handle(), 0, vk::VK_WHOLE_SIZE, 0); }
+                vk::VkMemoryBarrier2 cleared = vk::VkMemoryBarrier2{
+                    .srcStageMask = vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                    .srcAccessMask = vk::VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                    .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                };
+                vk::VkDependencyInfo after_clear = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &cleared };
+                unsafe { g.vk().vkCmdPipelineBarrier2(commands, &after_clear); }
+            }
+            s.trace_layout.push(commands, path_tracer::trace_constants{ .frame = s.slots[at].globals.address() });
+            match (s.table_of_groups) {
+                std::some(t) => t.trace(commands, width, height, 1),
+                std::none => {},
+            }
+        }
+        if (!ready && buffer != 0) {
+            unsafe { g.vk().vkCmdFillBuffer(commands, buffer, 0, vk::VK_WHOLE_SIZE, 0); }
+        }
+        // the host reads it in its fragment and compute shaders
+        vk::VkMemoryBarrier2 written = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
+            .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | vk::VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+        };
+        vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &written };
+        unsafe { g.vk().vkCmdPipelineBarrier2(commands, &after); }
+        return std::ok();
+    }
+
+
+    void add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        mut path_tracer::render_state& s, rg::texture target, usize finish, u32 width, u32 height, u32 traced_width,
+        u32 traced_height, bool keep) {
+
+        path_tracer::frame_images images = path_tracer::images_of(mut graph, false, s.parity, traced_width, traced_height, width, height);
+        rg::buffer exposure = graph.import_buffer(s.exposure);
+
+        // the paths, the history and the filter (nothing while the history is full and nothing changes)
+        if (s.trace) {
+            path_tracer::add_trace(mut graph, images, traced_width, traced_height, false);
+            path_tracer::add_denoise(mut graph, images, traced_width, traced_height, width, height, false);
+        }
+
+        // the exposure for the next frames
+        {
+            mut auto pass = graph.compute_pass("exposure");
+            pass.storage(images.lit, rg::access_kind::storage_read);
+            pass.storage(images.first, rg::access_kind::storage_read);
+            pass.storage(images.geometry, rg::access_kind::storage_read);
+            pass.use_buffer(exposure, rg::access_kind::storage_read_write);
+            rg::texture used_first = images.first;
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_lit = images.lit;
+            pass.run([used_first, used_geometry, used_lit]
+                (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.meter.bind(ctx.commands());
+                u64 set = path_tracer::image_set_of(mut st, mut ctx, used_lit, used_first, used_geometry);
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.meter_layout.handle(), 0, 1, &set, 0, nullptr);
+                }
+                GLT::render::post_process post = st.post;
+                path_tracer::meter_constants c = path_tracer::meter_constants{
+                    .data = st.exposure.address(),
+                    .min_ev = post.min_ev,
+                    .max_ev = post.max_ev.max(post.min_ev),
+                    .delta_time = st.frame_seconds,
+                    .compensation = post.compensation,
+                    .adapt_brighter = post.adapt_brighter,
+                    .adapt_darker = post.adapt_darker,
+                    .manual_ev = post.manual_ev,
+                    .mode = if (post.exposure == GLT::render::exposure_mode::manual) { 1 } else { 0 }
+                };
+                st.meter_layout.push(ctx.commands(), c);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), 1, 1, 1); }
+            });
+        }
+
+        // the finished image
+        {
+            mut auto pass = graph.pass("finish");
+            pass.storage(images.lit, rg::access_kind::storage_read);
+            pass.storage(images.first, rg::access_kind::storage_read);
+            pass.storage(images.geometry, rg::access_kind::storage_read);
+            pass.use_buffer(exposure, rg::access_kind::storage_read);
+            pass.color(target, rg::load_op::dont_care, rg::clear_value{});
+            if (keep) { pass.side_effects(); }
+            rg::texture used_first = images.first;
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_lit = images.lit;
+            pass.run([used_first, used_geometry, used_lit, finish]
+                (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                u64 set = path_tracer::image_set_of(mut st, mut ctx, used_lit, used_first, used_geometry);
+                ctx.begin_rendering();
+                st.finishes[finish].bind(ctx.commands());
+                GLT::render::post_process post = st.post;
+                path_tracer::finish_constants c = path_tracer::finish_constants{
+                    .data = st.exposure.address(),
+                    .view_mode = st.globals.view_mode,
+                    .tonemapper = cast<u32>(post.tonemapper),
+                    .vignette = post.vignette.clamp(0.0, 1.0),
+                    .sample_limit = st.sample_limit,
+                    .bounce_limit = cast::round<f32>(st.globals.bounces + 1),
+                };
+                st.finish_layout.push(ctx.commands(), c);
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
+                }
+                ctx.end_rendering();
+            });
+        }
+
+        // the debug lines over the finished image
+        usize slot_at = cast<usize>(s.slot);
+        if (s.slots[slot_at].debug_tested + s.slots[slot_at].debug_on_top > 0) {
+            mut auto lines = graph.pass("debug lines");
+            lines.storage(images.lit, rg::access_kind::storage_read);
+            lines.storage(images.first, rg::access_kind::storage_read);
+            lines.storage(images.geometry, rg::access_kind::storage_read);
+            lines.color(target, rg::load_op::load, rg::clear_value{});
+            if (keep) { lines.side_effects(); }
+            rg::texture used_first = images.first;
+            rg::texture used_geometry = images.geometry;
+            rg::texture used_lit = images.lit;
+            lines.run([used_first, used_geometry, used_lit, finish]
+                (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                usize at = cast<usize>(st.slot);
+                u64 set = path_tracer::image_set_of(mut st, mut ctx, used_lit, used_first, used_geometry);
+                ctx.begin_rendering();
+                st.lines[finish].bind(ctx.commands());
+                std::array<u64, 1> buffers = [st.slots[at].debug_lines.handle()];
+                std::array<u64, 1> offsets = [0];
+                unsafe {
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.line_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]);
+                }
+                u32 tested = st.slots[at].debug_tested;
+                u32 on_top = st.slots[at].debug_on_top;
+                if (tested > 0) {
+                    st.line_layout.push(ctx.commands(), path_tracer::line_constants{ .view_projection = st.view_projection, .tested = 1 });
+                    unsafe { ctx.vk().vkCmdDraw(ctx.commands(), tested, 1, 0, 0); }
+                }
+                if (on_top > 0) {
+                    st.line_layout.push(ctx.commands(), path_tracer::line_constants{ .view_projection = st.view_projection, .tested = 0 });
+                    unsafe { ctx.vk().vkCmdDraw(ctx.commands(), on_top, 1, tested, 0); }
+                }
+                ctx.end_rendering();
+            });
+        }
+    }
+
+
+    void add_preview_passes(mut rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>& graph,
+        mut path_tracer::render_state& s, rg::texture target, usize finish, u32 size) {
+
+        path_tracer::frame_images images = path_tracer::images_of(mut graph, true, s.preview_parity, size, size, size, size);
+        if (s.preview_trace) {
+            path_tracer::add_trace(mut graph, images, size, size, true);
+            path_tracer::add_denoise(mut graph, images, size, size, size, size, true);
+        }
+        mut auto pass = graph.pass("preview finish");
+        pass.storage(images.lit, rg::access_kind::storage_read);
+        pass.storage(images.first, rg::access_kind::storage_read);
+        pass.storage(images.geometry, rg::access_kind::storage_read);
+        pass.color(target, rg::load_op::dont_care, rg::clear_value{});
+        pass.side_effects();
+        rg::texture used_first = images.first;
+        rg::texture used_geometry = images.geometry;
+        rg::texture used_lit = images.lit;
+        pass.run([used_first, used_geometry, used_lit, finish]
+            (mut path_tracer::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            u64 set = path_tracer::image_set_of(mut st, mut ctx, used_lit, used_first, used_geometry);
+            ctx.begin_rendering();
+            st.finishes[finish].bind(ctx.commands());
+            st.finish_layout.push(ctx.commands(), path_tracer::finish_constants{
+                .data = st.exposure.address(),
+                .view_mode = 0,
+                .tonemapper = 0,
+                .fixed_exposure = 1.0,
+            });
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, &set, 0, nullptr);
+                ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
+            }
+            ctx.end_rendering();
+        });
+    }
+
+
+    std::result<usize, std::string> finish_for(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s, i32 format) {
+
+        for (usize i : 0..s.finish_formats.length()) {
+            if (s.finish_formats[i] == format) { return std::ok(i); }
+        }
+        mut vk::graphics_pipeline_desc desc = vk::graphics_pipeline_desc{
+            .layout = s.finish_layout.handle(),
+            .vertex = s.finish_vertex.handle(),
+            .fragment = s.finish_fragment.handle(),
+        };
+        desc.add_color(format);
+        s.finishes.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, desc, 0)?);
+        // the debug lines: one pixel wide, alpha blended
+        mut vk::graphics_pipeline_desc lines = vk::graphics_pipeline_desc{
+            .layout = s.line_layout.handle(),
+            .vertex = s.line_vertex.handle(),
+            .fragment = s.line_fragment.handle(),
+            .topology = vk::VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+            .blend = vk::blend_mode::alpha,
+            .vertex_stride = cast::truncate<u32>(std::size_of<path_tracer::gpu_debug_vertex>())
+        };
+        lines.add_color(format);
+        lines.add_attribute(vk::vertex_attribute{ .location = 0, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0, .binding = 0 });
+        lines.add_attribute(vk::vertex_attribute{ .location = 1, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 16, .binding = 0 });
+        s.lines.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, lines, 0)?);
+        s.finish_formats.push(format);
+        return std::ok(s.finishes.length() - 1);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}
