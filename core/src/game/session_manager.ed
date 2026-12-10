@@ -12,6 +12,9 @@ import script::script;
 import prefab::prefab;
 import render::follow;
 import render::particles;
+import animation::animator;
+import animation::graph;
+import animation::ik;
 
 
 
@@ -49,6 +52,9 @@ namespace GLT::game {
         GLT::prefab::register_components(mut world);
         GLT::render::register_follow(mut world);
         GLT::render::register_particles(mut world);
+        GLT::animation::register_components(mut world);
+        GLT::animation::register_graph_components(mut world);
+        GLT::animation::register_ik_components(mut world);
         world.register_component<GLT::render::mesh>();
         world.register_component<GLT::script::scripts>();
         world.register_component<GLT::input::possessed>();

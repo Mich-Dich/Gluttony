@@ -1,6 +1,8 @@
-// A material's vertex() over every vertex of a mesh (waves, wind): the mesh's vertices placed by the instance's model
-// (relative to the camera, as forward_plus's mesh.vert places them), moved by vertex(), written as the positions and
-// attributes the instance's structures are built from and its hit shaders read. One invocation per vertex.
+// A material's vertex() over every vertex of a mesh (waves, wind), or a skinned mesh posed: the mesh's vertices skinned
+// (when the mesh has joints and the entity a skin: the weighted sum of its joints' matrices, as forward_plus's mesh.vert
+// does it), placed by the instance's model (relative to the camera), moved by vertex() when the material has one,
+// written as the positions and attributes the instance's structures are built from and its hit shaders read. One
+// invocation per vertex.
 
 layout(local_size_x = 64) in;
 
@@ -12,6 +14,19 @@ layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer m
     shading_vertex items[];
 };
 
+struct skin_vertex {
+    uvec2 joints;               // four u16
+    vec4 weights;
+};
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer skin_vertices {
+    skin_vertex items[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer skin_matrices {
+    vec4 rows[];
+};
+
 layout(push_constant, std430) uniform deform_constants {
     frame_data frame;
     position_list source_positions;
@@ -19,6 +34,8 @@ layout(push_constant, std430) uniform deform_constants {
     moved_positions target_positions;
     moved_vertices target_vertices;
     uint64_t material;
+    uint64_t skin_vertices;     // 0: not skinned
+    uint64_t skin_matrices;
     vec4 model[3];              // the instance's model, row by row
     uint count;
 } pc;
@@ -31,6 +48,30 @@ void main() {
     params = material_parameters(pc.material);
     vec3 p = pc.source_positions.items[i];
     shading_vertex s = pc.source_vertices.items[i];
+    if (pc.skin_vertices != 0ul && pc.skin_matrices != 0ul) {
+        skin_vertex k = skin_vertices(pc.skin_vertices).items[i];
+        skin_matrices m = skin_matrices(pc.skin_matrices);
+        uvec4 joints = uvec4(k.joints.x & 0xffffu, k.joints.x >> 16u, k.joints.y & 0xffffu, k.joints.y >> 16u);
+        vec4 r0 = vec4(0.0);
+        vec4 r1 = vec4(0.0);
+        vec4 r2 = vec4(0.0);
+        for (int j = 0; j < 4; ++j) {
+            float w = k.weights[j];
+            if (w != 0.0) {
+                uint at = joints[j] * 3u;
+                r0 += w * m.rows[at];
+                r1 += w * m.rows[at + 1u];
+                r2 += w * m.rows[at + 2u];
+            }
+        }
+        vec4 h = vec4(p, 1.0);
+        p = vec3(dot(r0, h), dot(r1, h), dot(r2, h));
+        mat3 skin_linear = transpose(mat3(r0.xyz, r1.xyz, r2.xyz));
+        mat3 cofactors = mat3(cross(skin_linear[1], skin_linear[2]), cross(skin_linear[2], skin_linear[0]),
+            cross(skin_linear[0], skin_linear[1]));
+        s.normal_u.xyz = cofactors * s.normal_u.xyz * (determinant(skin_linear) < 0.0 ? -1.0 : 1.0);
+        s.tangent.xyz = skin_linear * s.tangent.xyz;
+    }
     mat3 linear = transpose(mat3(pc.model[0].xyz, pc.model[1].xyz, pc.model[2].xyz));
 
     vertex_data v;

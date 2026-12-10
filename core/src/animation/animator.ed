@@ -1,0 +1,508 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import render::scene;
+import render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The colours of drawn bones: the bone (parent to child) and the cross at a joint
+    private compile_time std::math::vec4 bone_color = std::math::vec4::make(1.0, 0.75, 0.2, 1.0);
+    private compile_time std::math::vec4 joint_color = std::math::vec4::make(0.3, 0.85, 1.0, 1.0);
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Moves an animator's time by `dt` in a clip of `duration` seconds: the new time and whether it wrapped around
+    private (f32, bool) advance(f32 time, f32 dt, f32 duration, bool looping) {
+
+        if (duration <= 0.0) { return (0.0, false); }
+        f32 next = time + dt;
+        if (!looping) { return (next.max(0.0).min(duration), false); }
+        if (next >= duration) { return (std::math::wrap(next, 0.0, duration), true); }
+        if (next < 0.0) { return (std::math::wrap(next, 0.0, duration), true); }
+        return (next, false);
+    }
+
+
+    // A small cross of three lines of half-length `size` at `p`
+    private void joint_cross(mut GLT::render::debug_batch& batch, std::math::vec3 p, f32 size) {
+
+        GLT::render::debug_line(mut batch, p - std::math::vec3::make(size, 0.0, 0.0), p + std::math::vec3::make(size, 0.0, 0.0), GLT::animation::joint_color);
+        GLT::render::debug_line(mut batch, p - std::math::vec3::make(0.0, size, 0.0), p + std::math::vec3::make(0.0, size, 0.0), GLT::animation::joint_color);
+        GLT::render::debug_line(mut batch, p - std::math::vec3::make(0.0, 0.0, size), p + std::math::vec3::make(0.0, 0.0, size), GLT::animation::joint_color);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::animation::skeleton>();
+        world.register_component<GLT::animation::animator>();
+        world.register_component<GLT::animation::skeleton_pose>();
+        world.register_component<GLT::animation::animator_state>();
+    }
+
+
+    std::option<(std::uuid, std::shared_ptr<GLT::animation::skeleton_asset>)> shared_skeleton(mut std::ecs::world& world,
+        mut std::asset::registry& assets, std::asset::ref<GLT::animation::skeleton_asset>& r) {
+
+        if (!world.has_resource<GLT::animation::animation_cache>()) { world.set_resource(GLT::animation::animation_cache{}); }
+        mut std::asset::ref<GLT::animation::skeleton_asset> found = r.clone();
+        if (assets.resolve(mut found).is_error()) { return std::none; }
+        std::uuid id = found.asset();
+        match (world.resource<GLT::animation::animation_cache>().skeletons.get(id)) {
+            std::some(s) => return std::some((id, s.clone())),
+            std::none => {},
+        }
+        std::shared_ptr<GLT::animation::skeleton_asset> made = match (assets.get(found)) {
+            std::some(s) => std::shared_ptr<GLT::animation::skeleton_asset>::make(s.clone()),
+            std::none => return std::none,
+        };
+        world.resource_mut<GLT::animation::animation_cache>().skeletons.insert(id, made.clone());
+        return std::some((id, move made));
+    }
+
+
+    std::option<(std::uuid, std::shared_ptr<GLT::animation::animation_asset>)> shared_clips(mut std::ecs::world& world,
+        mut std::asset::registry& assets, std::asset::ref<GLT::animation::animation_asset>& r) {
+
+        if (!world.has_resource<GLT::animation::animation_cache>()) { world.set_resource(GLT::animation::animation_cache{}); }
+        mut std::asset::ref<GLT::animation::animation_asset> found = r.clone();
+        if (assets.resolve(mut found).is_error()) { return std::none; }
+        std::uuid id = found.asset();
+        match (world.resource<GLT::animation::animation_cache>().clip_sets.get(id)) {
+            std::some(s) => return std::some((id, s.clone())),
+            std::none => {},
+        }
+        std::shared_ptr<GLT::animation::animation_asset> made = match (assets.get(found)) {
+            std::some(s) => std::shared_ptr<GLT::animation::animation_asset>::make(s.clone()),
+            std::none => return std::none,
+        };
+        world.resource_mut<GLT::animation::animation_cache>().clip_sets.insert(id, made.clone());
+        return std::some((id, move made));
+    }
+
+
+    bool changed_asset(std::span<std::asset::change> changes, std::uuid id) {
+
+        for (std::asset::change& c : changes) {
+            if (c.asset == id && c.what != std::asset::change_kind::loaded) { return true; }
+        }
+        return false;
+    }
+
+
+    bool forget_changed(mut std::ecs::world& world, std::span<std::asset::change> changes) {
+
+        if (changes.is_empty() || !world.has_resource<GLT::animation::animation_cache>()) { return false; }
+        mut bool any = false;
+        mut GLT::animation::animation_cache& cache = world.resource_mut<GLT::animation::animation_cache>();
+        for (std::asset::change& c : changes) {
+            if (c.what == std::asset::change_kind::loaded) { continue; }
+            any = cache.skeletons.remove(c.asset).is_some() || any;
+            any = cache.clip_sets.remove(c.asset).is_some() || any;
+            any = cache.joints.remove(c.asset).is_some() || any;
+        }
+        return any;
+    }
+
+
+    void sample_animations(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running) {
+
+        if (world.count_with<GLT::animation::skeleton>() == 0) { return; }
+        _ = GLT::animation::forget_changed(mut world, changes);
+        // skeletons that are new or changed (or whose asset changed or was never loaded) get their rest pose
+        std::ecs::filter changed = std::ecs::filter::make().changed<GLT::animation::skeleton>();
+        mut std::darray<std::ecs::entity> renewed = default;
+        world.each(changed, [mut &renewed](std::ecs::entity e, GLT::animation::skeleton& s) { renewed.push(e); });
+        mut std::darray<std::ecs::entity> posed = default;
+        world.each([mut &posed](std::ecs::entity e, GLT::animation::skeleton& s) { posed.push(e); });
+        for (std::ecs::entity e : posed) {
+            bool fresh = match (world.find<GLT::animation::skeleton_pose>(e)) {
+                std::some(p) => p.skeleton.is_none() || GLT::animation::changed_asset(changes, p.skeleton_id),
+                std::none => true,
+            };
+            if (!fresh && !renewed.contains(e)) { continue; }
+            std::asset::ref<GLT::animation::skeleton_asset> wanted = world.get<GLT::animation::skeleton>(e).asset.clone();
+            match (GLT::animation::shared_skeleton(mut world, mut assets, wanted)) {
+                std::some((id, body)) => {
+                    GLT::animation::pose rest = GLT::animation::rest_pose(*body);
+                    bool by_graph = match (world.find<GLT::animation::skeleton_pose>(e)) {
+                        std::some(p) => p.by_graph,
+                        std::none => false,
+                    };
+                    world.add(e, GLT::animation::skeleton_pose{
+                        .skeleton_id = id,
+                        .pose = move rest,
+                        .skeleton = std::some(body.clone()),
+                        .by_graph = by_graph,
+                    });
+                },
+                std::none => {
+                    if (!world.has<GLT::animation::skeleton_pose>(e)) { world.add(e, GLT::animation::skeleton_pose{}); }
+                },
+            }
+        }
+
+        // animators whose clip, clips or skeleton changed: set up again (shared clips, bound, cursors)
+        std::ecs::filter retold = std::ecs::filter::make().changed<GLT::animation::animator>();
+        mut std::darray<std::ecs::entity> restarted = default;
+        world.each(retold, [mut &restarted](std::ecs::entity e, GLT::animation::animator& a) { restarted.push(e); });
+        mut std::darray<std::ecs::entity> playing = default;
+        world.each([mut &playing](std::ecs::entity e, GLT::animation::animator& a) { playing.push(e); });
+        for (std::ecs::entity e : playing) {
+            if (!world.has<GLT::animation::skeleton_pose>(e)) { continue; }
+            std::uuid skeleton_id = world.get<GLT::animation::skeleton_pose>(e).skeleton_id;
+            bool restart = !world.has<GLT::animation::animator_state>(e) || restarted.contains(e);
+            bool stale = match (world.find<GLT::animation::animator_state>(e)) {
+                std::some(s) => s.clips.is_none() || s.skeleton_id != skeleton_id || GLT::animation::changed_asset(changes, s.asset_id),
+                std::none => true,
+            };
+            if (!restart && !stale) { continue; }
+            GLT::animation::animator a = world.get<GLT::animation::animator>(e).clone();
+            (std::uuid set_id, std::shared_ptr<GLT::animation::animation_asset> set) = match (GLT::animation::shared_clips(mut world, mut assets, a.asset)) {
+                std::some(found) => move found,
+                std::none => continue,
+            };
+            mut GLT::animation::animator_state s = GLT::animation::animator_state{ .time = a.start };
+            match (world.find<GLT::animation::animator_state>(e)) {
+                std::some(old) => {
+                    // the same clip told again (a speed changed): it goes on where it was
+                    if (old.asset_id == set_id && old.clip.as_str() == a.clip.as_str()) { s.time = old.time; }
+                },
+                std::none => {},
+            }
+            std::option<usize> index = if (a.clip.is_empty()) {
+                if ((*set).clips.is_empty()) { std::none } else { std::some(0) }
+            } else { (*set).find(a.clip.as_str()) };
+            s.asset_id = set_id;
+            s.clip = a.clip.clone();
+            s.found = index.is_some();
+            s.clip_index = index.value_or(0);
+            s.skeleton_id = skeleton_id;
+            match (world.get<GLT::animation::skeleton_pose>(e).skeleton) {
+                std::some(body) => {
+                    if (s.found) {
+                        GLT::animation::animation_clip& clip = (*set).clips[s.clip_index];
+                        s.binding = GLT::animation::bind(clip, *body);
+                        s.cursors.resize(clip.tracks.length() * 3, 0);
+                    }
+                },
+                std::none => { s.found = false; },
+            }
+            if (!s.found && !a.clip.is_empty()) { std::log::warn(f"entity {e}: the animation has no clip \"{a.clip.as_str()}\""); }
+            s.clips = std::some(move set);
+            world.add(e, move s);
+        }
+
+        // every animator sampled, entity by entity on the workers
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [seconds, running](mut GLT::animation::animator_state& state, mut GLT::animation::skeleton_pose& p,
+            GLT::animation::animator& a) {
+
+            if (p.by_graph || !state.found) { return; }
+            std::shared_ptr<GLT::animation::animation_asset> set = match (state.clips) {
+                std::some(c) => c.clone(),
+                std::none => return,
+            };
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => return,
+            };
+            if (state.clip_index >= (*set).clips.length()) { return; }
+            GLT::animation::animation_clip& clip = (*set).clips[state.clip_index];
+            state.events.clear();
+            // the time moved; the events passed on the way
+            f32 dt = if (running && a.playing) { seconds * a.speed } else { 0.0 };
+            f32 before = state.time;
+            (f32 after, bool wrapped) = GLT::animation::advance(before, dt, clip.duration, a.looping);
+            if (dt > 0.0) { GLT::animation::events_between(clip, before, after, wrapped, mut state.events); }
+            state.time = after;
+            // the pose: the skeleton at rest, then the clip on top
+            usize n = p.pose.locals.length().min((*body).bones.length());
+            for (usize b : 0..n) { p.pose.locals[b] = (*body).bones[b].rest; }
+            GLT::animation::sample_from(clip, state.binding, after, mut p.pose, state.cursors.as_mut_span());
+        });
+
+        // states whose animator is gone
+        mut std::darray<std::ecs::entity> orphans = default;
+        world.each([mut &orphans](std::ecs::entity e, GLT::animation::animator_state& s) { orphans.push(e); });
+        for (std::ecs::entity e : orphans) {
+            if (!world.has<GLT::animation::animator>(e)) { world.remove<GLT::animation::animator_state>(e); }
+        }
+    }
+
+
+    void finish_poses(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers) {
+
+        if (!world.has_resource<GLT::animation::animation_cache>()) { world.set_resource(GLT::animation::animation_cache{}); }
+        // poses whose skeleton is gone; meshes whose joints are new, changed or of another skeleton: bound again
+        std::ecs::filter remeshed = std::ecs::filter::make().changed<GLT::render::mesh>();
+        mut std::darray<std::ecs::entity> renewed = default;
+        world.each(remeshed, [mut &renewed](std::ecs::entity e, GLT::render::mesh& m) { renewed.push(e); });
+        mut std::darray<std::ecs::entity> posed = default;
+        world.each([mut &posed](std::ecs::entity e, GLT::animation::skeleton_pose& p) { posed.push(e); });
+        for (std::ecs::entity e : posed) {
+            if (!world.has<GLT::animation::skeleton>(e)) {
+                world.remove<GLT::animation::skeleton_pose>(e);
+                continue;
+            }
+            GLT::animation::skeleton_pose& now = world.get<GLT::animation::skeleton_pose>(e);
+            bool has_mesh = world.has<GLT::render::mesh>(e);
+            bool bound = now.joints.is_some() && now.joints_skeleton == now.skeleton_id && !GLT::animation::changed_asset(changes, now.mesh_id);
+            if (has_mesh == bound && !renewed.contains(e)) { continue; }
+            if (!has_mesh) {
+                mut GLT::animation::skeleton_pose& p = world.get_mut_unmarked<GLT::animation::skeleton_pose>(e);
+                p.joints = std::none;
+                p.bone_of_joint.clear();
+                continue;
+            }
+            // the mesh's joints, shared by every entity drawing it
+            mut std::asset::ref<GLT::render::mesh_asset> r = world.get<GLT::render::mesh>(e).asset.clone();
+            if (assets.resolve(mut r).is_error()) { continue; }
+            std::uuid mesh_id = r.asset();
+            mut std::option<std::shared_ptr<GLT::animation::mesh_joints>> joints = match (world.resource<GLT::animation::animation_cache>().joints.get(mesh_id)) {
+                std::some(j) => std::some(j.clone()),
+                std::none => std::none,
+            };
+            if (joints.is_none()) {
+                match (assets.get(r)) {
+                    std::some(found) => {
+                        match (found.skin) {
+                            std::some(s) => {
+                                mut GLT::animation::mesh_joints made = default;
+                                for (GLT::render::skin_joint& j : s.joints) {
+                                    made.names.push(j.name.clone());
+                                    made.inverse_binds.push(j.inverse_bind);
+                                }
+                                std::shared_ptr<GLT::animation::mesh_joints> shared = std::shared_ptr<GLT::animation::mesh_joints>::make(move made);
+                                world.resource_mut<GLT::animation::animation_cache>().joints.insert(mesh_id, shared.clone());
+                                joints = std::some(move shared);
+                            },
+                            std::none => {},
+                        }
+                    },
+                    std::none => continue,
+                }
+            }
+            mut GLT::animation::skeleton_pose& p = world.get_mut_unmarked<GLT::animation::skeleton_pose>(e);
+            p.mesh_id = mesh_id;
+            p.joints_skeleton = p.skeleton_id;
+            p.bone_of_joint.clear();
+            match (joints) {
+                std::some(j) => {
+                    match (p.skeleton) {
+                        std::some(body) => {
+                            usize found = GLT::animation::bind_joints(*body, (*j).names.as_span(), mut p.bone_of_joint);
+                            if (found < (*j).names.length()) {
+                                std::log::warn(f"entity {e}: {(*j).names.length() - found} of the mesh's {(*j).names.length()} joints have no bone in its skeleton");
+                            }
+                        },
+                        std::none => {},
+                    }
+                    p.joints = std::some(j.clone());
+                },
+                // not skinned: nothing to bind, but bound for this mesh and skeleton
+                std::none => { p.joints = std::some(std::shared_ptr<GLT::animation::mesh_joints>::make(GLT::animation::mesh_joints{})); },
+            }
+        }
+
+        // the bones placed and the skins made, entity by entity on the workers
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [](mut GLT::animation::skeleton_pose& p) {
+
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => return,
+            };
+            GLT::animation::model_space(*body, p.pose, mut p.model);
+            p.previous_skin = std::take(mut p.skin);
+            match (p.joints) {
+                std::some(j) => {
+                    if (!(*j).inverse_binds.is_empty()) {
+                        mut std::darray<std::math::vec4> rows = default;
+                        GLT::animation::skin_rows(p.model.as_span(), p.bone_of_joint.as_span(), (*j).inverse_binds.as_span(), mut rows);
+                        p.skin = std::some(std::shared_ptr<std::darray<std::math::vec4>>::make(move rows));
+                    }
+                },
+                std::none => {},
+            }
+            if (p.previous_skin.is_none()) {
+                p.previous_skin = match (p.skin) {
+                    std::some(s) => std::some(s.clone()),
+                    std::none => std::none,
+                };
+            }
+            p.poses += 1;
+        });
+
+        // the bones, drawn in the world
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        mut bool any_shown = false;
+        mut std::darray<std::ecs::entity> shown = default;
+        world.each([mut &shown](std::ecs::entity e, GLT::animation::skeleton& s, GLT::animation::skeleton_pose& p) {
+            if (s.show_bones) { shown.push(e); }
+        });
+        for (std::ecs::entity e : shown) {
+            GLT::animation::skeleton_pose& done = world.get<GLT::animation::skeleton_pose>(e);
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (done.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => continue,
+            };
+            any_shown = true;
+            std::math::mat4x3 place = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            };
+            mut GLT::render::debug_batch batch = GLT::render::debug_batch{ .frame = e, .on_top = true };
+            for (usize b : 0..done.model.length()) {
+                std::math::vec3 at = std::math::transform_point(place, done.model[b].c3);
+                i32 parent = (*body).bones[b].parent;
+                if (parent >= 0) {
+                    std::math::vec3 from = std::math::transform_point(place, done.model[cast::truncate<usize>(cast<i64>(parent))].c3);
+                    GLT::render::debug_line(mut batch, from, at, GLT::animation::bone_color);
+                    GLT::animation::joint_cross(mut batch, at, (std::math::distance(from, at) * 0.08).max(0.005).min(0.05));
+                } else {
+                    GLT::animation::joint_cross(mut batch, at, 0.03);
+                }
+            }
+            batches.push(move batch);
+        }
+        mut bool drawn_before = false;
+        if (world.has_resource<GLT::render::debug_draw>()) {
+            for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+                if (l.name.as_str() == GLT::animation::bones_layer) { drawn_before = true; }
+            }
+        }
+        if (any_shown || drawn_before) {
+            GLT::render::set_debug_layer(mut world, GLT::animation::bones_layer, move batches);
+        }
+    }
+
+
+    std::option<std::math::mat4x3> bone_in_world(std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        GLT::animation::skeleton_pose& p = match (world.find<GLT::animation::skeleton_pose>(e)) {
+            std::some(found) => found,
+            std::none => return std::none,
+        };
+        std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+            std::some(b) => b.clone(),
+            std::none => return std::none,
+        };
+        usize b = match ((*body).find(name)) {
+            std::some(i) => i,
+            std::none => return std::none,
+        };
+        if (b >= p.model.length()) { return std::none; }
+        std::math::mat4x3 place = match (world.find<GLT::render::transform>(e)) {
+            std::some(t) => t.world,
+            std::none => std::math::mat4x3::identity(),
+        };
+        return std::some(place * p.model[b]);
+    }
+
+
+    std::option<usize> bone_index(std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        return match (world.find<GLT::animation::skeleton_pose>(e)) {
+            std::some(p) => match (p.skeleton) {
+                std::some(body) => (*body).find(name),
+                std::none => std::none,
+            },
+            std::none => std::none,
+        };
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct skeleton {
+
+        static GLT::animation::skeleton at(std::str path) {
+
+            return GLT::animation::skeleton{ .asset = std::asset::ref<GLT::animation::skeleton_asset>::to(std::uuid{}, path) };
+        }
+    }
+
+
+    struct animator {
+
+        static GLT::animation::animator play(std::str path, std::str clip) {
+
+            return GLT::animation::animator{
+                .asset = std::asset::ref<GLT::animation::animation_asset>::to(std::uuid{}, path),
+                .clip = std::string::from(clip)
+            };
+        }
+
+
+        template<type E>
+        static GLT::animation::animator play_clip(std::str path, E clip) {
+
+            return GLT::animation::animator::play(path, std::meta::name_of(clip));
+        }
+    }
+
+
+    struct bone_ref {
+
+        static GLT::animation::bone_ref named(std::static_str name) {
+
+            return GLT::animation::bone_ref{ .name = name };
+        }
+
+
+        std::option<usize> resolve(std::ecs::world& world, std::ecs::entity e) mut {
+
+            GLT::animation::skeleton_pose& p = match (world.find<GLT::animation::skeleton_pose>(e)) {
+                std::some(found) => found,
+                std::none => return std::none,
+            };
+            if (p.skeleton_id != this.skeleton || !this.looked) {
+                this.skeleton = p.skeleton_id;
+                this.index = -1;
+                this.looked = false;
+                match (p.skeleton) {
+                    std::some(body) => {
+                        this.looked = true;
+                        this.index = match ((*body).find(this.name)) {
+                            std::some(i) => cast::truncate<i32>(i),
+                            std::none => -1,
+                        };
+                    },
+                    std::none => {},
+                }
+            }
+            if (this.index < 0) { return std::none; }
+            return std::some(cast::truncate<usize>(cast<i64>(this.index)));
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

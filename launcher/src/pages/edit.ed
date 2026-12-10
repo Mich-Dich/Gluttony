@@ -177,7 +177,7 @@ namespace GLT::launcher::pages {
         match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
             std::some(e) => {
                 GLT::catalog::selection chosen = GLT::catalog::resolve(st.engines[e].catalog.as_span(), st.draft.plugins.as_span());
-                std::array<GLT::catalog::target, 3> targets = GLT::catalog::targets();
+                auto targets = GLT::catalog::targets();
                 for (usize ti : 0..targets.length()) {
                     mut std::ui::immediate::scope row = s.id(ti).row();
                     std::string label = std::ui::upper(targets[ti].display_name);

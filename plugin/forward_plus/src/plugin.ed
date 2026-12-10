@@ -11,6 +11,7 @@ import engine::render::shapes;
 import engine::render::water;
 import engine::render::particles;
 import engine::world::space;
+import engine::animation::animator;
 import engine::settings::registry;
 import frame::state;
 import frame::passes;
@@ -49,6 +50,7 @@ namespace forward_plus {
 
         std::ecs::entity                            entity = default;
         std::math::mat4                             model = default;
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>> skin = std::none;   // its skin, three rows per joint (none: not skinned)
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -480,6 +482,7 @@ namespace forward_plus {
                         vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
                     .particles = forward_plus::make_slot_buffer(made, std::size_of<forward_plus::gpu_particle>(),
                         vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
+                    .skins = forward_plus::make_slot_buffer(made, 16, vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::memory_usage::gpu_upload)?,
                 });
             }
             // the sky until a world provides one: black
@@ -654,6 +657,13 @@ namespace forward_plus {
             });
             for (mut forward_plus::located& l : where) {
                 l.model = space.relative_of(ctx.world, l.entity, std::math::mat4x3::from_mat4(l.model)).to_mat4();
+                // a skinned mesh's pose this frame (GLT::animation::finish_poses made it)
+                if (ctx.world.find<GLT::animation::skeleton_pose>(l.entity) is std::some(pose)) {
+                    l.skin = match (pose.skin) {
+                        std::some(rows) => std::some(rows.clone()),
+                        std::none => std::none,
+                    };
+                }
             }
             {
                 std::trace::zone traced = std::trace::begin("forward+ materials");
@@ -1781,7 +1791,8 @@ namespace forward_plus {
                     std::some(m) => placed.push(forward_plus::placement{
                         .entity = l.entity,
                         .model = l.model,
-                        .materials = m.clone()
+                        .materials = m.clone(),
+                        .skin = l.skin.clone()
                     }),
                     std::none => {},
                 }

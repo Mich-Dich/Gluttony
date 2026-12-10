@@ -1,0 +1,252 @@
+import std;
+import render::scene;
+import render::mesh;
+import render::shapes;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::animator;
+import animation::graph;
+
+
+
+// How long the engine's animation passes take for a crowd: 50 creatures of 61 bones (a spine, four limbs, a neck and a
+// tail), each with a skinned mesh and a graph of three layers (locomotion blended by speed with an attack fired now and
+// then, an upper body waving over the spine, a breath added on top), driven by a parameter component the game changes
+// every pass. 600 passes of 1/60 s; the time per pass of sampling, playing the graphs and finishing the poses, with one
+// worker and with every core. `edaxc test --mode=release animation_bench` in core runs it
+
+namespace m = std::math;
+
+compile_time u32 creatures = 50;
+compile_time u32 passes = 600;
+
+
+struct crowd_controls {
+
+    f32                         speed = 0.0;
+    GLT::animation::trigger     attack = default;
+    bool                        waving = false;
+    f32                         breath = 0.0;
+}
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+// 61 bones: hips, a spine of 10, a neck and head of 6, four limbs of 8 and a tail of 12
+GLT::animation::skeleton_asset creature() {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("hips", m::transform::from_translation(m::vec3::make(0.0, 1.0, 0.0))));
+    mut i32 last = 0;
+    for (u32 i : 0..10) {
+        bones.push(GLT::animation::bone::child(std::format(f"spine{i}").as_str(), last, m::transform::from_translation(m::vec3::make(0.0, 0.1, 0.0))));
+        last = cast::truncate<i32>(bones.length() - 1);
+    }
+    i32 chest = last;
+    for (u32 i : 0..6) {
+        bones.push(GLT::animation::bone::child(std::format(f"neck{i}").as_str(), last, m::transform::from_translation(m::vec3::make(0.0, 0.05, 0.05))));
+        last = cast::truncate<i32>(bones.length() - 1);
+    }
+    for (u32 limb : 0..4) {
+        mut i32 at = if (limb < 2) { chest } else { 0 };
+        for (u32 i : 0..8) {
+            bones.push(GLT::animation::bone::child(std::format(f"limb{limb}_{i}").as_str(), at, m::transform::from_translation(m::vec3::make(0.0, -0.1, 0.0))));
+            at = cast::truncate<i32>(bones.length() - 1);
+        }
+    }
+    mut i32 tail = 0;
+    for (u32 i : 0..12) {
+        bones.push(GLT::animation::bone::child(std::format(f"tail{i}").as_str(), tail, m::transform::from_translation(m::vec3::make(0.0, 0.0, -0.1))));
+        tail = cast::truncate<i32>(bones.length() - 1);
+    }
+    return GLT::animation::skeleton_asset::make(move bones).expect("a creature");
+}
+
+
+// A clip of `seconds` turning every bone of `body` a little back and forth (30 keys), the hips moving forward by
+// `ahead` metres; steps at a quarter and three quarters
+GLT::animation::animation_clip motion(std::str name, GLT::animation::skeleton_asset& body, f32 seconds, f32 swing, f32 ahead) {
+
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from(name), .duration = seconds };
+    for (usize b : 0..body.bones.length()) {
+        mut GLT::animation::bone_track t = GLT::animation::bone_track{ .bone = body.bones[b].name.clone() };
+        for (u32 k : 0..30) {
+            f32 at = seconds * cast::round<f32>(k) / 29.0;
+            f32 wave = m::sin(m::rad(6.2831853 * cast::round<f32>(k) / 29.0 + cast::round<f32>(b) * 0.3));
+            t.rotation.times.push(at);
+            t.rotation.values.push(m::quat::rotation_x(m::deg(swing * wave)));
+            if (b == 0) {
+                t.translation.times.push(at);
+                t.translation.values.push(m::vec3::make(0.0, 1.0 + 0.02 * wave, ahead * cast::round<f32>(k) / 29.0));
+            }
+        }
+        clip.tracks.push(move t);
+    }
+    clip.events.push(GLT::animation::clip_event{ .time = seconds * 0.25, .name = std::string::from("step") });
+    clip.events.push(GLT::animation::clip_event{ .time = seconds * 0.75, .name = std::string::from("step") });
+    return clip;
+}
+
+
+GLT::animation::graph_asset crowd_graph() {
+
+    mut GLT::animation::graph_asset g = GLT::animation::graph_asset{ .root_bone = std::string::from("hips") };
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("speed") });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("attack"), .kind = GLT::animation::parameter_kind::trigger });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("waving"), .kind = GLT::animation::parameter_kind::flag });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("breath") });
+    mut GLT::animation::graph_layer base = GLT::animation::graph_layer{ .name = std::string::from("base") };
+    mut GLT::animation::motion_state locomotion = GLT::animation::motion_state{ .name = std::string::from("locomotion"), .x = std::string::from("speed") };
+    locomotion.clips.push(GLT::animation::blend_point{ .clip = std::string::from("idle"), .at = m::vec2::make(0.0, 0.0) });
+    locomotion.clips.push(GLT::animation::blend_point{ .clip = std::string::from("walk"), .at = m::vec2::make(1.5, 0.0) });
+    locomotion.clips.push(GLT::animation::blend_point{ .clip = std::string::from("run"), .at = m::vec2::make(4.0, 0.0) });
+    base.states.push(move locomotion);
+    mut GLT::animation::motion_state attack = GLT::animation::motion_state{ .name = std::string::from("attack"), .looping = false };
+    attack.clips.push(GLT::animation::blend_point{ .clip = std::string::from("attack") });
+    base.states.push(move attack);
+    mut GLT::animation::transition strike = GLT::animation::transition{ .from = std::string::from("locomotion"), .to = std::string::from("attack") };
+    strike.conditions.push(GLT::animation::condition{ .parameter = std::string::from("attack") });
+    base.transitions.push(move strike);
+    base.transitions.push(GLT::animation::transition{ .from = std::string::from("attack"), .to = std::string::from("locomotion"), .exit_time = 1.0 });
+    g.layers.push(move base);
+    mut GLT::animation::graph_layer upper = GLT::animation::graph_layer{ .name = std::string::from("upper"), .weight_parameter = std::string::from("waving") };
+    upper.mask.push(std::string::from("spine5"));
+    mut GLT::animation::motion_state wave = GLT::animation::motion_state{ .name = std::string::from("wave") };
+    wave.clips.push(GLT::animation::blend_point{ .clip = std::string::from("wave") });
+    upper.states.push(move wave);
+    g.layers.push(move upper);
+    mut GLT::animation::graph_layer breath = GLT::animation::graph_layer{ .name = std::string::from("breath"),
+        .weight_parameter = std::string::from("breath"), .blend = GLT::animation::layer_blend::additive };
+    mut GLT::animation::motion_state breathe = GLT::animation::motion_state{ .name = std::string::from("breathe") };
+    breathe.clips.push(GLT::animation::blend_point{ .clip = std::string::from("breathe") });
+    breath.states.push(move breathe);
+    g.layers.push(move breath);
+    return g;
+}
+
+
+// A mesh with a vertex on every joint of `body` (a triangle fan of them), skinned to it
+GLT::render::mesh_asset skinned_points(GLT::animation::skeleton_asset& body) {
+
+    GLT::animation::pose rest = GLT::animation::rest_pose(body);
+    mut std::darray<m::mat4x3> model = default;
+    GLT::animation::model_space(body, rest, mut model);
+    mut std::darray<GLT::render::shapes::vertex> vertices = default;
+    mut std::darray<u32> indices = default;
+    mut std::darray<GLT::render::skin_vertex> weights = default;
+    mut GLT::render::mesh_skin skin = default;
+    for (usize b : 0..body.bones.length()) {
+        vertices.push(GLT::render::shapes::vertex{ .position = model[b].c3, .normal = m::vec3::make(0.0, 1.0, 0.0) });
+        weights.push(GLT::render::skin_vertex{ .joints = [cast::truncate<u16>(b), 0, 0, 0], .weights = m::vec4::make(1.0, 0.0, 0.0, 0.0) });
+        skin.joints.push(GLT::render::skin_joint{ .name = body.bones[b].name.clone(), .inverse_bind = m::inverse(model[b]) });
+        if (b >= 2) {
+            indices.push(0);
+            indices.push(cast::truncate<u32>(b - 1));
+            indices.push(cast::truncate<u32>(b));
+        }
+    }
+    GLT::render::mesh_asset plain = GLT::render::mesh_asset::make(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    return GLT::render::mesh_asset::skinned(move plain, weights.as_span(), move skin).expect("skinned");
+}
+
+
+// Milliseconds per pass for the crowd on a pool of `threads`
+f64 run(mut std::asset::registry& assets, usize threads) {
+
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = threads });
+    std::darray<std::asset::change> none = default;
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    world.register_component<GLT::render::mesh>();
+    GLT::animation::register_components(mut world);
+    GLT::animation::register_graph_components(mut world);
+    GLT::animation::register_parameters<crowd_controls>(mut world);
+    mut std::darray<std::ecs::entity> crowd = default;
+    for (u32 i : 0..creatures) {
+        crowd.push(world.spawn(GLT::render::mesh::at("crowd/creature.gmesh"), GLT::animation::skeleton::at("crowd/creature.gskel"),
+            GLT::animation::animation_graph::play("crowd/creature.ganimgraph", "crowd/creature.ganim"),
+            GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(cast::round<f32>(i) * 2.0, 0.0, 0.0)) },
+            crowd_controls{ .breath = 1.0 }));
+    }
+    mut m::random dice = m::random::make(7);
+    mut f64 spent = 0.0;
+    mut u32 steps = 0;
+    for (u32 p : 0..passes) {
+        // the game: speeds drift, now and then an attack, half of them wave
+        for (usize i : 0..crowd.length()) {
+            mut crowd_controls& c = world.get_mut<crowd_controls>(crowd[i]);
+            c.speed = (c.speed + dice.range(-0.2, 0.2)).max(0.0).min(4.0);
+            c.waving = i % 2 == 0;
+            if (dice.chance(0.01)) { c.attack.fire(); }
+        }
+        std::time::instant start = std::time::instant::now();
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 1.0 / 60.0, true);
+        GLT::animation::play_graphs(mut world, mut assets, none.as_span(), pool, 1.0 / 60.0, true);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        f64 ms = std::time::instant::now().since(start).as_seconds_f64() * 1000.0;
+        if (p >= 60) { spent += ms; }              // the first second warms up (loads, prepares)
+        steps += cast::truncate<u32>(GLT::animation::by_name::events(world, crowd[0]).length());
+        world.update();
+    }
+    usize rows = match (world.get<GLT::animation::skeleton_pose>(crowd[0]).skin) {
+        std::some(s) => (*s).length(),
+        std::none => 0,
+    };
+    run_time check (rows == 61 * 3) else "the crowd is skinned";
+    run_time check (steps > 0) else "the first creature stepped";
+    return spent / cast::round<f64>(passes - 60);
+}
+
+
+i32 main() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-animation-bench-{stamp}").as_str();
+    {
+        GLT::animation::skeleton_asset body = creature();
+        {
+            mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+            GLT::render::register_meshes(mut assets);
+            GLT::animation::register_animation(mut assets);
+            GLT::animation::register_graphs(mut assets);
+            mut GLT::animation::animation_asset set = default;
+            set.clips.push(motion("idle", body, 2.0, 2.0, 0.0));
+            set.clips.push(motion("walk", body, 1.0, 10.0, 0.0));
+            set.clips.push(motion("run", body, 0.6, 20.0, 0.0));
+            set.clips.push(motion("attack", body, 0.8, 30.0, 0.0));
+            set.clips.push(motion("wave", body, 1.2, 25.0, 0.0));
+            set.clips.push(motion("breathe", body, 3.0, 3.0, 0.0));
+            assets.save(assets.add(body.clone(), "crowd/creature.gskel", "").expect("added").asset()).expect("saved");
+            assets.save(assets.add(move set, "crowd/creature.ganim", "").expect("added").asset()).expect("saved");
+            assets.save(assets.add(crowd_graph(), "crowd/creature.ganimgraph", "").expect("added").asset()).expect("saved");
+            assets.save(assets.add(skinned_points(body), "crowd/creature.gmesh", "").expect("added").asset()).expect("saved");
+        }
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::animation::register_animation(mut assets);
+        GLT::animation::register_graphs(mut assets);
+        f64 one = run(mut assets, 1);
+        usize cores = std::thread::available_parallelism().max(1);
+        f64 all = run(mut assets, cores);
+        std::println(f"animation_bench: {creatures} creatures of 61 bones, 3 layers, skinned: {one} ms a pass on 1 worker, {all} ms on {cores}");
+    }
+    remove_tree(root);
+    return 0;
+}

@@ -5,6 +5,8 @@ import engine::render::scene;
 import engine::render::shapes;
 import engine::render::mesh;
 import engine::render::mesh_processing;
+import engine::animation::skeleton;
+import engine::animation::clip;
 
 
 
@@ -24,9 +26,26 @@ namespace assimp_factory {
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindInvalidData)
         | cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure);
 
+    // What assimp does to a scene whose meshes follow a skeleton: the same as base_steps without applying the node tree
+    // (the nodes become the skeleton's bones instead), and at most four bones per vertex
+    private compile_time u32 rigged_steps = cast<u32>(ai::aiPostProcessSteps::aiProcess_Triangulate)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_SortByPType)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindDegenerates)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_FindInvalidData)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure)
+        | cast<u32>(ai::aiPostProcessSteps::aiProcess_LimitBoneWeights);
+
     // Extensions assimp lists that aren't bound: names too general to mean a model (any XML file, raw bytes), a game
-    // archive, and formats of animations only (no meshes to import)
+    // archive, and formats of animations only (no meshes to import; the skeleton and animation kinds take them)
     private compile_time std::array<std::static_str, 6> left_out = ["xml", "raw", "pk3", "bvh", "md5anim", "md5camera"];
+
+    // The formats that carry skeletons and animations: bound to glt.skeleton and glt.animation too
+    private compile_time std::array<std::static_str, 15> rig_formats = ["fbx", "gltf", "glb", "dae", "blend", "x", "md5mesh",
+        "md5anim", "bvh", "ms3d", "smd", "b3d", "ogex", "md2", "md3"];
+
+    // The bone the importer puts above the file's root: it holds the import's scale and up axis, so a clip that moves
+    // the file's root keeps them
+    private compile_time std::static_str import_root = "glt.import_root";
 
     // MACROS ==========================================================================================================
 
@@ -49,6 +68,25 @@ namespace assimp_factory {
         usize                                       lods = 0;               // levels of detail after level 0 (0: none)
         f32                                         pixel_error = 1.0;
         usize                                       detail_mode = 0;        // 0 by triangle count, 1 levels of detail, 2 virtual geometry
+        bool                                        skinned = true;         // a file with bones or animations: a skinned mesh
+    }
+
+
+    // A mesh of the file where it is drawn: the node that shows it and that node's place in the file
+    private struct mesh_instance {
+
+        std::raw_ptr<ai::aiMesh>                    mesh = default;
+        std::string                                 node = default;         // the bone the node became
+        std::math::mat4x3                           place = default;        // the node in the file's space
+    }
+
+
+    // A joint of the mesh being built, its vertices' weights gathered per joint
+    private struct joint_weights {
+
+        u32                                         vertex = 0;
+        u16                                         joint = 0;
+        f32                                         weight = 0.0;
     }
 
     // From how many triangles the detail mode "by triangle count" picks virtual geometry (the roadmap's rule of thumb)
@@ -81,6 +119,15 @@ namespace assimp_factory {
         mut std::string out = std::string::from(text);
         out.push('\0');
         return out;
+    }
+
+
+    private bool is_rig_format(std::str extension) {
+
+        for (std::static_str e : assimp_factory::rig_formats) {
+            if (e == extension) { return true; }
+        }
+        return false;
     }
 
 
@@ -202,6 +249,7 @@ namespace assimp_factory {
             .lods = cast::saturate<usize>(o.number("lods", 0.0)),
             .pixel_error = cast::round<f32>(o.number("pixel_error", 1.0)),
             .detail_mode = o.choice("detail_mode", d.detail_mode),
+            .skinned = o.flag("skinned", d.skinned),
         };
     }
 
@@ -328,7 +376,8 @@ namespace assimp_factory {
             out.push(assimp_factory::fact("Not imported", "Embedded textures", std::format(f"{sc.mNumTextures}").as_str(), true));
         }
         if (sc.mNumAnimations > 0 || bones > 0) {
-            out.push(assimp_factory::fact("Not imported", "Animations / bones", std::format(f"{sc.mNumAnimations} / {bones}").as_str(), true));
+            out.push(assimp_factory::fact("Animation", "Bones", std::format(f"{bones} (the mesh is skinned; import the skeleton too)").as_str(), false));
+            out.push(assimp_factory::fact("Animation", "Clips", std::format(f"{sc.mNumAnimations} (import as animations)").as_str(), false));
         }
         return out;
     }
@@ -468,6 +517,285 @@ namespace assimp_factory {
         return GLT::render::mesh_asset{ .data = copy.share(), .slots = mesh.slots.clone(), .bounds = mesh.bounds };
     }
 
+    // ---- skeletons, animations and skinned meshes -----------------------------------------------------------------
+
+    private std::math::mat4x3 mat_of(ai::aiMatrix4x4 m) {
+
+        return std::math::mat4x3::from_columns(std::math::vec3::make(m.a1, m.b1, m.c1), std::math::vec3::make(m.a2, m.b2, m.c2),
+            std::math::vec3::make(m.a3, m.b3, m.c3), std::math::vec3::make(m.a4, m.b4, m.c4));
+    }
+
+
+    private std::string name_of(ai::aiString& s) {
+
+        return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&s.data), cast<usize>(s.length)) });
+    }
+
+
+    // The placement the options give: the scale, then the file's up axis turned to y (what to_y_up does to a vector)
+    private std::math::transform placement(assimp_factory::mesh_settings s) {
+
+        std::math::quat turn = if (s.up_axis == 1) { std::math::quat::rotation_x(std::math::deg(-90.0)) }
+            else if (s.up_axis == 2) { std::math::quat::rotation_z(std::math::deg(90.0)) } else { std::math::quat{} };
+        return std::math::transform::make(std::math::vec3{}, turn, std::math::vec3::make(s.scale, s.scale, s.scale));
+    }
+
+
+    private std::math::mat4x3 matrix_of(std::math::transform t) { return std::math::mat4x3::trs(t.translation, t.rotation, t.scale); }
+
+
+    // Whether `scene` has bones or animations: what makes its mesh skinned
+    private bool is_rigged(std::raw_ptr<ai::aiScene> scene) {
+
+        ai::aiScene& sc = unsafe { *scene };
+        if (sc.mNumAnimations > 0) { return true; }
+        for (u32 m : 0..sc.mNumMeshes) {
+            if (unsafe { (**sc.mMeshes.offset(cast<usize>(m))).mNumBones } > 0) { return true; }
+        }
+        return false;
+    }
+
+
+    // The nodes of `scene` as bones (parents first) under the import root, with unique names (a repeated name gets
+    // "#2", "#3"); `places` receives every node's place in the file's space, `names` the bone each node became
+    private std::darray<GLT::animation::bone> bones_of(std::raw_ptr<ai::aiScene> scene, assimp_factory::mesh_settings s,
+        mut std::hash_map<usize, std::math::mat4x3>& places, mut std::hash_map<usize, std::string>& names) {
+
+        mut std::darray<GLT::animation::bone> out = default;
+        out.push(GLT::animation::bone::root(assimp_factory::import_root, assimp_factory::placement(s)));
+        mut std::hash_map<std::string, u32> used = default;
+        mut std::darray<(std::raw_ptr<ai::aiNode>, i32, std::math::mat4x3)> todo = default;
+        todo.push((unsafe { (*scene).mRootNode }, 0, std::math::mat4x3::identity()));
+        mut usize next = 0;
+        while (next < todo.length()) {                              // breadth first: parents before children
+            (std::raw_ptr<ai::aiNode> at, i32 parent, std::math::mat4x3 above) = todo[next];
+            next += 1;
+            if (at == nullptr) { continue; }
+            ai::aiNode& node = unsafe { *at };
+            std::math::mat4x3 local = assimp_factory::mat_of(node.mTransformation);
+            std::math::mat4x3 place = above * local;
+            mut std::string name = assimp_factory::name_of(node.mName);
+            if (name.is_empty()) { name = std::string::from("node"); }
+            u32 seen = used.get(name).value_or(0);
+            used.insert(name.clone(), seen + 1);
+            if (seen > 0) { name = std::format(f"{name.as_str()}#{seen + 1}"); }
+            usize key = unsafe { cast::reinterpret<usize>(at) };
+            places.insert(key, place);
+            names.insert(key, name.clone());
+            i32 index = cast::truncate<i32>(out.length());
+            out.push(GLT::animation::bone::child(name.as_str(), parent, std::math::transform::from_mat4(local.to_mat4())));
+            for (u32 c : 0..node.mNumChildren) {
+                todo.push((unsafe { *node.mChildren.offset(cast<usize>(c)) }, index, place));
+            }
+        }
+        return out;
+    }
+
+
+    private std::result<GLT::animation::skeleton_asset, std::string> skeleton_of(std::raw_ptr<ai::aiScene> scene,
+        assimp_factory::mesh_settings s) {
+
+        mut std::hash_map<usize, std::math::mat4x3> places = default;
+        mut std::hash_map<usize, std::string> names = default;
+        std::darray<GLT::animation::bone> bones = assimp_factory::bones_of(scene, s, mut places, mut names);
+        return GLT::animation::skeleton_asset::make(move bones);
+    }
+
+
+    // The file's animations as clips, in seconds, moving the bones the nodes became
+    private std::result<GLT::animation::animation_asset, std::string> animations_of(std::raw_ptr<ai::aiScene> scene,
+        assimp_factory::mesh_settings s) {
+
+        ai::aiScene& sc = unsafe { *scene };
+        if (sc.mNumAnimations == 0) { return std::error(std::string::from("no animations")); }
+        mut std::hash_map<usize, std::math::mat4x3> places = default;
+        mut std::hash_map<usize, std::string> names = default;
+        _ = assimp_factory::bones_of(scene, s, mut places, mut names);
+        mut GLT::animation::animation_asset out = default;
+        for (u32 a : 0..sc.mNumAnimations) {
+            ai::aiAnimation& anim = unsafe { **sc.mAnimations.offset(cast<usize>(a)) };
+            f64 rate = if (anim.mTicksPerSecond > 0.0) { anim.mTicksPerSecond } else { 25.0 };
+            mut std::string name = assimp_factory::name_of(anim.mName);
+            if (name.is_empty()) { name = std::format(f"clip {a + 1}"); }
+            mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{
+                .name = move name,
+                .duration = cast::round<f32>(anim.mDuration / rate)
+            };
+            for (u32 c : 0..anim.mNumChannels) {
+                ai::aiNodeAnim& ch = unsafe { **anim.mChannels.offset(cast<usize>(c)) };
+                mut GLT::animation::bone_track track = GLT::animation::bone_track{ .bone = assimp_factory::name_of(ch.mNodeName) };
+                for (u32 k : 0..ch.mNumPositionKeys) {
+                    ai::aiVectorKey key = unsafe { *ch.mPositionKeys.offset(cast<usize>(k)) };
+                    track.translation.times.push(cast::round<f32>(key.mTime / rate));
+                    track.translation.values.push(assimp_factory::vec3_of(key.mValue));
+                }
+                for (u32 k : 0..ch.mNumRotationKeys) {
+                    ai::aiQuatKey key = unsafe { *ch.mRotationKeys.offset(cast<usize>(k)) };
+                    track.rotation.times.push(cast::round<f32>(key.mTime / rate));
+                    track.rotation.values.push(std::math::normalize(std::math::quat::make(key.mValue.x, key.mValue.y, key.mValue.z, key.mValue.w)));
+                }
+                for (u32 k : 0..ch.mNumScalingKeys) {
+                    ai::aiVectorKey key = unsafe { *ch.mScalingKeys.offset(cast<usize>(k)) };
+                    track.scale.times.push(cast::round<f32>(key.mTime / rate));
+                    track.scale.values.push(assimp_factory::vec3_of(key.mValue));
+                }
+                clip.tracks.push(move track);
+            }
+            match (GLT::animation::validate_clip(clip)) {
+                std::some(why) => return std::error(move why),
+                std::none => {},
+            }
+            out.clips.push(move clip);
+        }
+        return std::ok(move out);
+    }
+
+
+    // The meshes of `scene` where its nodes draw them (a mesh two nodes draw is there twice), in the order of the nodes
+    private std::darray<assimp_factory::mesh_instance> instances_of(std::raw_ptr<ai::aiScene> scene,
+        std::hash_map<usize, std::math::mat4x3>& places, std::hash_map<usize, std::string>& names) {
+
+        mut std::darray<assimp_factory::mesh_instance> out = default;
+        mut std::darray<std::raw_ptr<ai::aiNode>> todo = default;
+        todo.push(unsafe { (*scene).mRootNode });
+        mut usize next = 0;
+        while (next < todo.length()) {
+            std::raw_ptr<ai::aiNode> at = todo[next];
+            next += 1;
+            if (at == nullptr) { continue; }
+            ai::aiNode& node = unsafe { *at };
+            usize key = unsafe { cast::reinterpret<usize>(at) };
+            for (u32 i : 0..node.mNumMeshes) {
+                u32 m = unsafe { *node.mMeshes.offset(cast<usize>(i)) };
+                std::raw_ptr<ai::aiMesh> mesh = assimp_factory::triangle_mesh(scene, m);
+                if (mesh == nullptr) { continue; }
+                out.push(assimp_factory::mesh_instance{
+                    .mesh = mesh,
+                    .node = names.get(key).value_or(std::string::from("node")),
+                    .place = places.get(key).value_or(std::math::mat4x3::identity())
+                });
+            }
+            for (u32 c : 0..node.mNumChildren) { todo.push(unsafe { *node.mChildren.offset(cast<usize>(c)) }); }
+        }
+        return out;
+    }
+
+
+    // The joint of `name` with `inverse_bind` in `joints` (a new one when none matches both)
+    private u16 joint_for(mut GLT::render::mesh_skin& skin, std::str name, std::math::mat4x3 inverse_bind) {
+
+        for (usize j : 0..skin.joints.length()) {
+            if (skin.joints[j].name.as_str() == name && std::math::approx_equal(skin.joints[j].inverse_bind, inverse_bind, 0.0001)) {
+                return cast::truncate<u16>(j);
+            }
+        }
+        skin.joints.push(GLT::render::skin_joint{ .name = std::string::from(name), .inverse_bind = inverse_bind });
+        return cast::truncate<u16>(skin.joints.length() - 1);
+    }
+
+
+    // The four heaviest of a vertex's weights, adding up to 1 (a vertex without any follows `fallback` fully)
+    private GLT::render::skin_vertex strongest(std::span<assimp_factory::joint_weights> all, u16 fallback) {
+
+        mut GLT::render::skin_vertex out = GLT::render::skin_vertex{ .joints = [fallback, 0, 0, 0], .weights = std::math::vec4::make(1.0, 0.0, 0.0, 0.0) };
+        mut std::array<f32, 4> w = [0.0, 0.0, 0.0, 0.0];
+        mut std::array<u16, 4> j = [0, 0, 0, 0];
+        for (assimp_factory::joint_weights& one : all) {
+            mut usize lightest = 0;
+            for (usize k : 1..4) { if (w[k] < w[lightest]) { lightest = k; } }
+            if (one.weight > w[lightest]) {
+                w[lightest] = one.weight;
+                j[lightest] = one.joint;
+            }
+        }
+        f32 sum = w[0] + w[1] + w[2] + w[3];
+        if (sum <= 0.0) { return out; }
+        out.joints = j;
+        out.weights = std::math::vec4::make(w[0] / sum, w[1] / sum, w[2] / sum, w[3] / sum);
+        return out;
+    }
+
+
+    // The triangle meshes of a rigged `scene` as one skinned mesh in the skeleton's rest (the options' placement
+    // applied): a mesh with bones keeps them, a mesh without follows the node that draws it. One part per material, as
+    // mesh_of does
+    private std::result<GLT::render::mesh_asset, std::string> skinned_mesh_of(std::raw_ptr<ai::aiScene> scene,
+        assimp_factory::mesh_settings settings) {
+
+        mut std::hash_map<usize, std::math::mat4x3> places = default;
+        mut std::hash_map<usize, std::string> names = default;
+        _ = assimp_factory::bones_of(scene, settings, mut places, mut names);
+        std::darray<assimp_factory::mesh_instance> all = assimp_factory::instances_of(scene, places, names);
+        std::math::mat4x3 u = assimp_factory::matrix_of(assimp_factory::placement(settings));
+        std::math::mat4x3 u_inverse = std::math::inverse(u);
+        mut std::darray<GLT::render::shapes::vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        mut std::darray<GLT::render::skin_vertex> weights = default;
+        mut std::darray<GLT::render::submesh> parts = default;
+        mut std::darray<GLT::render::material_slot> slots = default;
+        mut GLT::render::mesh_skin skin = default;
+        mut std::darray<u32> materials = default;
+        for (assimp_factory::mesh_instance& i : all) {
+            u32 material = unsafe { (*i.mesh).mMaterialIndex };
+            if (!materials.contains(material)) { materials.push(material); }
+        }
+        for (u32 material : materials) {
+            u32 first = cast::truncate<u32>(indices.length());
+            for (assimp_factory::mesh_instance& i : all) {
+                ai::aiMesh& mesh = unsafe { *i.mesh };
+                if (mesh.mMaterialIndex != material) { continue; }
+                usize base = vertices.length();
+                assimp_factory::append_mesh(mesh, mut vertices, mut indices)?;
+                // where the vertices go: the bind space of the bones (a mesh with bones) or the node's place
+                std::math::mat4x3 to_rest = if (mesh.mNumBones > 0) { u } else { u * i.place };
+                std::math::mat3 normal_matrix = std::math::transpose(std::math::inverse(std::math::mat3::from_mat4(to_rest.to_mat4())));
+                for (usize v : base..vertices.length()) {
+                    mut GLT::render::shapes::vertex& at = vertices[v];
+                    at.position = std::math::transform_point(to_rest, at.position);
+                    at.normal = std::math::normalize_or_zero(normal_matrix * at.normal);
+                    std::math::vec3 t = std::math::normalize_or_zero(std::math::transform_vector(to_rest, std::math::vec3::make(at.tangent.x, at.tangent.y, at.tangent.z)));
+                    at.tangent = std::math::vec4::make(t.x, t.y, t.z, at.tangent.w);
+                }
+                if (mesh.mNumBones == 0) {
+                    u16 joint = assimp_factory::joint_for(mut skin, i.node.as_str(), std::math::inverse(u * i.place));
+                    for (usize v : base..vertices.length()) {
+                        weights.push(GLT::render::skin_vertex{ .joints = [joint, 0, 0, 0], .weights = std::math::vec4::make(1.0, 0.0, 0.0, 0.0) });
+                    }
+                    continue;
+                }
+                mut std::darray<std::darray<assimp_factory::joint_weights>> per_vertex = default;
+                for (u32 v : 0..mesh.mNumVertices) { per_vertex.push(std::darray<assimp_factory::joint_weights>{}); }
+                mut u16 fallback = 0;
+                for (u32 b : 0..mesh.mNumBones) {
+                    ai::aiBone& bone = unsafe { **mesh.mBones.offset(cast<usize>(b)) };
+                    std::math::mat4x3 inverse_bind = assimp_factory::mat_of(bone.mOffsetMatrix) * u_inverse;
+                    u16 joint = assimp_factory::joint_for(mut skin, assimp_factory::name_of(bone.mName).as_str(), inverse_bind);
+                    if (b == 0) { fallback = joint; }
+                    for (u32 w : 0..bone.mNumWeights) {
+                        ai::aiVertexWeight vw = unsafe { *bone.mWeights.offset(cast<usize>(w)) };
+                        if (vw.mVertexId < mesh.mNumVertices) {
+                            per_vertex[cast<usize>(vw.mVertexId)].push(assimp_factory::joint_weights{ .vertex = vw.mVertexId, .joint = joint, .weight = vw.mWeight });
+                        }
+                    }
+                }
+                for (std::darray<assimp_factory::joint_weights>& vw : per_vertex) { weights.push(assimp_factory::strongest(vw.as_span(), fallback)); }
+            }
+            u32 added = cast::truncate<u32>(indices.length()) - first;
+            if (added == 0) { continue; }
+            parts.push(GLT::render::submesh{
+                .first_index = first,
+                .index_count = added,
+                .material_slot = cast::truncate<u32>(slots.length())
+            });
+            slots.push(GLT::render::material_slot{ .name = assimp_factory::material_name(scene, material) });
+        }
+        if (indices.is_empty()) { return std::error(std::string::from("no triangles")); }
+        if (skin.joints.length() > 65535) { return std::error(std::format(f"{skin.joints.length()} joints (at most 65535)")); }
+        GLT::render::mesh_asset plain = GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(),
+            indices.as_span(), parts.as_span(), slots.as_span());
+        return GLT::render::mesh_asset::skinned(move plain, weights.as_span(), move skin);
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
@@ -489,11 +817,17 @@ namespace assimp_factory {
                     std::some(dot) => pattern.slice(dot + 1, pattern.length()),
                     std::none => pattern,
                 };
-                if (extension.is_empty() || assimp_factory::is_left_out(extension)) { continue; }
-                out.push(std::asset::binding{
-                    .extension = std::string::from(extension),
-                    .kind = std::string::from("glt.mesh")
-                });
+                if (extension.is_empty()) { continue; }
+                if (!assimp_factory::is_left_out(extension)) {
+                    out.push(std::asset::binding{
+                        .extension = std::string::from(extension),
+                        .kind = std::string::from("glt.mesh")
+                    });
+                }
+                if (assimp_factory::is_rig_format(extension)) {
+                    out.push(std::asset::binding{ .extension = std::string::from(extension), .kind = std::string::from("glt.skeleton") });
+                    out.push(std::asset::binding{ .extension = std::string::from(extension), .kind = std::string::from("glt.animation") });
+                }
             }
             return out;
         }
@@ -504,11 +838,13 @@ namespace assimp_factory {
             assimp_factory::mesh_settings d = assimp_factory::mesh_settings{};
             mut std::asset::option_set o = std::asset::option_set::make();
             o.set_group("Placement");
-            o.add_number("scale", "Scale", "Multiplies every position: the file's units to meters (0.01: centimeters)",
+            o.add_number("scale", "Scale", "Multiplies every position: the file's units to meters (0.01: centimeters). A skeleton, its animations and its mesh need the same",
                 cast<f64>(d.scale), 0.0001, 10000.0);
             std::array<std::str, 3> axes = ["Y up", "Z up", "X up"];
             o.add_choice("up_axis", "Up axis", "The file's up axis, turned to the engine's y", axes.as_span(),
                 d.up_axis);
+            if (kind != "glt.mesh") { return o.to_bytes(); }        // a skeleton or animations: only the placement
+            o.add_flag("skinned", "Skinned", "A file with bones or animations becomes a skinned mesh in its skeleton's rest (import the skeleton and animations from the same file); off: one rigid mesh as before", d.skinned);
             o.add_flag("flip_winding", "Flip winding", "Turns every triangle the other way (inside out)",
                 d.flip_winding);
             o.set_group("Vertices");
@@ -537,12 +873,51 @@ namespace assimp_factory {
             std::span<u8> options, mut std::asset::writer& out) mut override {
 
             assimp_factory::mesh_settings settings = assimp_factory::settings_of(options);
-            u32 steps = assimp_factory::steps_of(settings);
+            if (kind == "glt.skeleton" || kind == "glt.animation") {
+                out.report(0.05, "Reading the file");
+                std::raw_ptr<ai::aiScene> rig = assimp_factory::read_scene(source, cast<u32>(ai::aiPostProcessSteps::aiProcess_ValidateDataStructure))?;
+                out.report(0.5, if (kind == "glt.skeleton") { "Building the skeleton" } else { "Reading the animations" });
+                if (kind == "glt.skeleton") {
+                    std::result<GLT::animation::skeleton_asset, std::string> body = assimp_factory::skeleton_of(rig, settings);
+                    unsafe { ai::aiReleaseImport(rig); }
+                    GLT::animation::skeleton_asset made_body = match (move body) {
+                        std::ok(b) => move b,
+                        std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
+                            std::format(f"{source.as_str()}: {why.as_str()}").as_str())),
+                    };
+                    out.report(0.95, "Writing");
+                    mut GLT::animation::skeleton_handler handler = GLT::animation::skeleton_handler{};
+                    return handler.save(made_body, mut out);
+                }
+                std::result<GLT::animation::animation_asset, std::string> clips = assimp_factory::animations_of(rig, settings);
+                unsafe { ai::aiReleaseImport(rig); }
+                GLT::animation::animation_asset made_clips = match (move clips) {
+                    std::ok(c) => move c,
+                    std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
+                        std::format(f"{source.as_str()}: {why.as_str()}").as_str())),
+                };
+                out.report(0.95, "Writing");
+                mut GLT::animation::animation_handler handler = GLT::animation::animation_handler{};
+                return handler.save(made_clips, mut out);
+            }
             out.report(0.05, "Reading the file");
-            std::raw_ptr<ai::aiScene> scene = assimp_factory::read_scene(source, steps)?;
+            // a file with bones or animations is read without applying its node tree, to find out whether it is
+            std::raw_ptr<ai::aiScene> scene = assimp_factory::read_scene(source, (assimp_factory::steps_of(settings)
+                & ~cast<u32>(ai::aiPostProcessSteps::aiProcess_PreTransformVertices)) | assimp_factory::rigged_steps)?;
+            bool rigged = settings.skinned && assimp_factory::is_rigged(scene);
+            std::raw_ptr<ai::aiScene> flat = if (rigged) { scene } else {   // the node tree applied after all
+                unsafe { ai::aiApplyPostProcessing(scene, cast<u32>(ai::aiPostProcessSteps::aiProcess_PreTransformVertices)) }
+            };
+            if (flat == nullptr) {
+                return std::error(std::asset::failure::of(std::asset::error::handler, std::format(f"{source.as_str()}: the node tree couldn't be applied").as_str()));
+            }
             out.report(0.3, "Building the mesh");
-            std::result<GLT::render::mesh_asset, std::string> made = assimp_factory::mesh_of(scene, settings);
-            unsafe { ai::aiReleaseImport(scene); }
+            std::result<GLT::render::mesh_asset, std::string> made = if (rigged) { assimp_factory::skinned_mesh_of(flat, settings) }
+                else { assimp_factory::mesh_of(flat, settings) };
+            unsafe { ai::aiReleaseImport(flat); }
+            if (rigged && (settings.optimize || settings.lods > 0 || settings.detail_mode == 2)) {
+                std::log::warn("assimp_factory: a skinned mesh is imported without optimizing, levels of detail or clusters (their vertices would lose their weights)");
+            }
             GLT::render::mesh_asset mesh = match (move made) {
                 std::ok(m) => move m,
                 std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
@@ -552,7 +927,7 @@ namespace assimp_factory {
                 std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> found = (*processing).lock();
                 (*found).clone()
             };
-            GLT::render::mesh_asset detailed = assimp_factory::with_detail(move mesh, settings, move processor, mut out);
+            GLT::render::mesh_asset detailed = if (mesh.skin.is_some()) { move mesh } else { assimp_factory::with_detail(move mesh, settings, move processor, mut out) };
             out.report(0.95, "Writing");
             mut GLT::render::mesh_handler handler = GLT::render::mesh_handler{};
             return handler.save(detailed, mut out);

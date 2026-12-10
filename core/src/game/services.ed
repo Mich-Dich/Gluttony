@@ -14,6 +14,10 @@ import prefab::prefab;
 import render::follow;
 import render::particles;
 import audio::sound;
+import animation::clip;
+import animation::animator;
+import animation::graph;
+import animation::ik;
 
 
 
@@ -69,6 +73,8 @@ namespace GLT::game {
             GLT::render::register_materials(mut out.assets);
             GLT::prefab::register_prefabs(mut out.assets, mut out.templates);
             GLT::audio::register_sounds(mut out.assets);
+            GLT::animation::register_animation(mut out.assets);
+            GLT::animation::register_graphs(mut out.assets);
             // how tools (the editor's Inspector) show the engine's components: their fields, by reflection
             GLT::inspect::register_component<GLT::world::name>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::folder>(mut out.inspectors);
@@ -128,6 +134,11 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::render::follow_parent>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::camera_boom>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::particle_emitter>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::animation::skeleton>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::animation::animator>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::animation::animation_graph>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::animation::ik>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::animation::foot_placement>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::part>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::editor_only>(mut out.inspectors);
             GLT::inspect::register_managed_component_with<GLT::prefab::instance>(mut out.inspectors, [](

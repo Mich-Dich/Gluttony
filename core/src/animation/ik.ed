@@ -1,0 +1,636 @@
+import std;
+import animation::skeleton;
+import animation::pose;
+import animation::animator;
+import render::scene;
+import physics::body;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The up axis of an entity's space: feet are lifted along it and the ground's slope turns away from it
+    private compile_time std::math::vec3 upward = std::math::vec3::make(0.0, 1.0, 0.0);
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private f32 clamp_unit(f32 x) { return x.max(-1.0).min(1.0); }
+
+
+    // Whether two poses are the same, bit for bit
+    private bool same_pose(GLT::animation::pose& a, GLT::animation::pose& b) {
+
+        if (a.locals.length() != b.locals.length()) { return false; }
+        for (usize i : 0..a.locals.length()) {
+            std::math::transform& x = a.locals[i];
+            std::math::transform& y = b.locals[i];
+            if (x.translation.x != y.translation.x || x.translation.y != y.translation.y || x.translation.z != y.translation.z
+                || x.rotation.x != y.rotation.x || x.rotation.y != y.rotation.y || x.rotation.z != y.rotation.z || x.rotation.w != y.rotation.w
+                || x.scale.x != y.scale.x || x.scale.y != y.scale.y || x.scale.z != y.scale.z) { return false; }
+        }
+        return true;
+    }
+
+
+    private f32 angle_between(std::math::vec3 a, std::math::vec3 b) {
+
+        return cast<f32>(std::math::acos(GLT::animation::clamp_unit(std::math::dot(std::math::normalize_or_zero(a), std::math::normalize_or_zero(b)))));
+    }
+
+
+    // The rotation of a bone's parent in the entity's space (none: the identity)
+    private std::math::quat parent_rotation(GLT::animation::skeleton_asset& skeleton, std::span<std::math::quat> rotations, usize bone) {
+
+        i32 parent = skeleton.bones[bone].parent;
+        if (parent < 0) { return std::math::quat{}; }
+        return rotations[cast::truncate<usize>(cast<i64>(parent))];
+    }
+
+
+    // `p`'s bone `bone` given the rotation `global` in the entity's space, by `weight` from what it had
+    private void set_rotation(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, std::span<std::math::quat> rotations,
+        usize bone, std::math::quat parent, std::math::quat global, f32 weight) {
+
+        std::math::quat local = std::math::normalize(std::math::conjugate(parent) * global);
+        p.locals[bone].rotation = if (weight >= 1.0) { local } else { std::math::nlerp(p.locals[bone].rotation, local, weight.max(0.0)) };
+    }
+
+
+    // Any direction across `v`
+    private std::math::vec3 across(std::math::vec3 v) {
+
+        std::math::vec3 other = if (v.x.abs() < 0.9) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+        return std::math::normalize(std::math::cross(v, other));
+    }
+
+
+    // The bone of `skeleton` called `name`, -1 for none
+    private i32 bone_named(GLT::animation::skeleton_asset& skeleton, std::str name) {
+
+        return match (skeleton.find(name)) {
+            std::some(i) => cast::truncate<i32>(i),
+            std::none => -1,
+        };
+    }
+
+
+    // The limb ending at `end`: its grandparent, parent and itself (-1s when it has no grandparent)
+    private std::array<i32, 3> limb_of(GLT::animation::skeleton_asset& skeleton, i32 end) {
+
+        if (end < 0) { return [-1, -1, -1]; }
+        i32 b = skeleton.bones[cast::truncate<usize>(cast<i64>(end))].parent;
+        if (b < 0) { return [-1, -1, -1]; }
+        i32 a = skeleton.bones[cast::truncate<usize>(cast<i64>(b))].parent;
+        if (a < 0) { return [-1, -1, -1]; }
+        return [a, b, end];
+    }
+
+
+    // The bones of `ik` and `feet` found in `skeleton`
+    private void find_bones(mut GLT::animation::ik_state& st, GLT::animation::skeleton_asset& skeleton,
+        std::option<GLT::animation::ik>& goals, std::option<GLT::animation::foot_placement>& feet, std::ecs::entity e) {
+
+        st.goal_bones.clear();
+        st.chains.clear();
+        match (goals) {
+            std::some(g) => {
+                for (GLT::animation::ik_goal& goal : g.goals) {
+                    i32 bone = GLT::animation::bone_named(skeleton, goal.bone.as_str());
+                    if (bone < 0) { std::log::warn(f"entity {e}: no bone \"{goal.bone.as_str()}\" for its IK goal"); }
+                    mut std::darray<usize> chain = default;
+                    if (goal.kind == GLT::animation::ik_kind::two_bone) {
+                        st.goal_bones.push(GLT::animation::limb_of(skeleton, bone));
+                    } else {
+                        st.goal_bones.push([-1, -1, bone]);
+                    }
+                    if (goal.kind == GLT::animation::ik_kind::chain && bone >= 0) {
+                        // from `length` bones up down to the end
+                        mut std::darray<usize> upward_list = default;
+                        mut i32 at = bone;
+                        while (at >= 0 && upward_list.length() <= cast<usize>(goal.length)) {
+                            upward_list.push(cast::truncate<usize>(cast<i64>(at)));
+                            at = skeleton.bones[cast::truncate<usize>(cast<i64>(at))].parent;
+                        }
+                        mut usize i = upward_list.length();
+                        while (i > 0) {
+                            i -= 1;
+                            chain.push(upward_list[i]);
+                        }
+                    }
+                    st.chains.push(move chain);
+                }
+            },
+            std::none => {},
+        }
+        st.foot_bones.clear();
+        st.hips = -1;
+        match (feet) {
+            std::some(f) => {
+                for (GLT::animation::foot& one : f.feet) {
+                    std::array<i32, 3> limb = GLT::animation::limb_of(skeleton, GLT::animation::bone_named(skeleton, one.bone.as_str()));
+                    if (limb[0] < 0) { std::log::warn(f"entity {e}: \"{one.bone.as_str()}\" isn't the end of a leg (a bone with a parent and a grandparent)"); }
+                    st.foot_bones.push(limb);
+                }
+                if (!f.hips.is_empty()) {
+                    st.hips = GLT::animation::bone_named(skeleton, f.hips.as_str());
+                    if (st.hips < 0) { std::log::warn(f"entity {e}: no hips bone \"{f.hips.as_str()}\""); }
+                }
+                usize n = f.feet.length();
+                st.foot_at.resize(n, std::math::vec3{});
+                st.grounded.resize(n, false);
+                st.lift.resize(n, 0.0);
+                st.lift_speed.resize(n, 0.0);
+                st.slope.resize(n, GLT::animation::upward);
+                st.slope_speed.resize(n, std::math::vec3{});
+                st.wanted_lift.resize(n, 0.0);
+                st.wanted_slope.resize(n, GLT::animation::upward);
+            },
+            std::none => {},
+        }
+    }
+
+
+    // The feet of one entity on the ground: the hips lowered, each leg reaching its foot's place, the feet turned to
+    // the slope; the springs moved by `dt`
+    private void place_feet(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, mut GLT::animation::ik_state& st,
+        GLT::animation::foot_placement& settings, f32 dt) {
+
+        usize n = st.foot_bones.length().min(settings.feet.length());
+        if (n == 0 || settings.weight <= 0.0) { return; }
+        // the springs: towards this pass's ground
+        mut f32 lowest = 0.0;
+        for (usize i : 0..n) {
+            if (settings.smoothing > 0.0 && dt > 0.0) {
+                std::math::spring(mut st.lift[i], mut st.lift_speed[i], st.wanted_lift[i], settings.smoothing, 1.0, dt);
+                std::math::spring(mut st.slope[i], mut st.slope_speed[i], st.wanted_slope[i], settings.smoothing, 1.0, dt);
+            } else {
+                st.lift[i] = st.wanted_lift[i];
+                st.slope[i] = st.wanted_slope[i];
+            }
+            lowest = lowest.min(st.lift[i]);
+        }
+        f32 wanted_drop = lowest.max(-settings.max_drop);
+        if (settings.smoothing > 0.0 && dt > 0.0) {
+            std::math::spring(mut st.drop, mut st.drop_speed, wanted_drop, settings.smoothing, 1.0, dt);
+        } else {
+            st.drop = wanted_drop;
+        }
+        // the hips down (in their parent's space)
+        mut std::darray<std::math::mat4x3> model = default;
+        if (st.hips >= 0 && st.drop != 0.0) {
+            usize h = cast::truncate<usize>(cast<i64>(st.hips));
+            GLT::animation::model_space(skeleton, p, mut model);
+            i32 parent = skeleton.bones[h].parent;
+            std::math::mat4x3 above = if (parent < 0) { std::math::mat4x3::identity() } else { model[cast::truncate<usize>(cast<i64>(parent))] };
+            std::math::vec3 down = std::math::transform_vector(std::math::inverse(above), std::math::vec3::make(0.0, st.drop * settings.weight, 0.0));
+            p.locals[h].translation = p.locals[h].translation + down;
+        }
+        // each leg to its foot's place, the foot turned to the slope
+        mut std::darray<std::math::quat> rotations = default;
+        for (usize i : 0..n) {
+            std::array<i32, 3> limb = st.foot_bones[i];
+            if (limb[0] < 0) { continue; }
+            usize a = cast::truncate<usize>(cast<i64>(limb[0]));
+            usize b = cast::truncate<usize>(cast<i64>(limb[1]));
+            usize c = cast::truncate<usize>(cast<i64>(limb[2]));
+            std::math::vec3 target = st.foot_at[i] + GLT::animation::upward * st.lift[i];
+            _ = GLT::animation::solve_two_bone(skeleton, mut p, a, b, c, target, std::none, settings.weight);
+            if (settings.align) {
+                GLT::animation::model_rotations(skeleton, p, mut rotations);
+                std::math::quat tilt = std::math::rotation_between(GLT::animation::upward, std::math::normalize_or_zero(st.slope[i]));
+                GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), c, rotations[b], tilt * rotations[c], settings.weight);
+            }
+        }
+    }
+
+
+    // The goals of one entity solved in order (targets in the entity's frame: `place` takes them into its space)
+    private void solve_goals(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, GLT::animation::ik_state& st,
+        GLT::animation::ik& goals) {
+
+        std::math::mat4x3 into = std::math::inverse(st.place);
+        for (usize g : 0..goals.goals.length().min(st.goal_bones.length())) {
+            GLT::animation::ik_goal& goal = goals.goals[g];
+            if (goal.weight <= 0.0) { continue; }
+            std::array<i32, 3> bones = st.goal_bones[g];
+            std::math::vec3 target = std::math::transform_point(into, goal.target);
+            match (goal.kind) {
+                GLT::animation::ik_kind::two_bone => {
+                    if (bones[0] < 0) { continue; }
+                    std::option<std::math::vec3> pole = if (goal.use_pole) { std::some(std::math::transform_point(into, goal.pole)) } else { std::none };
+                    _ = GLT::animation::solve_two_bone(skeleton, mut p, cast::truncate<usize>(cast<i64>(bones[0])),
+                        cast::truncate<usize>(cast<i64>(bones[1])), cast::truncate<usize>(cast<i64>(bones[2])), target, pole, goal.weight);
+                },
+                GLT::animation::ik_kind::look_at => {
+                    if (bones[2] < 0) { continue; }
+                    GLT::animation::solve_look_at(skeleton, mut p, cast::truncate<usize>(cast<i64>(bones[2])), goal.axis, target,
+                        std::math::deg(goal.limit), goal.weight);
+                },
+                GLT::animation::ik_kind::chain => {
+                    if (st.chains[g].length() < 2) { continue; }
+                    _ = GLT::animation::solve_chain(skeleton, mut p, st.chains[g].as_span(), target, goal.iterations.max(1), 0.001, goal.weight);
+                },
+            }
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_ik_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::animation::ik>();
+        world.register_component<GLT::animation::foot_placement>();
+        world.register_component<GLT::animation::ik_state>();
+    }
+
+
+    void model_rotations(GLT::animation::skeleton_asset& skeleton, GLT::animation::pose& p, mut std::darray<std::math::quat>& out) {
+
+        usize n = skeleton.bones.length().min(p.locals.length());
+        out.resize(n, std::math::quat{});
+        for (usize i : 0..n) {
+            i32 parent = skeleton.bones[i].parent;
+            out[i] = if (parent < 0) { p.locals[i].rotation }
+                else { std::math::normalize(out[cast::truncate<usize>(cast<i64>(parent))] * p.locals[i].rotation) };
+        }
+    }
+
+
+    bool solve_two_bone(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, usize a, usize b, usize c,
+        std::math::vec3 target, std::option<std::math::vec3> pole, f32 weight) {
+
+        usize n = skeleton.bones.length().min(p.locals.length());
+        if (a >= n || b >= n || c >= n) { return false; }
+        if (skeleton.bones[b].parent != cast::truncate<i32>(a) || skeleton.bones[c].parent != cast::truncate<i32>(b)) { return false; }
+        if (weight <= 0.0) { return true; }
+        mut std::darray<std::math::mat4x3> model = default;
+        mut std::darray<std::math::quat> rotations = default;
+        GLT::animation::model_space(skeleton, p, mut model);
+        GLT::animation::model_rotations(skeleton, p, mut rotations);
+        std::math::vec3 pa = model[a].c3;
+        std::math::vec3 pb = model[b].c3;
+        std::math::vec3 pc = model[c].c3;
+        f32 lab = std::math::length(pb - pa);
+        f32 lcb = std::math::length(pc - pb);
+        if (lab < 0.00001 || lcb < 0.00001) { return false; }
+        std::math::vec3 ta = target - pa;
+        f32 reach = std::math::length(ta).max((lab - lcb).abs() + 0.0001).min(lab + lcb - 0.0001);
+        std::math::vec3 ac = pc - pa;
+        std::math::vec3 ab = pb - pa;
+        // the angles now and the ones that reach (law of cosines)
+        f32 ac_ab_0 = GLT::animation::angle_between(ac, ab);
+        f32 ba_bc_0 = GLT::animation::angle_between(pa - pb, pc - pb);
+        f32 ac_at_0 = GLT::animation::angle_between(ac, ta);
+        f32 ac_ab_1 = cast<f32>(std::math::acos(GLT::animation::clamp_unit((lcb * lcb - lab * lab - reach * reach) / (-2.0 * lab * reach))));
+        f32 ba_bc_1 = cast<f32>(std::math::acos(GLT::animation::clamp_unit((reach * reach - lab * lab - lcb * lcb) / (-2.0 * lab * lcb))));
+        // the plane it bends in: the one it bends in now, or towards the pole when straight
+        mut std::math::vec3 bend = std::math::cross(ac, ab);
+        if (std::math::length(bend) < 0.00001) {
+            bend = match (pole) {
+                std::some(q) => std::math::cross(ac, q - pa),
+                std::none => std::math::cross(ac, GLT::animation::across(std::math::normalize_or_zero(ac))),
+            };
+        }
+        if (std::math::length(bend) < 0.00001) { bend = GLT::animation::across(std::math::normalize_or_zero(ac)); }
+        bend = std::math::normalize(bend);
+        mut std::math::vec3 swing = std::math::cross(ac, ta);
+        swing = if (std::math::length(swing) < 0.00001) { bend } else { std::math::normalize(swing) };
+        std::math::quat r0 = std::math::quat::from_axis_angle(bend, std::math::rad(ac_ab_1 - ac_ab_0));
+        std::math::quat r1 = std::math::quat::from_axis_angle(bend, std::math::rad(ba_bc_1 - ba_bc_0));
+        std::math::quat r2 = std::math::quat::from_axis_angle(swing, std::math::rad(ac_at_0));
+        mut std::math::quat ga = std::math::normalize(r2 * r0 * rotations[a]);
+        mut std::math::quat gb = std::math::normalize(r2 * r1 * r0 * rotations[b]);
+        // towards the pole: the limb turned around the line to the target
+        match (pole) {
+            std::some(q) => {
+                std::math::vec3 line = std::math::normalize_or_zero(ta);
+                std::math::vec3 knee = (r2 * r0) * ab;
+                std::math::vec3 knee_across = knee - line * std::math::dot(knee, line);
+                std::math::vec3 pole_across = (q - pa) - line * std::math::dot(q - pa, line);
+                if (std::math::length(knee_across) > 0.00001 && std::math::length(pole_across) > 0.00001) {
+                    f32 turn = cast<f32>(std::math::atan2(std::math::dot(std::math::cross(knee_across, pole_across), line), std::math::dot(knee_across, pole_across)));
+                    std::math::quat around = std::math::quat::from_axis_angle(line, std::math::rad(turn));
+                    ga = std::math::normalize(around * ga);
+                    gb = std::math::normalize(around * gb);
+                }
+            },
+            std::none => {},
+        }
+        // c keeps its turn in the entity's space
+        std::math::quat gc = rotations[c];
+        std::math::quat above = GLT::animation::parent_rotation(skeleton, rotations.as_span(), a);
+        GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), a, above, ga, weight);
+        GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), b, ga, gb, weight);
+        GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), c, gb, gc, weight);
+        if (weight < 1.0) {
+            // the blended a and b: c's turn from them
+            GLT::animation::model_rotations(skeleton, p, mut rotations);
+            GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), c, rotations[b], gc, 1.0);
+        }
+        return true;
+    }
+
+
+    void solve_look_at(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, usize bone, std::math::vec3 axis,
+        std::math::vec3 target, std::math::radians limit, f32 weight) {
+
+        if (bone >= skeleton.bones.length().min(p.locals.length()) || weight <= 0.0) { return; }
+        mut std::darray<std::math::mat4x3> model = default;
+        mut std::darray<std::math::quat> rotations = default;
+        GLT::animation::model_space(skeleton, p, mut model);
+        GLT::animation::model_rotations(skeleton, p, mut rotations);
+        std::math::quat g = rotations[bone];
+        std::math::vec3 now = std::math::normalize_or_zero(g * axis);
+        std::math::vec3 wanted = std::math::normalize_or_zero(target - model[bone].c3);
+        if (std::math::length(now) < 0.5 || std::math::length(wanted) < 0.5) { return; }
+        std::math::axis_angle<f32> turn = std::math::to_axis_angle(std::math::rotation_between(now, wanted));
+        f32 angle = cast<f32>(turn.angle).min(cast<f32>(limit).max(0.0)) * weight.min(1.0);
+        if (angle <= 0.0) { return; }
+        std::math::quat by = std::math::quat::from_axis_angle(turn.axis, std::math::rad(angle));
+        GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), bone, GLT::animation::parent_rotation(skeleton, rotations.as_span(), bone),
+            std::math::normalize(by * g), 1.0);
+    }
+
+
+    bool solve_chain(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, std::span<usize> bones,
+        std::math::vec3 target, u32 iterations, f32 tolerance, f32 weight) {
+
+        usize n = bones.length();
+        usize count = skeleton.bones.length().min(p.locals.length());
+        if (n < 2) { return false; }
+        for (usize i : 0..n) {
+            if (bones[i] >= count) { return false; }
+            if (i > 0 && skeleton.bones[bones[i]].parent != cast::truncate<i32>(bones[i - 1])) { return false; }
+        }
+        if (weight <= 0.0) { return true; }
+        mut std::darray<std::math::mat4x3> model = default;
+        mut std::darray<std::math::quat> rotations = default;
+        GLT::animation::model_space(skeleton, p, mut model);
+        GLT::animation::model_rotations(skeleton, p, mut rotations);
+        mut std::darray<std::math::vec3> now = default;
+        mut std::darray<f32> lengths = default;
+        mut f32 total = 0.0;
+        for (usize i : 0..n) {
+            now.push(model[bones[i]].c3);
+            if (i > 0) {
+                f32 l = std::math::length(now[i] - now[i - 1]);
+                lengths.push(l);
+                total += l;
+            }
+        }
+        // FABRIK: back from the target, forward from the root
+        mut std::darray<std::math::vec3> want = now.clone();
+        std::math::vec3 root = now[0];
+        if (std::math::length(target - root) >= total) {
+            std::math::vec3 dir = std::math::normalize_or_zero(target - root);
+            for (usize i : 1..n) { want[i] = want[i - 1] + dir * lengths[i - 1]; }
+        } else {
+            for (u32 pass : 0..iterations) {
+                want[n - 1] = target;
+                mut usize i = n - 1;
+                while (i > 0) {
+                    i -= 1;
+                    want[i] = want[i + 1] + std::math::normalize_or_zero(want[i] - want[i + 1]) * lengths[i];
+                }
+                want[0] = root;
+                for (usize k : 1..n) { want[k] = want[k - 1] + std::math::normalize_or_zero(want[k] - want[k - 1]) * lengths[k - 1]; }
+                if (std::math::length(want[n - 1] - target) <= tolerance) { break; }
+            }
+        }
+        // the bones turned, root first, each segment onto its new direction (the ones below turning with it)
+        mut std::darray<std::math::quat> turned = default;
+        for (usize i : 0..n) { turned.push(rotations[bones[i]]); }
+        for (usize i : 0..n - 1) {
+            std::math::vec3 from = now[i + 1] - now[i];
+            std::math::vec3 to = want[i + 1] - want[i];
+            if (std::math::length(from) < 0.00001 || std::math::length(to) < 0.00001) { continue; }
+            std::math::quat delta = std::math::rotation_between(std::math::normalize(from), std::math::normalize(to));
+            for (usize j : i + 1..n) { now[j] = now[i] + delta * (now[j] - now[i]); }
+            for (usize j : i..n) { turned[j] = std::math::normalize(delta * turned[j]); }
+        }
+        mut std::math::quat above = GLT::animation::parent_rotation(skeleton, rotations.as_span(), bones[0]);
+        for (usize i : 0..n) {
+            GLT::animation::set_rotation(skeleton, mut p, rotations.as_span(), bones[i], above, turned[i], weight);
+            above = turned[i];
+        }
+        return true;
+    }
+
+
+    void solve_ik(mut std::ecs::world& world, std::thread_pool& workers, f32 seconds) {
+
+        if (world.count_with<GLT::animation::ik>() == 0 && world.count_with<GLT::animation::foot_placement>() == 0) {
+            mut std::darray<std::ecs::entity> left = default;
+            world.each([mut &left](std::ecs::entity e, GLT::animation::ik_state& s) { left.push(e); });
+            for (std::ecs::entity e : left) { world.remove<GLT::animation::ik_state>(e); }
+            return;
+        }
+        // the bones found (again when the skeleton or the components changed); the entity's place
+        std::ecs::filter goals_changed = std::ecs::filter::make().changed<GLT::animation::ik>();
+        std::ecs::filter feet_changed = std::ecs::filter::make().changed<GLT::animation::foot_placement>();
+        mut std::darray<std::ecs::entity> retold = default;
+        world.each(goals_changed, [mut &retold](std::ecs::entity e, GLT::animation::ik& g) { retold.push(e); });
+        world.each(feet_changed, [mut &retold](std::ecs::entity e, GLT::animation::foot_placement& f) { retold.push(e); });
+        mut std::darray<std::ecs::entity> posed = default;
+        world.each([mut &posed](std::ecs::entity e, GLT::animation::skeleton_pose& p) { posed.push(e); });
+        for (std::ecs::entity e : posed) {
+            bool wants = world.has<GLT::animation::ik>(e) || world.has<GLT::animation::foot_placement>(e);
+            if (!wants) {
+                if (world.has<GLT::animation::ik_state>(e)) { world.remove<GLT::animation::ik_state>(e); }
+                continue;
+            }
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (world.get<GLT::animation::skeleton_pose>(e).skeleton) {
+                std::some(b) => b.clone(),
+                std::none => continue,
+            };
+            std::uuid skeleton_id = world.get<GLT::animation::skeleton_pose>(e).skeleton_id;
+            if (!world.has<GLT::animation::ik_state>(e)) { world.add(e, GLT::animation::ik_state{}); }
+            bool stale = match (world.find<GLT::animation::ik_state>(e)) {
+                std::some(s) => !s.found || s.skeleton_id != skeleton_id,
+                std::none => true,
+            };
+            std::math::mat4x3 place = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            };
+            if (stale || retold.contains(e)) {
+                std::option<GLT::animation::ik> goals = match (world.find<GLT::animation::ik>(e)) {
+                    std::some(g) => std::some(g.clone()),
+                    std::none => std::none,
+                };
+                std::option<GLT::animation::foot_placement> feet = match (world.find<GLT::animation::foot_placement>(e)) {
+                    std::some(f) => std::some(f.clone()),
+                    std::none => std::none,
+                };
+                mut GLT::animation::ik_state& st = world.get_mut_unmarked<GLT::animation::ik_state>(e);
+                GLT::animation::find_bones(mut st, *body, goals, feet, e);
+                st.skeleton_id = skeleton_id;
+                st.found = true;
+            }
+            world.get_mut_unmarked<GLT::animation::ik_state>(e).place = place;
+        }
+
+        // the pose as animated: put back when it is still the last pass's result, kept to tell next time
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [](mut GLT::animation::skeleton_pose& p, mut GLT::animation::ik_state& st) {
+
+            if (st.solved && GLT::animation::same_pose(p.pose, st.after)) {
+                GLT::animation::copy_pose(mut p.pose, st.before);
+            } else {
+                GLT::animation::copy_pose(mut st.before, p.pose);
+            }
+        });
+
+        // where the feet are as animated (on the workers), then the ground under them (through the physics plugin)
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [](mut GLT::animation::ik_state& st,
+            GLT::animation::skeleton_pose& p, GLT::animation::foot_placement& f) {
+
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => return,
+            };
+            mut std::darray<std::math::mat4x3> model = default;
+            GLT::animation::model_space(*body, p.pose, mut model);
+            for (usize i : 0..st.foot_bones.length().min(st.foot_at.length())) {
+                i32 end = st.foot_bones[i][2];
+                if (end >= 0 && cast::truncate<usize>(cast<i64>(end)) < model.length()) { st.foot_at[i] = model[cast::truncate<usize>(cast<i64>(end))].c3; }
+            }
+        });
+        mut std::darray<std::ecs::entity> footed = default;
+        world.each([mut &footed](std::ecs::entity e, GLT::animation::foot_placement& f, GLT::animation::ik_state& s) { footed.push(e); });
+        for (std::ecs::entity e : footed) {
+            GLT::animation::foot_placement settings = world.get<GLT::animation::foot_placement>(e).clone();
+            GLT::world::frame frame = GLT::world::frame_of(world, e);
+            GLT::animation::ik_state& now = world.get<GLT::animation::ik_state>(e);
+            std::math::mat4x3 place = now.place;
+            std::math::mat4x3 back = std::math::inverse(place);
+            std::darray<std::math::vec3> feet_at = now.foot_at.clone();
+            mut std::darray<f32> lifts = default;
+            mut std::darray<std::math::vec3> slopes = default;
+            mut std::darray<bool> grounded = default;
+            match (GLT::physics::find(world)) {
+                std::some(sim) => {
+                    std::math::vec3 up = std::math::normalize_or_zero(std::math::transform_vector(place, GLT::animation::upward));
+                    for (usize i : 0..feet_at.length().min(settings.feet.length())) {
+                        std::math::vec3 above = std::math::transform_point(place, feet_at[i]) + up * settings.reach;
+                        GLT::physics::ray r = GLT::physics::ray{
+                            .origin = frame.to_world(above).at,
+                            .direction = frame.direction_to_world(up * (-2.0 * settings.reach)).to<f32>(),
+                            .layers = settings.layers,
+                            .ignore = e,
+                        };
+                        match (sim.cast_ray(r)) {
+                            std::some(hit) => {
+                                std::math::vec3 ground = std::math::transform_point(back, frame.to_local(GLT::world::world_point{ .at = hit.point }));
+                                std::math::vec3 normal = std::math::normalize_or_zero(std::math::transform_vector(back, frame.direction_to_local(hit.normal.to<f64>())));
+                                lifts.push(ground.y.max(-settings.reach).min(settings.reach));
+                                slopes.push(if (std::math::length(normal) > 0.5) { normal } else { GLT::animation::upward });
+                                grounded.push(true);
+                            },
+                            std::none => {
+                                lifts.push(0.0);
+                                slopes.push(GLT::animation::upward);
+                                grounded.push(false);
+                            },
+                        }
+                    }
+                },
+                std::none => {},
+            }
+            mut GLT::animation::ik_state& st = world.get_mut_unmarked<GLT::animation::ik_state>(e);
+            for (usize i : 0..lifts.length().min(st.wanted_lift.length())) {
+                st.wanted_lift[i] = lifts[i];
+                st.wanted_slope[i] = slopes[i];
+                st.grounded[i] = grounded[i];
+            }
+        }
+
+        // the feet placed, then the goals solved (on the workers)
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [seconds](mut GLT::animation::skeleton_pose& p,
+            mut GLT::animation::ik_state& st, GLT::animation::foot_placement& f) {
+
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => return,
+            };
+            GLT::animation::place_feet(*body, mut p.pose, mut st, f, seconds);
+        });
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [](mut GLT::animation::skeleton_pose& p,
+            GLT::animation::ik_state& st, GLT::animation::ik& goals) {
+
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (p.skeleton) {
+                std::some(b) => b.clone(),
+                std::none => return,
+            };
+            GLT::animation::solve_goals(*body, mut p.pose, st, goals);
+        });
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [](GLT::animation::skeleton_pose& p, mut GLT::animation::ik_state& st) {
+
+            GLT::animation::copy_pose(mut st.after, p.pose);
+            st.solved = true;
+        });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct ik_goal {
+
+        static GLT::animation::ik_goal limb(std::str end, std::math::vec3 target) {
+
+            return GLT::animation::ik_goal{ .kind = GLT::animation::ik_kind::two_bone, .bone = std::string::from(end), .target = target };
+        }
+
+
+        static GLT::animation::ik_goal look_at(std::str bone, std::math::vec3 axis, std::math::radians limit) {
+
+            return GLT::animation::ik_goal{
+                .kind = GLT::animation::ik_kind::look_at,
+                .bone = std::string::from(bone),
+                .axis = axis,
+                .limit = cast<f32>(std::math::to_degrees(limit)),
+            };
+        }
+
+
+        static GLT::animation::ik_goal chain_to(std::str end, u32 length, std::math::vec3 target) {
+
+            return GLT::animation::ik_goal{ .kind = GLT::animation::ik_kind::chain, .bone = std::string::from(end), .length = length, .target = target };
+        }
+    }
+
+
+    struct foot_placement {
+
+        static GLT::animation::foot_placement on(std::span<std::str> feet, std::str hips) {
+
+            mut GLT::animation::foot_placement out = GLT::animation::foot_placement{ .hips = std::string::from(hips) };
+            for (std::str name : feet) { out.feet.push(GLT::animation::foot{ .bone = std::string::from(name) }); }
+            return out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

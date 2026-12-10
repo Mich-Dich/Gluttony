@@ -1,7 +1,9 @@
 # Assimp factory
 
 Imports models of every format [assimp](https://github.com/assimp/assimp) reads as the engine's meshes (`glt.mesh`,
-`.gmesh`): OBJ, FBX, glTF and GLB, COLLADA, 3DS, Blender, PLY, STL and about 60 more. The plugin registers
+`.gmesh`): OBJ, FBX, glTF and GLB, COLLADA, 3DS, Blender, PLY, STL and about 60 more. Files of the formats that carry
+rigs (FBX, glTF, GLB, COLLADA, Blender, X, MD5, BVH, MS3D, SMD, B3D, OpenGEX, MD2, MD3) also import as skeletons
+(`glt.skeleton`, `.gskel`) and animations (`glt.animation`, `.ganim`). The plugin registers
 `assimp_factory::mesh_factory` in the asset registry every session shares (`ctx.services.assets`) when it is activated.
 
 ## The library
@@ -33,6 +35,10 @@ them; `import` reads them back, and options missing from older assets take these
 | `lods` | 0 | Levels of detail built after level 0 (`build_lods`) |
 | `pixel_error` | 1 | The error a level or a cluster cut may show, in pixels at 1080 p |
 | `detail_mode` | By triangle count | Levels of detail, virtual geometry (its clusters built), or by triangle count: virtual geometry from 250,000 triangles |
+| `skinned` | on | A file with bones or animations becomes a skinned mesh (see below); off: one rigid mesh as before |
+
+A skeleton and animations take only `scale` and `up_axis`. Import a skeleton, its animations and its mesh with the same
+two values, or the bones and the vertices won't meet.
 
 The detail options need the `mesh_optimizer` plugin: the factory imports with the processor the services have at the
 time (the plugin keeps it current every pass); without one it imports the mesh as it is and says so in the log.
@@ -49,7 +55,7 @@ asset keeps the mesh's bounds (a box and a sphere, `std::geometry`).
 
 - **Tangents:** made orthogonal to the normal; their `w` says which way the bitangent goes. Vertices without texture
   coordinates get some tangent at a right angle to the normal.
-- **Left out:** lines and points, materials, textures, cameras, lights, bones and animations.
+- **Left out:** lines and points, materials, textures, cameras, lights.
 - **Files beside the model:** a model on disk is read from its path, so the files it names (an OBJ's `.mtl`, a glTF's
   `.bin`) are found. A model in an archive is read from its bytes, where such files can't be found.
 
@@ -59,10 +65,29 @@ asset keeps the mesh's bounds (a box and a sphere, `std::geometry`).
 - **Before importing:** `inspect` reads the file quickly (triangulated, nothing else) and tells an import dialog what is
   in it: triangles, vertices, meshes, parts (one per material), whether the vertices have normals, tangents, UV sets
   and colours, the size and its likely unit ("probably centimeters: scale 0.01" over 200 units), and what isn't
-  imported (materials, embedded textures, animations and bones). A file assimp can't read gives one fact saying why.
+  imported (materials, embedded textures), and how many bones and clips the file has. A file assimp can't read gives one fact saying why.
 
 The extensions are the ones assimp lists (`aiGetExtensionList`), except names too general to mean a model (`xml`,
-`raw`), the Quake archive `pk3` and formats of animations only (`bvh`, `md5anim`, `md5camera`).
+`raw`), the Quake archive `pk3` and formats of animations only (`bvh`, `md5anim`, `md5camera`); `bvh` and `md5anim`
+are still bound to the skeleton and animation kinds.
+
+## Skeletons, animations and skinned meshes
+
+The three kinds read the same file the same way, so they agree on every bone:
+
+- **Skeleton:** every node of the file becomes a bone, parents first, under one more bone named `glt.import_root` whose
+  rest holds the scale and the up axis. A clip that moves the file's root keeps them. Repeated node names get `#2`,
+  `#3`.
+- **Animations:** each of the file's animations is a clip named after it ("clip 2" without a name), its keys turned
+  from ticks to seconds (25 ticks a second when the file doesn't say), one track per node it moves.
+- **Skinned mesh:** read without applying the node tree. The vertices are placed in the skeleton's rest; a mesh with
+  bones keeps them as joints (named after the bone, with the file's inverse bind matrix), a mesh without follows the
+  node that draws it fully. Each vertex keeps its four heaviest weights, adding up to one (`skin` stream,
+  `GLT::render::skin_vertex`). Optimizing, levels of detail and clusters are skipped for a skinned mesh, since they
+  would drop the weights; the log says so when they were asked for.
+
+An entity draws it with `GLT::animation::skeleton` naming the `.gskel` and `GLT::animation::animator` playing a clip
+of the `.ganim`; see `core/src/animation`.
 
 ## Loading
 
@@ -80,4 +105,5 @@ std::uuid engine = ctx.services.assets.import(std::filesystem::path::from("/tmp/
 ```
 
 `edaxc test` here runs `test/assimp_factory_test.ed`: a registry importing an OBJ quad with its `.mtl`, a glTF triangle
-with its `.bin` and a moved node, PLY and STL triangles, and a broken file.
+with its `.bin` and a moved node, PLY and STL triangles, a broken file, and a rigged glTF strip imported as skeleton,
+animation and skinned mesh, then posed at the end of its clip.

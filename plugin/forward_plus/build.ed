@@ -27,6 +27,15 @@ namespace build {
         graph.import_modules(traced, core, "engine");
         graph.import_modules(traced, tracer, "path_tracer");
 
+        // skinned meshes offscreen on a real device: posed by their skin, in forward+ and in the traced shadows
+        std::build::target skinned = graph.add_test(std::build::edax_target{
+            .name = "skinned_test",
+            .root = "test/skinned_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(skinned, core, "engine");
+        graph.import_modules(skinned, tracer, "path_tracer");
+
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
         graph.output_dir("../../build/engine/{mode}/plugin");
     }

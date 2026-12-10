@@ -72,6 +72,34 @@ namespace build {
             .modules = "src"
         });
 
+        // skeletons, clips, poses, skinning and the engine's animation passes without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "animation_test",
+            .root = "test/animation_test.ed",
+            .modules = "src"
+        });
+
+        // animation graphs: blend spaces, masked and additive layers, transitions, root motion, without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "graph_test",
+            .root = "test/graph_test.ed",
+            .modules = "src"
+        });
+
+        // inverse kinematics: limbs, look-at, chains, goals and feet on the ground, without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "ik_test",
+            .root = "test/ik_test.ed",
+            .modules = "src"
+        });
+
+        // how long the animation passes take for a crowd (run with --mode=release)
+        _ = graph.add_test(std::build::edax_target{
+            .name = "animation_bench",
+            .root = "test/animation_bench.ed",
+            .modules = "src"
+        });
+
         // sound assets (storage, conversion, loops, saving, streaming) without a sound card
         _ = graph.add_test(std::build::edax_target{
             .name = "sounds_test",

@@ -1,0 +1,476 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Animation graphs: what a skeleton plays decided by values the game sets. A graph (`.ganimgraph`) has layers, played
+// over each other; each layer is a state machine (std::fsm::machine):
+//
+//   - a state plays one clip, or blends several by one parameter (a 1-D blend space: idle, walk and run by speed) or
+//     two (a 2-D blend space: strafing by velocity x and z, weighted by gradient bands). Its clips keep step with each
+//     other: they share one phase (0 to 1 of the state's cycle), each clip at its own length;
+//   - transitions leave a state when all their conditions hold (a number above or below a value, a flag set, a
+//     trigger fired), optionally only once the state reached a phase (exit_time) or when a clip event passed. The new
+//     state starts in the same pass, and the change is inertialized for the transition's duration: what was shown
+//     moves smoothly into the new state, so an interrupted change never pops and only one state is played;
+//   - a layer covers the bones below the ones its mask names (all without names), with a weight (fixed, or a
+//     parameter's); it replaces what the layers below did, or adds what its clips do differently from their first
+//     frame (or the rest: additive_base) on top (a breath, a lean).
+//
+// The graph is data and names things; the game declares them in code and they meet once, when the graph is prepared:
+//
+//     struct wolf_controls {                                       // a component of the wolf
+//         f32                         speed = 0.0;
+//         bool                        crouching = false;
+//         GLT::animation::trigger     attack = default;
+//         @GLT::animation::parameter{ .name = "aim_yaw" }
+//         f32                         aim = 0.0;
+//     }
+//     enum wolf_event : u8 { step, howl }
+//     enum wolf_state : u8 { locomotion, jump, attack }
+//
+//     GLT::animation::register_parameters<wolf_controls>(mut world);
+//     auto wolf = world.spawn(mesh, skeleton, GLT::animation::animation_graph::play("anim/wolf.ganimgraph",
+//         "mesh/wolf.ganim"), wolf_controls{});
+//     mut wolf_controls& c = world.get_mut<wolf_controls>(wolf);
+//     c.speed = velocity.length();
+//     c.attack.fire();
+//     for (wolf_event ev : GLT::animation::events_of<wolf_event>(mut world, wolf)) { ... }
+//     if (GLT::animation::state_of<wolf_state>(mut world, wolf, 0) == std::some(wolf_state::jump)) { ... }
+//
+// A field is a parameter of the graph of the same name (or the one @parameter names): f32 a number, bool a flag,
+// GLT::animation::trigger a trigger (the graph clears it when a transition uses it). A field the graph hasn't, a
+// parameter no field sets, or a kind that doesn't match is told once per graph and type. Events and states are bound to
+// the enums by name. Nothing is looked up by name while the graph plays; tools that know no types use by_name.
+//
+// Prepared graphs are shared: every entity playing the same graph with the same clips and skeleton uses one
+// prepared_graph (machines, masks, bindings, references); an entity keeps only its values and its layers' progress.
+// Graphs play on the application's workers, entity by entity.
+//
+// Root motion: the graph's root bone's horizontal move and its turn around the vertical (in the entity's space) become
+// the entity's (graph_state.root, applied to the entity's transform when the component asks), and the bone keeps
+// where and how it stood in the clip's first frame.
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a parameter holds: a number, a flag (0 or 1) or a trigger (set until a transition uses it)
+    enum parameter_kind : u8 {
+
+        number = 0,
+        flag,
+        trigger,
+    }
+
+
+    // A value the game sets, by name; `value` is what it starts at
+    struct graph_parameter {
+
+        std::string                                 name = default;
+        GLT::animation::parameter_kind              kind = GLT::animation::parameter_kind::number;
+        f32                                         value = 0.0;
+    }
+
+
+    // A clip of a state and where it sits in the state's blend space (x, and y for a 2-D one)
+    struct blend_point {
+
+        std::string                                 clip = default;
+        std::math::vec2                             at = default;
+    }
+
+
+    // What an additive layer's clips are measured against
+    enum additive_base : u8 {
+
+        first_frame = 0,                                                    // the clip at its start
+        rest,                                                               // the skeleton's rest
+    }
+
+
+    // A state of a layer: one clip, or a blend space of several over the parameters `x` (and `y`)
+    struct motion_state {
+
+        std::string                                 name = default;
+        std::darray<GLT::animation::blend_point>    clips = default;
+        std::string                                 x = default;            // the parameter of the blend's x; empty: the first clip only
+        std::string                                 y = default;            // of its y; empty: a 1-D blend over x
+        f32                                         speed = 1.0;
+        std::string                                 speed_parameter = default;  // multiplies `speed` (empty: none)
+        bool                                        looping = true;
+        GLT::animation::additive_base               base = GLT::animation::additive_base::first_frame;  // in an additive layer
+    }
+
+
+    // How a condition tests its parameter
+    enum compare : u8 {
+
+        is_set = 0,                                                         // a flag set, a trigger fired, a number not 0
+        is_not_set,
+        greater,
+        less,
+    }
+
+
+    // One test of a transition
+    struct condition {
+
+        std::string                                 parameter = default;
+        GLT::animation::compare                     test = GLT::animation::compare::is_set;
+        f32                                         value = 0.0;            // greater, less: the number it is compared to
+    }
+
+
+    // A way from one state of a layer to another; earlier transitions are tried first
+    struct transition {
+
+        std::string                                 from = default;         // empty: from any state but `to`
+        std::string                                 to = default;
+        std::darray<GLT::animation::condition>      conditions = default;   // every one holds
+        f32                                         exit_time = -1.0;       // only as the state passes this phase (0 to 1); < 0: whenever
+        std::string                                 event = default;        // only as a clip event of this name passes (empty: any time)
+        f32                                         duration = 0.2;         // seconds the change is inertialized over (0: at once)
+    }
+
+
+    // How a layer goes over the ones below it
+    enum layer_blend : u8 {
+
+        replace = 0,
+        additive,                                                           // what its clips do differently from their base, added
+    }
+
+
+    // A state machine over some bones
+    struct graph_layer {
+
+        std::string                                 name = default;
+        std::darray<std::string>                    mask = default;         // bones it covers, with their children; empty: all
+        f32                                         weight = 1.0;
+        std::string                                 weight_parameter = default; // multiplies `weight` (empty: none)
+        GLT::animation::layer_blend                 blend = GLT::animation::layer_blend::replace;
+        std::string                                 entry = default;        // the state it starts in; empty: the first
+        std::darray<GLT::animation::motion_state>   states = default;
+        std::darray<GLT::animation::transition>     transitions = default;
+    }
+
+
+    // An animation graph asset
+    @std::asset::kind{ .name = "glt.animgraph", .extension = "ganimgraph", .version = 1 }
+    struct graph_asset {
+
+        std::darray<GLT::animation::graph_parameter> parameters = default;
+        std::darray<GLT::animation::graph_layer>    layers = default;
+        std::string                                 root_bone = default;    // its horizontal move and turn are root motion; empty: none
+
+        // The parameter `name`, none without it
+        std::option<usize> find_parameter(std::str name);
+
+        // The state `name` of layer `layer`, none without it
+        std::option<usize> find_state(usize layer, std::str name);
+    }
+
+
+    // Reads and writes .ganimgraph files (the registry's handler of glt.animgraph): the chunks "parameters", "layers"
+    // and "root"
+    struct graph_handler {
+
+        std::result<GLT::animation::graph_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::animation::graph_asset& value, mut std::asset::writer& out) mut;
+    }
+
+
+    // A trigger parameter in the game's parameter struct: fired by the game, cleared by the graph when a transition
+    // uses it
+    struct trigger {
+
+        bool                                        set = false;
+
+        void fire() mut;
+        bool is_set();
+    }
+
+
+    // On a field of a parameter struct: the graph's name for it, when it isn't the field's
+    annotation(std::meta::target::field) struct parameter {
+
+        std::static_str                             name;
+    }
+
+
+    // A point of a prepared state: its clip (index in the animation asset, -1 without one), where it sits, its first
+    // cursor (three per track) and its additive reference (index in prepared_graph.references, -1 for none)
+    struct prepared_point {
+
+        i32                                         clip = -1;
+        std::math::vec2                             at = default;
+        u32                                         cursor = 0;
+        i32                                         reference = -1;
+    }
+
+
+    // A state with its parameters as value indices (-1: none)
+    struct prepared_state {
+
+        std::darray<GLT::animation::prepared_point> points = default;
+        std::darray<std::math::vec2>                places = default;       // the points' places, for blend_weights
+        i32                                         x = -1;
+        i32                                         y = -1;
+        f32                                         speed = 1.0;
+        i32                                         speed_value = -1;
+        bool                                        looping = true;
+    }
+
+
+    // A layer: its machine (std::fsm over the graph's values; events by index in prepared_graph.event_names), states,
+    // mask and weight
+    struct prepared_layer {
+
+        std::fsm::machine                           machine;
+        std::darray<GLT::animation::prepared_state> states;
+        std::darray<std::string>                    state_names;
+        GLT::animation::bone_mask                   mask;
+        f32                                         weight;
+        i32                                         weight_value;
+        bool                                        additive;
+        u32                                         entry;
+    }
+
+
+    // A graph made ready to play with an animation asset on a skeleton: everything an entity's pass reads, by index.
+    // Shared, read-only, by every entity playing the three
+    struct prepared_graph {
+
+        std::uuid                                   graph_id;
+        std::uuid                                   animations_id;
+        std::uuid                                   skeleton_id;
+        std::shared_ptr<GLT::animation::animation_asset> clips;
+        std::shared_ptr<GLT::animation::skeleton_asset> skeleton;
+        GLT::animation::pose                        rest;
+        std::darray<std::string>                    names;                  // the parameters'
+        std::darray<GLT::animation::parameter_kind> kinds;
+        std::darray<f32>                            defaults;
+        std::darray<GLT::animation::prepared_layer> layers;
+        std::darray<GLT::animation::clip_binding>   bindings;               // by clip
+        std::darray<GLT::animation::pose>           references;             // additive references
+        std::darray<std::string>                    event_names;
+        std::darray<std::darray<u32>>               event_ids;              // by clip, by event: index in event_names
+        i32                                         root;                   // the root bone, -1: none
+        std::math::mat4x3                           root_above;             // its parent's place at rest
+        std::math::quat                             root_above_rotation;
+        std::darray<std::math::transform>           root_first;             // by clip: the root bone in its first frame
+        u32                                         cursor_count;
+
+        // `graph` with the clips of `clips` on `skeleton`; error when a state's clip or the root bone is missing
+        static std::result<GLT::animation::prepared_graph, std::string> make(std::uuid graph_id, GLT::animation::graph_asset& graph,
+            std::uuid animations_id, std::shared_ptr<GLT::animation::animation_asset> clips,
+            std::uuid skeleton_id, std::shared_ptr<GLT::animation::skeleton_asset> skeleton);
+    }
+
+
+    // What a parameter struct type is to the graphs (made by register_parameters): its fields' names and kinds, and how
+    // to read them from an entity and clear a trigger
+    struct parameter_binder {
+
+        u64                                         type = 0;
+        std::static_str                             type_name = "";
+        std::darray<std::string>                    names = default;
+        std::darray<GLT::animation::parameter_kind> kinds = default;
+        std::fn_ptr<bool(std::ecs::world&, std::ecs::entity)> has;
+        std::fn_ptr<void(std::ecs::world&, std::ecs::entity, std::span<mut f32>)> read;
+        std::fn_ptr<void(mut std::ecs::world&, std::ecs::entity, usize)> clear;
+    }
+
+
+    // The prepared graphs and parameter types of a world (a world resource)
+    @std::ecs::resource
+    struct graph_cache {
+
+        std::darray<std::shared_ptr<GLT::animation::prepared_graph>> prepared = default;
+        std::darray<GLT::animation::parameter_binder> binders = default;
+        std::darray<(std::uuid, u64)>               told = default;         // graph and type whose mismatches were told
+    }
+
+
+    // A change of state being smoothed out: by bone, the offset from the new state's pose to what was shown, decaying
+    // to nothing over `duration` (a quintic that starts with the shown motion's speed)
+    struct inertia {
+
+        bool                                        active = false;
+        f32                                         elapsed = 0.0;
+        f32                                         duration = 0.0;
+        std::darray<std::math::vec3>                direction = default;    // of the move
+        std::darray<std::math::vec4>                move = default;         // x0, v0, t1 of the move's length
+        std::darray<std::math::vec3>                axis = default;         // of the turn
+        std::darray<std::math::vec4>                turn = default;         // x0, v0, t1 of the turn's angle
+        std::darray<std::math::vec3>                scale = default;        // the scale's offset (smoothstep)
+    }
+
+
+    // Where one layer of an entity's graph is
+    struct layer_progress {
+
+        u32                                         state = 0;
+        f32                                         phase = 0.0;            // 0 to 1 of the state's cycle
+        GLT::animation::inertia                     inertia = default;
+        GLT::animation::pose                        last = default;         // its pose last pass
+        GLT::animation::pose                        before_last = default;  // and the pass before (how it moved, when a change starts)
+        f32                                         last_step = 0.0;        // seconds between the two
+        bool                                        has_last = false;
+        bool                                        has_before_last = false;
+    }
+
+
+    // A clip event a layer passed: the layer, the event (index in the prepared graph's event_names) and its value
+    struct graph_event {
+
+        u32                                         layer = 0;
+        u32                                         event = 0;
+        f32                                         value = 0.0;
+    }
+
+
+    // The root motion of a pass, in the entity's space: its move (horizontal) and turn around the vertical (radians)
+    struct root_motion {
+
+        std::math::vec3                             translation = default;
+        f32                                         yaw = 0.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers glt.animgraph in `assets` (the application does it when it starts)
+    void register_graphs(mut std::asset::registry& assets);
+
+
+    // Registers the component types of this module in `world` (see animator's register_components)
+    void register_graph_components(mut std::ecs::world& world);
+
+
+    // Why `graph` isn't valid (states without clips or a name used twice, transitions to states its layer hasn't,
+    // conditions on parameters it hasn't, a 2-D blend without x); none when it is
+    std::option<std::string> validate_graph(GLT::animation::graph_asset& graph);
+
+
+    // The weight of each clip of a state at the blend position (x, y), from the points' places: a 1-D blend between the
+    // two points around x (outside them, the nearest), a 2-D one by gradient bands (each point's weight falls off
+    // towards every other point; exactly a point's clip on it). One point, or `two_d` false with no x: the first. The
+    // weights add up to 1
+    void blend_weights(std::span<std::math::vec2> points, bool has_x, bool two_d, f32 x, f32 y, mut std::darray<f32>& out);
+
+
+    // Plays the animation graphs of every entity with an animation_graph and a skeleton pose (after
+    // sample_animations; the graph's pose replaces the animator's): the game's parameter components read, the layers
+    // moved by `seconds` while `running`, their transitions taken, their pose made and their events collected (on
+    // `workers`), the triggers used cleared and the root motion applied to the transforms that ask. `changes` are the
+    // assets that changed this pass. The application calls it once per pass for every session, after
+    // sample_animations
+    void play_graphs(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Makes the struct T (a component) the parameters of the graphs of the entities that have it: each field an f32
+    // (number), bool (flag) or GLT::animation::trigger, named like the graph's parameter (or by @parameter). Call once
+    // per type, when the game starts
+    template<type T>
+    void register_parameters(mut std::ecs::world& world);
+
+
+    // The clip events `e` passed this pass (its graph's, or its animator's), as the alternatives of the payload-free
+    // enum E of the same names; events E hasn't are left out
+    template<type E>
+    std::darray<E> events_of(mut std::ecs::world& world, std::ecs::entity e);
+
+
+    // The state layer `layer` of `e`'s graph is in, as an alternative of the payload-free enum S of the same name; none
+    // before the graph played or for a state S hasn't
+    template<type S>
+    std::option<S> state_of(mut std::ecs::world& world, std::ecs::entity e, usize layer);
+
+    // COMPONENTS ======================================================================================================
+
+    // Plays an animation graph on the entity's skeleton, with the clips of an animation asset
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.animation_graph" }
+    struct animation_graph {
+
+        std::asset::ref<GLT::animation::graph_asset> asset = default;
+        std::asset::ref<GLT::animation::animation_asset> animations = default;
+        @std::ui::label{ .text = "Root motion" }
+        bool                                        root_motion = false;    // the root bone's move and turn move the entity's transform
+
+        // The graph at `graph_path` (.ganimgraph) with the clips of `animations_path` (.ganim)
+        static GLT::animation::animation_graph play(std::str graph_path, std::str animations_path);
+    }
+
+
+    // Where an entity's graph is (not saved): the prepared graph, the values (the game's parameter component copied in
+    // every pass), the layers, the events and root motion of this pass, and the working poses of its pass
+    @std::ecs::transient
+    struct graph_state {
+
+        std::option<std::shared_ptr<GLT::animation::prepared_graph>> prepared = std::none;
+        std::uuid                                   graph_id = default;
+        std::uuid                                   animations_id = default;
+        std::uuid                                   skeleton_id = default;
+        std::darray<f32>                            values = default;       // by parameter
+        std::darray<(std::string, f32)>             pending = default;      // by_name before it was ready
+        i32                                         binder = -1;            // the parameter type of the entity (graph_cache.binders)
+        std::darray<i32>                            value_of_field = default;   // by field of that type: its parameter, -1: none
+        std::darray<f32>                            fields = default;
+        std::darray<u32>                            consumed = default;     // triggers a transition used this pass
+        std::darray<GLT::animation::layer_progress> layers = default;
+        std::darray<u32>                            cursors = default;
+        std::darray<GLT::animation::graph_event>    events = default;
+        GLT::animation::root_motion                 root = default;
+        bool                                        extract_root = false;   // the component asks for root motion
+        GLT::animation::pose                        state_pose = default;   // working poses
+        GLT::animation::pose                        shown = default;
+        GLT::animation::pose                        clip_pose = default;
+        GLT::animation::pose                        delta = default;
+        std::darray<f32>                            weights = default;
+        std::darray<u32>                            heard = default;
+        u64                                         event_type = 0;         // the enum event_alternative is for (events_of)
+        std::darray<i32>                            event_alternative = default;
+        u64                                         state_type = 0;         // and state_alternative (state_of)
+        std::darray<std::darray<i32>>               state_alternative = default;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}
+
+
+// For tools that know no parameter types (an editor's preview, a console): the same by name, looked up each call
+namespace GLT::animation::by_name {
+
+    // Sets the number or flag parameter `name` of `e`'s graph (a flag: 0 or 1); false when the entity has no graph
+    bool set_number(mut std::ecs::world& world, std::ecs::entity e, std::str name, f32 value);
+    bool set_flag(mut std::ecs::world& world, std::ecs::entity e, std::str name, bool value);
+
+
+    // Fires the trigger `name` of `e`'s graph
+    bool fire(mut std::ecs::world& world, std::ecs::entity e, std::str name);
+
+
+    // The name of the state layer `layer` of `e`'s graph is in, none before the graph played
+    std::option<std::string> current_state(std::ecs::world& world, std::ecs::entity e, usize layer);
+
+
+    // The names of the clip events `e`'s graph passed this pass
+    std::darray<std::string> events(std::ecs::world& world, std::ecs::entity e);
+}

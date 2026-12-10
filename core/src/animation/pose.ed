@@ -1,0 +1,302 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The mask's weight of bone `i` (every bone 1 in a mask without weights)
+    private f32 mask_at(GLT::animation::bone_mask& mask, usize i) {
+
+        if (mask.weights.is_empty()) { return 1.0; }
+        return if (i < mask.weights.length()) { mask.weights[i] } else { 0.0 };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::animation::pose rest_pose(GLT::animation::skeleton_asset& skeleton) {
+
+        mut GLT::animation::pose out = default;
+        out.locals.reserve(skeleton.bones.length());
+        for (GLT::animation::bone& b : skeleton.bones) { out.locals.push(b.rest); }
+        return out;
+    }
+
+
+    void sample(GLT::animation::animation_clip& clip, GLT::animation::clip_binding& binding, f32 time,
+        mut GLT::animation::pose& out) {
+
+        f32 t = time.max(0.0).min(clip.duration);
+        for (usize i : 0..clip.tracks.length().min(binding.bone_of_track.length())) {
+            i32 b = binding.bone_of_track[i];
+            if (b < 0 || cast<i64>(b) >= cast::truncate<i64>(out.locals.length())) { continue; }
+            usize at = cast::truncate<usize>(cast<i64>(b));
+            GLT::animation::bone_track& track = clip.tracks[i];
+            mut std::math::transform& local = out.locals[at];
+            local.translation = GLT::animation::sample_vec3(track.translation, t, local.translation);
+            local.rotation = GLT::animation::sample_quat(track.rotation, t, local.rotation);
+            local.scale = GLT::animation::sample_vec3(track.scale, t, local.scale);
+        }
+    }
+
+
+    void sample_from(GLT::animation::animation_clip& clip, GLT::animation::clip_binding& binding, f32 time,
+        mut GLT::animation::pose& out, std::span<mut u32> cursors) {
+
+        f32 t = time.max(0.0).min(clip.duration);
+        usize tracks = clip.tracks.length().min(binding.bone_of_track.length()).min(cursors.length() / 3);
+        for (usize i : 0..tracks) {
+            i32 b = binding.bone_of_track[i];
+            if (b < 0 || cast<i64>(b) >= cast::truncate<i64>(out.locals.length())) { continue; }
+            usize at = cast::truncate<usize>(cast<i64>(b));
+            GLT::animation::bone_track& track = clip.tracks[i];
+            mut std::math::transform& local = out.locals[at];
+            local.translation = GLT::animation::sample_vec3_from(track.translation, t, local.translation, mut cursors[i * 3]);
+            local.rotation = GLT::animation::sample_quat_from(track.rotation, t, local.rotation, mut cursors[i * 3 + 1]);
+            local.scale = GLT::animation::sample_vec3_from(track.scale, t, local.scale, mut cursors[i * 3 + 2]);
+        }
+    }
+
+
+    void copy_pose(mut GLT::animation::pose& out, GLT::animation::pose& from) {
+
+        out.locals.resize(from.locals.length(), std::math::transform{});
+        for (usize i : 0..from.locals.length()) { out.locals[i] = from.locals[i]; }
+    }
+
+
+    void blend_into(mut GLT::animation::pose& into, GLT::animation::pose& b, f32 weight) {
+
+        usize n = into.locals.length().min(b.locals.length());
+        f32 w = weight.max(0.0).min(1.0);
+        if (w <= 0.0) { return; }
+        for (usize i : 0..n) {
+            into.locals[i] = if (w >= 1.0) { b.locals[i] } else { std::math::lerp(into.locals[i], b.locals[i], w) };
+        }
+    }
+
+
+    void blend_masked_into(mut GLT::animation::pose& into, GLT::animation::pose& layer, f32 weight, GLT::animation::bone_mask& mask) {
+
+        usize n = into.locals.length().min(layer.locals.length());
+        f32 w = weight.max(0.0).min(1.0);
+        if (w <= 0.0) { return; }
+        for (usize i : 0..n) {
+            f32 here = w * GLT::animation::mask_at(mask, i);
+            if (here <= 0.0) { continue; }
+            into.locals[i] = if (here >= 1.0) { layer.locals[i] } else { std::math::lerp(into.locals[i], layer.locals[i], here) };
+        }
+    }
+
+
+    void difference(GLT::animation::pose& p, GLT::animation::pose& reference, mut GLT::animation::pose& out) {
+
+        usize n = p.locals.length().min(reference.locals.length());
+        out.locals.resize(n, std::math::transform{});
+        for (usize i : 0..n) {
+            std::math::transform l = p.locals[i];
+            std::math::transform r = reference.locals[i];
+            out.locals[i] = std::math::transform{
+                .translation = l.translation - r.translation,
+                .rotation = std::math::normalize(l.rotation * std::math::conjugate(r.rotation)),
+                .scale = std::math::vec3::make(
+                    if (r.scale.x != 0.0) { l.scale.x / r.scale.x } else { 1.0 },
+                    if (r.scale.y != 0.0) { l.scale.y / r.scale.y } else { 1.0 },
+                    if (r.scale.z != 0.0) { l.scale.z / r.scale.z } else { 1.0 }),
+            };
+        }
+    }
+
+
+    void add_difference_into(mut GLT::animation::pose& into, GLT::animation::pose& delta, f32 weight, GLT::animation::bone_mask& mask) {
+
+        usize n = into.locals.length().min(delta.locals.length());
+        f32 w = weight.max(0.0);
+        if (w <= 0.0) { return; }
+        std::math::vec3 one = std::math::vec3::make(1.0, 1.0, 1.0);
+        for (usize i : 0..n) {
+            f32 here = w * GLT::animation::mask_at(mask, i);
+            if (here <= 0.0) { continue; }
+            std::math::transform d = delta.locals[i];
+            mut std::math::transform& b = into.locals[i];
+            b.translation = b.translation + d.translation * here;
+            b.rotation = std::math::normalize(std::math::nlerp(std::math::quat{}, d.rotation, here) * b.rotation);
+            b.scale = b.scale * std::math::lerp(one, d.scale, here);
+        }
+    }
+
+
+    void blend(GLT::animation::pose& a, GLT::animation::pose& b, f32 weight, mut GLT::animation::pose& out) {
+
+        usize n = a.locals.length().min(b.locals.length());
+        out.locals.resize(n, std::math::transform{});
+        f32 w = weight.max(0.0).min(1.0);
+        for (usize i : 0..n) {
+            out.locals[i] = std::math::lerp(a.locals[i], b.locals[i], w);
+        }
+    }
+
+
+    void blend_masked(GLT::animation::pose& base, GLT::animation::pose& layer, f32 weight, GLT::animation::bone_mask& mask,
+        mut GLT::animation::pose& out) {
+
+        usize n = base.locals.length().min(layer.locals.length());
+        out.locals.resize(n, std::math::transform{});
+        f32 w = weight.max(0.0).min(1.0);
+        for (usize i : 0..n) {
+            f32 here = w * GLT::animation::mask_at(mask, i);
+            out.locals[i] = if (here <= 0.0) { base.locals[i] } else if (here >= 1.0) { layer.locals[i] }
+                else { std::math::lerp(base.locals[i], layer.locals[i], here) };
+        }
+    }
+
+
+    void add_pose(GLT::animation::pose& base, GLT::animation::pose& layer, GLT::animation::pose& reference, f32 weight,
+        GLT::animation::bone_mask& mask, mut GLT::animation::pose& out) {
+
+        usize n = base.locals.length().min(layer.locals.length()).min(reference.locals.length());
+        out.locals.resize(n, std::math::transform{});
+        f32 w = weight.max(0.0);
+        for (usize i : 0..n) {
+            f32 here = w * GLT::animation::mask_at(mask, i);
+            std::math::transform b = base.locals[i];
+            if (here <= 0.0) {
+                out.locals[i] = b;
+                continue;
+            }
+            std::math::transform l = layer.locals[i];
+            std::math::transform r = reference.locals[i];
+            std::math::quat turn = std::math::nlerp(std::math::quat{}, std::math::normalize(l.rotation * std::math::conjugate(r.rotation)), here);
+            std::math::vec3 grow = std::math::vec3::make(
+                if (r.scale.x != 0.0) { l.scale.x / r.scale.x } else { 1.0 },
+                if (r.scale.y != 0.0) { l.scale.y / r.scale.y } else { 1.0 },
+                if (r.scale.z != 0.0) { l.scale.z / r.scale.z } else { 1.0 });
+            out.locals[i] = std::math::transform{
+                .translation = b.translation + (l.translation - r.translation) * here,
+                .rotation = std::math::normalize(turn * b.rotation),
+                .scale = b.scale * std::math::lerp(std::math::vec3::make(1.0, 1.0, 1.0), grow, here),
+            };
+        }
+    }
+
+
+    GLT::animation::bone_mask mask_of(GLT::animation::skeleton_asset& skeleton, std::span<std::string> roots) {
+
+        mut GLT::animation::bone_mask out = default;
+        if (roots.is_empty()) { return out; }
+        out.weights.resize(skeleton.bones.length(), 0.0);
+        for (std::string& name : roots) {
+            match (skeleton.find(name.as_str())) {
+                std::some(i) => { out.weights[i] = 1.0; },
+                std::none => {},
+            }
+        }
+        // parents come first: a bone is covered when its parent is
+        for (usize i : 0..skeleton.bones.length()) {
+            i32 parent = skeleton.bones[i].parent;
+            if (parent >= 0 && out.weights[cast::truncate<usize>(cast<i64>(parent))] > 0.0) { out.weights[i] = 1.0; }
+        }
+        return out;
+    }
+
+
+    void model_space(GLT::animation::skeleton_asset& skeleton, GLT::animation::pose& p, mut std::darray<std::math::mat4x3>& out) {
+
+        usize n = skeleton.bones.length().min(p.locals.length());
+        out.resize(n, std::math::mat4x3::identity());
+        for (usize i : 0..n) {
+            std::math::transform& l = p.locals[i];
+            std::math::mat4x3 local = std::math::mat4x3::trs(l.translation, l.rotation, l.scale);
+            i32 parent = skeleton.bones[i].parent;
+            out[i] = if (parent < 0) { local } else { out[cast::truncate<usize>(cast<i64>(parent))] * local };
+        }
+    }
+
+
+    void skin_matrices(std::span<std::math::mat4x3> model, std::span<i32> bone_of_joint, std::span<std::math::mat4x3> inverse_binds,
+        mut std::darray<std::math::mat4x3>& out) {
+
+        usize n = bone_of_joint.length().min(inverse_binds.length());
+        out.resize(n, std::math::mat4x3::identity());
+        for (usize j : 0..n) {
+            i32 b = bone_of_joint[j];
+            out[j] = if (b < 0 || cast<i64>(b) >= cast::truncate<i64>(model.length())) {
+                std::math::mat4x3::identity()
+            } else {
+                model[cast::truncate<usize>(cast<i64>(b))] * inverse_binds[j]
+            };
+        }
+    }
+
+
+    void skin_rows(std::span<std::math::mat4x3> model, std::span<i32> bone_of_joint, std::span<std::math::mat4x3> inverse_binds,
+        mut std::darray<std::math::vec4>& out) {
+
+        usize n = bone_of_joint.length().min(inverse_binds.length());
+        out.clear();
+        out.reserve(n * 3);
+        for (usize j : 0..n) {
+            i32 b = bone_of_joint[j];
+            std::math::mat4x3 m = if (b < 0 || cast<i64>(b) >= cast::truncate<i64>(model.length())) {
+                std::math::mat4x3::identity()
+            } else {
+                model[cast::truncate<usize>(cast<i64>(b))] * inverse_binds[j]
+            };
+            out.push(std::math::vec4::make(m.c0.x, m.c1.x, m.c2.x, m.c3.x));
+            out.push(std::math::vec4::make(m.c0.y, m.c1.y, m.c2.y, m.c3.y));
+            out.push(std::math::vec4::make(m.c0.z, m.c1.z, m.c2.z, m.c3.z));
+        }
+    }
+
+
+    usize bind_joints(GLT::animation::skeleton_asset& skeleton, std::span<std::string> joint_names, mut std::darray<i32>& out) {
+
+        out.clear();
+        mut usize found = 0;
+        for (std::string& name : joint_names) {
+            match (skeleton.find(name.as_str())) {
+                std::some(i) => {
+                    out.push(cast::truncate<i32>(i));
+                    found += 1;
+                },
+                std::none => out.push(-1),
+            }
+        }
+        return found;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct pose {
+
+        usize length() { return this.locals.length(); }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,0 +1,226 @@
+import std;
+import animation::skeleton;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The key before `time` and how far towards the next one it is: (index, t); times has at least one key
+    private (usize, f32) key_at(std::span<f32> times, f32 time) {
+
+        usize n = times.length();
+        if (n == 1 || time <= times[0]) { return (0, 0.0); }
+        if (time >= times[n - 1]) { return (n - 1, 0.0); }
+        mut usize lo = 0;                                           // times[lo] <= time < times[hi]
+        mut usize hi = n - 1;
+        while (hi - lo > 1) {
+            usize mid = (lo + hi) / 2;
+            if (times[mid] <= time) { lo = mid; } else { hi = mid; }
+        }
+        f32 span = times[hi] - times[lo];
+        f32 t = if (span > 0.0) { (time - times[lo]) / span } else { 0.0 };
+        return (lo, t);
+    }
+
+
+    // Whether `times` ascend and match `count` values
+    private bool keys_fit(std::span<f32> times, usize count) {
+
+        if (times.length() != count) { return false; }
+        for (usize i : 1..times.length()) {
+            if (times[i] < times[i - 1]) { return false; }
+        }
+        return true;
+    }
+
+    // The key at `time` (see key_at) starting from key `at` and moving it there: the key itself or its neighbours
+    // first, a search otherwise
+    private (usize, f32) key_from(std::span<f32> times, f32 time, mut u32& at) {
+
+        usize n = times.length();
+        if (n == 1 || time <= times[0]) {
+            at = 0;
+            return (0, 0.0);
+        }
+        if (time >= times[n - 1]) {
+            at = cast::truncate<u32>(n - 1);
+            return (n - 1, 0.0);
+        }
+        mut usize lo = cast<usize>(at).min(n - 2);
+        // forward a few keys, or back one, before a search
+        mut u32 steps = 0;
+        while (steps < 3 && lo + 1 < n - 1 && times[lo + 1] <= time) {
+            lo += 1;
+            steps += 1;
+        }
+        if (times[lo] > time && lo > 0 && times[lo - 1] <= time) { lo -= 1; }
+        if (times[lo] > time || times[lo + 1] <= time) {
+            lo = GLT::animation::key_at(times, time).0;
+        }
+        at = cast::truncate<u32>(lo);
+        f32 span = times[lo + 1] - times[lo];
+        return (lo, if (span > 0.0) { (time - times[lo]) / span } else { 0.0 });
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_animation(mut std::asset::registry& assets) {
+
+        assets.register_kind_with<GLT::animation::skeleton_asset, GLT::animation::skeleton_handler>(GLT::animation::skeleton_handler{});
+        assets.register_kind_with<GLT::animation::animation_asset, GLT::animation::animation_handler>(GLT::animation::animation_handler{});
+    }
+
+
+    std::option<std::string> validate_clip(GLT::animation::animation_clip& clip) {
+
+        for (GLT::animation::bone_track& t : clip.tracks) {
+            if (!GLT::animation::keys_fit(t.translation.times.as_span(), t.translation.values.length())
+                || !GLT::animation::keys_fit(t.rotation.times.as_span(), t.rotation.values.length())
+                || !GLT::animation::keys_fit(t.scale.times.as_span(), t.scale.values.length())) {
+                return std::some(std::format(f"clip \"{clip.name.as_str()}\": the keys of bone \"{t.bone.as_str()}\" aren't in time order or don't match their values"));
+            }
+        }
+        for (usize i : 1..clip.events.length()) {
+            if (clip.events[i].time < clip.events[i - 1].time) {
+                return std::some(std::format(f"clip \"{clip.name.as_str()}\": events aren't in time order"));
+            }
+        }
+        return std::none;
+    }
+
+
+    GLT::animation::clip_binding bind(GLT::animation::animation_clip& clip, GLT::animation::skeleton_asset& skeleton) {
+
+        mut GLT::animation::clip_binding out = default;
+        for (GLT::animation::bone_track& t : clip.tracks) {
+            match (skeleton.find(t.bone.as_str())) {
+                std::some(i) => {
+                    out.bone_of_track.push(cast::truncate<i32>(i));
+                    out.bound += 1;
+                },
+                std::none => out.bone_of_track.push(-1),
+            }
+        }
+        return out;
+    }
+
+
+    std::math::vec3 sample_vec3(GLT::animation::vec3_track& track, f32 time, std::math::vec3 fallback) {
+
+        if (track.values.is_empty()) { return fallback; }
+        (usize i, f32 t) = GLT::animation::key_at(track.times.as_span(), time);
+        if (t <= 0.0) { return track.values[i]; }
+        return std::math::lerp(track.values[i], track.values[i + 1], t);
+    }
+
+
+    std::math::vec3 sample_vec3_from(GLT::animation::vec3_track& track, f32 time, std::math::vec3 fallback, mut u32& at) {
+
+        if (track.values.is_empty()) { return fallback; }
+        (usize i, f32 t) = GLT::animation::key_from(track.times.as_span(), time, mut at);
+        if (t <= 0.0) { return track.values[i]; }
+        return std::math::lerp(track.values[i], track.values[i + 1], t);
+    }
+
+
+    std::math::quat sample_quat_from(GLT::animation::quat_track& track, f32 time, std::math::quat fallback, mut u32& at) {
+
+        if (track.values.is_empty()) { return fallback; }
+        (usize i, f32 t) = GLT::animation::key_from(track.times.as_span(), time, mut at);
+        if (t <= 0.0) { return track.values[i]; }
+        return std::math::nlerp(track.values[i], track.values[i + 1], t);
+    }
+
+
+    std::math::quat sample_quat(GLT::animation::quat_track& track, f32 time, std::math::quat fallback) {
+
+        if (track.values.is_empty()) { return fallback; }
+        (usize i, f32 t) = GLT::animation::key_at(track.times.as_span(), time);
+        if (t <= 0.0) { return track.values[i]; }
+        return std::math::nlerp(track.values[i], track.values[i + 1], t);
+    }
+
+
+    void events_between(GLT::animation::animation_clip& clip, f32 from, f32 to, bool wrapped,
+        mut std::darray<GLT::animation::clip_event>& out) {
+
+        if (wrapped) {
+            for (GLT::animation::clip_event& e : clip.events) {
+                if (e.time > from) { out.push(e.clone()); }
+            }
+            for (GLT::animation::clip_event& e : clip.events) {
+                if (e.time <= to) { out.push(e.clone()); }
+            }
+            return;
+        }
+        for (GLT::animation::clip_event& e : clip.events) {
+            if (e.time > from && e.time <= to) { out.push(e.clone()); }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct animation_asset {
+
+        std::option<usize> find(std::str name) {
+
+            for (usize i : 0..this.clips.length()) {
+                if (this.clips[i].name.as_str() == name) { return std::some(i); }
+            }
+            return std::none;
+        }
+    }
+
+
+    struct animation_handler {
+
+        std::result<GLT::animation::animation_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut GLT::animation::animation_asset out = default;
+            in.read("clips", mut out.clips)?;
+            for (GLT::animation::animation_clip& c : out.clips) {
+                match (GLT::animation::validate_clip(c)) {
+                    std::some(why) => return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                        std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
+                    std::none => {},
+                }
+            }
+            return std::ok(move out);
+        }
+
+
+        std::result<void, std::asset::failure> save(GLT::animation::animation_asset& value, mut std::asset::writer& out) mut {
+
+            out.write("clips", value.clips);
+            return std::ok();
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

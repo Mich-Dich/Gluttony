@@ -1,0 +1,1325 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::animator;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The up axis of an entity's space: root motion turns around it and moves across it
+    private compile_time std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What one state did in a pass: its new phase, whether it looped around, and its root bone's move and turn (in
+    // the entity's space)
+    private struct state_step {
+
+        f32                                         phase = 0.0;
+        bool                                        wrapped = false;
+        GLT::animation::root_motion                 root = default;
+    }
+
+
+    // The working pieces of one entity's pass, taken out of its graph_state while it plays
+    private struct pass_parts {
+
+        std::darray<u32>                            cursors = default;
+        std::darray<f32>                            weights = default;
+        std::darray<u32>                            heard = default;
+        std::darray<GLT::animation::graph_event>    events = default;
+        GLT::animation::pose                        one = default;
+        GLT::animation::pose                        delta = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // Whether every field of T is an f32, a bool or a trigger (what a parameter struct may hold)
+    private template<type T>
+    compile_time bool parameter_fields_fit() {
+
+        mut bool fit = true;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if (!(std::is_same<ft, f32>() || std::is_same<ft, bool>() || std::is_same<ft, GLT::animation::trigger>())) { fit = false; }
+        }
+        return fit;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private bool names_parameter(GLT::animation::graph_asset& graph, std::str name) {
+
+        return name.is_empty() || graph.find_parameter(name).is_some();
+    }
+
+
+    // The value index of parameter `name` (-1 for none or no name)
+    private i32 value_index(GLT::animation::graph_asset& graph, std::str name) {
+
+        if (name.is_empty()) { return -1; }
+        return match (graph.find_parameter(name)) {
+            std::some(i) => cast::truncate<i32>(i),
+            std::none => -1,
+        };
+    }
+
+
+    private f32 value_at(std::span<f32> values, i32 i, f32 fallback) {
+
+        if (i < 0 || cast::truncate<usize>(cast<i64>(i)) >= values.length()) { return fallback; }
+        return values[cast::truncate<usize>(cast<i64>(i))];
+    }
+
+
+    // The angle `q` turns around the up axis (its twist), in radians, signed
+    private f32 yaw_of(std::math::quat q) {
+
+        std::math::swing_twist<f32> parts = std::math::decompose_swing_twist(q, GLT::animation::up);
+        std::math::axis_angle<f32> twist = std::math::to_axis_angle(parts.twist);
+        f32 angle = cast<f32>(twist.angle);
+        return if (twist.axis.y < 0.0) { -angle } else { angle };
+    }
+
+
+    // How far a translation track moved from `from` to `to` (seconds of a clip of `duration`), around the end when
+    // `wrapped`
+    private std::math::vec3 moved_by(GLT::animation::vec3_track& track, f32 from, f32 to, f32 duration, bool wrapped) {
+
+        std::math::vec3 zero = std::math::vec3::make(0.0, 0.0, 0.0);
+        if (!wrapped) { return GLT::animation::sample_vec3(track, to, zero) - GLT::animation::sample_vec3(track, from, zero); }
+        return (GLT::animation::sample_vec3(track, duration, zero) - GLT::animation::sample_vec3(track, from, zero))
+            + (GLT::animation::sample_vec3(track, to, zero) - GLT::animation::sample_vec3(track, 0.0, zero));
+    }
+
+
+    // How far a rotation track turned from `from` to `to`, as a rotation (in the track's space)
+    private std::math::quat turned_by(GLT::animation::quat_track& track, f32 from, f32 to, f32 duration, bool wrapped) {
+
+        std::math::quat none = std::math::quat{};
+        if (!wrapped) {
+            return std::math::normalize(GLT::animation::sample_quat(track, to, none) * std::math::conjugate(GLT::animation::sample_quat(track, from, none)));
+        }
+        std::math::quat to_end = GLT::animation::sample_quat(track, duration, none) * std::math::conjugate(GLT::animation::sample_quat(track, from, none));
+        std::math::quat from_start = GLT::animation::sample_quat(track, to, none) * std::math::conjugate(GLT::animation::sample_quat(track, 0.0, none));
+        return std::math::normalize(from_start * to_end);
+    }
+
+
+    // The quintic of an inertialized offset (David Bollo, "Inertialization", GDC 2018): the offset `x0` moving at
+    // `v0` reaches 0, still, at `t1`; its value at `t`
+    private f32 decayed(f32 x0, f32 v0, f32 t1, f32 t) {
+
+        if (t >= t1 || t1 <= 0.0) { return 0.0; }
+        f32 t2 = t1 * t1;
+        f32 a0 = (-8.0 * v0 * t1 - 20.0 * x0) / t2;
+        f32 a = -(a0 * t2 + 6.0 * v0 * t1 + 12.0 * x0) / (2.0 * t2 * t2 * t1);
+        f32 b = (3.0 * a0 * t2 + 16.0 * v0 * t1 + 30.0 * x0) / (2.0 * t2 * t2);
+        f32 c = -(3.0 * a0 * t2 + 12.0 * v0 * t1 + 20.0 * x0) / (2.0 * t2 * t1);
+        f32 s = t * t;
+        return a * s * s * t + b * s * s + c * s * t + 0.5 * a0 * s + v0 * t + x0;
+    }
+
+
+    // The x0, v0 and t1 of an offset of length `x0` moving at `speed` along it, decaying within `duration`: an offset
+    // growing doesn't keep growing, and one shrinking fast ends sooner
+    private std::math::vec4 curve_of(f32 x0, f32 speed, f32 duration) {
+
+        f32 v0 = speed.min(0.0);
+        f32 t1 = if (v0 < 0.0) { duration.min(-5.0 * x0 / v0) } else { duration };
+        return std::math::vec4::make(x0, v0, t1, 0.0);
+    }
+
+
+    // Starts smoothing a layer's change from `shown` (what it showed) to `target` (the new state's pose) over
+    // `duration` seconds, from how the shown pose moved
+    private void start_inertia(mut GLT::animation::layer_progress& lp, GLT::animation::pose& shown, GLT::animation::pose& target,
+        f32 duration) {
+
+        usize n = shown.locals.length().min(target.locals.length());
+        // how the shown pose moved: from the pass before to the last (its speed carries into the change)
+        bool moving = lp.has_last && lp.has_before_last && lp.last_step > 0.0 && lp.last.locals.length() >= n
+            && lp.before_last.locals.length() >= n;
+        mut GLT::animation::inertia& in = lp.inertia;
+        in.active = duration > 0.0;
+        in.elapsed = 0.0;
+        in.duration = duration;
+        if (!in.active) { return; }
+        in.direction.resize(n, std::math::vec3{});
+        in.move.resize(n, std::math::vec4{});
+        in.axis.resize(n, std::math::vec3{});
+        in.turn.resize(n, std::math::vec4{});
+        in.scale.resize(n, std::math::vec3{});
+        for (usize i : 0..n) {
+            std::math::transform from = shown.locals[i];
+            std::math::transform to = target.locals[i];
+            // the move
+            std::math::vec3 d = from.translation - to.translation;
+            f32 x0 = std::math::length(d);
+            if (x0 > 0.000001) {
+                in.direction[i] = d * (1.0 / x0);
+                f32 v = if (moving) {
+                    std::math::dot((lp.last.locals[i].translation - lp.before_last.locals[i].translation) * (1.0 / lp.last_step), in.direction[i])
+                } else { 0.0 };
+                in.move[i] = GLT::animation::curve_of(x0, v, duration);
+            } else {
+                in.move[i] = std::math::vec4::make(0.0, 0.0, 0.0, 0.0);
+            }
+            // the turn, the short way
+            mut std::math::quat q = std::math::normalize(from.rotation * std::math::conjugate(to.rotation));
+            if (q.w < 0.0) { q = std::math::quat{ .x = -q.x, .y = -q.y, .z = -q.z, .w = -q.w }; }
+            std::math::axis_angle<f32> aa = std::math::to_axis_angle(q);
+            f32 angle = cast<f32>(aa.angle);
+            if (angle > 0.00001) {
+                in.axis[i] = aa.axis;
+                f32 w = if (moving) {
+                    std::math::dot(std::math::angular_velocity(lp.before_last.locals[i].rotation, lp.last.locals[i].rotation, lp.last_step), aa.axis)
+                } else { 0.0 };
+                in.turn[i] = GLT::animation::curve_of(angle, w, duration);
+            } else {
+                in.turn[i] = std::math::vec4::make(0.0, 0.0, 0.0, 0.0);
+            }
+            in.scale[i] = from.scale - to.scale;
+        }
+    }
+
+
+    // Moves a layer's smoothing on by `dt` and lays what is left of its offset over `p`
+    private void apply_inertia(mut GLT::animation::inertia& in, mut GLT::animation::pose& p, f32 dt) {
+
+        if (!in.active) { return; }
+        in.elapsed += dt;
+        if (in.elapsed >= in.duration) {
+            in.active = false;
+            return;
+        }
+        f32 t = in.elapsed;
+        f32 s = t / in.duration;
+        f32 scale_left = 1.0 - s * s * (3.0 - 2.0 * s);
+        usize n = p.locals.length().min(in.direction.length());
+        for (usize i : 0..n) {
+            mut std::math::transform& b = p.locals[i];
+            std::math::vec4 m = in.move[i];
+            if (m.x > 0.0) { b.translation = b.translation + in.direction[i] * GLT::animation::decayed(m.x, m.y, m.z, t); }
+            std::math::vec4 r = in.turn[i];
+            if (r.x > 0.0) {
+                f32 left = GLT::animation::decayed(r.x, r.y, r.z, t);
+                b.rotation = std::math::normalize(std::math::quat::from_axis_angle(in.axis[i], std::math::rad(left)) * b.rotation);
+            }
+            b.scale = b.scale + in.scale[i] * scale_left;
+        }
+    }
+
+
+    // Keeps `out` as the layer's last pose and the last one as the one before (when time moved), for how it moved
+    private void track_output(mut GLT::animation::layer_progress& lp, GLT::animation::pose& out, f32 dt) {
+
+        if (dt > 0.0) {
+            if (lp.has_last) {
+                std::swap(mut lp.before_last.locals, mut lp.last.locals);
+                lp.has_before_last = true;
+            }
+            lp.last_step = dt;
+        }
+        GLT::animation::copy_pose(mut lp.last, out);
+        lp.has_last = true;
+    }
+
+
+    // A clip's root bone kept where (horizontally) and how (around the up axis) it was in the clip's first frame: the
+    // move and turn since then become root motion
+    private void lock_root(GLT::animation::prepared_graph& g, usize clip, mut GLT::animation::pose& p) {
+
+        usize r = cast::truncate<usize>(cast<i64>(g.root));
+        if (r >= p.locals.length() || clip >= g.root_first.length()) { return; }
+        std::math::transform first = g.root_first[clip];
+        mut std::math::transform& now = p.locals[r];
+        std::math::vec3 now_at = std::math::transform_point(g.root_above, now.translation);
+        std::math::vec3 first_at = std::math::transform_point(g.root_above, first.translation);
+        now.translation = std::math::transform_point(std::math::inverse(g.root_above), std::math::vec3::make(first_at.x, now_at.y, first_at.z));
+        // the turn since the first frame, around the entity's up, taken out
+        std::math::quat now_turn = g.root_above_rotation * now.rotation;
+        std::math::quat first_turn = g.root_above_rotation * first.rotation;
+        f32 turned = GLT::animation::yaw_of(now_turn) - GLT::animation::yaw_of(first_turn);
+        std::math::quat back = std::math::quat::from_axis_angle(GLT::animation::up, std::math::rad(-turned));
+        now.rotation = std::math::normalize(std::math::conjugate(g.root_above_rotation) * back * now_turn);
+    }
+
+
+    // Plays state `state_index` of layer `layer` from `phase` for `dt` seconds into `out` (from the rest; an additive
+    // layer's as a difference from its base): its clips blended in step, the events of its heaviest clip added to
+    // the parts' events and heard (when `collect`), its root motion when `extract_root`
+    private GLT::animation::state_step play_state(GLT::animation::prepared_graph& g, usize layer, usize state_index,
+        std::span<f32> values, f32 phase, f32 dt, bool collect, bool extract_root, mut GLT::animation::pass_parts& parts,
+        mut GLT::animation::pose& out) {
+
+        GLT::animation::prepared_layer& pl = g.layers[layer];
+        GLT::animation::prepared_state& state = pl.states[state_index];
+        GLT::animation::animation_asset& set = *g.clips;
+        // the weights at the blend position
+        GLT::animation::blend_weights(state.places.as_span(), state.x >= 0, state.y >= 0, GLT::animation::value_at(values, state.x, 0.0),
+            GLT::animation::value_at(values, state.y, 0.0), mut parts.weights);
+        // the cycle: the clips' lengths, weighted
+        mut f32 cycle = 0.0;
+        mut f32 found = 0.0;
+        for (usize i : 0..state.points.length()) {
+            if (state.points[i].clip < 0 || parts.weights[i] <= 0.0) { continue; }
+            cycle += parts.weights[i] * set.clips[cast::truncate<usize>(cast<i64>(state.points[i].clip))].duration;
+            found += parts.weights[i];
+        }
+        if (found > 0.0) { cycle = cycle / found; }
+        f32 speed = state.speed * GLT::animation::value_at(values, state.speed_value, 1.0);
+        f32 step = if (cycle > 0.0) { dt * speed / cycle } else { 0.0 };
+        mut GLT::animation::state_step result = GLT::animation::state_step{ .phase = phase + step };
+        if (state.looping) {
+            if (result.phase >= 1.0 || result.phase < 0.0) {
+                result.phase = std::math::wrap(result.phase, 0.0, 1.0);
+                result.wrapped = true;
+            }
+        } else {
+            result.phase = result.phase.max(0.0).min(1.0);
+        }
+
+        // each clip from the rest, mixed in by its share of the weights so far
+        mut f32 so_far = 0.0;
+        mut f32 heaviest = 0.0;
+        mut i32 heaviest_clip = -1;
+        mut bool first = true;
+        for (usize i : 0..state.points.length()) {
+            GLT::animation::prepared_point point = state.points[i];
+            f32 w = parts.weights[i];
+            if (point.clip < 0 || w <= 0.0) { continue; }
+            usize c = cast::truncate<usize>(cast<i64>(point.clip));
+            GLT::animation::animation_clip& clip = set.clips[c];
+            GLT::animation::copy_pose(mut parts.one, g.rest);
+            usize from = cast<usize>(point.cursor);
+            usize to = (from + clip.tracks.length() * 3).min(parts.cursors.length());
+            mut std::darray<u32> cursors = std::take(mut parts.cursors);
+            GLT::animation::sample_from(clip, g.bindings[c], result.phase * clip.duration, mut parts.one,
+                cursors.as_mut_span().slice(from.min(to), to));
+            parts.cursors = move cursors;
+            // root motion: the move and turn of this pass, weighted; the bone kept as in the first frame
+            if (extract_root && g.root >= 0) {
+                if (step != 0.0) {
+                    for (usize t : 0..g.bindings[c].bone_of_track.length()) {
+                        if (g.bindings[c].bone_of_track[t] != g.root) { continue; }
+                        f32 share = w / found;
+                        GLT::animation::bone_track& track = clip.tracks[t];
+                        std::math::vec3 moved = GLT::animation::moved_by(track.translation, phase * clip.duration,
+                            result.phase * clip.duration, clip.duration, result.wrapped);
+                        mut std::math::vec3 across = std::math::transform_vector(g.root_above, moved);
+                        across.y = 0.0;
+                        result.root.translation = result.root.translation + across * share;
+                        std::math::quat turn = GLT::animation::turned_by(track.rotation, phase * clip.duration,
+                            result.phase * clip.duration, clip.duration, result.wrapped);
+                        std::math::quat seen = g.root_above_rotation * turn * std::math::conjugate(g.root_above_rotation);
+                        result.root.yaw += GLT::animation::yaw_of(seen) * share;
+                    }
+                }
+                GLT::animation::lock_root(g, c, mut parts.one);
+            }
+            // an additive layer's clip: what it does differently from its base
+            if (pl.additive && point.reference >= 0) {
+                GLT::animation::difference(parts.one, g.references[cast::truncate<usize>(cast<i64>(point.reference))], mut parts.delta);
+                GLT::animation::copy_pose(mut parts.one, parts.delta);
+            }
+            so_far += w;
+            if (first) {
+                GLT::animation::copy_pose(mut out, parts.one);
+                first = false;
+            } else {
+                GLT::animation::blend_into(mut out, parts.one, w / so_far);
+            }
+            if (w > heaviest) {
+                heaviest = w;
+                heaviest_clip = point.clip;
+            }
+        }
+        if (first) {
+            // no clip: the rest (nothing added)
+            if (pl.additive) { GLT::animation::difference(g.rest, g.rest, mut out); }
+            else { GLT::animation::copy_pose(mut out, g.rest); }
+        }
+        if (collect && heaviest_clip >= 0 && step > 0.0) {
+            usize c = cast::truncate<usize>(cast<i64>(heaviest_clip));
+            GLT::animation::animation_clip& clip = set.clips[c];
+            f32 from = phase * clip.duration;
+            f32 to = result.phase * clip.duration;
+            for (usize k : 0..clip.events.length()) {
+                f32 at = clip.events[k].time;
+                bool passed = if (!result.wrapped) { at > from && at <= to } else { at > from || at <= to };
+                if (passed) {
+                    u32 id = g.event_ids[c][k];
+                    parts.events.push(GLT::animation::graph_event{ .layer = cast::truncate<u32>(layer), .event = id, .value = clip.events[k].value });
+                    parts.heard.push(id);
+                }
+            }
+        }
+        return result;
+    }
+
+
+    // One pass of an entity's graph into `out`: every layer played, its transition taken (the new state starting in
+    // the same pass, the change inertialized), laid over the layers below; the root motion of the pass returned
+    private GLT::animation::root_motion step_graph(GLT::animation::prepared_graph& g, mut GLT::animation::graph_state& st,
+        f32 dt, mut GLT::animation::pose& out) {
+
+        GLT::animation::copy_pose(mut out, g.rest);
+        mut GLT::animation::root_motion root = default;
+        bool extract = st.extract_root;
+        mut std::darray<GLT::animation::layer_progress> layers = std::take(mut st.layers);
+        mut std::darray<f32> values = std::take(mut st.values);
+        mut std::darray<u32> consumed = std::take(mut st.consumed);
+        mut GLT::animation::pose state_pose = std::take(mut st.state_pose);
+        mut GLT::animation::pose shown = std::take(mut st.shown);
+        mut GLT::animation::pass_parts parts = GLT::animation::pass_parts{
+            .cursors = std::take(mut st.cursors),
+            .weights = std::take(mut st.weights),
+            .heard = std::take(mut st.heard),
+            .events = std::take(mut st.events),
+            .one = std::take(mut st.clip_pose),
+            .delta = std::take(mut st.delta),
+        };
+        parts.events.clear();
+        consumed.clear();
+        for (usize l : 0..g.layers.length().min(layers.length())) {
+            GLT::animation::prepared_layer& pl = g.layers[l];
+            mut GLT::animation::layer_progress& lp = layers[l];
+            parts.heard.clear();
+            usize state = cast<usize>(lp.state);
+            f32 before = lp.phase;
+            GLT::animation::state_step played = GLT::animation::play_state(g, l, state, values.as_span(), before, dt, true,
+                extract && l == 0, mut parts, mut state_pose);
+            lp.phase = played.phase;
+            std::fsm::step moved = std::fsm::step{
+                .before = before,
+                .after = played.phase,
+                .wrapped = played.wrapped,
+                .looping = pl.states[state].looping,
+            };
+            match (pl.machine.choose(lp.state, values.as_span(), moved, parts.heard.as_span())) {
+                std::some(t) => {
+                    // what was shown without the change: the old state with the smoothing still running
+                    GLT::animation::copy_pose(mut shown, state_pose);
+                    GLT::animation::apply_inertia(mut lp.inertia, mut shown, dt);
+                    for (u32 v : pl.machine.transitions()[t].consumes) {
+                        if (cast<usize>(v) < values.length() && values[cast<usize>(v)] != 0.0) { consumed.push(v); }
+                    }
+                    f32 duration = pl.machine.transitions()[t].duration;
+                    lp.state = pl.machine.take(t, values.as_mut_span());
+                    lp.phase = 0.0;
+                    mut std::darray<GLT::animation::graph_event> kept = std::take(mut parts.events);
+                    _ = GLT::animation::play_state(g, l, cast<usize>(lp.state), values.as_span(), 0.0, 0.0, false,
+                        extract && l == 0, mut parts, mut state_pose);
+                    parts.events = move kept;
+                    GLT::animation::start_inertia(mut lp, shown, state_pose, duration);
+                    GLT::animation::apply_inertia(mut lp.inertia, mut state_pose, 0.0);
+                },
+                std::none => { GLT::animation::apply_inertia(mut lp.inertia, mut state_pose, dt); },
+            }
+            GLT::animation::track_output(mut lp, state_pose, dt);
+            // the layer over the ones below
+            f32 weight = pl.weight * GLT::animation::value_at(values.as_span(), pl.weight_value, 1.0);
+            if (pl.additive) {
+                GLT::animation::add_difference_into(mut out, state_pose, weight, pl.mask);
+            } else {
+                GLT::animation::blend_masked_into(mut out, state_pose, weight, pl.mask);
+                if (l == 0) {
+                    root.translation = played.root.translation * weight;
+                    root.yaw = played.root.yaw * weight;
+                }
+            }
+        }
+        st.layers = move layers;
+        st.values = move values;
+        st.consumed = move consumed;
+        st.state_pose = move state_pose;
+        st.shown = move shown;
+        st.cursors = std::take(mut parts.cursors);
+        st.weights = std::take(mut parts.weights);
+        st.heard = std::take(mut parts.heard);
+        st.events = std::take(mut parts.events);
+        st.clip_pose = std::take(mut parts.one);
+        st.delta = std::take(mut parts.delta);
+        return root;
+    }
+
+
+    // The prepared graph of the three, from the world's cache or made (and kept); error when it can't be made
+    private std::result<std::shared_ptr<GLT::animation::prepared_graph>, std::string> prepared_for(mut std::ecs::world& world,
+        std::uuid graph_id, GLT::animation::graph_asset& graph, std::uuid animations_id, std::shared_ptr<GLT::animation::animation_asset> clips,
+        std::uuid skeleton_id, std::shared_ptr<GLT::animation::skeleton_asset> skeleton) {
+
+        if (!world.has_resource<GLT::animation::graph_cache>()) { world.set_resource(GLT::animation::graph_cache{}); }
+        for (std::shared_ptr<GLT::animation::prepared_graph>& p : world.resource<GLT::animation::graph_cache>().prepared) {
+            if ((*p).graph_id == graph_id && (*p).animations_id == animations_id && (*p).skeleton_id == skeleton_id) { return std::ok(p.clone()); }
+        }
+        GLT::animation::prepared_graph made = GLT::animation::prepared_graph::make(graph_id, graph, animations_id, move clips, skeleton_id, move skeleton)?;
+        std::shared_ptr<GLT::animation::prepared_graph> shared = std::shared_ptr<GLT::animation::prepared_graph>::make(move made);
+        world.resource_mut<GLT::animation::graph_cache>().prepared.push(shared.clone());
+        return std::ok(move shared);
+    }
+
+
+    // The parameter type of entity `e` (the first registered one it has), -1 for none
+    private i32 binder_of(std::ecs::world& world, std::ecs::entity e) {
+
+        if (!world.has_resource<GLT::animation::graph_cache>()) { return -1; }
+        std::darray<GLT::animation::parameter_binder>& binders = world.resource<GLT::animation::graph_cache>().binders;
+        for (usize i : 0..binders.length()) {
+            if (binders[i].has(world, e)) { return cast::truncate<i32>(i); }
+        }
+        return -1;
+    }
+
+
+    // Which parameter of `g` each field of `b` sets (-1: none), telling once per graph and type what doesn't match
+    private std::darray<i32> bind_fields(mut std::ecs::world& world, GLT::animation::prepared_graph& g, GLT::animation::parameter_binder& b) {
+
+        mut std::darray<i32> out = default;
+        mut std::darray<std::string> problems = default;
+        mut std::darray<bool> set = default;
+        set.resize(g.names.length(), false);
+        for (usize f : 0..b.names.length()) {
+            mut i32 found = -1;
+            for (usize p : 0..g.names.length()) {
+                if (g.names[p].as_str() == b.names[f].as_str()) { found = cast::truncate<i32>(p); }
+            }
+            if (found < 0) {
+                problems.push(std::format(f"{b.type_name}.{b.names[f].as_str()} isn't a parameter of the graph"));
+            } else {
+                usize p = cast::truncate<usize>(cast<i64>(found));
+                if (g.kinds[p] != b.kinds[f]) {
+                    problems.push(std::format(f"{b.type_name}.{b.names[f].as_str()} is a {std::meta::name_of(b.kinds[f])}, the graph's a {std::meta::name_of(g.kinds[p])}: not bound"));
+                    found = -1;
+                } else {
+                    set[p] = true;
+                }
+            }
+            out.push(found);
+        }
+        for (usize p : 0..g.names.length()) {
+            if (!set[p]) { problems.push(std::format(f"the graph's parameter \"{g.names[p].as_str()}\" has no field in {b.type_name}")); }
+        }
+        if (!problems.is_empty()) {
+            mut bool told = false;
+            for ((std::uuid, u64) t : world.resource<GLT::animation::graph_cache>().told) {
+                if (t.0 == g.graph_id && t.1 == b.type) { told = true; }
+            }
+            if (!told) {
+                world.resource_mut<GLT::animation::graph_cache>().told.push((g.graph_id, b.type));
+                for (std::string& why : problems) { std::log::warn(f"animation graph: {why.as_str()}"); }
+            }
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    void register_parameters(mut std::ecs::world& world) {
+
+        compile_time check (GLT::animation::parameter_fields_fit<T>())
+            else "a field of a parameter struct is an f32 (a number), a bool (a flag) or a GLT::animation::trigger";
+        world.register_component<T>();
+        if (!world.has_resource<GLT::animation::graph_cache>()) { world.set_resource(GLT::animation::graph_cache{}); }
+        u64 id = std::meta::type_id<T>();
+        for (GLT::animation::parameter_binder& b : world.resource<GLT::animation::graph_cache>().binders) {
+            if (b.type == id) { return; }
+        }
+        mut GLT::animation::parameter_binder b = GLT::animation::parameter_binder{
+            .type = id,
+            .type_name = std::type_name<T>(),
+            .has = [](std::ecs::world& w, std::ecs::entity e) -> bool { return w.has<T>(e); },
+            .read = [](std::ecs::world& w, std::ecs::entity e, std::span<mut f32> out) {
+                T& v = w.get<T>(e);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if (f.index < out.length()) {
+                        if compile_time (std::is_same<ft, f32>()) { out[f.index] = f.get(v); }
+                        else if compile_time (std::is_same<ft, bool>()) { out[f.index] = if (f.get(v)) { 1.0 } else { 0.0 }; }
+                        else { out[f.index] = if (f.get(v).set) { 1.0 } else { 0.0 }; }
+                    }
+                }
+            },
+            .clear = [](mut std::ecs::world& w, std::ecs::entity e, usize field) {
+                mut T& v = w.get_mut<T>(e);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (std::is_same<ft, GLT::animation::trigger>()) {
+                        if (f.index == field) { f.get(mut v).set = false; }
+                    }
+                }
+            },
+        };
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<GLT::animation::parameter>()) {
+                b.names.push(std::string::from(f.annotation<GLT::animation::parameter>().expect("has it").name));
+            } else {
+                b.names.push(std::string::from(f.name));
+            }
+            if compile_time (std::is_same<ft, f32>()) { b.kinds.push(GLT::animation::parameter_kind::number); }
+            else if compile_time (std::is_same<ft, bool>()) { b.kinds.push(GLT::animation::parameter_kind::flag); }
+            else { b.kinds.push(GLT::animation::parameter_kind::trigger); }
+        }
+        world.resource_mut<GLT::animation::graph_cache>().binders.push(move b);
+    }
+
+
+    template<type E>
+    std::darray<E> events_of(mut std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<E> out = default;
+        if (world.has<GLT::animation::graph_state>(e)) {
+            mut GLT::animation::graph_state& st = world.get_mut_unmarked<GLT::animation::graph_state>(e);
+            std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+                std::some(p) => p.clone(),
+                std::none => return out,
+            };
+            // the event names bound to E once
+            if (st.event_type != std::meta::type_id<E>() || st.event_alternative.length() != (*g).event_names.length()) {
+                st.event_type = std::meta::type_id<E>();
+                st.event_alternative.clear();
+                for (std::string& name : (*g).event_names) {
+                    mut i32 found = -1;
+                    for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+                        if (name.as_str() == a.name) { found = cast::truncate<i32>(a.index); }
+                    }
+                    st.event_alternative.push(found);
+                }
+            }
+            for (GLT::animation::graph_event& ev : st.events) {
+                if (cast<usize>(ev.event) >= st.event_alternative.length()) { continue; }
+                i32 which = st.event_alternative[cast<usize>(ev.event)];
+                for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+                    if compile_time (!a.has_payload) {
+                        if (cast<i64>(which) == cast::truncate<i64>(a.index)) { out.push(a.make()); }
+                    }
+                }
+            }
+            return out;
+        }
+        // an animator's events, by name (they are few)
+        match (world.find<GLT::animation::animator_state>(e)) {
+            std::some(s) => {
+                for (GLT::animation::clip_event& ev : s.events) {
+                    match (std::meta::from_name<E>(ev.name.as_str())) {
+                        std::some(v) => out.push(v),
+                        std::none => {},
+                    }
+                }
+            },
+            std::none => {},
+        }
+        return out;
+    }
+
+
+    template<type S>
+    std::option<S> state_of(mut std::ecs::world& world, std::ecs::entity e, usize layer) {
+
+        if (!world.has<GLT::animation::graph_state>(e)) { return std::none; }
+        mut GLT::animation::graph_state& st = world.get_mut_unmarked<GLT::animation::graph_state>(e);
+        std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return std::none,
+        };
+        if (layer >= (*g).layers.length() || layer >= st.layers.length()) { return std::none; }
+        // the state names bound to S once
+        if (st.state_type != std::meta::type_id<S>() || st.state_alternative.length() != (*g).layers.length()) {
+            st.state_type = std::meta::type_id<S>();
+            st.state_alternative.clear();
+            for (GLT::animation::prepared_layer& pl : (*g).layers) {
+                mut std::darray<i32> map = default;
+                for (std::string& name : pl.state_names) {
+                    mut i32 found = -1;
+                    for compile_time (std::meta::alternative a : std::meta::alternatives<S>()) {
+                        if (name.as_str() == a.name) { found = cast::truncate<i32>(a.index); }
+                    }
+                    map.push(found);
+                }
+                st.state_alternative.push(move map);
+            }
+        }
+        usize state = cast<usize>(st.layers[layer].state);
+        if (state >= st.state_alternative[layer].length()) { return std::none; }
+        i32 which = st.state_alternative[layer][state];
+        for compile_time (std::meta::alternative a : std::meta::alternatives<S>()) {
+            if compile_time (!a.has_payload) {
+                if (cast<i64>(which) == cast::truncate<i64>(a.index)) { return std::some(a.make()); }
+            }
+        }
+        return std::none;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_graphs(mut std::asset::registry& assets) {
+
+        assets.register_kind_with<GLT::animation::graph_asset, GLT::animation::graph_handler>(GLT::animation::graph_handler{});
+    }
+
+
+    void register_graph_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::animation::animation_graph>();
+        world.register_component<GLT::animation::graph_state>();
+    }
+
+
+    std::option<std::string> validate_graph(GLT::animation::graph_asset& graph) {
+
+        for (usize i : 0..graph.parameters.length()) {
+            if (graph.parameters[i].name.is_empty()) { return std::some(std::format(f"parameter {i} has no name")); }
+            for (usize j : 0..i) {
+                if (graph.parameters[j].name.as_str() == graph.parameters[i].name.as_str()) {
+                    return std::some(std::format(f"two parameters are named \"{graph.parameters[i].name.as_str()}\""));
+                }
+            }
+        }
+        if (graph.layers.is_empty()) { return std::some(std::string::from("it has no layer")); }
+        for (usize l : 0..graph.layers.length()) {
+            GLT::animation::graph_layer& layer = graph.layers[l];
+            std::str where = layer.name.as_str();
+            if (layer.states.is_empty()) { return std::some(std::format(f"layer \"{where}\" has no state")); }
+            if (!GLT::animation::names_parameter(graph, layer.weight_parameter.as_str())) {
+                return std::some(std::format(f"layer \"{where}\": no parameter \"{layer.weight_parameter.as_str()}\""));
+            }
+            if (!layer.entry.is_empty() && graph.find_state(l, layer.entry.as_str()).is_none()) {
+                return std::some(std::format(f"layer \"{where}\": no state \"{layer.entry.as_str()}\" to start in"));
+            }
+            for (usize s : 0..layer.states.length()) {
+                GLT::animation::motion_state& state = layer.states[s];
+                if (state.name.is_empty()) { return std::some(std::format(f"layer \"{where}\": state {s} has no name")); }
+                for (usize o : 0..s) {
+                    if (layer.states[o].name.as_str() == state.name.as_str()) {
+                        return std::some(std::format(f"layer \"{where}\": two states are named \"{state.name.as_str()}\""));
+                    }
+                }
+                if (state.clips.is_empty()) { return std::some(std::format(f"state \"{state.name.as_str()}\" has no clip")); }
+                if (!state.y.is_empty() && state.x.is_empty()) {
+                    return std::some(std::format(f"state \"{state.name.as_str()}\" blends over y without x"));
+                }
+                if (!GLT::animation::names_parameter(graph, state.x.as_str()) || !GLT::animation::names_parameter(graph, state.y.as_str())
+                    || !GLT::animation::names_parameter(graph, state.speed_parameter.as_str())) {
+                    return std::some(std::format(f"state \"{state.name.as_str()}\" names a parameter the graph hasn't"));
+                }
+            }
+            for (GLT::animation::transition& tr : layer.transitions) {
+                if (graph.find_state(l, tr.to.as_str()).is_none()) {
+                    return std::some(std::format(f"layer \"{where}\": a transition goes to \"{tr.to.as_str()}\", which isn't a state"));
+                }
+                if (!tr.from.is_empty() && graph.find_state(l, tr.from.as_str()).is_none()) {
+                    return std::some(std::format(f"layer \"{where}\": a transition comes from \"{tr.from.as_str()}\", which isn't a state"));
+                }
+                for (GLT::animation::condition& c : tr.conditions) {
+                    if (c.parameter.is_empty() || !GLT::animation::names_parameter(graph, c.parameter.as_str())) {
+                        return std::some(std::format(f"layer \"{where}\": a transition tests \"{c.parameter.as_str()}\", which isn't a parameter"));
+                    }
+                }
+            }
+        }
+        return std::none;
+    }
+
+
+    void blend_weights(std::span<std::math::vec2> points, bool has_x, bool two_d, f32 x, f32 y, mut std::darray<f32>& out) {
+
+        usize n = points.length();
+        out.clear();
+        out.resize(n, 0.0);
+        if (n == 0) { return; }
+        if (n == 1 || !has_x) {
+            out[0] = 1.0;
+            return;
+        }
+        if (!two_d) {
+            // the nearest point at or below x and the nearest at or above
+            mut i64 below = -1;
+            mut i64 above = -1;
+            for (usize i : 0..n) {
+                f32 at = points[i].x;
+                if (at <= x && (below < 0 || at > points[cast::truncate<usize>(below)].x)) { below = cast::truncate<i64>(i); }
+                if (at >= x && (above < 0 || at < points[cast::truncate<usize>(above)].x)) { above = cast::truncate<i64>(i); }
+            }
+            if (below < 0) {
+                out[cast::truncate<usize>(above)] = 1.0;
+                return;
+            }
+            if (above < 0) {
+                out[cast::truncate<usize>(below)] = 1.0;
+                return;
+            }
+            usize a = cast::truncate<usize>(below);
+            usize b = cast::truncate<usize>(above);
+            f32 span = points[b].x - points[a].x;
+            if (a == b || span <= 0.0) {
+                out[a] = 1.0;
+                return;
+            }
+            f32 t = (x - points[a].x) / span;
+            out[a] = 1.0 - t;
+            out[b] = t;
+            return;
+        }
+        // 2-D, gradient bands: a point's weight is the least, over every other point, of how far the position is
+        // from that point towards this one (1 on this point, 0 on the other)
+        std::math::vec2 p = std::math::vec2::make(x, y);
+        mut f32 sum = 0.0;
+        for (usize i : 0..n) {
+            mut f32 w = 1.0;
+            for (usize j : 0..n) {
+                if (i == j) { continue; }
+                std::math::vec2 edge = points[j] - points[i];
+                f32 length = std::math::dot(edge, edge);
+                if (length <= 0.0) { continue; }
+                f32 h = 1.0 - std::math::dot(p - points[i], edge) / length;
+                w = w.min(h.max(0.0).min(1.0));
+            }
+            out[i] = w;
+            sum += w;
+        }
+        if (sum <= 0.0) {
+            // outside every band: the nearest point
+            mut usize nearest = 0;
+            for (usize i : 1..n) {
+                std::math::vec2 a = points[i] - p;
+                std::math::vec2 b = points[nearest] - p;
+                if (std::math::dot(a, a) < std::math::dot(b, b)) { nearest = i; }
+            }
+            out[nearest] = 1.0;
+            return;
+        }
+        for (usize i : 0..n) { out[i] = out[i] / sum; }
+    }
+
+
+    void play_graphs(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running) {
+
+        if (!world.has_resource<GLT::animation::graph_cache>()) { world.set_resource(GLT::animation::graph_cache{}); }
+        // prepared graphs of assets that changed are made again
+        if (!changes.is_empty()) {
+            mut GLT::animation::graph_cache& cache = world.resource_mut<GLT::animation::graph_cache>();
+            cache.prepared.retain([&changes](std::shared_ptr<GLT::animation::prepared_graph>& p) -> bool {
+                return !GLT::animation::changed_asset(changes, (*p).graph_id) && !GLT::animation::changed_asset(changes, (*p).animations_id)
+                    && !GLT::animation::changed_asset(changes, (*p).skeleton_id);
+            });
+        }
+        // states whose graph is gone
+        mut std::darray<std::ecs::entity> orphans = default;
+        world.each([mut &orphans](std::ecs::entity e, GLT::animation::graph_state& s) { orphans.push(e); });
+        for (std::ecs::entity e : orphans) {
+            if (world.has<GLT::animation::animation_graph>(e)) { continue; }
+            world.remove<GLT::animation::graph_state>(e);
+            if (world.has<GLT::animation::skeleton_pose>(e)) { world.get_mut_unmarked<GLT::animation::skeleton_pose>(e).by_graph = false; }
+        }
+        if (world.count_with<GLT::animation::animation_graph>() == 0) { return; }
+
+        // set up (serially) what is new or changed: the prepared graph, the values, the layers, the parameter type
+        std::ecs::filter retold = std::ecs::filter::make().changed<GLT::animation::animation_graph>();
+        mut std::darray<std::ecs::entity> restarted = default;
+        world.each(retold, [mut &restarted](std::ecs::entity e, GLT::animation::animation_graph& g) { restarted.push(e); });
+        mut std::darray<std::ecs::entity> playing = default;
+        world.each([mut &playing](std::ecs::entity e, GLT::animation::animation_graph& g, GLT::animation::skeleton_pose& p) { playing.push(e); });
+        for (std::ecs::entity e : playing) {
+            std::uuid skeleton_id = world.get<GLT::animation::skeleton_pose>(e).skeleton_id;
+            bool ready = match (world.find<GLT::animation::graph_state>(e)) {
+                std::some(s) => s.prepared.is_some() && s.skeleton_id == skeleton_id && !GLT::animation::changed_asset(changes, s.graph_id)
+                    && !GLT::animation::changed_asset(changes, s.animations_id) && !GLT::animation::changed_asset(changes, s.skeleton_id),
+                std::none => false,
+            };
+            if (ready && !restarted.contains(e)) { continue; }
+            GLT::animation::animation_graph wanted = world.get<GLT::animation::animation_graph>(e).clone();
+            std::shared_ptr<GLT::animation::skeleton_asset> body = match (world.get<GLT::animation::skeleton_pose>(e).skeleton) {
+                std::some(b) => b.clone(),
+                std::none => continue,
+            };
+            (std::uuid animations_id, std::shared_ptr<GLT::animation::animation_asset> clips) = match (GLT::animation::shared_clips(mut world, mut assets, wanted.animations)) {
+                std::some(found) => found.clone(),
+                std::none => continue,
+            };
+            mut std::asset::ref<GLT::animation::graph_asset> gr = wanted.asset.clone();
+            if (assets.resolve(mut gr).is_error()) { continue; }
+            std::uuid graph_id = gr.asset();
+            std::result<std::shared_ptr<GLT::animation::prepared_graph>, std::string> made = match (assets.get(gr)) {
+                std::some(graph) => GLT::animation::prepared_for(mut world, graph_id, graph, animations_id, clips.clone(), skeleton_id, body.clone()),
+                std::none => continue,
+            };
+            std::shared_ptr<GLT::animation::prepared_graph> g = match (made) {
+                std::ok(p) => p.clone(),
+                std::error(why) => {
+                    std::log::warn(f"entity {e}: the animation graph can't be played: {why.as_str()}");
+                    continue;
+                },
+            };
+            if (!world.has<GLT::animation::graph_state>(e)) { world.add(e, GLT::animation::graph_state{}); }
+            i32 binder = GLT::animation::binder_of(world, e);
+            std::darray<i32> value_of_field = if (binder >= 0) {
+                GLT::animation::parameter_binder b = world.resource<GLT::animation::graph_cache>().binders[cast::truncate<usize>(cast<i64>(binder))].clone();
+                GLT::animation::bind_fields(mut world, *g, b)
+            } else { std::darray<i32>{} };
+            mut GLT::animation::graph_state& st = world.get_mut_unmarked<GLT::animation::graph_state>(e);
+            bool same_graph = st.graph_id == graph_id && st.values.length() == (*g).defaults.length();
+            if (!same_graph || st.layers.length() != (*g).layers.length()) {
+                st.values = (*g).defaults.clone();
+                st.layers.clear();
+                for (GLT::animation::prepared_layer& pl : (*g).layers) { st.layers.push(GLT::animation::layer_progress{ .state = pl.entry }); }
+            }
+            st.cursors.clear();
+            st.cursors.resize(cast<usize>((*g).cursor_count), 0);
+            st.graph_id = graph_id;
+            st.animations_id = animations_id;
+            st.skeleton_id = skeleton_id;
+            st.binder = binder;
+            st.value_of_field = move value_of_field;
+            st.event_type = 0;
+            st.state_type = 0;
+            // what tools set before
+            for (usize i : 0..st.pending.length()) {
+                for (usize p : 0..(*g).names.length()) {
+                    if ((*g).names[p].as_str() == st.pending[i].0.as_str()) { st.values[p] = st.pending[i].1; }
+                }
+            }
+            st.pending.clear();
+            st.prepared = std::some(g.clone());
+            world.get_mut_unmarked<GLT::animation::skeleton_pose>(e).by_graph = true;
+        }
+
+        // the game's parameter components into the values (serially: their types are the game's), and whether root
+        // motion is asked for
+        mut std::darray<std::ecs::entity> bound = default;
+        world.each([mut &bound](std::ecs::entity e, GLT::animation::graph_state& s) { bound.push(e); });
+        for (std::ecs::entity e : bound) {
+            bool root_motion = match (world.find<GLT::animation::animation_graph>(e)) {
+                std::some(g) => g.root_motion,
+                std::none => false,
+            };
+            i32 which = world.get<GLT::animation::graph_state>(e).binder;
+            if (which < 0) {
+                world.get_mut_unmarked<GLT::animation::graph_state>(e).extract_root = root_motion;
+                continue;
+            }
+            GLT::animation::parameter_binder& b = world.resource<GLT::animation::graph_cache>().binders[cast::truncate<usize>(cast<i64>(which))];
+            std::fn_ptr<bool(std::ecs::world&, std::ecs::entity)> has = b.has;
+            std::fn_ptr<void(std::ecs::world&, std::ecs::entity, std::span<mut f32>)> read = b.read;
+            usize count = b.names.length();
+            mut std::darray<f32> fields = std::take(mut world.get_mut_unmarked<GLT::animation::graph_state>(e).fields);
+            fields.resize(count, 0.0);
+            if (has(world, e)) { read(world, e, fields.as_mut_span()); }
+            mut GLT::animation::graph_state& st = world.get_mut_unmarked<GLT::animation::graph_state>(e);
+            st.extract_root = root_motion;
+            for (usize f : 0..fields.length().min(st.value_of_field.length())) {
+                i32 v = st.value_of_field[f];
+                if (v >= 0 && cast::truncate<usize>(cast<i64>(v)) < st.values.length()) { st.values[cast::truncate<usize>(cast<i64>(v))] = fields[f]; }
+            }
+            st.fields = move fields;
+        }
+
+        // every graph played, entity by entity on the workers
+        f32 dt = if (running) { seconds } else { 0.0 };
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [dt](mut GLT::animation::graph_state& st, mut GLT::animation::skeleton_pose& p) {
+
+            std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+                std::some(found) => found.clone(),
+                std::none => return,
+            };
+            st.root = GLT::animation::step_graph(*g, mut st, dt, mut p.pose);
+        });
+
+        // the triggers used, cleared in the game's components; the root motion applied
+        mut std::darray<std::ecs::entity> after = default;
+        world.each([mut &after](std::ecs::entity e, GLT::animation::graph_state& s) {
+            if (!s.consumed.is_empty() || s.extract_root) { after.push(e); }
+        });
+        for (std::ecs::entity e : after) {
+            GLT::animation::graph_state& st = world.get<GLT::animation::graph_state>(e);
+            std::darray<u32> consumed = st.consumed.clone();
+            i32 which = st.binder;
+            std::darray<i32> value_of_field = st.value_of_field.clone();
+            GLT::animation::root_motion root = st.root;
+            bool extract = st.extract_root;
+            if (which >= 0 && !consumed.is_empty()) {
+                GLT::animation::parameter_binder b = world.resource<GLT::animation::graph_cache>().binders[cast::truncate<usize>(cast<i64>(which))].clone();
+                for (u32 v : consumed) {
+                    for (usize f : 0..value_of_field.length()) {
+                        if (value_of_field[f] == cast::truncate<i32>(cast<i64>(v))) { b.clear(mut world, e, f); }
+                    }
+                }
+            }
+            if (extract && dt != 0.0) {
+                match (world.find_mut<GLT::render::transform>(e)) {
+                    std::some(t) => {
+                        std::math::mat4x3 step = std::math::mat4x3::trs(root.translation, std::math::quat::from_axis_angle(GLT::animation::up,
+                            std::math::rad(root.yaw)), std::math::vec3::make(1.0, 1.0, 1.0));
+                        t.world = t.world * step;
+                    },
+                    std::none => {},
+                }
+            }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct graph_asset {
+
+        std::option<usize> find_parameter(std::str name) {
+
+            for (usize i : 0..this.parameters.length()) {
+                if (this.parameters[i].name.as_str() == name) { return std::some(i); }
+            }
+            return std::none;
+        }
+
+
+        std::option<usize> find_state(usize layer, std::str name) {
+
+            if (layer >= this.layers.length()) { return std::none; }
+            for (usize i : 0..this.layers[layer].states.length()) {
+                if (this.layers[layer].states[i].name.as_str() == name) { return std::some(i); }
+            }
+            return std::none;
+        }
+    }
+
+
+    struct graph_handler {
+
+        std::result<GLT::animation::graph_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut GLT::animation::graph_asset out = default;
+            in.read("parameters", mut out.parameters)?;
+            in.read("layers", mut out.layers)?;
+            in.read("root", mut out.root_bone)?;
+            match (GLT::animation::validate_graph(out)) {
+                std::some(why) => return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                    std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
+                std::none => {},
+            }
+            return std::ok(move out);
+        }
+
+
+        std::result<void, std::asset::failure> save(GLT::animation::graph_asset& value, mut std::asset::writer& out) mut {
+
+            match (GLT::animation::validate_graph(value)) {
+                std::some(why) => return std::error(std::asset::failure::of(std::asset::error::handler, why.as_str())),
+                std::none => {},
+            }
+            out.write("parameters", value.parameters);
+            out.write("layers", value.layers);
+            out.write("root", value.root_bone);
+            return std::ok();
+        }
+    }
+
+
+    struct trigger {
+
+        void fire() mut { this.set = true; }
+
+        bool is_set() { return this.set; }
+    }
+
+
+    struct prepared_graph {
+
+        static std::result<GLT::animation::prepared_graph, std::string> make(std::uuid graph_id, GLT::animation::graph_asset& graph,
+            std::uuid animations_id, std::shared_ptr<GLT::animation::animation_asset> clips,
+            std::uuid skeleton_id, std::shared_ptr<GLT::animation::skeleton_asset> skeleton) {
+
+            match (GLT::animation::validate_graph(graph)) {
+                std::some(why) => return std::error(move why),
+                std::none => {},
+            }
+            GLT::animation::animation_asset& set = *clips;
+            GLT::animation::skeleton_asset& body = *skeleton;
+            GLT::animation::pose rest = GLT::animation::rest_pose(body);
+            mut std::darray<std::string> names = default;
+            mut std::darray<GLT::animation::parameter_kind> kinds = default;
+            mut std::darray<f32> defaults = default;
+            for (GLT::animation::graph_parameter& p : graph.parameters) {
+                names.push(p.name.clone());
+                kinds.push(p.kind);
+                defaults.push(p.value);
+            }
+            // clips: bindings, events by index
+            mut std::darray<GLT::animation::clip_binding> bindings = default;
+            mut std::darray<std::string> event_names = default;
+            mut std::darray<std::darray<u32>> event_ids = default;
+            for (GLT::animation::animation_clip& c : set.clips) {
+                bindings.push(GLT::animation::bind(c, body));
+                mut std::darray<u32> ids = default;
+                for (GLT::animation::clip_event& ev : c.events) {
+                    mut i64 found = -1;
+                    for (usize i : 0..event_names.length()) {
+                        if (event_names[i].as_str() == ev.name.as_str()) { found = cast::truncate<i64>(i); }
+                    }
+                    if (found < 0) {
+                        found = cast::truncate<i64>(event_names.length());
+                        event_names.push(ev.name.clone());
+                    }
+                    ids.push(cast::truncate<u32>(found));
+                }
+                event_ids.push(move ids);
+            }
+            // the root bone
+            mut i32 root = -1;
+            mut std::math::mat4x3 above = std::math::mat4x3::identity();
+            mut std::darray<std::math::transform> root_first = default;
+            if (!graph.root_bone.is_empty()) {
+                root = match (body.find(graph.root_bone.as_str())) {
+                    std::some(i) => cast::truncate<i32>(i),
+                    std::none => return std::error(std::format(f"the skeleton has no root bone \"{graph.root_bone.as_str()}\"")),
+                };
+                mut std::darray<std::math::mat4x3> placed = default;
+                GLT::animation::model_space(body, rest, mut placed);
+                i32 parent = body.bones[cast::truncate<usize>(cast<i64>(root))].parent;
+                if (parent >= 0) { above = placed[cast::truncate<usize>(cast<i64>(parent))]; }
+                for (usize c : 0..set.clips.length()) {
+                    mut GLT::animation::pose first = rest.clone();
+                    GLT::animation::sample(set.clips[c], bindings[c], 0.0, mut first);
+                    root_first.push(first.locals[cast::truncate<usize>(cast<i64>(root))]);
+                }
+            }
+            std::math::quat above_rotation = std::math::normalize(std::math::transform::from_mat4(above.to_mat4()).rotation);
+            // layers; additive references by clip and base
+            mut std::darray<GLT::animation::pose> references = default;
+            mut std::darray<(i32, u8)> reference_of = default;
+            mut u32 cursors = 0;
+            mut std::darray<GLT::animation::prepared_layer> layers = default;
+            for (usize l : 0..graph.layers.length()) {
+                GLT::animation::graph_layer& layer = graph.layers[l];
+                bool additive = layer.blend == GLT::animation::layer_blend::additive;
+                mut std::darray<GLT::animation::prepared_state> states = default;
+                mut std::darray<std::string> state_names = default;
+                for (GLT::animation::motion_state& s : layer.states) {
+                    mut GLT::animation::prepared_state ps = GLT::animation::prepared_state{
+                        .x = GLT::animation::value_index(graph, s.x.as_str()),
+                        .y = GLT::animation::value_index(graph, s.y.as_str()),
+                        .speed = s.speed,
+                        .speed_value = GLT::animation::value_index(graph, s.speed_parameter.as_str()),
+                        .looping = s.looping,
+                    };
+                    for (GLT::animation::blend_point& bp : s.clips) {
+                        i32 clip = match (set.find(bp.clip.as_str())) {
+                            std::some(i) => cast::truncate<i32>(i),
+                            std::none => return std::error(std::format(f"state \"{s.name.as_str()}\" plays \"{bp.clip.as_str()}\", which the animations haven't")),
+                        };
+                        usize c = cast::truncate<usize>(cast<i64>(clip));
+                        mut i32 reference = -1;
+                        if (additive) {
+                            u8 base = cast<u8>(s.base);
+                            for (usize r : 0..reference_of.length()) {
+                                if (reference_of[r].0 == clip && reference_of[r].1 == base) { reference = cast::truncate<i32>(r); }
+                            }
+                            if (reference < 0) {
+                                mut GLT::animation::pose made = rest.clone();
+                                if (s.base == GLT::animation::additive_base::first_frame) { GLT::animation::sample(set.clips[c], bindings[c], 0.0, mut made); }
+                                reference = cast::truncate<i32>(references.length());
+                                references.push(move made);
+                                reference_of.push((clip, base));
+                            }
+                        }
+                        ps.points.push(GLT::animation::prepared_point{ .clip = clip, .at = bp.at, .cursor = cursors, .reference = reference });
+                        ps.places.push(bp.at);
+                        cursors += cast::truncate<u32>(set.clips[c].tracks.length() * 3);
+                    }
+                    states.push(move ps);
+                    state_names.push(s.name.clone());
+                }
+                // the machine: states and values by index; an event no clip has gets an index no clip sends
+                mut std::darray<std::fsm::transition> ts = default;
+                for (GLT::animation::transition& tr : layer.transitions) {
+                    mut std::fsm::transition t = std::fsm::transition{
+                        .from = if (tr.from.is_empty()) { -1 } else { cast::truncate<i32>(graph.find_state(l, tr.from.as_str()).expect("validated")) },
+                        .to = cast::truncate<u32>(graph.find_state(l, tr.to.as_str()).expect("validated")),
+                        .exit_time = tr.exit_time,
+                        .duration = tr.duration,
+                    };
+                    if (!tr.event.is_empty()) {
+                        t.event = cast::truncate<i32>(event_names.length());
+                        for (usize i : 0..event_names.length()) {
+                            if (event_names[i].as_str() == tr.event.as_str()) { t.event = cast::truncate<i32>(i); }
+                        }
+                    }
+                    for (GLT::animation::condition& c : tr.conditions) {
+                        u32 v = cast::truncate<u32>(graph.find_parameter(c.parameter.as_str()).expect("validated"));
+                        t.conditions.push(std::fsm::condition{
+                            .value = v,
+                            .test = match (c.test) {
+                                GLT::animation::compare::is_set => std::fsm::compare::is_set,
+                                GLT::animation::compare::is_not_set => std::fsm::compare::is_not_set,
+                                GLT::animation::compare::greater => std::fsm::compare::greater,
+                                GLT::animation::compare::less => std::fsm::compare::less,
+                            },
+                            .than = c.value,
+                        });
+                        if (graph.parameters[cast<usize>(v)].kind == GLT::animation::parameter_kind::trigger) { t.consumes.push(v); }
+                    }
+                    ts.push(move t);
+                }
+                std::fsm::machine machine = std::fsm::machine::make(layer.states.length(), graph.parameters.length(), move ts)?;
+                u32 entry = if (layer.entry.is_empty()) { 0 } else { cast::truncate<u32>(graph.find_state(l, layer.entry.as_str()).expect("validated")) };
+                layers.push(GLT::animation::prepared_layer{
+                    .machine = move machine,
+                    .states = move states,
+                    .state_names = move state_names,
+                    .mask = GLT::animation::mask_of(body, layer.mask.as_span()),
+                    .weight = layer.weight,
+                    .weight_value = GLT::animation::value_index(graph, layer.weight_parameter.as_str()),
+                    .additive = additive,
+                    .entry = entry,
+                });
+            }
+            return std::ok(GLT::animation::prepared_graph{
+                .graph_id = graph_id,
+                .animations_id = animations_id,
+                .skeleton_id = skeleton_id,
+                .clips = clips.clone(),
+                .skeleton = skeleton.clone(),
+                .rest = move rest,
+                .names = move names,
+                .kinds = move kinds,
+                .defaults = move defaults,
+                .layers = move layers,
+                .bindings = move bindings,
+                .references = move references,
+                .event_names = move event_names,
+                .event_ids = move event_ids,
+                .root = root,
+                .root_above = above,
+                .root_above_rotation = above_rotation,
+                .root_first = move root_first,
+                .cursor_count = cursors,
+            });
+        }
+    }
+
+
+    struct animation_graph {
+
+        static GLT::animation::animation_graph play(std::str graph_path, std::str animations_path) {
+
+            return GLT::animation::animation_graph{
+                .asset = std::asset::ref<GLT::animation::graph_asset>::to(std::uuid{}, graph_path),
+                .animations = std::asset::ref<GLT::animation::animation_asset>::to(std::uuid{}, animations_path)
+            };
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}
+
+
+namespace GLT::animation::by_name {
+
+    // The index of parameter `name` of a prepared graph state, none without it (or before it is prepared)
+    private std::option<usize> parameter_index(GLT::animation::graph_state& st, std::str name) {
+
+        std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return std::none,
+        };
+        for (usize i : 0..(*g).names.length()) {
+            if ((*g).names[i].as_str() == name) { return std::some(i); }
+        }
+        return std::none;
+    }
+
+
+    // Writes `value` to parameter `name` of `e`'s graph, or keeps it until the graph is prepared
+    private bool set_value(mut std::ecs::world& world, std::ecs::entity e, std::str name, f32 value) {
+
+        if (!world.has<GLT::animation::animation_graph>(e)) { return false; }
+        if (!world.has<GLT::animation::graph_state>(e)) { world.add(e, GLT::animation::graph_state{}); }
+        mut GLT::animation::graph_state& st = world.get_mut_unmarked<GLT::animation::graph_state>(e);
+        match (GLT::animation::by_name::parameter_index(st, name)) {
+            std::some(i) => {
+                if (i < st.values.length()) { st.values[i] = value; }
+                return true;
+            },
+            std::none => {
+                if (st.prepared.is_some()) { return false; }
+                st.pending.push((std::string::from(name), value));
+                return true;
+            },
+        }
+    }
+
+
+    bool set_number(mut std::ecs::world& world, std::ecs::entity e, std::str name, f32 value) {
+
+        return GLT::animation::by_name::set_value(mut world, e, name, value);
+    }
+
+
+    bool set_flag(mut std::ecs::world& world, std::ecs::entity e, std::str name, bool value) {
+
+        return GLT::animation::by_name::set_value(mut world, e, name, if (value) { 1.0 } else { 0.0 });
+    }
+
+
+    bool fire(mut std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        return GLT::animation::by_name::set_value(mut world, e, name, 1.0);
+    }
+
+
+    std::option<std::string> current_state(std::ecs::world& world, std::ecs::entity e, usize layer) {
+
+        GLT::animation::graph_state& st = match (world.find<GLT::animation::graph_state>(e)) {
+            std::some(found) => found,
+            std::none => return std::none,
+        };
+        std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return std::none,
+        };
+        if (layer >= st.layers.length() || layer >= (*g).layers.length()) { return std::none; }
+        usize state = cast<usize>(st.layers[layer].state);
+        if (state >= (*g).layers[layer].state_names.length()) { return std::none; }
+        return std::some((*g).layers[layer].state_names[state].clone());
+    }
+
+
+    std::darray<std::string> events(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<std::string> out = default;
+        GLT::animation::graph_state& st = match (world.find<GLT::animation::graph_state>(e)) {
+            std::some(found) => found,
+            std::none => return out,
+        };
+        std::shared_ptr<GLT::animation::prepared_graph> g = match (st.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return out,
+        };
+        for (GLT::animation::graph_event& ev : st.events) {
+            if (cast<usize>(ev.event) < (*g).event_names.length()) { out.push((*g).event_names[cast<usize>(ev.event)].clone()); }
+        }
+        return out;
+    }
+}

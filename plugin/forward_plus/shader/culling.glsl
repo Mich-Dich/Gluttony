@@ -70,6 +70,7 @@ struct culled_instance {
     uvec2 material;
     uint flags;
     float alpha_cutoff;
+    uvec4 skin;                 // draw.glsl's skin and its padding (the same 96 bytes)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer culled_instances {

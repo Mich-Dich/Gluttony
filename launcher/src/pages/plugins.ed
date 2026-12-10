@@ -251,7 +251,7 @@ namespace GLT::launcher::pages {
         if (decided) { return; }
 
         mut std::ui::immediate::scope list = s.scroll(s.available_height());
-        std::array<GLT::catalog::target, 3> targets = GLT::catalog::targets();
+        auto targets = GLT::catalog::targets();
 
         // ---- the targets: one plugin each ----
         std::ui::styled::section(mut list, "A", "targets · one of each");

@@ -12,6 +12,9 @@ import render::render_system;
 import render::scene;
 import render::follow;
 import render::particles;
+import animation::animator;
+import animation::graph;
+import animation::ik;
 import prefab::prefab;
 import render::material;
 import render::mesh;
@@ -72,7 +75,8 @@ namespace GLT {
                     },
                 },
                 std::none => {
-                    _ = std::stderr().write("no project: start the engine with the absolute path to a project's project.edp (engine /home/me/my_game/project.edp), or from the launcher\n");
+                    _ = std::stderr().write("no project: start the engine with the absolute path to a project's project.edp"
+                        "(engine /home/me/my_game/project.edp), or from the launcher\n");
                     return std::error(std::exit_code::failure);
                 },
             };
@@ -93,6 +97,7 @@ namespace GLT {
             mut std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
             mut std::darray<std::string> named = GLT::catalog::split_names(
                 GLT::catalog::project_value(description.as_str(), "plugins").value_or(std::string{}).as_str());
+
             // the project's own plugins (its game code, built from <project>/code into <project>/build/plugin): always
             // run, and in place of an engine plugin of the same name
             std::filesystem::path own = project / "build" / "plugin";
@@ -670,11 +675,19 @@ namespace GLT {
                 std::some(s) => {
                     // the game's scripts, after the plugins' pass (physics stepped, contacts posted)
                     GLT::game::session_clock clock = s.world.resource<GLT::game::session_clock>();
+                    // the animators' clips into the poses, so the scripts see this pass's pose and can change it
+                    GLT::animation::sample_animations(mut s.world, mut services.assets, services.asset_changes.as_span(), pool,
+                        clock.delta, clock.running());
+                    GLT::animation::play_graphs(mut s.world, mut services.assets, services.asset_changes.as_span(), pool,
+                        clock.delta, clock.running());
                     GLT::script::run(mut s.world, mut s.events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
                     // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
                     // children that follow their parents placed, booms too
                     GLT::prefab::update_instances(mut s.world, mut services.assets, services.asset_changes.as_span());
                     GLT::render::update_hierarchy(mut s.world, clock.delta, !clock.running());
+                    // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
+                    GLT::animation::solve_ik(mut s.world, pool, if (clock.running()) { clock.delta } else { 0.0 });
+                    GLT::animation::finish_poses(mut s.world, mut services.assets, services.asset_changes.as_span(), pool);
                     // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
                     GLT::render::update_particles(mut s.world, clock.delta, seconds, clock.running());
                     std::trace::zone traced = std::trace::begin("sync meshes");

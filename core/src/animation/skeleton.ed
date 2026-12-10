@@ -1,0 +1,117 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<std::string> validate_bones(std::span<GLT::animation::bone> bones) {
+
+        if (bones.length() > GLT::animation::max_bones) {
+            return std::some(std::format(f"{bones.length()} bones (at most {GLT::animation::max_bones})"));
+        }
+        mut std::hash_map<std::string, usize> seen = default;
+        for (usize i : 0..bones.length()) {
+            GLT::animation::bone& b = bones[i];
+            if (b.parent >= 0 && cast<i64>(b.parent) >= cast::truncate<i64>(i)) {
+                return std::some(std::format(f"bone \"{b.name.as_str()}\" comes before its parent"));
+            }
+            if (b.parent < -1) { return std::some(std::format(f"bone \"{b.name.as_str()}\" has the parent {b.parent}")); }
+            if (seen.contains(b.name)) { return std::some(std::format(f"two bones are called \"{b.name.as_str()}\"")); }
+            seen.insert(b.name.clone(), i);
+        }
+        return std::none;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct bone {
+
+        static GLT::animation::bone root(std::str name, std::math::transform rest) {
+
+            return GLT::animation::bone{ .name = std::string::from(name), .parent = -1, .rest = rest };
+        }
+
+
+        static GLT::animation::bone child(std::str name, i32 parent, std::math::transform rest) {
+
+            return GLT::animation::bone{ .name = std::string::from(name), .parent = parent, .rest = rest };
+        }
+    }
+
+
+    struct skeleton_asset {
+
+        static std::result<GLT::animation::skeleton_asset, std::string> make(std::darray<GLT::animation::bone> bones) {
+
+            match (GLT::animation::validate_bones(bones.as_span())) {
+                std::some(why) => return std::error(move why),
+                std::none => {},
+            }
+            return std::ok(GLT::animation::skeleton_asset{ .bones = move bones });
+        }
+
+
+        std::option<usize> find(std::str name) {
+
+            for (usize i : 0..this.bones.length()) {
+                if (this.bones[i].name.as_str() == name) { return std::some(i); }
+            }
+            return std::none;
+        }
+
+
+        usize length() { return this.bones.length(); }
+    }
+
+
+    struct skeleton_handler {
+
+        std::result<GLT::animation::skeleton_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut {
+
+            mut std::darray<GLT::animation::bone> bones = default;
+            in.read("bones", mut bones)?;
+            return match (GLT::animation::skeleton_asset::make(move bones)) {
+                std::ok(s) => std::ok(move s),
+                std::error(why) => std::error(std::asset::failure::of(std::asset::error::corrupt,
+                    std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
+            };
+        }
+
+
+        std::result<void, std::asset::failure> save(GLT::animation::skeleton_asset& value, mut std::asset::writer& out) mut {
+
+            out.write("bones", value.bones);
+            return std::ok();
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

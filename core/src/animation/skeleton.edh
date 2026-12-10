@@ -1,0 +1,84 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Skeletons: a tree of bones, each with a name, a parent and its rest placement relative to that parent. A skeleton is
+// an asset (`.gskel`), imported from a rigged model (the assimp_factory plugin) or made in code (a generated
+// creature), and an entity uses one through the GLT::animation::skeleton component (animation/animator).
+//
+// What moves a skeleton is a pose (animation/pose): one local transform per bone. Clips (animation/clip), procedural
+// code and physics all write poses; the engine turns them into the matrices the renderer skins meshes with.
+//
+//     mut std::darray<GLT::animation::bone> bones = default;
+//     bones.push(GLT::animation::bone::root("hips", std::math::transform::from_translation(std::math::vec3::make(0.0, 1.0, 0.0))));
+//     bones.push(GLT::animation::bone::child("spine", 0, std::math::transform::from_translation(std::math::vec3::make(0.0, 0.3, 0.0))));
+//     GLT::animation::skeleton_asset body = GLT::animation::skeleton_asset::make(move bones).expect("a valid tree");
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The most bones a skeleton may have (joint indices of skinned vertices are 16-bit)
+    compile_time usize max_bones = 65535;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One bone: its name (unique in its skeleton), its parent (an index of an earlier bone, -1 for a root) and where it
+    // rests relative to its parent
+    struct bone {
+
+        std::string                                 name = default;
+        i32                                         parent = -1;
+        std::math::transform                        rest = default;
+
+        // A bone without a parent
+        static GLT::animation::bone root(std::str name, std::math::transform rest);
+
+        // A bone under the bone `parent`
+        static GLT::animation::bone child(std::str name, i32 parent, std::math::transform rest);
+    }
+
+
+    // A skeleton asset: its bones, every parent before its children (so a pass from first to last places parents first)
+    @std::asset::kind{ .name = "glt.skeleton", .extension = "gskel", .version = 1 }
+    struct skeleton_asset {
+
+        std::darray<GLT::animation::bone>           bones = default;
+
+        // A skeleton of `bones`, or why they aren't one (a parent after its child, a name twice, too many bones)
+        static std::result<GLT::animation::skeleton_asset, std::string> make(std::darray<GLT::animation::bone> bones);
+
+        // The index of the bone `name`, none without it
+        std::option<usize> find(std::str name);
+
+        // How many bones it has
+        usize length();
+    }
+
+
+    // Reads and writes .gskel files (the registry's handler of glt.skeleton): the chunk "bones"
+    struct skeleton_handler {
+
+        std::result<GLT::animation::skeleton_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::animation::skeleton_asset& value, mut std::asset::writer& out) mut;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Why `bones` aren't a skeleton (a parent that isn't an earlier bone, a name twice, too many bones); none when they
+    // are one
+    std::option<std::string> validate_bones(std::span<GLT::animation::bone> bones);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

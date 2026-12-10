@@ -32,7 +32,7 @@ namespace forward_plus {
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The vertex input of `key`: position at location 0 (binding 0), normal at 1, colour at 2, uv at 3, tangent at 4,
-    // each from its own binding of the same number
+    // joints at 5, weights at 6, each from its own binding of the same number
     private void add_inputs(mut vk::graphics_pipeline_desc& d, forward_plus::mesh_key key) {
 
         d.add_binding(vk::vertex_binding{ .binding = 0, .stride = key.position_stride });
@@ -76,6 +76,22 @@ namespace forward_plus {
                 .format = key.tangent_format,
                 .offset = key.tangent_offset,
                 .binding = 4
+            });
+        }
+        if (key.joints_format != 0 && key.weights_format != 0) {
+            d.add_binding(vk::vertex_binding{ .binding = 5, .stride = key.joints_stride });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 5,
+                .format = key.joints_format,
+                .offset = key.joints_offset,
+                .binding = 5
+            });
+            d.add_binding(vk::vertex_binding{ .binding = 6, .stride = key.weights_stride });
+            d.add_attribute(vk::vertex_attribute{
+                .location = 6,
+                .format = key.weights_format,
+                .offset = key.weights_offset,
+                .binding = 6
             });
         }
     }
@@ -141,10 +157,28 @@ namespace forward_plus {
     }
 
 
-    private bool same_streams(std::array<i32, 5> a, std::array<i32, 5> b) {
+    private bool same_streams(std::array<i32, 7> a, std::array<i32, 7> b) {
 
-        for (usize i : 0..5) { if (a[i] != b[i]) { return false; } }
+        for (usize i : 0..7) { if (a[i] != b[i]) { return false; } }
         return true;
+    }
+
+
+    // The joints a skin stream names: one more than the largest (`stream`'s vertices, the four u16 at `offset`)
+    private u32 joints_named(GLT::render::stream& stream, usize offset) {
+
+        mut u32 most = 0;
+        usize stride = stream.layout.size;
+        std::span<u8> bytes = stream.bytes.as_span();
+        for (usize v : 0..stream.count) {
+            for (usize k : 0..4) {
+                usize at = v * stride + offset + k * 2;
+                if (at + 1 >= bytes.length()) { continue; }
+                u32 joint = cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8);
+                most = most.max(joint + 1);
+            }
+        }
+        return most;
     }
 
 
@@ -263,6 +297,31 @@ namespace forward_plus {
             }
         }
 
+        // a skin: four u16 joints and four float weights (only for lit triangles, which the shaders skin)
+        mut std::option<usize> joints_stream = std::none;
+        mut std::option<usize> weights_stream = std::none;
+        mut u32 joint_count = 0;
+        if (lit) {
+            if (data.find_field("joints") is std::some(joints)) {
+                if (data.find_field("weights") is std::some(weights)) {
+                    i32 joint_format = layout::vulkan_format(joints.field.format);
+                    i32 weight_format = forward_plus::float_format(weights, 4, 4);
+                    if (joint_format == vk::VK_FORMAT_R16G16B16A16_UINT && weight_format != 0) {
+                        key.joints_format = joint_format;
+                        key.joints_offset = cast::truncate<u32>(joints.field.offset);
+                        key.joints_stride = cast::truncate<u32>(streams[joints.stream].layout.size);
+                        key.weights_format = weight_format;
+                        key.weights_offset = cast::truncate<u32>(weights.field.offset);
+                        key.weights_stride = cast::truncate<u32>(streams[weights.stream].layout.size);
+                        joints_stream = std::some(joints.stream);
+                        weights_stream = std::some(weights.stream);
+                        joint_count = forward_plus::joints_named(streams[joints.stream], joints.field.offset);
+                        attributes = attributes | forward_plus::has_skin;
+                    }
+                }
+            }
+        }
+
         mut usize key_index = s.keys.length();
         for (usize i : 0..s.keys.length()) {
             if (s.keys[i] == key) {
@@ -275,11 +334,13 @@ namespace forward_plus {
         // the pool of this vertex input: the same key, the same streams
         mut std::darray<u32> strides = default;
         for (GLT::render::stream& st : streams) { strides.push(cast::truncate<u32>(st.layout.size)); }
-        std::array<i32, 5> stream_of = [cast::truncate<i32>(position.stream),
+        std::array<i32, 7> stream_of = [cast::truncate<i32>(position.stream),
             match (normal_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
             match (color_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
             match (uv_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
-            match (tangent_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, }];
+            match (tangent_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
+            match (joints_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, },
+            match (weights_stream) { std::some(i) => cast::truncate<i32>(i), std::none => -1, }];
         mut usize pool = s.pools.length();
         for (usize i : 0..s.pools.length()) {
             if (s.pools[i].key == key_index && forward_plus::same_strides(s.pools[i].strides.as_span(), strides.as_span()) && forward_plus::same_streams(s.pools[i].stream_of, stream_of)) {
@@ -382,9 +443,12 @@ namespace forward_plus {
 
         // the bounds the culling tests (triangles with 3D positions)
         mut std::math::vec4 sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);
+        mut std::math::aabb<f32> box = default;
         if (lit && forward_plus::float_format(position, 3, 3) != 0 && data.get_element_count() > 0) {
-            std::math::sphere<f32> around = GLT::render::bounds_of(data).sphere;
+            GLT::render::mesh_bounds bounds = GLT::render::bounds_of(data);
+            std::math::sphere<f32> around = bounds.sphere;
             sphere = std::math::vec4::make(around.center.x, around.center.y, around.center.z, around.radius);
+            box = bounds.box;
         }
         return std::ok(forward_plus::gpu_mesh{
             .pool = pool,
@@ -415,6 +479,10 @@ namespace forward_plus {
             .color_stream = color_stream,
             .uv_stream = uv_stream,
             .tangent_stream = tangent_stream,
+            .joints_stream = joints_stream,
+            .weights_stream = weights_stream,
+            .box = box,
+            .joint_count = joint_count,
         });
     }
 

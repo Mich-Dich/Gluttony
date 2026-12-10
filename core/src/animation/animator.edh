@@ -1,0 +1,208 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import render::scene;
+import render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Skeletons on entities: an entity with a GLT::animation::skeleton component has a pose of that skeleton, kept in its
+// skeleton_pose. Every pass the engine
+//
+//   1. samples the entity's GLT::animation::animator (if it has one, and no animation graph drives the pose) into the
+//      pose, from the skeleton's rest (sample_animations, before the game's scripts),
+//   2. lets game code change the pose: procedural motion, IK, springs (skeleton_pose::pose.locals, by bone index; a
+//      bone_ref finds the index once),
+//   3. places the bones in the entity's space and makes the skin of the entity's mesh, if the mesh is skinned
+//      (finish_poses, after the scripts and the hierarchy), and draws the bones when asked.
+//
+//     ctx.world.spawn(GLT::render::mesh::at("mesh/fox.gmesh"), GLT::animation::skeleton::at("mesh/fox.gskel"),
+//         GLT::animation::animator::play_clip("mesh/fox.ganim", fox_clip::walk), GLT::render::transform{});
+//
+// The sampling and the finishing run on the application's workers, entity by entity. Assets are shared: one copy of a
+// skeleton, of an animation asset and of a mesh's joints serves every entity (animation_cache), dropped when the asset
+// changes. A clip's events (footsteps) are in the animator_state of the pass that passed them (events_of in
+// animation::graph reads them as an enum).
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The debug layer the bones are drawn in
+    compile_time std::static_str bones_layer = "bones";
+
+    // How many entities one task of the workers poses: animation is heavy per entity, so a few dozen entities spread
+    // over every thread
+    compile_time usize entities_per_task = 4;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A skinned mesh's joints, shared by every entity drawing the mesh: their names and inverse bind matrices
+    struct mesh_joints {
+
+        std::darray<std::string>                    names = default;
+        std::darray<std::math::mat4x3>              inverse_binds = default;
+    }
+
+
+    // One copy of each skeleton, animation asset and mesh joints the entities of a world use (a world resource), by
+    // asset id; an asset that changed is dropped and loaded again by the next entity asking
+    @std::ecs::resource
+    struct animation_cache {
+
+        std::hash_map<std::uuid, std::shared_ptr<GLT::animation::skeleton_asset>> skeletons = default;
+        std::hash_map<std::uuid, std::shared_ptr<GLT::animation::animation_asset>> clip_sets = default;
+        std::hash_map<std::uuid, std::shared_ptr<GLT::animation::mesh_joints>> joints = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code (see render::register_components)
+    void register_components(mut std::ecs::world& world);
+
+
+    // Samples the animators into their entities' poses (their time moved by `seconds` while `running`; an editor's
+    // world shows the pose at the animator's time), after giving every new or changed skeleton its rest pose. Entities
+    // are sampled on `workers`; `changes` are the assets that changed this pass (their copies are dropped). The
+    // application calls it once per pass for every session, before the game's scripts
+    void sample_animations(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running);
+
+
+    // Places the bones of every pose in its entity's space, makes the skin of the entities' skinned meshes (the last
+    // pass's kept for motion vectors) and draws the bones of the skeletons that show them; entities on `workers`. The
+    // application calls it once per pass for every session, after the scripts and the hierarchy
+    void finish_poses(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers);
+
+
+    // The shared copy of the skeleton, the animation asset or the mesh joints `r` names, loaded when it isn't (with its
+    // id); none when it can't be loaded. For the modules that play poses (animation::graph)
+    std::option<(std::uuid, std::shared_ptr<GLT::animation::skeleton_asset>)> shared_skeleton(mut std::ecs::world& world,
+        mut std::asset::registry& assets, std::asset::ref<GLT::animation::skeleton_asset>& r);
+    std::option<(std::uuid, std::shared_ptr<GLT::animation::animation_asset>)> shared_clips(mut std::ecs::world& world,
+        mut std::asset::registry& assets, std::asset::ref<GLT::animation::animation_asset>& r);
+
+
+    // Drops the shared copies of the assets in `changes` that were reloaded or unloaded; true when one was
+    bool forget_changed(mut std::ecs::world& world, std::span<std::asset::change> changes);
+
+
+    // Whether asset `id` is among `changes`
+    bool changed_asset(std::span<std::asset::change> changes, std::uuid id);
+
+
+    // Where the bone `name` of `e`'s skeleton is in the world (its entity's transform times its place in the entity),
+    // as finish_poses left it; none without such a bone
+    std::option<std::math::mat4x3> bone_in_world(std::ecs::world& world, std::ecs::entity e, std::str name);
+
+
+    // The index of the bone `name` of `e`'s skeleton, for writing its pose; none without it (or before its skeleton is
+    // loaded)
+    std::option<usize> bone_index(std::ecs::world& world, std::ecs::entity e, std::str name);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // The skeleton an entity is posed with (saved as the asset's id and path). Its pose lives in skeleton_pose
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.skeleton" }
+    struct skeleton {
+
+        std::asset::ref<GLT::animation::skeleton_asset> asset = default;
+        @std::ui::label{ .text = "Show bones" }
+        bool                                        show_bones = false;
+
+        // The skeleton at `path` (a content-relative .gskel)
+        static GLT::animation::skeleton at(std::str path);
+    }
+
+
+    // Plays a clip of an animation asset on the entity's skeleton
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.animator" }
+    struct animator {
+
+        std::asset::ref<GLT::animation::animation_asset> asset = default;
+        std::string                                 clip = default;         // its name; empty: the asset's first
+        @std::ui::range{ .min = -4.0, .max = 4.0 }
+        f32                                         speed = 1.0;
+        bool                                        looping = true;
+        bool                                        playing = true;
+        @std::ui::unit{ .text = "s" }
+        f32                                         start = 0.0;            // where it starts in the clip
+
+        // Plays `clip` of the animation asset at `path` (a content-relative .ganim), looping
+        static GLT::animation::animator play(std::str path, std::str clip);
+
+        // The same with the clip named by an alternative of the program's enum E (`fox_clip::walk` plays "walk")
+        template<type E>
+        static GLT::animation::animator play_clip(std::str path, E clip);
+    }
+
+
+    // An entity's pose and what the engine made of it this pass (not saved)
+    @std::ecs::transient
+    struct skeleton_pose {
+
+        std::uuid                                   skeleton_id = default;  // the skeleton asset this pose is of
+        std::option<std::shared_ptr<GLT::animation::skeleton_asset>> skeleton = std::none;  // the shared copy, for code without the registry
+        GLT::animation::pose                        pose = default;         // what game code changes between sampling and finishing
+        std::darray<std::math::mat4x3>              model = default;        // the bones in the entity's space (finish_poses)
+        // the skin of the entity's mesh: each joint's skinning matrix as three rows (the GPU's layout), made anew every
+        // pass, so a renderer keeps this pass's without copying it
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>> skin = std::none;
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>> previous_skin = std::none;  // the pass before's (motion vectors)
+        std::uuid                                   mesh_id = default;      // the mesh the joints were bound for
+        std::uuid                                   joints_skeleton = default;  // and the skeleton
+        std::option<std::shared_ptr<GLT::animation::mesh_joints>> joints = std::none;
+        std::darray<i32>                            bone_of_joint = default;
+        bool                                        by_graph = false;       // an animation graph makes the pose: the animator leaves it
+        u64                                         poses = 0;              // passes finished
+    }
+
+
+    // A bone of an entity's skeleton by name, found once: game code keeps one (in its component) and asks it for the
+    // bone's index pass after pass; it looks again only when the entity's skeleton changes
+    struct bone_ref {
+
+        std::static_str                             name = "";
+        i32                                         index = -1;
+        std::uuid                                   skeleton = default;     // the skeleton `index` is of
+        bool                                        looked = false;         // whether `index` was looked for in it
+
+        // The bone called `name`
+        static GLT::animation::bone_ref named(std::static_str name);
+
+        // The bone's index in `e`'s skeleton; none without such a bone (or before the skeleton is loaded)
+        std::option<usize> resolve(std::ecs::world& world, std::ecs::entity e) mut;
+    }
+
+
+    // Where an animator is in its clip (not saved)
+    @std::ecs::transient
+    struct animator_state {
+
+        std::uuid                                   asset_id = default;
+        std::option<std::shared_ptr<GLT::animation::animation_asset>> clips = std::none;
+        std::string                                 clip = default;
+        usize                                       clip_index = 0;
+        std::uuid                                   skeleton_id = default;  // the skeleton `binding` was made for
+        GLT::animation::clip_binding                binding = default;
+        std::darray<u32>                            cursors = default;      // three per track (sample_from)
+        f32                                         time = 0.0;             // seconds into the clip
+        bool                                        found = false;          // whether the clip exists
+        std::darray<GLT::animation::clip_event>     events = default;       // passed in this pass, in order
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

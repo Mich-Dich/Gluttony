@@ -86,20 +86,20 @@ namespace forward_plus {
     }
 
 
-    // Binds a pool chunk's buffers: binding n holds attribute n (mesh/upload): position, normal, colour, uv, tangent;
-    // missing ones repeat the positions (their bindings aren't read)
+    // Binds a pool chunk's buffers: binding n holds attribute n (mesh/upload): position, normal, colour, uv, tangent,
+    // joints, weights; missing ones repeat the positions (their bindings aren't read)
     private void bind_chunk(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, usize pool, usize chunk) {
 
         forward_plus::mesh_pool& mp = st.pools[pool];
         forward_plus::pool_chunk& c = mp.chunks[chunk];
         u64 positions = c.streams[cast::saturate<usize>(mp.stream_of[0])].handle();
-        mut std::array<u64, 5> buffers = [positions, positions, positions, positions, positions];
-        for (usize i : 1..5) {
+        mut std::array<u64, 7> buffers = [positions, positions, positions, positions, positions, positions, positions];
+        for (usize i : 1..7) {
             if (mp.stream_of[i] >= 0) { buffers[i] = c.streams[cast::saturate<usize>(mp.stream_of[i])].handle(); }
         }
-        std::array<u64, 5> offsets = [0, 0, 0, 0, 0];
+        std::array<u64, 7> offsets = [0, 0, 0, 0, 0, 0, 0];
         unsafe {
-            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 5, &buffers[0], &offsets[0]);
+            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 7, &buffers[0], &offsets[0]);
             ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), c.indices.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
         }
     }

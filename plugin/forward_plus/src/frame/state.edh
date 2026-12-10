@@ -64,6 +64,10 @@ namespace forward_plus {
 
     compile_time u32                                                has_tangent = 8;
 
+    compile_time u32                                                has_skin = 16;                                         // joints and weights: skinned by the instance's matrices
+
+    compile_time u32                                                draw_skinned = 2;                                      // gpu_instance.flags: `skin` holds its joints' matrices (DRAW_SKINNED)
+
     compile_time u64                                                texture_idle_frames = 240;                             // A texture not used by any draw for this many frames is freed
 
     compile_time u32                                                bloom_levels = 6;
@@ -186,13 +190,15 @@ namespace forward_plus {
     }
 
 
-    // A drawn object (shader/draw.glsl, draw_instance): 80 bytes
+    // A drawn object (shader/draw.glsl, draw_instance; culling.glsl, culled_instance): 96 bytes
     struct gpu_instance {
 
         std::math::mat4                                             model = default;
         u64                                                         material = 0;           // the address of its parameter block
         u32                                                         flags = 0;
         f32                                                         alpha_cutoff = 0.5;
+        u64                                                         skin = 0;               // draw_skinned: its joints' matrices, three rows (vec4) each
+        u64                                                         padding = 0;
     }
 
 
@@ -401,6 +407,12 @@ namespace forward_plus {
         i32                                                         tangent_format = 0;
         u32                                                         tangent_offset = 0;
         u32                                                         tangent_stride = 0;
+        i32                                                         joints_format = 0;      // four unsigned integers
+        u32                                                         joints_offset = 0;
+        u32                                                         joints_stride = 0;
+        i32                                                         weights_format = 0;
+        u32                                                         weights_offset = 0;
+        u32                                                         weights_stride = 0;
         bool operator==(forward_plus::mesh_key& other) = default;
     }
 
@@ -476,7 +488,7 @@ namespace forward_plus {
 
         usize                                                       key = 0;
         std::darray<u32>                                            strides = default;
-        std::array<i32, 5>                                          stream_of = [0, -1, -1, -1, -1];    // position, normal, colour, uv, tangent
+        std::array<i32, 7>                                          stream_of = [0, -1, -1, -1, -1, -1, -1];    // position, normal, colour, uv, tangent, joints, weights
         std::darray<forward_plus::pool_chunk>                       chunks = default;
     }
 
@@ -518,15 +530,21 @@ namespace forward_plus {
         GLT::render::detail_mode                                    mode = GLT::render::detail_mode::discrete_lods;
         GLT::render::cluster_settings                               clustering = default;
         usize                                                       key = 0;                // an index into render_state.keys
-        u32                                                         attributes = 0;         // has_normal | has_color | has_uv | has_tangent
+        u32                                                         attributes = 0;         // has_normal | has_color | has_uv | has_tangent | has_skin
         bool                                                        lit = true;             // triangles: in the depth prepass, shaded
         // its bounding sphere in its own space (w < 0: unknown, never culled)
         std::math::vec4                                             sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);
+        // has_skin: its box in its own space (what the culling's posed sphere is made from) and how many joints its
+        // vertices name (an entity's skin with fewer matrices isn't used)
+        std::math::aabb<f32>                                        box = default;
+        u32                                                         joint_count = 0;
         usize                                                       position_stream = 0;
         std::option<usize>                                          normal_stream = std::none;
         std::option<usize>                                          color_stream = std::none;
         std::option<usize>                                          uv_stream = std::none;
         std::option<usize>                                          tangent_stream = std::none;
+        std::option<usize>                                          joints_stream = std::none;
+        std::option<usize>                                          weights_stream = std::none;
     }
 
 
@@ -555,6 +573,8 @@ namespace forward_plus {
         // the material of every slot of the entity's mesh, by slot (at least one), shared with the renderer's cache
         std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>> materials =
             std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(std::darray<std::shared_ptr<GLT::render::material_instance>>{});
+        // its skin this frame: three rows per joint, shared with GLT::animation::skeleton_pose.skin (none: not skinned)
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>>  skin = std::none;
     }
 
 
@@ -592,6 +612,9 @@ namespace forward_plus {
         u32                                                         instance = 0;           // its gpu_instance this frame
         u32                                                         group = u32::max;       // its command group (u32::max: drawn directly)
         u32                                                         info = 0;               // drawn directly: its draw_info
+        u32                                                         skin_first = 0;         // its skin's first joint in the frame's skins
+        u32                                                         skin_count = 0;         // its joints; 0: not skinned
+        u32                                                         skin_source = 0;        // its skin in render_state.skins
     }
 
 
@@ -679,6 +702,8 @@ namespace forward_plus {
         // the particles, farthest first (one quad each, an instance of a 6-vertex draw)
         forward_plus::slot_buffer                                   particles;
         u32                                                         particle_count = 0;
+        // the skinned instances' matrices (three vec4 rows each), every skin one after another
+        forward_plus::slot_buffer                                   skins;
     }
 
 
@@ -796,6 +821,8 @@ namespace forward_plus {
         GLT::render::post_process                                   post = default;                     // the camera's exposure, bloom and finish
         u32                                                         bloom_levels = 6;                   // the settings' most bloom levels
         usize                                                       last_arena = 0;                     // the parameter blocks' bytes last frame
+        std::darray<std::shared_ptr<std::darray<std::math::vec4>>> skins = default;   // this frame's skins, one after another
+        u32                                                         skin_joints = 0;                    // their joints together
         forward_plus::quality                                       occlusion_quality = forward_plus::quality::medium;
         f32                                                         frame_seconds = 0.0;                // the pass's time (exposure adaptation)
         std::option<forward_plus::preview_frame>                    preview = std::none;

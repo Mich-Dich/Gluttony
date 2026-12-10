@@ -1,0 +1,260 @@
+import std;
+import render::scene;
+import render::shapes;
+import render::mesh;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::animator;
+
+
+
+// Skeletal animation without a window: a skeleton made in code (and refused when its tree is wrong), a clip sampled
+// between its keys, poses placed in the entity's space and blended, skinning matrices (the identity at rest), the
+// three assets saved and loaded again (skeleton, animation, a skinned mesh), and an entity posed by the engine's two
+// passes (its animator's time, the clip's events across a loop, the bones drawn). `edaxc test` in core runs it
+
+namespace m = std::math;
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+bool near(f32 a, f32 b) { return (a - b).abs() < 0.001; }
+
+
+bool near3(m::vec3 a, m::vec3 b) { return near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z); }
+
+
+// A leg: hips at 1 m, a thigh bone 0.5 m below, a shin 0.5 m below that
+GLT::animation::skeleton_asset leg() {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("hips", m::transform::from_translation(m::vec3::make(0.0, 1.0, 0.0))));
+    bones.push(GLT::animation::bone::child("knee", 0, m::transform::from_translation(m::vec3::make(0.0, -0.5, 0.0))));
+    bones.push(GLT::animation::bone::child("foot", 1, m::transform::from_translation(m::vec3::make(0.0, -0.5, 0.0))));
+    return GLT::animation::skeleton_asset::make(move bones).expect("a valid leg");
+}
+
+
+// The knee bending 90° around x over one second, the hips rising 0.1 m; steps at 0.25 s and 0.75 s
+GLT::animation::animation_asset bend() {
+
+    mut GLT::animation::bone_track hips = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    hips.translation.times.push(0.0);
+    hips.translation.times.push(1.0);
+    hips.translation.values.push(m::vec3::make(0.0, 1.0, 0.0));
+    hips.translation.values.push(m::vec3::make(0.0, 1.1, 0.0));
+    mut GLT::animation::bone_track knee = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    knee.bone = std::string::from("knee");
+    knee.rotation.times.push(0.0);
+    knee.rotation.times.push(1.0);
+    knee.rotation.values.push(m::quat{});
+    knee.rotation.values.push(m::quat::rotation_x(m::deg(90.0)));
+    mut GLT::animation::bone_track tail = GLT::animation::bone_track{ .bone = std::string::from("tail") };    // a bone the leg hasn't
+    tail.rotation.times.push(0.0);
+    tail.rotation.values.push(m::quat{});
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from("bend"), .duration = 1.0 };
+    clip.tracks.push(move hips);
+    clip.tracks.push(move knee);
+    clip.tracks.push(move tail);
+    clip.events.push(GLT::animation::clip_event{ .time = 0.25, .name = std::string::from("step"), .value = 1.0 });
+    clip.events.push(GLT::animation::clip_event{ .time = 0.75, .name = std::string::from("step"), .value = 2.0 });
+    mut GLT::animation::animation_asset out = default;
+    out.clips.push(move clip);
+    return out;
+}
+
+
+// A skinned strip along the leg: two vertices per bone, each following its bone fully
+GLT::render::mesh_asset skinned_strip(GLT::animation::skeleton_asset& body) {
+
+    std::array<GLT::render::shapes::vertex, 6> corners = [
+        GLT::render::shapes::vertex{ .position = m::vec3::make(-0.1, 1.0, 0.0) },
+        GLT::render::shapes::vertex{ .position = m::vec3::make(0.1, 1.0, 0.0) },
+        GLT::render::shapes::vertex{ .position = m::vec3::make(-0.1, 0.5, 0.0) },
+        GLT::render::shapes::vertex{ .position = m::vec3::make(0.1, 0.5, 0.0) },
+        GLT::render::shapes::vertex{ .position = m::vec3::make(-0.1, 0.0, 0.0) },
+        GLT::render::shapes::vertex{ .position = m::vec3::make(0.1, 0.0, 0.0) }];
+    std::array<u32, 12> indices = [0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5];
+    GLT::render::mesh_asset plain = GLT::render::mesh_asset::make(GLT::render::topology::triangles, corners.as_span(), indices.as_span());
+    mut std::darray<GLT::render::skin_vertex> weights = default;
+    for (usize i : 0..6) {
+        u16 joint = cast::truncate<u16>(i / 2);
+        weights.push(GLT::render::skin_vertex{ .joints = [joint, 0, 0, 0], .weights = m::vec4::make(1.0, 0.0, 0.0, 0.0) });
+    }
+    // joints in another order than the bones, found by name
+    std::array<std::str, 3> names = ["hips", "knee", "foot"];
+    GLT::animation::pose rest = GLT::animation::rest_pose(body);
+    mut std::darray<m::mat4x3> model = default;
+    GLT::animation::model_space(body, rest, mut model);
+    mut GLT::render::mesh_skin skin = default;
+    for (usize j : 0..3) {
+        skin.joints.push(GLT::render::skin_joint{ .name = std::string::from(names[j]), .inverse_bind = m::inverse(model[j]) });
+    }
+    return GLT::render::mesh_asset::skinned(move plain, weights.as_span(), move skin).expect("weights for every vertex");
+}
+
+
+i32 main() {
+
+    // a skeleton's tree is checked
+    {
+        mut std::darray<GLT::animation::bone> late = default;
+        late.push(GLT::animation::bone::child("knee", 1, m::transform{}));
+        late.push(GLT::animation::bone::root("hips", m::transform{}));
+        run_time check (GLT::animation::skeleton_asset::make(move late).is_error()) else "a parent after its child is refused";
+        mut std::darray<GLT::animation::bone> twice = default;
+        twice.push(GLT::animation::bone::root("hips", m::transform{}));
+        twice.push(GLT::animation::bone::child("hips", 0, m::transform{}));
+        run_time check (GLT::animation::skeleton_asset::make(move twice).is_error()) else "a name twice is refused";
+    }
+
+    GLT::animation::skeleton_asset body = leg();
+    GLT::animation::animation_asset set = bend();
+    GLT::animation::animation_clip& clip = set.clips[0];
+    run_time check (GLT::animation::validate_clip(clip).is_none()) else "the clip is valid";
+
+    // sampling: halfway the knee is bent 45°, the hips risen 0.05 m; the track of a missing bone is left out
+    GLT::animation::clip_binding binding = GLT::animation::bind(clip, body);
+    run_time check (binding.bound == 2 && binding.bone_of_track[2] == -1) else "two tracks bound";
+    mut GLT::animation::pose p = GLT::animation::rest_pose(body);
+    GLT::animation::sample(clip, binding, 0.5, mut p);
+    run_time check (near(p.locals[0].translation.y, 1.05)) else "the hips halfway up";
+    run_time check (near(cast<f32>(m::angle(m::quat{}, p.locals[1].rotation)) * 57.29578, 45.0)) else "the knee halfway bent";
+    run_time check (near3(p.locals[2].translation, m::vec3::make(0.0, -0.5, 0.0))) else "the foot as it rests";
+
+    // placed: at the end the knee is bent 90° around x, so the foot points forward (-z)
+    mut GLT::animation::pose bent = GLT::animation::rest_pose(body);
+    GLT::animation::sample(clip, binding, 5.0, mut bent);                  // clamped to the end
+    mut std::darray<m::mat4x3> model = default;
+    GLT::animation::model_space(body, bent, mut model);
+    run_time check (near3(model[1].c3, m::vec3::make(0.0, 0.6, 0.0))) else "the knee under the risen hips";
+    run_time check (near3(model[2].c3, m::vec3::make(0.0, 0.6, -0.5))) else "the foot forward of the knee";
+
+    // blending rest and bent halfway is the halfway sample (the rotation by nlerp is near it)
+    mut GLT::animation::pose half = default;
+    GLT::animation::blend(GLT::animation::rest_pose(body), bent, 0.5, mut half);
+    run_time check (near(half.locals[0].translation.y, 1.05)) else "blended hips";
+
+    // skinning: at rest every joint's matrix is the identity; bent, the foot's vertices follow the foot
+    GLT::render::mesh_asset strip = skinned_strip(body);
+    GLT::render::mesh_skin skin = match (strip.skin) {
+        std::some(s) => s.clone(),
+        std::none => std::panic("the strip is skinned"),
+    };
+    mut std::darray<std::string> joint_names = default;
+    for (GLT::render::skin_joint& j : skin.joints) { joint_names.push(j.name.clone()); }
+    mut std::darray<i32> bone_of_joint = default;
+    run_time check (GLT::animation::bind_joints(body, joint_names.as_span(), mut bone_of_joint) == 3) else "every joint has its bone";
+    mut std::darray<m::mat4x3> inverse_binds = default;
+    for (GLT::render::skin_joint& j : skin.joints) { inverse_binds.push(j.inverse_bind); }
+    mut std::darray<m::mat4x3> rest_model = default;
+    GLT::animation::model_space(body, GLT::animation::rest_pose(body), mut rest_model);
+    mut std::darray<m::mat4x3> skins = default;
+    GLT::animation::skin_matrices(rest_model.as_span(), bone_of_joint.as_span(), inverse_binds.as_span(), mut skins);
+    for (m::mat4x3& s : skins) { run_time check (m::approx_equal(s, m::mat4x3::identity(), 0.0001)) else "the identity at rest"; }
+    GLT::animation::skin_matrices(model.as_span(), bone_of_joint.as_span(), inverse_binds.as_span(), mut skins);
+    m::vec3 foot_vertex = m::transform_point(skins[2], m::vec3::make(0.1, 0.0, 0.0));
+    run_time check (near3(foot_vertex, m::vec3::make(0.1, model[2].c3.y, model[2].c3.z))) else "the foot's vertex at the foot";
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-animation-test-{stamp}").as_str();
+    {
+        // saved and loaded again
+        {
+            mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+            GLT::render::register_meshes(mut assets);
+            GLT::animation::register_animation(mut assets);
+            std::asset::ref<GLT::animation::skeleton_asset> s = assets.add(body.clone(), "rig/leg.gskel", "").expect("added");
+            assets.save(s.asset()).expect("saved");
+            std::asset::ref<GLT::animation::animation_asset> a = assets.add(set.clone(), "rig/leg.ganim", "").expect("added");
+            assets.save(a.asset()).expect("saved");
+            std::asset::ref<GLT::render::mesh_asset> mr = assets.add(skinned_strip(body), "rig/leg.gmesh", "").expect("added");
+            assets.save(mr.asset()).expect("saved");
+        }
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::animation::register_animation(mut assets);
+        std::asset::ref<GLT::animation::skeleton_asset> again_ref = assets.load<GLT::animation::skeleton_asset>("rig/leg.gskel").expect("loads");
+        GLT::animation::skeleton_asset& again = assets.get(again_ref).expect("loaded");
+        run_time check (again.length() == 3 && again.bones[2].parent == 1 && again.bones[2].name.as_str() == "foot") else "the skeleton again";
+        std::asset::ref<GLT::animation::animation_asset> clips_ref = assets.load<GLT::animation::animation_asset>("rig/leg.ganim").expect("loads");
+        GLT::animation::animation_asset& clips = assets.get(clips_ref).expect("loaded");
+        run_time check (clips.clips.length() == 1 && clips.clips[0].events.length() == 2 && clips.clips[0].tracks[1].rotation.values.length() == 2) else "the clips again";
+        std::asset::ref<GLT::render::mesh_asset> mesh_ref = assets.load<GLT::render::mesh_asset>("rig/leg.gmesh").expect("loads");
+        GLT::render::mesh_asset& mesh = assets.get(mesh_ref).expect("loaded");
+        std::span<GLT::render::stream> streams = (*mesh.data).get_streams();
+        run_time check (streams.length() == 2 && streams[1].name.as_str() == "skin" && streams[1].count == 6) else "the weights again";
+        run_time check (match (mesh.skin) { std::some(s) => s.joints.length() == 3, std::none => false, }) else "the joints again";
+
+        // an entity posed by the engine: its animator plays the clip, looping (on a pool of workers)
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        std::darray<std::asset::change> no_changes = default;
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        world.register_component<GLT::render::mesh>();
+        GLT::animation::register_components(mut world);
+        std::ecs::entity e = world.spawn(GLT::render::mesh::at("rig/leg.gmesh"), GLT::animation::skeleton::at("rig/leg.gskel"),
+            GLT::animation::animator::play("rig/leg.ganim", "bend"), GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(5.0, 0.0, 0.0)) });
+        mut std::darray<f32> steps = default;
+        for (u32 pass : 0..12) {
+            GLT::animation::sample_animations(mut world, mut assets, no_changes.as_span(), pool, 0.1, true);
+            for (GLT::animation::clip_event& ev : world.get<GLT::animation::animator_state>(e).events) { steps.push(ev.value); }
+            GLT::animation::finish_poses(mut world, mut assets, no_changes.as_span(), pool);
+            world.update();
+        }
+        // 1.2 s: steps at 0.25 and 0.75; the loop's next one (at 1.25) not yet
+        run_time check (steps.length() == 2 && steps[0] == 1.0 && steps[1] == 2.0) else "the steps passed, in order";
+        GLT::animation::skeleton_pose& posed = world.get<GLT::animation::skeleton_pose>(e);
+        usize skin_rows = match (posed.skin) { std::some(s) => (*s).length(), std::none => 0, };
+        usize previous_rows = match (posed.previous_skin) { std::some(s) => (*s).length(), std::none => 0, };
+        run_time check (skin_rows == 3 * 3 && previous_rows == 3 * 3 && posed.poses == 12) else "skinned every pass (three rows a joint)";
+        f32 t = world.get<GLT::animation::animator_state>(e).time;
+        run_time check (near(t, 0.2)) else "the time wrapped around";
+        m::mat4x3 foot = GLT::animation::bone_in_world(world, e, "foot").expect("a foot");
+        run_time check (near(foot.c3.x, 5.0)) else "the foot in the world";
+        run_time check (GLT::animation::bone_index(world, e, "knee").value_or(9) == 1) else "the knee's index";
+        mut GLT::animation::bone_ref knee = GLT::animation::bone_ref::named("knee");
+        run_time check (knee.resolve(world, e).value_or(9) == 1 && knee.resolve(world, e).value_or(9) == 1) else "the knee found once by its bone_ref";
+        mut GLT::animation::bone_ref tail = GLT::animation::bone_ref::named("tail");
+        run_time check (tail.resolve(world, e).is_none() && tail.looked) else "no tail, and not looked for again";
+
+        // game code changes the pose between the passes: a knee held straight
+        GLT::animation::sample_animations(mut world, mut assets, no_changes.as_span(), pool, 0.0, true);
+        world.get_mut_unmarked<GLT::animation::skeleton_pose>(e).pose.locals[1].rotation = m::quat{};
+        GLT::animation::finish_poses(mut world, mut assets, no_changes.as_span(), pool);
+        run_time check (near(GLT::animation::bone_in_world(world, e, "foot").expect("a foot").c3.z, 0.0)) else "the pose game code set";
+
+        // the bones drawn when asked: two bones, a cross per joint
+        world.get_mut<GLT::animation::skeleton>(e).show_bones = true;
+        GLT::animation::sample_animations(mut world, mut assets, no_changes.as_span(), pool, 0.0, true);
+        GLT::animation::finish_poses(mut world, mut assets, no_changes.as_span(), pool);
+        GLT::render::debug_draw& draw = world.resource<GLT::render::debug_draw>();
+        mut usize lines = 0;
+        for (GLT::render::debug_layer& l : draw.layers) {
+            if (l.name.as_str() == GLT::animation::bones_layer) {
+                for (GLT::render::debug_batch& b : l.batches) { lines += b.lines.length() / 2; }
+            }
+        }
+        run_time check (lines == 2 + 3 * 3) else "two bones and three joint crosses";
+    }
+    remove_tree(root);
+    std::println("animation_test: ok");
+    return 0;
+}

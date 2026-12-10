@@ -1,0 +1,299 @@
+import std;
+import render::scene;
+import physics::body;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::animator;
+import animation::ik;
+
+
+
+// Inverse kinematics without a window: a leg reaching a target (as far as it reaches, bending towards a pole or the
+// way it bent, its foot keeping its turn, half way by weight), a head looking at a point within a limit, a tail
+// reaching a point (FABRIK, its bones keeping their lengths), and entities solved by the engine's pass: a goal moving a
+// leg of an entity placed in the world, and feet put on uneven ground found by rays (a simulation standing in for the
+// physics plugin: a step up under one foot, a dip under the other lowering the hips). `edaxc test` in core runs it
+
+namespace m = std::math;
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+bool near(f32 a, f32 b, f32 within) { return (a - b).abs() < within; }
+
+
+bool near3(m::vec3 a, m::vec3 b, f32 within) { return m::length(a - b) < within; }
+
+
+f32 degrees_between(m::vec3 a, m::vec3 b) {
+
+    return cast<f32>(m::to_degrees(m::acos(m::dot(m::normalize(a), m::normalize(b)).max(-1.0).min(1.0))));
+}
+
+
+// A body: hips at 1 m; two legs (hip, knee 0.5 m below, ankle 0.5 m below that) 0.2 m to each side, the knees bent a
+// little forward; a spine with a head; a tail of five bones going back
+GLT::animation::skeleton_asset creature() {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("hips", m::transform::from_translation(m::vec3::make(0.0, 1.0, 0.0))));
+    for (u32 side : 0..2) {
+        f32 x = if (side == 0) { -0.2 } else { 0.2 };
+        std::str hip = if (side == 0) { "hip_l" } else { "hip_r" };
+        std::str knee = if (side == 0) { "knee_l" } else { "knee_r" };
+        std::str ankle = if (side == 0) { "ankle_l" } else { "ankle_r" };
+        bones.push(GLT::animation::bone::child(hip, 0, m::transform::from_translation(m::vec3::make(x, 0.0, 0.0))));
+        i32 h = cast::truncate<i32>(bones.length() - 1);
+        bones.push(GLT::animation::bone::child(knee, h, m::transform{ .translation = m::vec3::make(0.0, -0.5, 0.0),
+            .rotation = m::quat::rotation_x(m::deg(-10.0)) }));
+        i32 k = cast::truncate<i32>(bones.length() - 1);
+        bones.push(GLT::animation::bone::child(ankle, k, m::transform{ .translation = m::vec3::make(0.0, -0.5, 0.0),
+            .rotation = m::quat::rotation_x(m::deg(10.0)) }));
+    }
+    bones.push(GLT::animation::bone::child("spine", 0, m::transform::from_translation(m::vec3::make(0.0, 0.5, 0.0))));
+    bones.push(GLT::animation::bone::child("head", 7, m::transform::from_translation(m::vec3::make(0.0, 0.3, 0.0))));
+    mut i32 at = 0;
+    for (u32 i : 0..5) {
+        bones.push(GLT::animation::bone::child(std::format(f"tail{i}").as_str(), at, m::transform::from_translation(m::vec3::make(0.0, 0.0, -0.2))));
+        at = cast::truncate<i32>(bones.length() - 1);
+    }
+    return GLT::animation::skeleton_asset::make(move bones).expect("a creature");
+}
+
+
+m::vec3 bone_at(GLT::animation::skeleton_asset& s, GLT::animation::pose& p, usize bone) {
+
+    mut std::darray<m::mat4x3> model = default;
+    GLT::animation::model_space(s, p, mut model);
+    return model[bone].c3;
+}
+
+
+// The ground the stand-in simulation's rays hit: 0.3 m up right of x = 0.1, 0.2 m down left of x = -0.1, flat between
+f32 ground_at(f64 x) {
+
+    if (x > 0.1) { return 0.3; }
+    if (x < -0.1) { return -0.2; }
+    return 0.0;
+}
+
+
+// A simulation with nothing but that ground
+class stepped_ground : GLT::physics::simulation {
+public:
+
+    u32 rays = 0;
+
+    void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override { }
+    std::option<f32> step_due() override { return std::none; }
+    void step(mut std::event::router& events) mut override { }
+    void end_pass(mut std::ecs::world& world) mut override { }
+    void stop(mut std::ecs::world& world) mut override { }
+
+    std::option<GLT::physics::hit> cast_ray(GLT::physics::ray r) override {
+
+        f64 h = cast<f64>(ground_at(r.origin.x));
+        f64 dy = cast<f64>(r.direction.y);
+        if (dy >= 0.0) { return std::none; }
+        f64 t = (h - r.origin.y) / dy;
+        if (t < 0.0 || t > 1.0) { return std::none; }
+        return std::some(GLT::physics::hit{
+            .fraction = cast::round<f32>(t),
+            .point = m::vec3<f64>::make(r.origin.x, h, r.origin.z),
+            .normal = m::vec3::make(0.0, 1.0, 0.0),
+        });
+    }
+
+    void cast_ray_all(GLT::physics::ray r, mut std::darray<GLT::physics::hit>& out) override { }
+    void overlap_sphere(m::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out) override { }
+    bool has_body(std::ecs::entity e) override { return false; }
+    u32 body_count() override { return 0; }
+    u32 active_body_count() override { return 0; }
+    std::option<GLT::physics::body_state> state_of(std::ecs::entity e) override { return std::none; }
+    std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e) override { return std::none; }
+    std::option<m::vec3> velocity_at(std::ecs::entity e, m::vec3<f64> at) override { return std::none; }
+    void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut override { }
+    void add_impulse(std::ecs::entity e, m::vec3 impulse) mut override { }
+    void add_impulse_at(std::ecs::entity e, m::vec3 impulse, m::vec3<f64> at) mut override { }
+    void add_angular_impulse(std::ecs::entity e, m::vec3 impulse) mut override { }
+    void add_force(std::ecs::entity e, m::vec3 force) mut override { }
+    void add_force_at(std::ecs::entity e, m::vec3 force, m::vec3<f64> at) mut override { }
+    void add_torque(std::ecs::entity e, m::vec3 torque) mut override { }
+    void wake_up(std::ecs::entity e) mut override { }
+    bool has_joint(std::ecs::entity e) override { return false; }
+    void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut override { }
+}
+
+
+i32 main() {
+
+    GLT::animation::skeleton_asset body = creature();
+    GLT::animation::pose rest = GLT::animation::rest_pose(body);
+    usize hip = body.find("hip_l").expect("hip");
+    usize knee = body.find("knee_l").expect("knee");
+    usize ankle = body.find("ankle_l").expect("ankle");
+    mut std::darray<m::quat> before = default;
+    GLT::animation::model_rotations(body, rest, mut before);
+
+    // a leg reaching a target, its foot keeping its turn
+    {
+        mut GLT::animation::pose p = rest.clone();
+        m::vec3 target = m::vec3::make(-0.1, 0.3, 0.3);
+        run_time check (GLT::animation::solve_two_bone(body, mut p, hip, knee, ankle, target, std::none, 1.0)) else "a limb";
+        m::vec3 reached = bone_at(body, p, ankle);
+        std::println(f"ik: the ankle at {reached.x} {reached.y} {reached.z}");
+        run_time check (near3(reached, target, 0.001)) else "the ankle reaches the target";
+        run_time check (near(m::length(bone_at(body, p, knee) - bone_at(body, p, hip)), 0.5, 0.0001)
+            && near(m::length(reached - bone_at(body, p, knee)), 0.5, 0.0001)) else "the bones keep their lengths";
+        mut std::darray<m::quat> after = default;
+        GLT::animation::model_rotations(body, p, mut after);
+        run_time check (m::dot(after[ankle], before[ankle]).abs() > 0.9999) else "the foot keeps its turn in the entity's space";
+        m::vec3 bend_before = m::cross(bone_at(body, rest, ankle) - bone_at(body, rest, hip), bone_at(body, rest, knee) - bone_at(body, rest, hip));
+        m::vec3 bend_after = m::cross(reached - bone_at(body, p, hip), bone_at(body, p, knee) - bone_at(body, p, hip));
+        run_time check (m::dot(bend_before, bend_after) > 0.0) else "the knee bends the way it did";
+        // out of reach: stretched towards it
+        mut GLT::animation::pose far = rest.clone();
+        _ = GLT::animation::solve_two_bone(body, mut far, hip, knee, ankle, m::vec3::make(-0.2, -5.0, 0.0), std::none, 1.0);
+        m::vec3 stretched = bone_at(body, far, ankle);
+        run_time check (near(m::length(stretched - bone_at(body, far, hip)), 1.0, 0.001) && near(stretched.x, -0.2, 0.001) && near(stretched.y, 0.0, 0.001)) else "stretched to the full length";
+        // a pole behind: the knee bends back
+        mut GLT::animation::pose back = rest.clone();
+        _ = GLT::animation::solve_two_bone(body, mut back, hip, knee, ankle, m::vec3::make(-0.2, 0.3, 0.0), std::some(m::vec3::make(-0.2, 0.5, -2.0)), 1.0);
+        run_time check (bone_at(body, back, knee).z < bone_at(body, back, hip).z - 0.05 && near3(bone_at(body, back, ankle), m::vec3::make(-0.2, 0.3, 0.0), 0.001))
+            else "towards the pole";
+        // half the weight: on the way
+        mut GLT::animation::pose half = rest.clone();
+        _ = GLT::animation::solve_two_bone(body, mut half, hip, knee, ankle, target, std::none, 0.5);
+        f32 left = m::length(bone_at(body, half, ankle) - target);
+        run_time check (left > 0.01 && left < m::length(bone_at(body, rest, ankle) - target)) else "half way by weight";
+        run_time check (!GLT::animation::solve_two_bone(body, mut half, hip, ankle, knee, target, std::none, 1.0)) else "not a limb in that order";
+    }
+
+    // a head looking at a point, within a limit
+    {
+        usize head = body.find("head").expect("head");
+        m::vec3 forward = m::vec3::make(0.0, 0.0, 1.0);
+        m::vec3 at = bone_at(body, rest, head);
+        mut GLT::animation::pose p = rest.clone();
+        GLT::animation::solve_look_at(body, mut p, head, forward, at + m::vec3::make(1.0, 0.0, 1.0), m::deg(90.0), 1.0);
+        mut std::darray<m::quat> turned = default;
+        GLT::animation::model_rotations(body, p, mut turned);
+        run_time check (degrees_between(turned[head] * forward, m::vec3::make(1.0, 0.0, 1.0)) < 0.1) else "the head looks at it";
+        mut GLT::animation::pose limited = rest.clone();
+        GLT::animation::solve_look_at(body, mut limited, head, forward, at + m::vec3::make(1.0, 0.0, 0.0), m::deg(30.0), 1.0);
+        GLT::animation::model_rotations(body, limited, mut turned);
+        run_time check (near(degrees_between(turned[head] * forward, forward), 30.0, 0.1)) else "no further than the limit";
+    }
+
+    // a tail reaching a point
+    {
+        mut std::darray<usize> tail = default;
+        for (u32 i : 0..5) { tail.push(body.find(std::format(f"tail{i}").as_str()).expect("tail")); }
+        mut GLT::animation::pose p = rest.clone();
+        m::vec3 target = m::vec3::make(0.4, 1.3, -0.6);
+        run_time check (GLT::animation::solve_chain(body, mut p, tail.as_span(), target, 20, 0.001, 1.0)) else "a chain";
+        m::vec3 tip = bone_at(body, p, tail[4]);
+        run_time check (near3(tip, target, 0.002)) else "the tail's tip reaches it";
+        for (usize i : 1..5) {
+            run_time check (near(m::length(bone_at(body, p, tail[i]) - bone_at(body, p, tail[i - 1])), 0.2, 0.0001)) else "the tail keeps its lengths";
+        }
+    }
+
+    // entities solved by the engine's pass
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-ik-test-{stamp}").as_str();
+    {
+        {
+            mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+            GLT::animation::register_animation(mut assets);
+            assets.save(assets.add(body.clone(), "rig/creature.gskel", "").expect("added").asset()).expect("saved");
+        }
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::animation::register_animation(mut assets);
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        std::darray<std::asset::change> none = default;
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::animation::register_components(mut world);
+        GLT::animation::register_ik_components(mut world);
+
+        // a goal: the left leg of an entity 5 m along x reaching a point of the world
+        mut GLT::animation::ik goals = default;
+        goals.goals.push(GLT::animation::ik_goal::limb("ankle_l", m::vec3::make(4.9, 0.4, 0.2)));
+        std::ecs::entity e = world.spawn(GLT::animation::skeleton::at("rig/creature.gskel"),
+            GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(5.0, 0.0, 0.0)) }, move goals);
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.1, true);
+        GLT::animation::solve_ik(mut world, pool, 0.1);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        m::mat4x3 foot = GLT::animation::bone_in_world(world, e, "ankle_l").expect("an ankle");
+        run_time check (near3(foot.c3, m::vec3::make(4.9, 0.4, 0.2), 0.001)) else "the goal's target reached in the world";
+        world.get_mut<GLT::animation::ik>(e).goals[0].target = m::vec3::make(5.0, 0.2, -0.3);
+        world.update();
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.1, true);
+        GLT::animation::solve_ik(mut world, pool, 0.1);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        run_time check (near3(GLT::animation::bone_in_world(world, e, "ankle_l").expect("an ankle").c3, m::vec3::make(5.0, 0.2, -0.3), 0.001))
+            else "the target moved by game code";
+
+        // feet on uneven ground: a step up under the right foot, then a dip under the left one
+        world.set_resource(GLT::physics::scene{ .simulation = std::unique_ptr<stepped_ground>::make(stepped_ground{}) });
+        std::array<std::str, 2> feet = ["ankle_l", "ankle_r"];
+        mut GLT::animation::foot_placement placing = GLT::animation::foot_placement::on(feet.as_span(), "hips");
+        placing.smoothing = 0.0;
+        std::ecs::entity walker = world.spawn(GLT::animation::skeleton::at("rig/creature.gskel"),
+            GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(0.15, 0.0, 0.0)) }, move placing);
+        world.update();
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.1, true);
+        GLT::animation::solve_ik(mut world, pool, 0.1);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        mut f32 left_y = GLT::animation::bone_in_world(world, walker, "ankle_l").expect("left").c3.y;
+        mut f32 right_y = GLT::animation::bone_in_world(world, walker, "ankle_r").expect("right").c3.y;
+        mut f32 hips_y = GLT::animation::bone_in_world(world, walker, "hips").expect("hips").c3.y;
+        std::println(f"ik: on a step: left ankle {left_y}, right ankle {right_y}, hips {hips_y}");
+        f32 stands = bone_at(body, rest, ankle).y;              // the ankle's height as animated (the knee a little bent)
+        run_time check (near(left_y, stands, 0.001) && near(right_y, stands + 0.3, 0.001) && near(hips_y, 1.0, 0.001))
+            else "the right foot up the step, the hips as they were";
+        // further left: the left foot over the dip, the hips lowered so it reaches
+        world.get_mut<GLT::render::transform>(walker).world = m::mat4x3::translation(m::vec3::make(-0.15, 0.0, 0.0));
+        world.update();
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.1, true);
+        GLT::animation::solve_ik(mut world, pool, 0.1);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        left_y = GLT::animation::bone_in_world(world, walker, "ankle_l").expect("left").c3.y;
+        right_y = GLT::animation::bone_in_world(world, walker, "ankle_r").expect("right").c3.y;
+        hips_y = GLT::animation::bone_in_world(world, walker, "hips").expect("hips").c3.y;
+        std::println(f"ik: over a dip: left ankle {left_y}, right ankle {right_y}, hips {hips_y}");
+        run_time check (near(left_y, stands - 0.2, 0.001) && near(right_y, stands, 0.001) && near(hips_y, 0.8, 0.001))
+            else "the hips lowered, both feet on the ground";
+        // smoothed: half a way after a few passes, not at once
+        world.get_mut<GLT::animation::foot_placement>(walker).smoothing = 4.0;
+        world.get_mut<GLT::render::transform>(walker).world = m::mat4x3::translation(m::vec3::make(0.15, 0.0, 0.0));
+        world.update();
+        GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.02, true);
+        GLT::animation::solve_ik(mut world, pool, 0.02);
+        GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+        f32 moving = GLT::animation::bone_in_world(world, walker, "ankle_r").expect("right").c3.y;
+        std::println(f"ik: smoothed, a pass after the step appeared: right ankle {moving}");
+        run_time check (moving > stands + 0.001 && moving < stands + 0.29) else "the springs smooth the feet";
+    }
+    remove_tree(root);
+    std::println("ik: every check passed");
+    return 0;
+}

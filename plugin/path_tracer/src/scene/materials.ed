@@ -23,6 +23,10 @@ namespace path_tracer {
 
     private compile_time std::str ray_tracing_extension = "#extension GL_EXT_ray_tracing : require\n";
 
+    // What stands in for a material in the shared skinning pipeline (deform.comp without vertex()): an empty block
+    private compile_time std::str no_material =
+        "layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer material_parameters {\n    uint unused;\n};\nmaterial_parameters params;\n";
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -204,6 +208,39 @@ namespace path_tracer {
     }
 
 
+    // The shared skinning pipeline (render_state.skin_deform), made the first time a skinned mesh's material has no
+    // vertex(); false when it can't be (said once)
+    private bool skin_pipeline(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
+        mut path_tracer::instance_context& ctx) {
+
+        if (s.skin_deform.is_some()) { return true; }
+        if (s.skin_failed) { return false; }
+        mut std::string source = std::string::from(path_tracer::shader_header);
+        source.push_str(s.device_defines.as_str());
+        path_tracer::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
+        path_tracer::append_file(mut source, "path_tracer/common.glsl", std::embed_text("../../shader/common.glsl"));
+        path_tracer::append_file(mut source, "path_tracer/textures.glsl", std::embed_text("../../shader/textures.glsl"));
+        source.push_str(path_tracer::no_material);
+        path_tracer::append_file(mut source, "path_tracer/deform.comp", std::embed_text("../../shader/deform.comp"));
+        std::result<vk::pipeline<GLT::platform::vulkan>, std::string> made = match (path_tracer::compile_text(g, mut ctx.compiler,
+            source.as_str(), "path_tracer/skin", shaders::stage::compute)) {
+            std::ok(skinning) => vk::pipeline<GLT::platform::vulkan>::make_compute(g, s.deform_layout.handle(), skinning.handle(), "main", 0),
+            std::error(why) => std::error(move why),
+        };
+        match (move made) {
+            std::ok(p) => {
+                s.skin_deform = std::some(move p);
+                return true;
+            },
+            std::error(why) => {
+                std::log::warn(f"path tracer: skinned meshes are traced in their rest: {why.as_str()}");
+                s.skin_failed = true;
+                return false;
+            },
+        }
+    }
+
+
     // The table index of `t` on the GPU: uploaded (every mip) the first time
     private std::result<u32, std::string> texture_index(vk::device<GLT::platform::vulkan>& g,
         mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
@@ -326,6 +363,8 @@ namespace path_tracer {
         s.structure_instances.clear();
         s.triangles = 0;
         s.deform_jobs.clear();
+        s.skins.clear();
+        s.skin_joints = 0;
         s.emission_jobs.clear();
         s.emitters.clear();
         s.emitter_triangles = 0;
@@ -345,6 +384,18 @@ namespace path_tracer {
             // structures built from the copy (which is relative to the camera already: the instances aren't moved)
             mut bool moved = false;
             mut bool had_last_frame = false;            // the other slot's copy is last frame's
+            // a skinned mesh posed: moved by its skin (deform.comp), with its material's vertex() when it has one, else
+            // by the shared skinning pipeline
+            usize have = match (p.skin) {
+                std::some(rows) => (*rows).length() / 3,
+                std::none => 0,
+            };
+            bool skinnable = match (s.meshes.get(p.entity)) {
+                std::some(mesh) => mesh.skin.is_some() && have > 0 && cast<usize>(mesh.joint_count) <= have,
+                std::none => false,
+            };
+            u32 skin_first = s.skin_joints;
+            u32 skin_count = if (skinnable) { cast::truncate<u32>(have) } else { 0 };
             {
                 u32 first_slot = match (s.meshes.get(p.entity)) {
                     std::some(mesh) => mesh.parts[0].material_slot,
@@ -353,13 +404,26 @@ namespace path_tracer {
                 mut std::shared_ptr<GLT::render::material_instance> mover = slots[cast<usize>(first_slot).min(slots.length() - 1)].clone();
                 match (path_tracer::variant_for(g, mut s, mut ctx, *mover)) {
                     std::some(v) => {
-                        if (s.variants[v].deform.is_some()) {
+                        bool own = s.variants[v].deform.is_some();
+                        if (own || (skinnable && path_tracer::skin_pipeline(g, mut s, mut ctx))) {
                             had_last_frame = path_tracer::ensure_deformed(g, mut s, p.entity, ctx.frame)?;
                             job_blocks.push(path_tracer::append_block(g, mut s, mut ctx, *mover, mut arena, mut uploaded)?);
+                            if (skinnable) {
+                                match (p.skin) {
+                                    std::some(rows) => {
+                                        s.skins.push(rows.clone());
+                                        s.skin_joints += skin_count;
+                                    },
+                                    std::none => {},
+                                }
+                            }
                             s.deform_jobs.push(path_tracer::deform_job{
                                 .entity = p.entity,
                                 .variant = v,
                                 .model = path_tracer::rows_of(p.model),
+                                .skin_only = !own,
+                                .skin_first = skin_first,
+                                .skin_count = skin_count,
                             });
                             moved = true;
                         }
@@ -542,6 +606,31 @@ namespace path_tracer {
         u64 base = s.slots[at].parameters.address();
         for (usize i : 0..s.instances.length()) { s.instances[i].material = base + offsets[i]; }
         for (usize i : 0..s.deform_jobs.length()) { s.deform_jobs[i].block = base + job_blocks[i]; }
+        // the skins as they are (three rows per joint), one after another
+        if (!s.skins.is_empty()) {
+            usize bytes = cast<usize>(s.skin_joints) * 48;
+            if (s.slots[at].skins.is_none() || bytes > s.slots[at].skin_capacity) {
+                mut usize grown = s.slots[at].skin_capacity.max(4096);
+                while (grown < bytes) { grown *= 2; }
+                s.slots[at].skins = std::some(vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+                    .size = cast<u64>(grown),
+                    .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    .memory = vk::memory_usage::gpu_upload,
+                    .name = "path tracer skins"
+                })?);
+                s.slots[at].skin_capacity = grown;
+            }
+            match (mut s.slots[at].skins) {
+                std::some(b) => {
+                    mut u64 written = 0;
+                    for (std::shared_ptr<std::darray<std::math::vec4>>& rows : s.skins) {
+                        b.write(written, (*rows).as_span());
+                        written += cast<u64>((*rows).length()) * 16;
+                    }
+                },
+                std::none => {},
+            }
+        }
         for (usize i : 0..s.emission_jobs.length()) { s.emission_jobs[i].block = base + s.emission_jobs[i].block; }
         // (and room for the particles' instance, after them)
         usize count = s.instances.length() + 1;

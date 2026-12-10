@@ -30,7 +30,8 @@ The frame is laid out with `std::graphics::graph` (barriers, transient memory); 
 
 - **Variants:** a material is compiled the first time a draw needs it, per `shader_key()` (code, switches, blend, shading, two-sided) and per set of mesh attributes: the header, the stage's and the material's `#define`s, the contract, `common.glsl`, `textures.glsl`, the material's parameter block and code, `draw.glsl`, then `mesh.vert`, `forward.frag` (and `depth.frag` for masked materials). `#line` markers keep the material's file and line in errors. A variant that doesn't compile is reported to the material library (the editor lists it) and drawn with `engine:error`.
 - **Pipelines** per mesh key and variant: back faces culled unless the material is two-sided; blending premultiplied (translucent) or additive.
-- **Vertex attributes** by name: `position` (location 0), `normal` (1), `color` (2), `uv` (3, 2 floats), `tangent` (4, 4 floats, w the bitangent's sign).
+- **Vertex attributes** by name: `position` (location 0), `normal` (1), `color` (2), `uv` (3, 2 floats), `tangent` (4, 4 floats, w the bitangent's sign), `joints` (5, four u16) with `weights` (6, 4 floats): a skinned mesh (`HAS_SKIN`).
+- **Skinned meshes:** an entity whose geometry has `joints` and `weights` and whose `GLT::animation::skeleton_pose` has a skin with a matrix for every joint its vertices name is posed in `mesh.vert`: the weighted sum of its joints' matrices moves the position (before the model), its cofactors the normal, its linear part the tangent. The skins of a frame go into one buffer of the frame slot (three `vec4` rows a matrix); the instance (96 bytes) points at its skin and has `DRAW_SKINNED` set. The prepass, the shadow views and the forward pass use the same vertex shader, so they agree. The culling's sphere of a skinned draw is made on the CPU from the mesh's box moved by every joint (a skinned vertex is a weighted mean of its joints' copies, so it lies inside), and it draws level 0 only (levels and clusters were built for the rest pose). Without a skin, or with one that is too short, the mesh is drawn as stored (its rest).
 - **Previews:** offscreen, a material the host asks for (`request_preview`) is drawn on a sphere, a cube or a plane with a key and a fill light into an image of its own, after the frame's passes.
 
 ## What it reads from the world
@@ -101,6 +102,10 @@ structures and one ray generation over Forward+'s pixels (through their middles,
 command buffer, before Forward+'s passes, into a buffer of the slot: per pixel a texel of the sun's light, the
 reflection and the surface's distance, then one per pixel for the glass and water in front. `forward.frag` takes a
 texel only where its distance is the fragment's.
+
+`test/skinned_test.ed` (`edaxc test`) draws a column of two blocks on two joints standing, then bent 90° at the seam:
+the arm is drawn where the skin puts it and the top is gone; a skin too short is left out; with traced shadows the
+floor under the bent arm is dark (the path tracer skinned its copy) and not right of the standing column.
 
 `test/traced_test.ed` (`edaxc test`) checks it offscreen on lavapipe: without shadow maps a ball's shadow only with
 traced shadows, a metal floor mirroring the red ball only with traced reflections, a pool showing its traced

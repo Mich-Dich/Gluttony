@@ -1,0 +1,132 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Poses: one local transform per bone of a skeleton (relative to the bone's parent). Everything that moves a skeleton
+// writes a pose: a clip (sample), several clips (blend), procedural code (IK, springs, a step planner) and physics. The
+// engine then turns the pose into placements of the bones in the entity's space (model_space) and into the matrices a
+// renderer skins a mesh with (skin_matrices).
+//
+//     mut GLT::animation::pose p = GLT::animation::rest_pose(body);
+//     GLT::animation::sample(walk, walk_binding, 0.25, mut p);
+//     p.locals[head].rotation = std::math::quat::rotation_y(std::math::deg(20.0)) * p.locals[head].rotation;
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A skeleton's bones, each placed relative to its parent
+    struct pose {
+
+        std::darray<std::math::transform>           locals = default;
+
+        // How many bones it places
+        usize length();
+    }
+
+
+    // How much a layer moves each bone of a skeleton (0 to 1, by bone index): a layer that waves an arm moves the arm's
+    // bones and none of the legs'
+    struct bone_mask {
+
+        std::darray<f32>                            weights = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Every bone of `skeleton` at rest
+    GLT::animation::pose rest_pose(GLT::animation::skeleton_asset& skeleton);
+
+
+    // `out` with the bones `clip` moves set to their placement at `time` (seconds, clamped to the clip); the parts of a
+    // bone the clip has no keys for keep what `out` had. `binding` is bind(clip, the skeleton of `out`)
+    void sample(GLT::animation::animation_clip& clip, GLT::animation::clip_binding& binding, f32 time,
+        mut GLT::animation::pose& out);
+
+
+    // `sample` with cursors (three per track: translation, rotation, scale; see sample_vec3_from), for a clip played
+    // forward pass after pass. `cursors` has at least 3 × the clip's tracks entries
+    void sample_from(GLT::animation::animation_clip& clip, GLT::animation::clip_binding& binding, f32 time,
+        mut GLT::animation::pose& out, std::span<mut u32> cursors);
+
+
+    // `out` made a copy of `from`, reusing its memory
+    void copy_pose(mut GLT::animation::pose& out, GLT::animation::pose& from);
+
+
+    // `out` between `a` (weight 0) and `b` (weight 1), bone by bone: positions and scales in a straight line, rotations
+    // by nlerp. The three poses have as many bones
+    void blend(GLT::animation::pose& a, GLT::animation::pose& b, f32 weight, mut GLT::animation::pose& out);
+
+
+    // The same in place: `into` moved towards `b` by `weight`
+    void blend_into(mut GLT::animation::pose& into, GLT::animation::pose& b, f32 weight);
+
+
+    // blend_masked in place: `into` with `layer` laid over it
+    void blend_masked_into(mut GLT::animation::pose& into, GLT::animation::pose& layer, f32 weight, GLT::animation::bone_mask& mask);
+
+
+    // What `p` does differently from `reference`, bone by bone, as a pose (an additive pose): the move, the turn and the
+    // scale from the reference's to `p`'s. The identity where they are alike
+    void difference(GLT::animation::pose& p, GLT::animation::pose& reference, mut GLT::animation::pose& out);
+
+
+    // An additive pose (`difference`) added to `into` by `weight` times the bone's `mask` weight: its move added, its
+    // turn turned on, its scale multiplied
+    void add_difference_into(mut GLT::animation::pose& into, GLT::animation::pose& delta, f32 weight, GLT::animation::bone_mask& mask);
+
+
+    // `out` = `base` with `layer` laid over it bone by bone, by `weight` times the bone's `mask` weight (a mask with no
+    // weights covers every bone). The three poses have as many bones
+    void blend_masked(GLT::animation::pose& base, GLT::animation::pose& layer, f32 weight, GLT::animation::bone_mask& mask,
+        mut GLT::animation::pose& out);
+
+
+    // `out` = `base` with what `layer` does differently from `reference` added on top, by `weight` times the bone's
+    // `mask` weight: its move added, its turn turned on, its scale multiplied (an additive layer: a breath, a flinch, a
+    // lean, on top of whatever plays below). The poses have as many bones
+    void add_pose(GLT::animation::pose& base, GLT::animation::pose& layer, GLT::animation::pose& reference, f32 weight,
+        GLT::animation::bone_mask& mask, mut GLT::animation::pose& out);
+
+
+    // The mask of `skeleton` that covers the bones named in `roots` and every bone below them (weight 1), and no
+    // other (0); bones it has no bone for are left out. No names: every bone
+    GLT::animation::bone_mask mask_of(GLT::animation::skeleton_asset& skeleton, std::span<std::string> roots);
+
+
+    // Where every bone of `p` is in the entity's space: `out[i]` places bone i (parents first, so one pass)
+    void model_space(GLT::animation::skeleton_asset& skeleton, GLT::animation::pose& p, mut std::darray<std::math::mat4x3>& out);
+
+
+    // The skinning matrix of every joint of a mesh: `model[bone_of_joint[j]] * inverse_binds[j]`, the joint's bone now
+    // times the bone at the time the mesh was bound. A joint whose bone the skeleton hasn't (-1) keeps the mesh as it
+    // was bound
+    void skin_matrices(std::span<std::math::mat4x3> model, std::span<i32> bone_of_joint, std::span<std::math::mat4x3> inverse_binds,
+        mut std::darray<std::math::mat4x3>& out);
+
+
+    // The same as three rows per joint (`out` gets 3 × joints vec4: x, y, z of the matrix with its translation in w),
+    // the layout the GPU reads
+    void skin_rows(std::span<std::math::mat4x3> model, std::span<i32> bone_of_joint, std::span<std::math::mat4x3> inverse_binds,
+        mut std::darray<std::math::vec4>& out);
+
+
+    // Which bone of `skeleton` each of `joint_names` is (-1 for none), and how many were found
+    usize bind_joints(GLT::animation::skeleton_asset& skeleton, std::span<std::string> joint_names, mut std::darray<i32>& out);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

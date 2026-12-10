@@ -1,0 +1,447 @@
+import std;
+import render::scene;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::animator;
+import animation::graph;
+
+
+
+// Animation graphs without a window: blend-space weights (1-D, and 2-D by gradient bands), masks over a bone and its
+// children, masked and additive layering, graphs refused when wrong, a graph saved and loaded again, and entities
+// played by their graph over the engine's passes (on a pool of workers), set through a typed parameter component:
+// a walk blended in by speed moving the entity (root motion) while its hips stay put, the walk's footstep heard as an
+// enum, a jump fired (its trigger cleared in the component) and taken in the same pass without a pop (inertialized),
+// left at its end, a turn whose yaw turns the entity, an arm waved by a masked layer when its flag is set, a breath
+// added on top, a component whose fields don't match the graph told and left unbound, and the tools' by-name calls.
+// `edaxc test` in core runs it
+
+namespace m = std::math;
+
+
+// What the game sets: the graph's parameters as fields
+struct body_controls {
+
+    f32                         speed = 0.0;
+    GLT::animation::trigger     jump = default;
+    bool                        waving = false;
+    @GLT::animation::parameter{ .name = "breath" }
+    f32                         breathing = 0.0;
+    bool                        turning = false;
+}
+
+
+// A component that doesn't fit the graph: a misspelt number, a flag where the graph has a trigger
+struct sloppy_controls {
+
+    f32                         sped = 0.0;
+    bool                        jump = false;
+}
+
+
+enum body_state : u8 { locomotion, jump, turning }
+
+enum body_event : u8 { step, landing }
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+bool near(f32 a, f32 b) { return (a - b).abs() < 0.001; }
+
+
+// `d` degrees in radians, as a number
+f32 degrees(f32 d) { return cast<f32>(m::deg(d)); }
+
+
+// The angle of rotation `q` (radians, 0 to pi)
+f32 angle_of(m::quat q) { return 2.0 * cast<f32>(m::acos(q.w.abs().min(1.0))); }
+
+
+// Hips at 1 m; a spine 0.5 m above them with an arm beside it; a leg below the hips
+GLT::animation::skeleton_asset body() {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("hips", m::transform::from_translation(m::vec3::make(0.0, 1.0, 0.0))));
+    bones.push(GLT::animation::bone::child("spine", 0, m::transform::from_translation(m::vec3::make(0.0, 0.5, 0.0))));
+    bones.push(GLT::animation::bone::child("arm", 1, m::transform::from_translation(m::vec3::make(0.3, 0.0, 0.0))));
+    bones.push(GLT::animation::bone::child("leg", 0, m::transform::from_translation(m::vec3::make(0.0, -0.5, 0.0))));
+    return GLT::animation::skeleton_asset::make(move bones).expect("a valid body");
+}
+
+
+// A clip of `seconds` moving the hips through `places` (evenly in time)
+GLT::animation::animation_clip hips_clip(std::str name, f32 seconds, std::span<m::vec3> places) {
+
+    mut GLT::animation::bone_track hips = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    for (usize i : 0..places.length()) {
+        hips.translation.times.push(seconds * cast::round<f32>(i) / cast::round<f32>(places.length() - 1));
+        hips.translation.values.push(places[i]);
+    }
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from(name), .duration = seconds };
+    clip.tracks.push(move hips);
+    return clip;
+}
+
+
+// A clip of one second holding bone `bone` turned by `turn`
+GLT::animation::animation_clip turn_clip(std::str name, std::str bone, m::quat turn) {
+
+    mut GLT::animation::bone_track t = GLT::animation::bone_track{ .bone = std::string::from(bone) };
+    t.rotation.times.push(0.0);
+    t.rotation.times.push(1.0);
+    t.rotation.values.push(turn);
+    t.rotation.values.push(turn);
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from(name), .duration = 1.0 };
+    clip.tracks.push(move t);
+    return clip;
+}
+
+
+// Idle (the hips still), walk (two seconds, the hips 2 m forward, a step at 0.5 s and 1.5 s), jump (half a second,
+// the hips 0.5 m up and down), wave (the arm turned 90° around z), breathe (the spine turned 10° around x), turn (the
+// hips turning 90° around y in a second)
+GLT::animation::animation_asset clips() {
+
+    mut GLT::animation::animation_asset out = default;
+    std::array<m::vec3, 2> still = [m::vec3::make(0.0, 1.0, 0.0), m::vec3::make(0.0, 1.0, 0.0)];
+    out.clips.push(hips_clip("idle", 1.0, still.as_span()));
+    std::array<m::vec3, 2> ahead = [m::vec3::make(0.0, 1.0, 0.0), m::vec3::make(0.0, 1.0, 2.0)];
+    mut GLT::animation::animation_clip walk = hips_clip("walk", 2.0, ahead.as_span());
+    walk.events.push(GLT::animation::clip_event{ .time = 0.5, .name = std::string::from("step") });
+    walk.events.push(GLT::animation::clip_event{ .time = 1.5, .name = std::string::from("step") });
+    out.clips.push(move walk);
+    std::array<m::vec3, 3> hop = [m::vec3::make(0.0, 1.0, 0.0), m::vec3::make(0.0, 1.5, 0.0), m::vec3::make(0.0, 1.0, 0.0)];
+    out.clips.push(hips_clip("jump", 0.5, hop.as_span()));
+    out.clips.push(turn_clip("wave", "arm", m::quat::rotation_z(m::deg(90.0))));
+    out.clips.push(turn_clip("breathe", "spine", m::quat::rotation_x(m::deg(10.0))));
+    // turn: the hips turning a quarter around y in a second
+    mut GLT::animation::bone_track hips = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    hips.rotation.times.push(0.0);
+    hips.rotation.times.push(1.0);
+    hips.rotation.values.push(m::quat{});
+    hips.rotation.values.push(m::quat::rotation_y(m::deg(90.0)));
+    mut GLT::animation::animation_clip turn = GLT::animation::animation_clip{ .name = std::string::from("turn"), .duration = 1.0 };
+    turn.tracks.push(move hips);
+    out.clips.push(move turn);
+    return out;
+}
+
+
+GLT::animation::blend_point point(std::str clip, f32 x, f32 y) {
+
+    return GLT::animation::blend_point{ .clip = std::string::from(clip), .at = m::vec2::make(x, y) };
+}
+
+
+GLT::animation::motion_state single(std::str name, std::str clip, bool looping) {
+
+    mut GLT::animation::motion_state s = GLT::animation::motion_state{ .name = std::string::from(name), .looping = looping };
+    s.clips.push(point(clip, 0.0, 0.0));
+    return s;
+}
+
+
+// Locomotion (idle to walk by "speed") and a jump fired by "jump" on the base layer; the arm waved by a layer over the
+// spine weighted by "waving"; a breath added by a layer weighted by "breath"
+GLT::animation::graph_asset graph() {
+
+    mut GLT::animation::graph_asset g = GLT::animation::graph_asset{ .root_bone = std::string::from("hips") };
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("speed") });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("jump"), .kind = GLT::animation::parameter_kind::trigger });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("waving"), .kind = GLT::animation::parameter_kind::flag });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("breath") });
+    g.parameters.push(GLT::animation::graph_parameter{ .name = std::string::from("turning"), .kind = GLT::animation::parameter_kind::flag });
+
+    mut GLT::animation::graph_layer base = GLT::animation::graph_layer{ .name = std::string::from("base"), .entry = std::string::from("locomotion") };
+    mut GLT::animation::motion_state locomotion = GLT::animation::motion_state{ .name = std::string::from("locomotion"), .x = std::string::from("speed") };
+    locomotion.clips.push(point("idle", 0.0, 0.0));
+    locomotion.clips.push(point("walk", 1.0, 0.0));
+    base.states.push(move locomotion);
+    base.states.push(single("jump", "jump", false));
+    mut GLT::animation::transition up = GLT::animation::transition{ .from = std::string::from("locomotion"), .to = std::string::from("jump"), .duration = 0.1 };
+    up.conditions.push(GLT::animation::condition{ .parameter = std::string::from("jump") });
+    base.transitions.push(move up);
+    base.transitions.push(GLT::animation::transition{ .from = std::string::from("jump"), .to = std::string::from("locomotion"),
+        .exit_time = 1.0, .duration = 0.0 });
+    base.states.push(single("turning", "turn", false));
+    mut GLT::animation::transition start_turn = GLT::animation::transition{ .from = std::string::from("locomotion"), .to = std::string::from("turning"), .duration = 0.0 };
+    start_turn.conditions.push(GLT::animation::condition{ .parameter = std::string::from("turning") });
+    base.transitions.push(move start_turn);
+    mut GLT::animation::transition stop_turn = GLT::animation::transition{ .from = std::string::from("turning"), .to = std::string::from("locomotion"), .duration = 0.0 };
+    stop_turn.conditions.push(GLT::animation::condition{ .parameter = std::string::from("turning"), .test = GLT::animation::compare::is_not_set });
+    base.transitions.push(move stop_turn);
+    g.layers.push(move base);
+
+    mut GLT::animation::graph_layer arms = GLT::animation::graph_layer{ .name = std::string::from("arms"), .weight_parameter = std::string::from("waving") };
+    arms.mask.push(std::string::from("spine"));
+    arms.states.push(single("wave", "wave", true));
+    g.layers.push(move arms);
+
+    mut GLT::animation::graph_layer breath = GLT::animation::graph_layer{ .name = std::string::from("breath"),
+        .weight_parameter = std::string::from("breath"), .blend = GLT::animation::layer_blend::additive };
+    mut GLT::animation::motion_state breathe = single("breathe", "breathe", true);
+    breathe.base = GLT::animation::additive_base::rest;           // the clip holds its turn: against the rest it adds it
+    breath.states.push(move breathe);
+    g.layers.push(move breath);
+    return g;
+}
+
+
+// One pass of the engine: the animators, the graphs, the poses finished; the events `e` heard, as the enum
+void pass(mut std::ecs::world& world, mut std::asset::registry& assets, std::thread_pool& pool, f32 seconds,
+    mut std::darray<body_event>& heard, std::ecs::entity e) {
+
+    std::darray<std::asset::change> none = default;
+    GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, seconds, true);
+    GLT::animation::play_graphs(mut world, mut assets, none.as_span(), pool, seconds, true);
+    GLT::animation::finish_poses(mut world, mut assets, none.as_span(), pool);
+    for (body_event ev : GLT::animation::events_of<body_event>(mut world, e)) { heard.push(ev); }
+    world.update();
+}
+
+
+// Whether layer 0 of `e`'s graph is in `want`
+bool in_state(mut std::ecs::world& world, std::ecs::entity e, body_state want) {
+
+    return match (GLT::animation::state_of<body_state>(mut world, e, 0)) {
+        std::some(s) => s == want,
+        std::none => false,
+    };
+}
+
+
+f32 hips_height(std::ecs::world& world, std::ecs::entity e) {
+
+    return world.get<GLT::animation::skeleton_pose>(e).pose.locals[0].translation.y;
+}
+
+
+i32 main() {
+
+    // blend spaces
+    {
+        std::array<m::vec2, 3> line = [m::vec2::make(0.0, 0.0), m::vec2::make(4.0, 0.0), m::vec2::make(1.5, 0.0)];
+        mut std::darray<f32> w = default;
+        GLT::animation::blend_weights(line.as_span(), true, false, 0.75, 0.0, mut w);
+        run_time check (near(w[0], 0.5) && near(w[2], 0.5) && near(w[1], 0.0)) else "1-D: halfway between idle and walk";
+        GLT::animation::blend_weights(line.as_span(), true, false, 2.75, 0.0, mut w);
+        run_time check (near(w[2], 0.5) && near(w[1], 0.5)) else "1-D: halfway between walk and run (points in any order)";
+        GLT::animation::blend_weights(line.as_span(), true, false, 9.0, 0.0, mut w);
+        run_time check (near(w[1], 1.0)) else "1-D: past the last point, the last clip";
+        GLT::animation::blend_weights(line.as_span(), true, false, -1.0, 0.0, mut w);
+        run_time check (near(w[0], 1.0)) else "1-D: before the first point, the first clip";
+        GLT::animation::blend_weights(line.as_span(), false, false, 2.0, 0.0, mut w);
+        run_time check (near(w[0], 1.0)) else "no blend parameter: the first clip";
+        std::array<m::vec2, 4> square = [m::vec2::make(0.0, -1.0), m::vec2::make(0.0, 1.0), m::vec2::make(-1.0, 0.0), m::vec2::make(1.0, 0.0)];
+        GLT::animation::blend_weights(square.as_span(), true, true, 1.0, 0.0, mut w);
+        run_time check (near(w[3], 1.0) && near(w[0] + w[1] + w[2], 0.0)) else "2-D: on a point, its clip";
+        GLT::animation::blend_weights(square.as_span(), true, true, 0.0, 0.0, mut w);
+        run_time check (near(w[0], 0.25) && near(w[1], 0.25) && near(w[2], 0.25) && near(w[3], 0.25)) else "2-D: in the middle, all alike";
+        GLT::animation::blend_weights(square.as_span(), true, true, 0.5, 0.5, mut w);
+        run_time check (near(w[0] + w[1] + w[2] + w[3], 1.0) && near(w[0], 0.0) && near(w[2], 0.0) && near(w[1], 0.5) && near(w[3], 0.5))
+            else "2-D: between ahead and right, those two only";
+        GLT::animation::blend_weights(square.as_span(), true, true, 0.0, 3.0, mut w);
+        run_time check (near(w[1], 1.0)) else "2-D: far past a point, that point";
+    }
+
+    // masks and layering
+    GLT::animation::skeleton_asset skeleton = body();
+    {
+        std::array<std::string, 1> roots = [std::string::from("spine")];
+        GLT::animation::bone_mask upper = GLT::animation::mask_of(skeleton, roots.as_span());
+        run_time check (near(upper.weights[0], 0.0) && near(upper.weights[1], 1.0) && near(upper.weights[2], 1.0) && near(upper.weights[3], 0.0))
+            else "the spine's mask covers the spine and the arm";
+        GLT::animation::pose rest = GLT::animation::rest_pose(skeleton);
+        mut GLT::animation::pose moved = rest.clone();
+        for (mut m::transform& t : moved.locals) { t.rotation = m::quat::rotation_y(m::deg(90.0)); }
+        mut GLT::animation::pose out = default;
+        GLT::animation::blend_masked(rest, moved, 1.0, upper, mut out);
+        run_time check (near(angle_of(out.locals[0].rotation), 0.0) && near(angle_of(out.locals[2].rotation), degrees(90.0)))
+            else "masked: the arm turned, the hips not";
+        mut GLT::animation::pose in_place = rest.clone();
+        GLT::animation::blend_masked_into(mut in_place, moved, 1.0, upper);
+        run_time check (near(angle_of(in_place.locals[0].rotation), 0.0) && near(angle_of(in_place.locals[2].rotation), degrees(90.0)))
+            else "masked in place: the same";
+        GLT::animation::blend_masked(rest, moved, 0.5, GLT::animation::bone_mask{}, mut out);
+        run_time check (near(angle_of(out.locals[3].rotation), degrees(45.0))) else "unmasked at half: every bone halfway";
+        mut GLT::animation::pose base = rest.clone();
+        base.locals[1].rotation = m::quat::rotation_y(m::deg(30.0));
+        base.locals[1].translation = m::vec3::make(0.0, 0.5, 0.2);
+        mut GLT::animation::pose lean = rest.clone();
+        lean.locals[1].rotation = m::quat::rotation_y(m::deg(20.0));
+        lean.locals[1].translation = m::vec3::make(0.0, 0.6, 0.0);
+        GLT::animation::add_pose(base, lean, rest, 1.0, GLT::animation::bone_mask{}, mut out);
+        run_time check (near(angle_of(out.locals[1].rotation), degrees(50.0))) else "additive: the turns add up";
+        run_time check (near(out.locals[1].translation.y, 0.6) && near(out.locals[1].translation.z, 0.2)) else "additive: the moves add up";
+        GLT::animation::add_pose(base, lean, rest, 0.5, GLT::animation::bone_mask{}, mut out);
+        run_time check (near(angle_of(out.locals[1].rotation), degrees(40.0))) else "additive at half: half the turn";
+        mut GLT::animation::pose delta = default;
+        GLT::animation::difference(lean, rest, mut delta);
+        mut GLT::animation::pose added = base.clone();
+        GLT::animation::add_difference_into(mut added, delta, 1.0, GLT::animation::bone_mask{});
+        run_time check (near(angle_of(added.locals[1].rotation), degrees(50.0)) && near(added.locals[1].translation.y, 0.6))
+            else "a difference added in place: the same as add_pose";
+    }
+
+    // graphs refused when wrong
+    {
+        run_time check (GLT::animation::validate_graph(graph()).is_none()) else "the test's graph is valid";
+        mut GLT::animation::graph_asset lost = graph();
+        lost.layers[0].transitions[0].to = std::string::from("nowhere");
+        run_time check (match (GLT::animation::validate_graph(lost)) { std::some(why) => why.as_str().contains("nowhere"), std::none => false, })
+            else "a transition to a state that isn't there";
+        mut GLT::animation::graph_asset unknown = graph();
+        unknown.layers[0].states[0].x = std::string::from("velocity");
+        run_time check (GLT::animation::validate_graph(unknown).is_some()) else "a blend over a parameter that isn't there";
+        mut GLT::animation::graph_asset empty = graph();
+        empty.layers[1].states[0].clips.clear();
+        run_time check (GLT::animation::validate_graph(empty).is_some()) else "a state without a clip";
+        run_time check (GLT::animation::validate_graph(GLT::animation::graph_asset{}).is_some()) else "a graph without a layer";
+    }
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-graph-test-{stamp}").as_str();
+    {
+        {
+            mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+            GLT::animation::register_animation(mut assets);
+            GLT::animation::register_graphs(mut assets);
+            std::asset::ref<GLT::animation::skeleton_asset> s = assets.add(skeleton.clone(), "rig/body.gskel", "").expect("added");
+            assets.save(s.asset()).expect("saved");
+            std::asset::ref<GLT::animation::animation_asset> a = assets.add(clips(), "rig/body.ganim", "").expect("added");
+            assets.save(a.asset()).expect("saved");
+            std::asset::ref<GLT::animation::graph_asset> g = assets.add(graph(), "rig/body.ganimgraph", "").expect("added");
+            assets.save(g.asset()).expect("saved");
+        }
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::animation::register_animation(mut assets);
+        GLT::animation::register_graphs(mut assets);
+        std::asset::ref<GLT::animation::graph_asset> again_ref = assets.load<GLT::animation::graph_asset>("rig/body.ganimgraph").expect("loads");
+        {
+            GLT::animation::graph_asset& again = assets.get(again_ref).expect("loaded");
+            run_time check (again.layers.length() == 3 && again.parameters[1].kind == GLT::animation::parameter_kind::trigger
+                && again.layers[2].blend == GLT::animation::layer_blend::additive && again.layers[0].states[0].clips.length() == 2
+                && again.layers[0].transitions[1].exit_time == 1.0 && again.root_bone.as_str() == "hips"
+                && again.layers[1].mask[0].as_str() == "spine" && again.layers[2].states[0].base == GLT::animation::additive_base::rest)
+                else "the graph again";
+        }
+
+        // entities played by the graph, their parameters a component of the game
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::animation::register_components(mut world);
+        GLT::animation::register_graph_components(mut world);
+        GLT::animation::register_parameters<body_controls>(mut world);
+        GLT::animation::register_parameters<sloppy_controls>(mut world);
+        mut GLT::animation::animation_graph player = GLT::animation::animation_graph::play("rig/body.ganimgraph", "rig/body.ganim");
+        player.root_motion = true;
+        std::ecs::entity e = world.spawn(GLT::animation::skeleton::at("rig/body.gskel"), move player, GLT::render::transform{},
+            body_controls{ .speed = 1.0 });
+        run_time check (GLT::animation::state_of<body_state>(mut world, e, 0).is_none()) else "no state before the first pass";
+        mut std::darray<body_event> heard = default;
+        for (u32 i : 0..10) { pass(mut world, mut assets, pool, 0.1, mut heard, e); }
+        run_time check (in_state(mut world, e, body_state::locomotion)) else "it starts in locomotion";
+        f32 walked = world.get<GLT::render::transform>(e).world.c3.z;
+        std::println(f"graph: walked {walked} m in a second, {heard.length()} steps heard");
+        run_time check (near(walked, 1.0)) else "root motion: the walk moves the entity a metre a second";
+        run_time check (near(world.get<GLT::animation::skeleton_pose>(e).pose.locals[0].translation.z, 0.0)
+            && near(hips_height(world, e), 1.0)) else "root motion: the hips stay put";
+        run_time check (heard.length() == 1 && heard[0] == body_event::step) else "the first step is heard, as the enum";
+        run_time check (GLT::animation::by_name::events(world, e).is_empty()) else "no event in the last pass";
+
+        // a jump: fired, taken in the same pass, its trigger cleared in the component, smoothed in, left at its end
+        f32 before_jump = hips_height(world, e);
+        world.get_mut<body_controls>(e).jump.fire();
+        pass(mut world, mut assets, pool, 0.1, mut heard, e);
+        run_time check (in_state(mut world, e, body_state::jump)) else "the jump is taken in the pass it was fired";
+        run_time check (!world.get<body_controls>(e).jump.is_set()) else "the trigger is cleared in the game's component";
+        run_time check (near(hips_height(world, e), before_jump)) else "no pop: the pass that changes shows what was shown";
+        run_time check (world.get<GLT::animation::graph_state>(e).layers[0].inertia.active) else "the change is being smoothed";
+        mut f32 highest = 0.0;
+        mut bool landed = false;
+        for (u32 i : 0..8) {
+            pass(mut world, mut assets, pool, 0.1, mut heard, e);
+            highest = highest.max(hips_height(world, e));
+            if (in_state(mut world, e, body_state::locomotion)) { landed = true; }
+        }
+        std::println(f"graph: the jump reached {highest} m, landed: {landed}");
+        run_time check (highest > 1.3) else "the hips rise in the jump";
+        run_time check (landed) else "back to locomotion at the jump's end";
+
+        // the arm layer: only with its flag, only over the spine
+        run_time check (near(angle_of(world.get<GLT::animation::skeleton_pose>(e).pose.locals[2].rotation), 0.0)) else "no wave without the flag";
+        world.get_mut<body_controls>(e).waving = true;
+        pass(mut world, mut assets, pool, 0.1, mut heard, e);
+        GLT::animation::pose& waving = world.get<GLT::animation::skeleton_pose>(e).pose;
+        run_time check (near(angle_of(waving.locals[2].rotation), degrees(90.0))) else "the arm waves";
+        run_time check (near(angle_of(waving.locals[3].rotation), 0.0)) else "the leg isn't the arm layer's";
+
+        // the breath, added (against the rest: the clip's whole turn)
+        world.get_mut<body_controls>(e).breathing = 1.0;
+        pass(mut world, mut assets, pool, 0.1, mut heard, e);
+        run_time check (near(angle_of(world.get<GLT::animation::skeleton_pose>(e).pose.locals[1].rotation), degrees(10.0)))
+            else "the breath turns the spine on top";
+
+        // standing still: no root motion; turning: the entity turns, the hips don't
+        world.get_mut<body_controls>(e).speed = 0.0;
+        pass(mut world, mut assets, pool, 0.1, mut heard, e);
+        m::mat4x3 still = world.get<GLT::render::transform>(e).world;
+        for (u32 i : 0..5) { pass(mut world, mut assets, pool, 0.1, mut heard, e); }
+        run_time check (near(world.get<GLT::render::transform>(e).world.c3.z, still.c3.z)) else "idle doesn't move the entity";
+        world.get_mut<body_controls>(e).turning = true;
+        for (u32 i : 0..10) { pass(mut world, mut assets, pool, 0.1, mut heard, e); }
+        m::mat4x3 turned = world.get<GLT::render::transform>(e).world;
+        f32 yaw = cast<f32>(m::to_degrees(m::atan2(turned.c2.x, turned.c2.z)));
+        std::println(f"graph: the turn turned the entity {yaw} degrees");
+        run_time check (in_state(mut world, e, body_state::turning)) else "turning";
+        run_time check ((yaw.abs() - 81.0).abs() < 2.0) else "the entity turned with the clip (9 of its 10 passes)";
+        run_time check (near(angle_of(world.get<GLT::animation::skeleton_pose>(e).pose.locals[0].rotation), 0.0)) else "the hips keep their first frame's turn";
+        run_time check (GLT::animation::by_name::current_state(world, e, 0).value_or(std::string{}).as_str() == "turning") else "the state by name";
+
+        // a component that doesn't fit: told, its misfits unbound
+        std::ecs::entity sloppy = world.spawn(GLT::animation::skeleton::at("rig/body.gskel"),
+            GLT::animation::animation_graph::play("rig/body.ganimgraph", "rig/body.ganim"), GLT::render::transform{},
+            sloppy_controls{ .sped = 3.0, .jump = true });
+        pass(mut world, mut assets, pool, 0.1, mut heard, e);
+        GLT::animation::graph_state& misfit = world.get<GLT::animation::graph_state>(sloppy);
+        run_time check (misfit.value_of_field.length() == 2 && misfit.value_of_field[0] == -1 && misfit.value_of_field[1] == -1)
+            else "a misspelt number and a flag for a trigger aren't bound";
+        run_time check (near(misfit.values[0], 0.0) && in_state(mut world, sloppy, body_state::locomotion))
+            else "so they set nothing";
+        // the tools' by-name calls
+        run_time check (GLT::animation::by_name::set_number(mut world, sloppy, "speed", 2.0)) else "a tool sets a value by name";
+        run_time check (!GLT::animation::by_name::set_number(mut world, sloppy, "sped", 2.0)) else "a name the graph hasn't";
+        run_time check (!GLT::animation::by_name::set_number(mut world, world.spawn(GLT::render::transform{}), "speed", 1.0)) else "no graph, nothing set";
+        // the same prepared graph for both
+        bool shared = match (world.get<GLT::animation::graph_state>(e).prepared) {
+            std::some(a) => match (world.get<GLT::animation::graph_state>(sloppy).prepared) {
+                std::some(b) => (*a).graph_id == (*b).graph_id && world.resource<GLT::animation::graph_cache>().prepared.length() == 1,
+                std::none => false,
+            },
+            std::none => false,
+        };
+        run_time check (shared) else "one prepared graph for every entity playing it";
+    }
+    remove_tree(root);
+
+    std::println("graph: every check passed");
+    return 0;
+}

@@ -39,6 +39,36 @@ namespace GLT::render {
     }
 
 
+    // What skins a vertex: up to four joints of its mesh's skin (indices into mesh_skin::joints) and how much each moves
+    // it (the weights add up to 1, unused joints have weight 0). A skinned mesh's geometry has a stream "skin" of these
+    // next to its vertices, one per vertex. The joints are one attribute of four u16 for the GPU (a vertex shader's
+    // uvec4), not four of one
+    struct skin_vertex {
+
+        @std::graphics::layout::as{ .format = std::graphics::layout::format::of(std::graphics::layout::component::uint16, 4) }
+        std::array<u16, 4>                          joints = [0, 0, 0, 0];
+        std::math::vec4                             weights = default;
+    }
+
+
+    // A joint of a skinned mesh: the bone it follows (by name, so the mesh fits every skeleton with that bone) and the
+    // inverse of where that bone was, in the mesh's space, when the mesh was bound to it. The joint's skinning matrix
+    // is the bone's placement now times this
+    struct skin_joint {
+
+        std::string                                 name = default;
+        std::math::mat4x3                           inverse_bind = default;
+    }
+
+
+    // How a mesh follows a skeleton: its joints (the vertices' weights are the geometry's stream "skin"). Without a
+    // skeleton, or before one is posed, the mesh is drawn as it was bound
+    struct mesh_skin {
+
+        std::darray<GLT::render::skin_joint>        joints = default;
+    }
+
+
     // A mesh's bounds in its own space: the box and a sphere around its vertices (std::geometry)
     struct mesh_bounds {
 
@@ -54,13 +84,15 @@ namespace GLT::render {
     // what they make ("info"), the slots ("slots") and the bounds ("bounds"). Version 3 adds the detail: its settings
     // ("detail") and what was built ("lod_levels", "lod_ranges", "lod_indices", "clusters", "cluster_parts",
     // "cluster_indices"), checked when read. Version 1 files (without submeshes, slots and bounds) load as one part
-    // with one slot, their bounds computed; files without detail load with the default settings, nothing built
+    // with one slot, their bounds computed; files without detail load with the default settings, nothing built. A
+    // skinned mesh adds its weights ("skin", one skin_vertex per vertex) and its joints ("skin_joints")
     @std::asset::kind{ .name = "glt.mesh", .extension = "gmesh", .version = 3 }
     struct mesh_asset {
 
         std::shared_ptr<GLT::render::geometry_data> data;
         std::darray<GLT::render::material_slot>     slots = default;        // at least one
         GLT::render::mesh_bounds                    bounds = default;
+        std::option<GLT::render::mesh_skin>         skin = std::none;       // how it follows a skeleton (animation)
 
         // A mesh of `vertices` and `indices` (empty: drawn in order): one part, one slot
         static GLT::render::mesh_asset make(GLT::render::topology topology,
@@ -79,6 +111,12 @@ namespace GLT::render {
 
         // A mesh of a geometry made in code (the engine's shapes): one slot, the bounds of its "position" field
         static GLT::render::mesh_asset of(std::shared_ptr<GLT::render::geometry_data> data);
+
+        // `base` skinned: `weights` (one per vertex, levels of detail's own vertices included) become the stream "skin"
+        // of its geometry, `skin` its joints. Fails when the counts don't match or a weight names a joint `skin`
+        // hasn't
+        static std::result<GLT::render::mesh_asset, std::string> skinned(GLT::render::mesh_asset base,
+            std::span<GLT::render::skin_vertex> weights, GLT::render::mesh_skin skin);
     }
 
 

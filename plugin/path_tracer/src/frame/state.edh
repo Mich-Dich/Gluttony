@@ -317,6 +317,8 @@ namespace path_tracer {
         u64                                         target_positions = 0;
         u64                                         target_vertices = 0;
         u64                                         material = 0;
+        u64                                         skin_vertices = 0;      // the mesh's joints and weights (gpu_mesh.skin; 0: not skinned)
+        u64                                         skin_matrices = 0;      // the entity's skin, three rows per joint
         std::array<f32, 12>                         model = default;        // row by row
         u32                                         count = 0;
         u32                                         pad_0 = 0;
@@ -438,6 +440,9 @@ namespace path_tracer {
         std::darray<path_tracer::gpu_part>          parts = default;
         u64                                         triangles = 0;
         u64                                         serial = 0;
+        // a skinned mesh's four joints (u16) and weights per vertex, 24 bytes each, and how many joints they name
+        std::option<vk::buffer<GLT::platform::vulkan>> skin = std::none;
+        u32                                         joint_count = 0;
     }
 
 
@@ -466,6 +471,7 @@ namespace path_tracer {
         std::math::mat4x3                           model = default;
         std::math::mat4x3                           previous = default;
         std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>> materials;
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>> skin = std::none;   // its skin, three rows per joint (shared with skeleton_pose; none: not skinned)
     }
 
 
@@ -515,14 +521,18 @@ namespace path_tracer {
     }
 
 
-    // A deformation recorded this frame: whose mesh, by which variant, placed where, with the parameter block at
-    // `block` in the slot's parameter buffer
+    // A deformation recorded this frame: whose mesh, by which variant (or, `skin_only`, by the shared skinning
+    // pipeline), placed where, with the parameter block at `block` in the slot's parameter buffer and its skin
+    // (skin_count joints from joint skin_first of the frame's skins, render_state.skins; none: not skinned)
     struct deform_job {
 
         std::ecs::entity                            entity = default;
         usize                                       variant = 0;
         std::array<f32, 12>                         model = default;
         u64                                         block = 0;
+        bool                                        skin_only = false;
+        u32                                         skin_first = 0;
+        u32                                         skin_count = 0;
     }
 
 
@@ -555,6 +565,8 @@ namespace path_tracer {
         usize                                       instance_capacity = 0;
         vk::buffer<GLT::platform::vulkan>           parameters;
         usize                                       parameter_capacity = 0;
+        std::option<vk::buffer<GLT::platform::vulkan>> skins = std::none;  // the deformations' skins (three vec4 rows a matrix)
+        usize                                       skin_capacity = 0;      // bytes
         std::option<vk::acceleration_structure<GLT::platform::vulkan>> scene = std::none;
         u32                                         scene_capacity = 0;     // instances the structure was made for
         u64                                         scene_version = 0;      // render_state.scene_version it was built from
@@ -649,6 +661,12 @@ namespace path_tracer {
         std::darray<path_tracer::variant_shaders>   variants = default;
         std::hash_map<std::ecs::entity, path_tracer::deformed_mesh> deformed = std::hash_map<std::ecs::entity, path_tracer::deformed_mesh>::with_capacity(8);
         std::darray<path_tracer::deform_job>        deform_jobs = default;  // this frame's
+        std::darray<std::shared_ptr<std::darray<std::math::vec4>>> skins = default;   // this frame's skins, one after another
+        u32                                         skin_joints = 0;        // their joints together
+        // deform.comp without a material's vertex(): what skins the meshes of materials without one (made when first
+        // needed; `skin_failed` when it couldn't be)
+        std::option<vk::pipeline<GLT::platform::vulkan>> skin_deform = std::none;
+        bool                                        skin_failed = false;
         // emitting parts: what each part's material sends out (by part, mesh, values and variant), this frame's work and
         // lights
         std::hash_map<u64, path_tracer::emitter_cache> emitter_caches = std::hash_map<u64, path_tracer::emitter_cache>::with_capacity(32);

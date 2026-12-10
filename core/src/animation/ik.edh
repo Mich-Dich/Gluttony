@@ -1,0 +1,189 @@
+import std;
+import animation::skeleton;
+import animation::pose;
+import animation::animator;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Inverse kinematics: poses changed so bones reach places. Three solvers work on a pose of a skeleton, in the entity's
+// space (where model_space places the bones):
+//
+//   - two_bone: a limb of three bones (hip, knee, ankle; shoulder, elbow, wrist) so its end reaches a target, the
+//     middle joint bending towards a pole (or the way it already bends);
+//   - look_at: a bone turned so one of its axes points at a target, at most a limit away from the animation's;
+//   - chain: a chain of bones (a tail, a tentacle, a spine) so its end reaches a target (FABRIK).
+//
+// On entities, two components drive them every pass, after the game's scripts and the hierarchy and before the poses
+// are finished (solve_ik): `ik` holds goals (which solver, which bones by name, the target in the entity's frame,
+// the weight; game code moves the targets), `foot_placement` puts feet on the ground under them: a ray down from
+// each foot finds the ground, the foot is moved up or down by how far the ground there is from the entity's floor (its
+// origin's height: the animation's own steps are kept) and turned to its slope, and the hips are lowered so the lower
+// foot can reach, all smoothed by springs.
+//
+//     mut GLT::animation::ik goals = default;
+//     goals.goals.push(GLT::animation::ik_goal::look_at("head", std::math::vec3::make(0.0, 0.0, 1.0), std::math::deg(70.0)));
+//     world.add(wolf, move goals);
+//     std::array<std::str, 4> paws = ["foot_l", "foot_r", "hand_l", "hand_r"];
+//     world.add(wolf, GLT::animation::foot_placement::on(paws.as_span(), "hips"));
+//     world.get_mut<GLT::animation::ik>(wolf).goals[0].target = player_head;
+//
+// Bones are named once and found once per skeleton; feet need the physics plugin (no physics: feet stay as animated).
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What an IK goal solves
+    enum ik_kind : u8 {
+
+        two_bone = 0,
+        look_at,
+        chain,
+    }
+
+
+    // An IK goal of an entity: a solver, the bone it ends at (by name), where it wants it (in the entity's frame, the
+    // space of its transform) and how much
+    struct ik_goal {
+
+        GLT::animation::ik_kind                     kind = GLT::animation::ik_kind::two_bone;
+        std::string                                 bone = default;         // the limb's end, the bone to turn, the chain's end
+        @std::ui::unit{ .text = "bones" }
+        u32                                         length = 2;             // chain: how many bones above `bone` move
+        std::math::vec3                             target = default;
+        bool                                        use_pole = false;       // two_bone: bend towards `pole`, else the way it bends
+        std::math::vec3                             pole = default;
+        std::math::vec3                             axis = std::math::vec3::make(0.0, 0.0, 1.0);   // look_at: the bone's axis that points
+        @std::ui::unit{ .text = "°" }
+        f32                                         limit = 90.0;           // look_at: degrees from the animation at most
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         weight = 1.0;
+        u32                                         iterations = 10;        // chain
+
+        // A limb ending at `end` reaching `target`; a look-at of `bone`'s `axis` within `limit`; a chain of `length`
+        // bones ending at `end`
+        static GLT::animation::ik_goal limb(std::str end, std::math::vec3 target);
+        static GLT::animation::ik_goal look_at(std::str bone, std::math::vec3 axis, std::math::radians limit);
+        static GLT::animation::ik_goal chain_to(std::str end, u32 length, std::math::vec3 target);
+    }
+
+
+    // A foot of foot_placement: the bone that ends its leg
+    struct foot {
+
+        std::string                                 bone = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` (see animator's register_components)
+    void register_ik_components(mut std::ecs::world& world);
+
+
+    // Every bone's rotation in the entity's space (parents first): its parents' rotations times its own
+    void model_rotations(GLT::animation::skeleton_asset& skeleton, GLT::animation::pose& p, mut std::darray<std::math::quat>& out);
+
+
+    // Moves limb a → b → c (b a child of a, c of b) of `p` so c reaches `target` (entity space), as far as the limb
+    // reaches, the middle joint bending towards `pole` (entity space) when given, else the way it bends now; by
+    // `weight`. c keeps its turn in the entity's space. False when the three aren't a limb
+    bool solve_two_bone(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, usize a, usize b, usize c,
+        std::math::vec3 target, std::option<std::math::vec3> pole, f32 weight);
+
+
+    // Turns `bone` of `p` so its `axis` (in the bone's space) points at `target` (entity space), at most `limit` from
+    // where the pose has it, by `weight`
+    void solve_look_at(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, usize bone, std::math::vec3 axis,
+        std::math::vec3 target, std::math::radians limit, f32 weight);
+
+
+    // Moves the chain `bones` (each the child of the one before; the last its end) of `p` so its end reaches `target`
+    // (entity space), FABRIK: at most `iterations` passes, until the end is within `tolerance`; by `weight`. False when
+    // the bones aren't a chain
+    bool solve_chain(GLT::animation::skeleton_asset& skeleton, mut GLT::animation::pose& p, std::span<usize> bones,
+        std::math::vec3 target, u32 iterations, f32 tolerance, f32 weight);
+
+
+    // Solves the IK goals and places the feet of every posed entity that has them, entity by entity on `workers` (the
+    // feet's rays first, through the physics plugin). The application calls it once per pass for every session, after
+    // the scripts and the hierarchy, before finish_poses
+    void solve_ik(mut std::ecs::world& world, std::thread_pool& workers, f32 seconds);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // The IK goals of an entity, solved in order every pass
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.ik" }
+    struct ik {
+
+        std::darray<GLT::animation::ik_goal>        goals = default;
+    }
+
+
+    // Feet put on the ground under them
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.foot_placement" }
+    struct foot_placement {
+
+        std::darray<GLT::animation::foot>           feet = default;
+        std::string                                 hips = default;         // lowered so the lower foot reaches; empty: none
+        @std::ui::unit{ .text = "m" }
+        f32                                         reach = 0.5;            // how far above and below a foot the ground is looked for
+        @std::ui::unit{ .text = "m" }
+        f32                                         max_drop = 0.4;         // the hips go down at most this far
+        u64                                         layers = 0xffffffffffffffff;   // what counts as ground
+        bool                                        align = true;           // the feet turned to the ground's slope
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         weight = 1.0;
+        @std::ui::unit{ .text = "Hz" }
+        f32                                         smoothing = 8.0;        // the springs' frequency (0: no smoothing)
+
+        // Feet ending at the bones named `feet`, with `hips`
+        static GLT::animation::foot_placement on(std::span<std::str> feet, std::str hips);
+    }
+
+
+    // What the IK of an entity found and keeps between passes (not saved): its goals' bones, its feet's bones, the
+    // ground under each foot and the springs that smooth them
+    @std::ecs::transient
+    struct ik_state {
+
+        std::uuid                                   skeleton_id = default;  // the skeleton the bones were found in
+        bool                                        found = false;
+        std::darray<std::array<i32, 3>>             goal_bones = default;   // by goal: a, b, c (two_bone), -, -, bone (look_at)
+        std::darray<std::darray<usize>>             chains = default;       // by goal: the chain's bones (chain)
+        std::darray<std::array<i32, 3>>             foot_bones = default;   // by foot: hip, knee, ankle
+        i32                                         hips = -1;
+        std::math::mat4x3                           place = default;        // the entity's transform this pass
+        // by foot: where it stands as animated (entity space), the ground's height offset and slope there (entity
+        // space) and the springs smoothing them
+        std::darray<std::math::vec3>                foot_at = default;
+        std::darray<bool>                           grounded = default;
+        std::darray<f32>                            lift = default;
+        std::darray<f32>                            lift_speed = default;
+        std::darray<std::math::vec3>                slope = default;
+        std::darray<std::math::vec3>                slope_speed = default;
+        f32                                         drop = 0.0;             // the hips' smoothed drop
+        f32                                         drop_speed = 0.0;
+        std::darray<f32>                            wanted_lift = default;  // this pass's, before smoothing
+        std::darray<std::math::vec3>                wanted_slope = default;
+        // the pose before and after the last pass's IK: a pose nothing rewrote since (no animation playing) is put
+        // back to what it was before, so the IK of one pass does not build on the last one's
+        GLT::animation::pose                        before = default;
+        GLT::animation::pose                        after = default;
+        bool                                        solved = false;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

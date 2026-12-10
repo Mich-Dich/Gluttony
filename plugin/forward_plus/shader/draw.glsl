@@ -4,12 +4,20 @@
 // material's parameter block is read through `params`, which main() sets.
 
 const uint DRAW_UNLIT = 1u;     // points and lines: base colour plus emissive, unlit
+const uint DRAW_SKINNED = 2u;   // `skin` holds the matrices of the joints its vertices name
+
+// A skin's matrices: three rows each, joint after joint
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer skin_matrices {
+    vec4 rows[];
+};
 
 struct draw_instance {
     mat4 model;
     material_parameters material;
     uint flags;
     float alpha_cutoff;         // masked materials: the least opacity drawn
+    skin_matrices skin;
+    uvec2 skin_padding;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer instance_list {

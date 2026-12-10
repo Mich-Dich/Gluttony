@@ -1,0 +1,133 @@
+import std;
+import animation::skeleton;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Animation clips: keyframes over time for some bones of a skeleton, found by the bones' names (so one clip plays on
+// every skeleton that has those bones). An animation asset (`.ganim`) holds every clip of one source file ("walk",
+// "run", "idle"); a clip may also carry events at moments of its time ("step_left" at 0.42 s), which the animator
+// hands to game code as the clip passes them: footsteps that make a sound, hits that land.
+//
+// Keys are sampled linearly: positions and scales in a straight line, rotations by nlerp (the short way).
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Positions or scales over time: `times` ascending (seconds), one value per time
+    struct vec3_track {
+
+        std::darray<f32>                            times = default;
+        std::darray<std::math::vec3>                values = default;
+    }
+
+
+    // Rotations over time
+    struct quat_track {
+
+        std::darray<f32>                            times = default;
+        std::darray<std::math::quat>                values = default;
+    }
+
+
+    // What a clip does to one bone; an empty track leaves that part of the bone as the pose had it
+    struct bone_track {
+
+        std::string                                 bone = default;
+        GLT::animation::vec3_track                  translation = default;
+        GLT::animation::quat_track                  rotation = default;
+        GLT::animation::vec3_track                  scale = default;
+    }
+
+
+    // A moment of a clip that game code hears about: a footstep, a hit, a sound to play
+    struct clip_event {
+
+        f32                                         time = 0.0;             // seconds into the clip
+        std::string                                 name = default;
+        f32                                         value = 0.0;            // what the event carries (a step's strength)
+    }
+
+
+    // One clip: its name, how long it lasts, its tracks and its events (in time order)
+    struct animation_clip {
+
+        std::string                                 name = default;
+        f32                                         duration = 0.0;         // seconds
+        std::darray<GLT::animation::bone_track>     tracks = default;
+        std::darray<GLT::animation::clip_event>     events = default;
+    }
+
+
+    // An animation asset: the clips of one source
+    @std::asset::kind{ .name = "glt.animation", .extension = "ganim", .version = 1 }
+    struct animation_asset {
+
+        std::darray<GLT::animation::animation_clip> clips = default;
+
+        // The clip `name`, none without it
+        std::option<usize> find(std::str name);
+    }
+
+
+    // Reads and writes .ganim files (the registry's handler of glt.animation): the chunk "clips"
+    struct animation_handler {
+
+        std::result<GLT::animation::animation_asset, std::asset::failure> load(mut std::asset::reader& in,
+            mut std::asset::load_context& ctx) mut;
+
+        std::result<void, std::asset::failure> save(GLT::animation::animation_asset& value, mut std::asset::writer& out) mut;
+    }
+
+
+    // Which bone of a skeleton each track of a clip moves (-1: the skeleton has no bone of that name): made once per
+    // clip and skeleton, used every time the clip is sampled
+    struct clip_binding {
+
+        std::darray<i32>                            bone_of_track = default;
+        usize                                       bound = 0;              // tracks that found their bone
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers glt.skeleton and glt.animation in `assets` (the application does it when it starts)
+    void register_animation(mut std::asset::registry& assets);
+
+
+    // Why `clip` isn't valid (times not ascending, as many times as values, events out of order); none when it is
+    std::option<std::string> validate_clip(GLT::animation::animation_clip& clip);
+
+
+    // The binding of `clip` to `skeleton`
+    GLT::animation::clip_binding bind(GLT::animation::animation_clip& clip, GLT::animation::skeleton_asset& skeleton);
+
+
+    // A track's value at `time` (clamped to its first and last key); `fallback` when it has no keys
+    std::math::vec3 sample_vec3(GLT::animation::vec3_track& track, f32 time, std::math::vec3 fallback);
+    std::math::quat sample_quat(GLT::animation::quat_track& track, f32 time, std::math::quat fallback);
+
+
+    // The same with a cursor: the key the track was at last time (`at`, any value to start), updated. Time that moves
+    // forward (or back a little) finds its key in a step or two instead of a search
+    std::math::vec3 sample_vec3_from(GLT::animation::vec3_track& track, f32 time, std::math::vec3 fallback, mut u32& at);
+    std::math::quat sample_quat_from(GLT::animation::quat_track& track, f32 time, std::math::quat fallback, mut u32& at);
+
+
+    // The events of `clip` from `from` (excluded) to `to` (included), in order, when time moved forward by `to - from`;
+    // a loop that wrapped around passes the end and starts again (`wrapped`)
+    void events_between(GLT::animation::animation_clip& clip, f32 from, f32 to, bool wrapped,
+        mut std::darray<GLT::animation::clip_event>& out);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

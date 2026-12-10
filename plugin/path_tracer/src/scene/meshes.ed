@@ -91,6 +91,42 @@ namespace path_tracer {
     }
 
 
+    // A skinned geometry's joints (four u16, "joints") and weights (four floats, "weights") as deform.comp reads them:
+    // per vertex the joints in two words, then the weights' bits; and how many joints they name. None when it has no
+    // skin
+    private std::option<(std::darray<u32>, u32)> read_skin(GLT::render::geometry_data& data) {
+
+        GLT::render::found_field joints = match (data.find_field("joints")) {
+            std::some(f) => f,
+            std::none => return std::none,
+        };
+        if (joints.field.format.count != 4 || joints.field.format.component != std::graphics::layout::component::uint16) { return std::none; }
+        std::darray<f32> weights = match (path_tracer::read_field(data, "weights", 4, 0.0)) {
+            std::some(w) => move w,
+            std::none => return std::none,
+        };
+        GLT::render::stream& s = data.get_streams()[joints.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(joints.field.offset);
+        std::span<u8> bytes = s.bytes.as_span();
+        if (weights.length() != s.count * 4 || bytes.length() < s.count * stride) { return std::none; }
+        mut std::darray<u32> out = std::darray<u32>::with_capacity(s.count * 6);
+        mut u32 named = 0;
+        for (usize i : 0..s.count) {
+            mut std::array<u32, 4> j = [0, 0, 0, 0];
+            for (usize k : 0..4) {
+                usize at = i * stride + offset + k * 2;
+                j[k] = cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8);
+                named = named.max(j[k] + 1);
+            }
+            out.push(j[0] | (j[1] << 16));
+            out.push(j[2] | (j[3] << 16));
+            for (usize k : 0..4) { out.push(std::bit_cast<u32>(weights[i * 4 + k])); }
+        }
+        return std::some((move out, named));
+    }
+
+
     // A colour of 4 floats (0 to 1) as unorm8 x 4 bits
     private u32 pack_color(f32 r, f32 g, f32 b, f32 a) {
 
@@ -211,6 +247,16 @@ namespace path_tracer {
             .indices = move index_buffer,
             .serial = serial,
         };
+        std::option<(std::darray<u32>, u32)> skin_read = path_tracer::read_skin(data);
+        if (skin_read.is_some()) {
+            (std::darray<u32> packed, u32 named) = (move skin_read).expect("a skin");
+            if (packed.length() == count * 6) {
+                mut vk::buffer<GLT::platform::vulkan> b = path_tracer::make_buffer(g, packed.length() * 4, "path tracer skin")?;
+                b.write(0, packed.as_span());
+                mesh.skin = std::some(move b);
+                mesh.joint_count = named;
+            }
+        }
         for (GLT::render::submesh& part : parts) {
             u32 first = part.first_index.min(cast::truncate<u32>(listed.length()));
             u32 triangles = (part.index_count.min(cast::truncate<u32>(listed.length()) - first)) / 3;
@@ -442,11 +488,26 @@ namespace path_tracer {
                 std::some(mesh) => {
                     match (s.deformed.get(job.entity)) {
                         std::some(d) => {
-                            match (s.variants[job.variant].deform) {
-                                std::some(p) => p.bind(command_buffer),
-                                std::none => { continue; },
+                            if (job.skin_only) {
+                                match (s.skin_deform) {
+                                    std::some(p) => p.bind(command_buffer),
+                                    std::none => { continue; },
+                                }
+                            } else {
+                                match (s.variants[job.variant].deform) {
+                                    std::some(p) => p.bind(command_buffer),
+                                    std::none => { continue; },
+                                }
                             }
                             u32 count = cast::truncate<u32>(mesh.positions.size() / 12);
+                            u64 skin_vertices = match (mesh.skin) {
+                                std::some(b) => if (job.skin_count > 0) { b.address() } else { 0 },
+                                std::none => 0,
+                            };
+                            u64 skin_matrices = match (s.slots[at].skins) {
+                                std::some(b) => if (skin_vertices != 0) { b.address() + cast<u64>(job.skin_first) * 48 } else { 0 },
+                                std::none => 0,
+                            };
                             s.deform_layout.push(command_buffer, path_tracer::deform_constants{
                                 .frame = globals,
                                 .source_positions = mesh.positions.address(),
@@ -454,6 +515,8 @@ namespace path_tracer {
                                 .target_positions = d.copies[at].positions.address(),
                                 .target_vertices = d.copies[at].vertices.address(),
                                 .material = job.block,
+                                .skin_vertices = skin_vertices,
+                                .skin_matrices = if (skin_vertices != 0) { skin_matrices } else { 0 },
                                 .model = job.model,
                                 .count = count,
                             });

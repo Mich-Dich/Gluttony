@@ -8,6 +8,7 @@ import engine::render::shapes;
 import engine::render::particles;
 import engine::render::water;
 import engine::world::space;
+import engine::animation::animator;
 import engine::settings::registry;
 import frame::state;
 import frame::passes;
@@ -47,6 +48,7 @@ namespace path_tracer {
 
         std::ecs::entity                            entity = default;
         std::math::mat4x3                           model = default;
+        std::option<std::shared_ptr<std::darray<std::math::vec4>>> skin = std::none;   // its skin, three rows per joint (none: not skinned)
     }
 
     // A medium paths start in: what it takes and sends off per metre (rgb)
@@ -318,7 +320,16 @@ namespace path_tracer {
             ctx.world.each(unplaced, [mut &where](std::ecs::entity e, GLT::render::geometry& g) {
                 where.push(path_tracer::located{ .entity = e, .model = std::math::mat4x3::identity() });
             });
-            for (mut path_tracer::located& l : where) { l.model = space.relative_of(ctx.world, l.entity, l.model); }
+            for (mut path_tracer::located& l : where) {
+                l.model = space.relative_of(ctx.world, l.entity, l.model);
+                // a skinned mesh's pose this frame (GLT::animation::finish_poses made it)
+                if (ctx.world.find<GLT::animation::skeleton_pose>(l.entity) is std::some(pose)) {
+                    l.skin = match (pose.skin) {
+                        std::some(rows) => std::some(rows.clone()),
+                        std::none => std::none,
+                    };
+                }
+            }
             // how far the camera moved since last frame (what last frame's places relative to it are off by)
             std::math::vec3<f64> eye_now = space.eye().at;
             eye_moved = if (ctx.first) { std::math::vec3::make(0.0, 0.0, 0.0) } else {
@@ -631,7 +642,8 @@ namespace path_tracer {
                             .entity = l.entity,
                             .model = l.model,
                             .previous = before,
-                            .materials = m.clone()
+                            .materials = m.clone(),
+                            .skin = l.skin.clone()
                         });
                     },
                     std::none => {},

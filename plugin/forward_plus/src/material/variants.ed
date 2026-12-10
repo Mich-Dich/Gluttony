@@ -40,6 +40,31 @@ namespace forward_plus {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The sphere around a skinned mesh posed by `rows` (three per joint): a skinned vertex is a weighted mean of the
+    // vertex moved by each of its joints, so it lies in the box around every joint's copy of the rest box (`box`)
+    private std::math::vec4 posed_sphere(std::math::aabb<f32> box, std::span<std::math::vec4> rows) {
+
+        mut std::math::vec3 low = std::math::vec3::make(f32::max, f32::max, f32::max);
+        mut std::math::vec3 high = std::math::vec3::make(-f32::max, -f32::max, -f32::max);
+        usize joints = rows.length() / 3;
+        for (usize j : 0..joints) {
+            std::math::vec4 r0 = rows[j * 3];
+            std::math::vec4 r1 = rows[j * 3 + 1];
+            std::math::vec4 r2 = rows[j * 3 + 2];
+            for (u32 corner : 0..8) {
+                std::math::vec4 c = std::math::vec4::make(if ((corner & 1) != 0) { box.max.x } else { box.min.x },
+                    if ((corner & 2) != 0) { box.max.y } else { box.min.y }, if ((corner & 4) != 0) { box.max.z } else { box.min.z }, 1.0);
+                std::math::vec3 moved = std::math::vec3::make(std::math::dot(r0, c), std::math::dot(r1, c), std::math::dot(r2, c));
+                low = std::math::min(low, moved);
+                high = std::math::max(high, moved);
+            }
+        }
+        if (joints == 0) { return std::math::vec4::make(0.0, 0.0, 0.0, -1.0); }
+        std::math::vec3 center = (low + high) * 0.5;
+        return std::math::vec4::make(center.x, center.y, center.z, std::math::length(high - center));
+    }
+
+
     // `text` after a #line marker naming `file`
     private void append_file(mut std::string& source, std::str file, std::str text) {
 
@@ -86,6 +111,7 @@ namespace forward_plus {
         if ((attributes & forward_plus::has_color) != 0) { out.push_str("#define HAS_COLOR 1\n"); }
         if ((attributes & forward_plus::has_uv) != 0) { out.push_str("#define HAS_UV 1\n"); }
         if ((attributes & forward_plus::has_tangent) != 0) { out.push_str("#define HAS_TANGENT 1\n"); }
+        if ((attributes & forward_plus::has_skin) != 0) { out.push_str("#define HAS_SKIN 1\n"); }
         return out;
     }
 
@@ -296,12 +322,15 @@ namespace forward_plus {
         // parameter block): by the material's address, the mesh's key and attributes and whether it is lit
         mut std::hash_map<u64, forward_plus::draw_item> made = std::hash_map<u64, forward_plus::draw_item>::with_capacity(64);
         mut std::darray<GLT::render::submesh> parts = default;
+        s.skins.clear();
+        s.skin_joints = 0;
         for (forward_plus::placement& p : placements) {
             // what the draw needs of the mesh, copied: making pipelines changes the state the mesh is in
             mut usize key = 0;
             mut u32 attributes = 0;
             mut bool lit = true;
             mut bool drawable = false;
+            mut u32 joints = 0;
             parts.clear();
             match (s.meshes.get(p.entity)) {
                 std::some(mesh) => {
@@ -309,6 +338,7 @@ namespace forward_plus {
                     attributes = mesh.attributes;
                     lit = mesh.lit;
                     drawable = mesh.count > 0;
+                    joints = mesh.joint_count;
                     for (GLT::render::submesh& part : mesh.parts) { parts.push(part); }
                 },
                 std::none => {},
@@ -318,6 +348,24 @@ namespace forward_plus {
             // one draw per part, with its slot's material (a mesh without parts: one draw of everything)
             if (parts.is_empty()) { parts.push(GLT::render::submesh{}); }
             std::math::vec3 at = std::math::vec3::make(p.model.c3.x, p.model.c3.y, p.model.c3.z);
+            // its skin, when the mesh has one and the entity's pose has a matrix for every joint it names (else the
+            // mesh is drawn as it is stored, in its rest)
+            u32 skin_first = s.skin_joints;
+            u32 skin_source = cast::truncate<u32>(s.skins.length());
+            mut u32 skin_count = 0;
+            if ((attributes & forward_plus::has_skin) != 0) {
+                match (p.skin) {
+                    std::some(rows) => {
+                        usize have = (*rows).length() / 3;
+                        if (have > 0 && cast<usize>(joints) <= have) {
+                            s.skins.push(rows.clone());
+                            skin_count = cast::truncate<u32>(have);
+                            s.skin_joints += skin_count;
+                        }
+                    },
+                    std::none => {},
+                }
+            }
             for (usize part_index : 0..parts.length()) {
                 GLT::render::submesh part = parts[part_index];
                 usize slot = if (cast<usize>(part.material_slot) < materials.length()) {
@@ -342,6 +390,9 @@ namespace forward_plus {
                         d.first_index = part.first_index;
                         d.index_count = part.index_count;
                         d.part = cast::truncate<u32>(part_index);
+                        d.skin_first = skin_first;
+                        d.skin_count = skin_count;
+                        d.skin_source = skin_source;
                         if (d.order == forward_plus::draw_order::blended) {
                             d.distance = std::math::length(at - eye);
                             blended.push(d);
@@ -428,10 +479,27 @@ namespace forward_plus {
         mut std::hash_map<u64, u32> group_of = std::hash_map<u64, u32>::with_capacity(64);
         GLT::api::detail_controls controls = s.detail;
 
+        // the skins into the slot's buffer as they are (three rows per joint), one after another
+        usize at_skins = cast<usize>(s.slot);
+        forward_plus::ensure(g, mut s.slots[at_skins].skins, (cast<usize>(s.skin_joints) * 3).max(1))?;
+        mut u64 written = 0;
+        for (std::shared_ptr<std::darray<std::math::vec4>>& rows : s.skins) {
+            s.slots[at_skins].skins.buffer.write(written, (*rows).as_span());
+            written += cast<u64>((*rows).length()) * 16;
+        }
+        u64 skins_address = s.slots[at_skins].skins.buffer.address();
+
         for (usize k : 0..s.draws.length()) {
             forward_plus::draw_item d = s.draws[k];
             u32 instance = cast::truncate<u32>(instances.length());
-            instances.push(forward_plus::gpu_instance{ .model = d.model, .material = d.material, .flags = d.flags, .alpha_cutoff = d.alpha_cutoff });
+            bool skinned = d.skin_count > 0;
+            instances.push(forward_plus::gpu_instance{
+                .model = d.model,
+                .material = d.material,
+                .flags = d.flags | (if (skinned) { forward_plus::draw_skinned } else { 0 }),
+                .alpha_cutoff = d.alpha_cutoff,
+                .skin = if (skinned) { skins_address + cast<u64>(d.skin_first) * 48 } else { 0 }
+            });
             s.draws[k].instance = instance;
             s.draws[k].group = u32::max;
             std::ecs::entity e = match (d.mesh) {
@@ -458,10 +526,13 @@ namespace forward_plus {
                 pool = m.pool;
                 chunk = m.chunk;
                 GLT::render::detail_mode mode = controls.forced_mode.value_or(m.mode);
+                // (a skinned draw: level 0 only, its clusters' bounds and cones are of the rest)
                 clusters = mode == GLT::render::detail_mode::virtual_geometry && m.clusters.is_some() && p < m.cluster_parts.length()
-                    && s.indirect_count && d.order == forward_plus::draw_order::surface;
+                    && s.indirect_count && d.order == forward_plus::draw_order::surface && !skinned;
                 if (clusters) { clusters = m.cluster_parts[p].cluster_count > 0; }
-                r.sphere = m.sphere;
+                r.sphere = if (skinned) {
+                    forward_plus::posed_sphere(m.box, (*s.skins[cast<usize>(d.skin_source)]).as_span())
+                } else { m.sphere };
                 r.instance = instance;
                 r.vertex_offset = cast::truncate<i32>(m.vertices.start);
                 r.cull_size = m.cull_size;
@@ -496,6 +567,7 @@ namespace forward_plus {
                     r.screen_size[0] = 1.0;
                     mut u32 levels = 1;
                     for (GLT::render::lod_level& l : m.levels) {
+                        if (skinned) { break; }
                         usize range_at = cast<usize>(l.first_range) + p;
                         if (levels >= 8 || range_at >= m.lod_ranges.length()) { break; }
                         GLT::render::submesh range = m.lod_ranges[range_at];
