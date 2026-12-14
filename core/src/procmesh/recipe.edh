@@ -1,0 +1,426 @@
+import std;
+import script::script;
+import procmesh::geometry;
+import procmesh::world;
+import asset::templates;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Recipes: how a procedural mesh is made. An Edax recipe is a struct of the game code with @GLT::procmesh::generator:
+// its fields are the recipe's parameters (shown in the editor and the Inspector, set per asset and by the game; a field
+// may take @GLT::procmesh::parameter for a range and a tooltip) and its method `build` makes the geometry.
+//
+//     @GLT::procmesh::generator{ .name = "crate", .description = "A wooden crate" }
+//     struct crate {
+//         @GLT::procmesh::parameter{ .min = 0.2, .max = 3.0, .tooltip = "Its edge (m)" }
+//         f32 size = 1.0;
+//         bool lid = true;
+//
+//         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);
+//     }
+//
+// `GLT::procmesh::register_all(mut ctx.services.generators)` in the game plugin's on_activate registers every generator
+// of the plugin (next to GLT::script::register_all); they go when the plugin is unloaded and come back when it is
+// built again. A .gpmesh asset names a generator and holds the values of its parameters and the seed (parse_recipe,
+// write_recipe); run() makes the geometry.
+//
+// The context is what a recipe gets besides its parameters: the seed and random streams split from it by name (the
+// same seed and parameters always give the same geometry), timing marks, and the budget. A recipe's own loops call
+// ctx.check() now and then: it counts, and says false (the recipe should return) when the run has gone over its count
+// of steps (4,000,000 by default) or its time, or was cancelled (a newer change in the editor). A recipe that can't
+// make its geometry says why with ctx.fail()
+//
+// Nodes are what a graph recipe (procmesh::graph, a .gpgraph) is made of. A struct with @GLT::procmesh::node is one: its
+// fields with @GLT::procmesh::input are its inputs (a geometry, or a darray of them for an input that takes any number
+// of links), the other fields its settings, and `build` makes its result. Every operation is a node of core's
+// (procmesh::nodes); the game code adds its own the same way, and register_all registers them with the generators.
+//
+//     @GLT::procmesh::node{ .name = "planks", .category = "Boat" }
+//     struct planks {
+//         @GLT::procmesh::input GLT::procmesh::geometry deck = default;
+//         f32 width = 0.15;
+//
+//         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);
+//     }
+//
+// A struct with @GLT::procmesh::code is a code node: its `run` is called for every point (or primitive) of its input in
+// its group, in order, and changes the geometry there (Houdini's wrangle, in Edax):
+//
+//     @GLT::procmesh::code{ .name = "lift", .over = GLT::procmesh::owner::point }
+//     struct lift {
+//         f32 height = 0.2;
+//
+//         void run(mut GLT::procmesh::geometry& g, u32 index, mut GLT::procmesh::context& ctx);
+//     }
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The detail attribute a value node's result holds its value in (value_kind)
+    compile_time std::static_str value_attribute = "value";
+
+    // The extension of a recipe asset (a text file)
+    compile_time std::static_str recipe_extension = "gpmesh";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // On a struct: it is a procedural mesh generator. `name` is what assets name it by (default: the struct's own name
+    // without its namespace)
+    annotation(std::meta::target::type)
+    struct generator {
+
+        std::static_str                             name = "";
+        std::static_str                             description = "";
+        bool                                        looks_around = false;   // it reads ctx.world (procmesh::world)
+    }
+
+
+    // What flows along a link of a graph: geometry (with three kinds told apart for the eye: curves, points and
+    // distance fields, all of them geometry), or a value. A value is geometry too, its detail attribute "value"
+    // (value_attribute) holding it, so values are cached, threaded and converted like any result; a value links into a
+    // node's setting (as an expression would set it), geometry into an input
+    enum value_kind : u8 {
+        geometry,
+        curve,                                      // open polylines
+        points,                                     // points without primitives: a list of places
+        field,                                      // a distance field (procmesh::sdf)
+        number,
+        integer,
+        truth,
+        vector,
+        text,
+    }
+
+
+    // On a struct: it is a node of graph recipes. `name` is what graphs name it by (default: the struct's own name)
+    // and `category` its group in the editor's add menu; `gives` what its result is (a value kind links into
+    // settings); `color` its header's colour in the editor (0xRRGGBB, 0: its group's)
+    annotation(std::meta::target::type)
+    struct node {
+
+        std::static_str                             name = "";
+        std::static_str                             category = "Game";
+        std::static_str                             description = "";
+        GLT::procmesh::value_kind                   gives = GLT::procmesh::value_kind::geometry;
+        u32                                         color = 0;
+    }
+
+
+    // On a struct: it is a code node, whose `run` is called for each element of its input that `over` names (point or
+    // primitive) in its `group` setting
+    annotation(std::meta::target::type)
+    struct code {
+
+        std::static_str                             name = "";
+        std::static_str                             category = "Code";
+        std::static_str                             description = "";
+        GLT::procmesh::owner                        over = GLT::procmesh::owner::point;
+    }
+
+
+    // On a field of a node: it is an input (a geometry, or a darray of geometries for any number of links); `kind` what
+    // it wants, for the colour of its pin (any geometry links into any geometry input)
+    annotation(std::meta::target::field)
+    struct input {
+
+        GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+    }
+
+
+    // On a field of a generator: a range for numbers (min == max: none), a step, and a tooltip
+    annotation(std::meta::target::field)
+    struct parameter {
+
+        f32                                         min = 0.0;
+        f32                                         max = 0.0;
+        f32                                         step = 0.0;
+        std::static_str                             tooltip = "";
+    }
+
+
+    // How long a part of a run took (the context's marks)
+    struct timing_mark {
+
+        std::string                                 name = default;
+        f64                                         seconds = 0.0;
+    }
+
+
+    // Why a run stopped early
+    enum stop_reason : u8 {
+
+        none = 0,
+        steps,                                      // over the count of steps
+        time,                                       // over the time
+        cancelled,
+        failed,                                     // the recipe called fail()
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The builds running on other threads with the code of a registry's generators: unloading that code stops them
+    // (`halt`) and waits until `running` is zero
+    struct build_watch {
+
+        std::atomic<u32>                            running = default;
+        std::atomic<bool>                           halt = default;
+    }
+
+
+    // What a recipe gets besides its parameters
+    struct context {
+
+        u64                                         seed = 1;
+        u64                                         step_limit = 4000000;
+        f64                                         time_limit = 10.0;      // seconds (0: none)
+        // set by someone else to stop the run (the editor, when a newer change makes it pointless); may be null
+        std::option<std::shared_ptr<std::atomic<bool>>> cancel = std::none;
+        // the registry's builds (generator_registry::begin_build): its halt stops the run like cancel
+        std::option<std::shared_ptr<GLT::procmesh::build_watch>> watch = std::none;
+        // the world around the entity it builds for (generators that look around; nothing there otherwise)
+        GLT::procmesh::world_access                 world = default;
+        u64                                         steps = 0;              // counted so far
+        GLT::procmesh::stop_reason                  stopped = GLT::procmesh::stop_reason::none;
+        std::string                                 message = default;      // what fail() said, or why it stopped
+        std::darray<GLT::procmesh::timing_mark>     marks = default;
+        std::time::instant                          started = std::time::instant::now();
+        f64                                         last_mark = 0.0;        // seconds after the start of the last mark
+
+        // A context for a run with `seed`, its clock started now
+        static GLT::procmesh::context make(u64 seed);
+
+        // A random stream of its own for `key` ("planks", "rivets"): the same for the same seed and key, whatever else
+        // the recipe draws
+        std::math::random random(std::str key);
+
+        // Counts `count` steps; false when the run should stop (over its steps or time, cancelled, failed)
+        bool check(u64 count) mut;
+
+        // Whether the run was stopped
+        bool is_stopped();
+
+        // Says the recipe can't make its geometry and why; the run fails with `why`
+        void fail(std::str why) mut;
+
+        // Notes how long it took since the last mark (or the start), as `name`
+        void mark(std::str name) mut;
+
+        // Seconds since the start
+        f64 elapsed();
+    }
+
+
+    // A generator as the engine sees it, whatever struct it came from. Builds run on worker threads: `owner` is only
+    // compared, never read through, and `build` runs on any thread (while the code is loaded: see begin_build)
+    struct generator_table : unsafe std::sendable, unsafe std::shareable {
+
+        std::string                                 name = default;
+        std::string                                 description = default;
+        std::darray<GLT::script::field_info>        parameters = default;
+        bool                                        looks_around = false;   // the generator's annotation says so
+        std::raw_ptr<u8>                            owner = default;        // an address in the code that registered it
+        // the values of a struct made with its defaults
+        std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;
+        // a struct with its defaults, `values` (by name) set on it, built with the context
+        std::fn_ptr<GLT::procmesh::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>)> build;
+        // a graph's: it builds in place of `build`
+        std::option<std::shared_ptr<GLT::procmesh::recipe_program>> program = std::none;
+    }
+
+
+    // A recipe that isn't a generator struct (a graph, procmesh::graph): a generator_table with one builds through it
+    interface recipe_program {
+
+        // Makes the geometry with `values` (by name; the others keep their defaults) in `ctx`
+        GLT::procmesh::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx);
+
+        // The values it starts from: its parameters' defaults
+        std::darray<GLT::script::field_value> defaults();
+
+        // As build, with `inputs` for what comes in (a graph's top-level `input` nodes, by index); others leave them out
+        GLT::procmesh::geometry build_from(std::span<GLT::script::field_value> values, std::span<GLT::procmesh::geometry> inputs,
+            mut GLT::procmesh::context& ctx);
+    }
+
+
+    // An input of a node: its name, and whether it takes any number of links (a darray of geometries)
+    struct node_input {
+
+        std::string                                 name = default;
+        bool                                        many = false;
+        GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+    }
+
+
+    // A node as graphs see it, whatever struct it came from (see generator_table for `owner` and the threads)
+    struct node_table : unsafe std::sendable, unsafe std::shareable {
+
+        std::string                                 name = default;
+        std::string                                 category = default;
+        std::string                                 description = default;
+        std::darray<GLT::procmesh::node_input>      inputs = default;
+        std::darray<GLT::script::field_info>        parameters = default;
+        GLT::procmesh::value_kind                   gives = GLT::procmesh::value_kind::geometry;
+        u32                                         color = 0;              // the header's colour (0: the group's)
+        // the struct's type ("GLT::procmesh::box_node", "game::planks") and its settings' types ("f32", "u32", ...), for
+        // graphs written as Edax (procmesh::convert); whether it is a code node (@code)
+        std::string                                 type_name = default;
+        std::darray<std::string>                    parameter_types = default;
+        bool                                        code = false;
+        std::raw_ptr<u8>                            owner = default;
+        std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;
+        // the result with `values` (by name) set on a struct with its defaults, the inputs moved in (a
+        // std::darray<std::darray<geometry>>: per input, the geometries linked to it in order) and the context
+        std::fn_ptr<GLT::procmesh::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> build;
+    }
+
+
+    // A parameter's value as a recipe asset keeps it: its name and its text ("9.5", "true", "(1, 0, 0)", "\"oak\"")
+    struct recipe_value {
+
+        std::string                                 name = default;
+        std::string                                 text = default;
+
+        bool operator==(GLT::procmesh::recipe_value& other) = default;
+    }
+
+
+    // What a .gpmesh asset holds
+    struct recipe_asset {
+
+        std::string                                 header = default;       // the comments before the first block, as they are
+        std::string                                 generator = default;    // the generator's name (an Edax recipe)
+        u64                                         seed = 1;
+        std::darray<GLT::procmesh::recipe_value>    values = default;       // the parameters set (the others keep their defaults)
+    }
+
+
+    // Where a recipe asset went wrong
+    struct recipe_problem {
+
+        u32                                         line = 0;
+        std::string                                 message = default;
+    }
+
+
+    // The generators of the loaded game code (a service every session shares: GLT::game::services.generators)
+    class generator_registry {
+    public:
+
+        static GLT::procmesh::generator_registry make();
+
+        // Adds `table`, or replaces the generator of the same name (its code was loaded again)
+        void add(GLT::procmesh::generator_table table) mut;
+
+        // The generator `name`
+        std::option<GLT::procmesh::generator_table&> find(std::str name);
+
+        std::span<GLT::procmesh::generator_table> entries();
+
+        // Adds the node `table`, or replaces the node of the same name
+        void add_node(GLT::procmesh::node_table table) mut;
+
+        // The node `name`
+        std::option<GLT::procmesh::node_table&> find_node(std::str name);
+
+        std::span<GLT::procmesh::node_table> nodes();
+
+        // Changes every time a generator or a node comes or goes (to know when to build again)
+        u64 generation();
+
+        // A build about to run on another thread: counted until it calls end_build with what this returns (give it
+        // to the build's context.watch too, so unloading the code stops it)
+        std::shared_ptr<GLT::procmesh::build_watch> begin_build() mut;
+
+        // Drops the generators and nodes whose code `owns` (`bool(std::raw_ptr<u8>)`); how many. Builds running with that code
+        // are stopped first and waited for (at most 30 s)
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The name of a value kind ("geometry", "curve", "points", "field", "number", ...), and the kind of a setting of
+    // `kind` (numbers, integers, booleans as truth, vectors, texts; others: none)
+    std::static_str value_kind_name(GLT::procmesh::value_kind kind);
+    std::option<GLT::procmesh::value_kind> setting_value_kind(GLT::script::field_kind kind);
+    // The field kind a value of `kind` is set as (a truth as a boolean, a vector as a vec3; geometry: number)
+    GLT::script::field_kind setting_field_kind(GLT::procmesh::value_kind kind);
+    // Whether results of kind `kind` are values (they link into settings) rather than geometry (into inputs)
+    bool is_value_kind(GLT::procmesh::value_kind kind);
+
+    // A build that began with generator_registry::begin_build is done (on its thread, after its last use of the code)
+    void end_build(std::shared_ptr<GLT::procmesh::build_watch>& watch);
+
+    // Makes the geometry of `table` with `values` (by name; the others keep their defaults) in `ctx`. Fails when the
+    // recipe failed or was stopped (ctx says how) or what it made is out of step
+    std::result<GLT::procmesh::geometry, std::string> run(GLT::procmesh::generator_table& table, std::span<GLT::script::field_value> values,
+        mut GLT::procmesh::context& ctx);
+
+    // The values of `asset` for the parameters of `table`, each read as its parameter's kind (those it doesn't name keep
+    // their defaults; texts that don't read as their kind are told in `problems`). A text reads with or without quotes
+    std::darray<GLT::script::field_value> values_of(GLT::procmesh::generator_table& table, GLT::procmesh::recipe_asset& asset,
+        mut std::darray<std::string>& problems);
+
+    // A value as a recipe asset's text (numbers, integers, bools, vectors, texts; other kinds: none)
+    std::option<std::string> text_of(GLT::script::field_value& v);
+
+    // Reads and writes recipe assets:
+    //
+    //     // comments
+    //     procedural_mesh {
+    //         generator = "crate";
+    //         seed = 7;
+    //     }
+    //     parameters {
+    //         size = 1.5;
+    //         lid = false;
+    //         color = (0.8, 0.5, 0.2);
+    //     }
+    std::result<GLT::procmesh::recipe_asset, GLT::procmesh::recipe_problem> parse_recipe(std::str text);
+    std::string write_recipe(GLT::procmesh::recipe_asset& asset);
+
+    // Registers the Content browser's "Procedural mesh (Edax)": a .gpmesh asset and, in the project's game code, the
+    // module code/src/mesh/<name>.edh/.ed with a generator to start from
+    void register_recipe_templates(mut GLT::asset::template_registry& templates);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // The table of the generator struct T
+    template<type T>
+    GLT::procmesh::generator_table table_of();
+
+    // The table of the node struct T (@node)
+    template<type T>
+    GLT::procmesh::node_table node_table_of();
+
+    // `values` (by name) set on the settings of the node struct `made` (its fields that aren't inputs): a node's settings
+    // as the graph worked them out, read as its struct
+    template<type T>
+    void set_settings(mut T& made, std::span<GLT::script::field_value> values);
+
+    // The table of the code node struct T (@code): an input `in`, a setting `group` and T's fields
+    template<type T>
+    GLT::procmesh::node_table code_table_of();
+
+    // The result of the node struct `made` (its inputs and settings set): what a graph written as Edax calls per node
+    template<type T>
+    GLT::procmesh::geometry run_node(T made, mut GLT::procmesh::context& ctx);
+
+    // The code node `made` run for every element of `g` its annotation's `over` names in `group` ("": all)
+    template<type T>
+    GLT::procmesh::geometry run_code(T made, std::str group, GLT::procmesh::geometry g, mut GLT::procmesh::context& ctx);
+
+    // Registers every @generator, @node and @code struct of the code that calls it (a game plugin's on_activate; a
+    // template so that it sees the caller's modules)
+    template<type R>
+    void register_all(mut R& registry);
+
+}

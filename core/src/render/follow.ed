@@ -73,6 +73,23 @@ namespace GLT::render {
     }
 
 
+    // The pitch a user-turned boom looks down from: its own plus the player's, between its limits
+    private f32 orbit_pitch_of(GLT::render::camera_boom& b, f32 added) {
+
+        f32 low = cast<f32>(b.min_pitch);
+        f32 high = cast<f32>(b.max_pitch).max(low);
+        return (cast<f32>(b.pitch) + added).max(low).min(high);
+    }
+
+
+    // The length of a user-zoomed boom, between its limits
+    private f32 orbit_length_of(GLT::render::camera_boom& b, f32 zoom) {
+
+        f32 high = b.max_length.max(b.min_length);
+        return (b.length * zoom).max(b.min_length).min(high);
+    }
+
+
     // Puts a boom's entity behind its parent's pivot, looking at it, lagging as its settings say
     private void place_boom(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 parent, f32 seconds, bool snap) {
 
@@ -121,9 +138,25 @@ namespace GLT::render {
                 s.tilt = tilt;
             }
         }
-        std::math::quat turned = std::math::normalize(std::math::quat::rotation_y(std::math::rad(s.heading) + b.yaw) * s.tilt
-            * std::math::quat::rotation_x(-b.pitch));
-        std::math::vec3 at = s.pivot + turned * std::math::vec3::make(0.0, 0.0, b.length);
+        if (!b.user_orbit) {
+            s.orbit_yaw = 0.0;
+            s.orbit_pitch = 0.0;
+            s.zoom = 1.0;
+        } else if (!snap) {
+            s.idle += seconds;
+            if (b.return_delay > 0.0 && s.idle > b.return_delay) {
+                f32 back = GLT::render::catch_up(b.return_lag, seconds);
+                while (s.orbit_yaw > std::math::pi) { s.orbit_yaw -= std::math::tau; }
+                while (s.orbit_yaw < -std::math::pi) { s.orbit_yaw += std::math::tau; }
+                s.orbit_yaw -= s.orbit_yaw * back;
+                s.orbit_pitch -= s.orbit_pitch * back;
+            }
+        }
+        f32 pitch = if (b.user_orbit) { GLT::render::orbit_pitch_of(b, s.orbit_pitch) } else { cast<f32>(b.pitch) };
+        f32 length = if (b.user_orbit) { GLT::render::orbit_length_of(b, s.zoom) } else { b.length };
+        std::math::quat turned = std::math::normalize(std::math::quat::rotation_y(std::math::rad(s.heading + s.orbit_yaw) + b.yaw)
+            * s.tilt * std::math::quat::rotation_x(std::math::rad(-pitch)));
+        std::math::vec3 at = s.pivot + turned * std::math::vec3::make(0.0, 0.0, length);
         std::math::mat4x3 wanted = std::math::mat4x3::trs(at, turned, std::math::vec3::one());
         if (!(world.get<GLT::render::transform>(e).world == wanted)) { world.get_mut<GLT::render::transform>(e).world = wanted; }
         if (world.has<GLT::render::camera_boom_state>(e)) { world.get_mut_unmarked<GLT::render::camera_boom_state>(e) = s; }
@@ -196,6 +229,24 @@ namespace GLT::render {
         if (world.parent_of(child).is_some()) { world.remove_parent(child); }
         if (world.has<GLT::render::follow_parent>(child)) { world.remove<GLT::render::follow_parent>(child); }
         if (world.has<GLT::render::follow_state>(child)) { world.remove<GLT::render::follow_state>(child); }
+    }
+
+    void orbit_boom(mut std::ecs::world& world, std::ecs::entity e, f32 yaw, f32 pitch, f32 zoom) {
+
+        if (!world.alive(e) || !world.has<GLT::render::camera_boom>(e)) { return; }
+        GLT::render::camera_boom b = world.get<GLT::render::camera_boom>(e);
+        if (!b.user_orbit || (yaw == 0.0 && pitch == 0.0 && zoom == 1.0)) { return; }
+        mut GLT::render::camera_boom_state s = match (world.find<GLT::render::camera_boom_state>(e)) {
+            std::some(found) => found,
+            std::none => GLT::render::camera_boom_state{},
+        };
+        s.orbit_yaw += yaw;
+        // what is past a limit isn't kept: turning back answers at once
+        s.orbit_pitch = GLT::render::orbit_pitch_of(b, s.orbit_pitch + pitch) - cast<f32>(b.pitch);
+        if (b.length > 0.0) { s.zoom = GLT::render::orbit_length_of(b, s.zoom * zoom) / b.length; }
+        s.idle = 0.0;
+        if (world.has<GLT::render::camera_boom_state>(e)) { world.get_mut_unmarked<GLT::render::camera_boom_state>(e) = s; }
+        else { world.add(e, s); }
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

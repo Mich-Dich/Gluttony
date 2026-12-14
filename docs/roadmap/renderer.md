@@ -36,7 +36,8 @@
 
 ## R3 Sky and ambient light (done)
 
-- `GLT::render::environment` (one per world): the sun's disc with limb darkening and glow, ambient light from above and below. The space sky (stars in three layers, a galactic band with dust lanes, two-colour nebulae) moved into the `space_sky` extension plugin: it paints a cube (`GLT::render::sky_cubemap`) the renderer draws, so another sky plugin can replace it.
+- `GLT::render::environment` (one per world): the sun's disc with limb darkening and glow, ambient light from above and below. The space sky (stars in three layers, a galactic band with dust lanes, two-colour nebulae) moved into the `space_sky` extension plugin: it painted a cube (`GLT::render::sky_cubemap`) the renderer drew.
+- Since then the background is a material (`domain = background`, `background()` instead of `surface()`): the environment names it (`background`, default `engine:sky`, a gradient), and forward_plus and the path tracer draw it into a cube (`background_size` texels a side) on the GPU whenever it changes. The space sky is now the `space_sky` asset pack (`space_sky:starfield`), no plugin; `sky_cubemap` stays for skies code paints (`sky = provided`).
 - **Done when:** the Outer Hull's EVA shows a sky worth looking at and the sun blooms. ✓
 - Later: an image of the home world as a backdrop texture, or a planet shader (a sphere with atmosphere and terminator) for the main vista.
 

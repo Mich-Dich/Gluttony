@@ -91,7 +91,7 @@ namespace GLT::editor {
         if (ext == "world") { return GLT::editor::asset_kind::world; }
         if (ext == "region") { return GLT::editor::asset_kind::region; }
         if (ext == "gprefab") { return GLT::editor::asset_kind::prefab; }
-        if (ext == "gmesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "dae"
+        if (ext == "gmesh" || ext == "gpmesh" || ext == "obj" || ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "dae"
             || ext == "3ds" || ext == "blend" || ext == "ply" || ext == "stl") {
             return GLT::editor::asset_kind::mesh;
         }

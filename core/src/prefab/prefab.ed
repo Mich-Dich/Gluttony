@@ -391,6 +391,8 @@ namespace GLT::prefab {
             .label = std::string::from("Prefab"),
             .extension = std::string::from("gprefab"),
             .note = std::string::from("A tree of entities to place in worlds as linked instances: a root to build on"),
+            .category = std::string::from("Worlds"),
+            .color = 0x5f8fcf,
             .create = [](std::str file) -> std::result<void, std::string> {
                 std::string name = GLT::prefab::stem_of(file);
                 GLT::prefab::prefab_asset value = GLT::prefab::empty(name.as_str());

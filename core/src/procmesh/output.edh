@@ -1,0 +1,59 @@
+import std;
+import render::scene;
+import render::mesh;
+import procmesh::geometry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What a procedural mesh gives the engine. to_mesh turns geometry into a mesh asset the renderers draw: its polygons
+// triangulated, a vertex for every different (point, normal, texture coordinate), tangents from the texture
+// coordinates, and a part with a material slot per value of the primitive attribute "material" (in the order they
+// first come; "" or none is the slot "Default"). Normals are the vertex or point attribute "N" (made with a cusp of 30
+// degrees when there is none), texture coordinates "uv" on vertices or points (zero without). Polylines are left out.
+//
+// Sockets are named frames on the mesh for entities to hang from (a winch's mount, a searchlight, the bollard of a tow
+// rope): points no primitive uses, named by the point text attribute "socket", facing the point attribute "socket_z"
+// with "socket_y" up. add_socket makes one; sockets_of finds them. Add them last: operations that take away unused
+// points (fuse, delete_primitives) take sockets with them
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The slot of polygons without a material
+    compile_time std::static_str default_slot = "Default";
+
+    // The point attributes of sockets: the name, where its z and y axes point
+    compile_time std::static_str socket_name = "socket";
+    compile_time std::static_str socket_z_name = "socket_z";
+    compile_time std::static_str socket_y_name = "socket_y";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A named place on a mesh: its frame in the mesh's space (columns x, y, z and the position; z is where it faces)
+    struct socket {
+
+        std::string                                 name = default;
+        std::math::mat4x3                           frame = std::math::mat4x3::identity();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `g` as a mesh asset; what is wrong otherwise (no polygons, geometry out of step)
+    std::result<GLT::render::mesh_asset, std::string> to_mesh(GLT::procmesh::geometry& g);
+
+
+    // Adds the socket `name` at `at` facing `facing` with `up` above it (both made square to each other); its point
+    u32 add_socket(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up);
+
+
+    // The sockets of `g`, in the order of their points
+    std::darray<GLT::procmesh::socket> sockets_of(GLT::procmesh::geometry& g);
+
+}

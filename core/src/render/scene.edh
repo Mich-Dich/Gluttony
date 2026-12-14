@@ -434,17 +434,18 @@ namespace GLT::render {
     }
 
 
-    // What is behind everything: the camera's clear colour, or the sky a plugin provides
+    // What is behind everything: the camera's clear colour, a sky code provides, or a background material
     enum sky_kind : u8 {
 
         color,                                      // the camera's clear colour
-        provided,                                   // the world's sky_cubemap (a sky plugin's: space_sky); black without one
+        provided,                                   // the world's sky_cubemap (code makes one); black without one
+        material,                                   // the environment's background material (engine:sky, an asset pack's)
     }
 
 
     // A sky as a cube of HDR colours, drawn behind everything when the environment's sky is `provided`. A resource of
-    // the session's world that a sky plugin sets (space_sky makes one from its starfield component); the renderer
-    // uploads it again whenever `version` changes. Faces in Vulkan's order (+x, -x, +y, -y, +z, -z), rows from the top
+    // the session's world that code sets (a sky painted on the CPU); the renderer uploads it again whenever `version`
+    // changes. Faces in Vulkan's order (+x, -x, +y, -y, +z, -z), rows from the top
     // as seen from inside, each texel packed by pack_rgb9e5 (4 bytes, little-endian)
     @std::ecs::resource
     struct sky_cubemap {
@@ -456,8 +457,9 @@ namespace GLT::render {
 
 
     // The world's surroundings: on any entity of the world (the renderer takes the first it finds; none: the camera's
-    // clear colour, or the sky_cubemap when a plugin provides one, and a dim grey ambient light). The sky (the clear colour, or a plugin's picture; with the disc of the
-    // first directional light), the ambient light that reaches every surface (from above and from below, scaled by the
+    // clear colour, or the sky_cubemap when code provides one, and a dim grey ambient light). The sky (the clear
+    // colour, code's picture or a background material, which an asset pack can bring: space_sky's stars; with the disc
+    // of the first directional light), the ambient light that reaches every surface (from above and from below, scaled by the
     // materials' occlusion) and the fog (thicker towards `fog_height` and below it, starting `fog_start` meters from
     // the camera)
     @std::ecs::tracked
@@ -466,8 +468,18 @@ namespace GLT::render {
     struct environment {
 
         @std::ui::group{ .name = "Sky" }
-        @std::ui::tooltip{ .text = "The camera's clear colour, or the sky a plugin provides (space_sky: stars and nebulae)" }
-        GLT::render::sky_kind                       sky = GLT::render::sky_kind::provided;
+        @std::ui::tooltip{ .text = "The camera's clear colour, a sky code provides, or the background material" }
+        GLT::render::sky_kind                       sky = GLT::render::sky_kind::material;
+        // the background material or instance (sky = material): a material with `domain = background`, the engine's
+        // ("engine:sky") or an asset pack's ("space_sky:starfield"); the editor shows a picker for it
+        @std::ui::hidden
+        std::string                                 background = std::string::from("engine:sky");
+        @std::ui::group{ .name = "Sky" }
+        @std::ui::label{ .text = "Background size" }
+        @std::ui::range{ .min = 64.0, .max = 4096.0 }
+        @std::ui::unit{ .text = "px" }
+        @std::ui::tooltip{ .text = "The background's texels along a cube face (drawn again when it changes)" }
+        u32                                         background_resolution = 1024;
         @std::ui::group{ .name = "Sky" }
         @std::ui::step{ .value = 0.05 }
         @std::ui::unit{ .text = "deg" }

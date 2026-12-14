@@ -1,0 +1,95 @@
+
+import std;
+import engine::render::scene;
+
+
+
+namespace water::clipmap {
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    water::clipmap::layout layout_for(f32 size, f32 detail, u32 resolution) {
+
+        f32 finest = std::math::exp2(std::math::round(std::math::log2(detail.clamp(1.0 / 64.0, 64.0))));
+        u32 cells = ((resolution.clamp(16, 256) + 2) / 4) * 4;
+        mut u32 levels = 1;
+        while (levels < water::clipmap::most_levels &&
+            finest * cast::round<f32>(cells) * 0.5 * std::math::exp2(cast::round<f32>(levels - 1)) < size.max(1.0) * 2.0) {
+            levels += 1;
+        }
+        return water::clipmap::layout{ .finest = finest, .cells = cells, .levels = levels };
+    }
+
+
+    f32 cell_of(water::clipmap::layout l, u32 level) { return l.finest * std::math::exp2(cast::round<f32>(level)); }
+
+
+    f32 reach_of(water::clipmap::layout l, u32 level) { return water::clipmap::cell_of(l, level) * cast::round<f32>(l.cells) * 0.5; }
+
+
+    std::shared_ptr<GLT::render::geometry_data> build(water::clipmap::layout l) {
+
+        mut std::darray<water::clipmap::vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        vertices.reserve(water::clipmap::vertex_count(l));
+        indices.reserve(water::clipmap::index_count(l));
+        for (u32 level : 0..l.levels) {
+            f32 cell = water::clipmap::cell_of(l, level);
+            f32 reach = water::clipmap::reach_of(l, level);
+            f32 hole = if (level == 0) { 0.0 } else { water::clipmap::reach_of(l, level - 1) };
+            for (u32 j : 0..l.cells) {
+                for (u32 i : 0..l.cells) {
+                    f32 x = -reach + cell * cast::round<f32>(i);
+                    f32 z = -reach + cell * cast::round<f32>(j);
+                    u32 first = cast::truncate<u32>(vertices.length());
+                    // corners 0 (-x -z), 1 (+x -z), 2 (-x +z), 3 (+x +z)
+                    for (u32 corner : 0..4) {
+                        f32 cx = x + if ((corner & 1) != 0) { cell } else { 0.0 };
+                        f32 cz = z + if ((corner & 2) != 0) { cell } else { 0.0 };
+                        vertices.push(water::clipmap::vertex{
+                            .position = std::math::vec3::make(cx, 0.0, cz),
+                            .color = std::math::vec4::make(cell, reach, hole, cast::round<f32>(corner)),
+                            .uv = std::math::vec2::make(cx, cz)
+                        });
+                    }
+                    // counter-clockwise seen from above (+y)
+                    indices.push(first); indices.push(first + 2); indices.push(first + 1);
+                    indices.push(first + 1); indices.push(first + 2); indices.push(first + 3);
+                }
+            }
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    }
+
+
+    usize vertex_count(water::clipmap::layout l) { return cast<usize>(l.levels) * cast<usize>(l.cells) * cast<usize>(l.cells) * 4; }
+
+
+    usize index_count(water::clipmap::layout l) { return cast<usize>(l.levels) * cast<usize>(l.cells) * cast<usize>(l.cells) * 6; }
+
+
+    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, std::math::vec2<f64> point, std::math::vec2<f64> square,
+        f64 half_side) {
+
+        mut u32 count = 0;
+        for (u32 level : 0..l.levels) {
+            f64 cell = cast<f64>(water::clipmap::cell_of(l, level));
+            f64 reach = cast<f64>(water::clipmap::reach_of(l, level));
+            std::math::vec2<f64> center = std::math::floor(camera / (2.0 * cell)) * (2.0 * cell) - camera;
+            std::math::vec2<f64> from = point - center;
+            if (std::math::abs(from.x) >= reach || std::math::abs(from.y) >= reach) { continue; }
+            std::math::vec2<f64> middle = center + (std::math::floor(from / cell) + std::math::vec2<f64>::splat(0.5)) * cell;
+            bool outside = std::math::abs(middle.x - square.x) - 0.5 * cell >= half_side ||
+                std::math::abs(middle.y - square.y) - 0.5 * cell >= half_side;
+            if (outside) { continue; }
+            if (level > 0) {
+                f64 hole = cast<f64>(water::clipmap::reach_of(l, level - 1));
+                std::math::vec2<f64> finer = std::math::floor(camera / cell) * cell - camera;
+                if (std::math::abs(middle.x - finer.x) < hole && std::math::abs(middle.y - finer.y) < hole) { continue; }
+            }
+            count += 1;
+        }
+        return count;
+    }
+
+}

@@ -36,6 +36,15 @@ namespace build {
         graph.import_modules(skinned, core, "engine");
         graph.import_modules(skinned, tracer, "path_tracer");
 
+        // the environment's background material offscreen (lavapipe in CI): drawn into the sky's cube, again when it changes
+        std::build::target background = graph.add_test(std::build::edax_target{
+            .name = "forward_background_test",
+            .root = "test/forward_background_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(background, core, "engine");
+        graph.import_modules(background, tracer, "path_tracer");
+
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
         graph.output_dir("../../build/engine/{mode}/plugin");
     }

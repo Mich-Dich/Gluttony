@@ -9,7 +9,9 @@ import std;
 //
 //   - A material (`.gmat` file) is a shader and what changes how it is compiled: its settings (blend mode,
 //     shading model, two-sided, the mask's cutoff), its parameters with their defaults, and GLSL that defines
-//     `surface()` (and optionally `vertex()`). The renderer wraps that code in its own passes and lighting
+//     `surface()` (and optionally `vertex()`). A background material (`domain = background;`) defines
+//     `background()` instead: the colour behind everything in each direction, which the world's environment
+//     names (GLT::render::environment.background). The renderer wraps that code in its own passes and lighting
 //     (material/contract.glsl says what the code can use), so one material works in every renderer.
 //   - A material instance (`.gminst` file) names a parent (a material or another instance) and overrides some of its
 //     parameters and settings. Changing a value doesn't compile anything; changing a switch or a setting makes the
@@ -65,6 +67,8 @@ namespace GLT::render {
     compile_time std::static_str unlit_material = "engine:unlit";
     compile_time std::static_str glass_material = "engine:glass";
     compile_time std::static_str error_material = "engine:error";
+    // The engine's background: a sky gradient (environment.background's default)
+    compile_time std::static_str sky_material = "engine:sky";
 
     // The engine's textures: plain colours and a flat normal (texture parameters fall back to them)
     compile_time std::static_str white_texture = "engine:white";
@@ -203,6 +207,14 @@ namespace GLT::render {
     }
 
 
+    // What a material's code draws: a surface of a mesh, or the background in every direction (the sky)
+    enum material_domain : u8 {
+
+        surface,                                                    // defines surface() (and vertex())
+        background,                                                 // defines background(); environment.background
+    }
+
+
     // What changes how a material's shader is compiled and drawn
     struct material_settings {
 
@@ -213,6 +225,8 @@ namespace GLT::render {
         // translucent and additive: only the surface's nearest layer is drawn (its depth first, then its colour where
         // it is nearest), so a surface that folds over itself (waves) hides its far parts; others stay behind it
         bool                                        depth_write = false;
+        // the material's own: an instance keeps its parent's
+        GLT::render::material_domain                domain = GLT::render::material_domain::surface;
     }
 
 
@@ -355,6 +369,13 @@ namespace GLT::render {
     // The contract's GLSL (material/contract.glsl): the structs and functions a material's code uses. A renderer
     // puts it after its own declarations, then a material's glsl_of, then its pass's main()
     std::string surface_contract();
+
+    // A renderer's compute shader that draws a background material into a cube, after the contract, the renderer's
+    // texture functions and the material's glsl(): 8 x 8 threads per group, z the face (Vulkan's order: +x, -x, +y,
+    // -y, +z, -z). It writes `background_target` (set 1, binding 0: an rgba16f imageCube) and reads the push constants
+    // `background_constants { material_parameters block; uint size; }` (the parameter block's address, texels along
+    // a face's side)
+    std::string background_bake_main();
 
     // Problems from libshaderc's messages ("file:12: error: ..."), for the files they name
     std::darray<GLT::render::source_problem> problems_of_compiler(std::str message);

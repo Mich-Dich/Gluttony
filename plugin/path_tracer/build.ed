@@ -24,6 +24,14 @@ namespace build {
         });
         graph.import_modules(test, core, "engine");
 
+        // the environment's background material traced offscreen (lavapipe in CI): drawn into the sky's cube, again when it changes
+        std::build::target background = graph.add_test(std::build::edax_target{
+            .name = "traced_background_test",
+            .root = "test/traced_background_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(background, core, "engine");
+
         // a sea to look at (not a check): PNGs and numbers of water traced still, with the camera and a ball moving
         std::build::target sea = graph.add_executable(std::build::edax_target{
             .name = "sea_scene",

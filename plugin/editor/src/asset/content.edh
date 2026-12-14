@@ -19,7 +19,7 @@ namespace GLT::editor {
         folder = 0,
         world,                              // .world
         region,                             // .region: a region's entities, next to its world file
-        mesh,                               // .gmesh, and the models assimp reads (.obj, .gltf, .fbx, ...)
+        mesh,                               // .gmesh, .gpmesh (procedural), and the models assimp reads (.obj, .gltf, .fbx, ...)
         material,                           // .gmat, and the source .material
         material_instance,                  // .gminst, and the source .minst
         image,                              // .gtex, and the sources .png, .jpg, .jpeg, .qoi, .ktx2
@@ -140,6 +140,7 @@ namespace GLT::editor {
         std::darray<GLT::editor::asset_entry>       tree = default;            // folders below root, depth first, by name
         std::darray<GLT::editor::asset_entry>       items = default;           // the open folder's folders, then files
         std::string                                 filter = default;          // shows items whose name contains it
+        std::string                                 new_search = default;      // the New asset menu's search
         std::string                                 selected = default;        // "": none
         // Ctrl and Shift clicks pick more: the picked items count while `selected` is one of them. Shift picks the
         // range from `pick_anchor`

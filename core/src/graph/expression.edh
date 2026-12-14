@@ -1,0 +1,80 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The small expressions a graph's settings may be written in, shared by the graph runtimes (procedural meshes, and
+// procedural.md's level generators later). A setting's text is a plain value ("1.5", "(0, 1, 0)", "\"oak\"", "true") or,
+// when it holds a `$` or an `@` outside quotes, an expression worked out on every run:
+//
+//     $length * 0.5                       a graph parameter, or a loop's $iteration and $count
+//     (0, $height + 0.1, -$length / 2)    vectors of 2 to 4 parts, worked out part by part
+//     @primitives < 500                   a detail attribute of the node's first input
+//     max($width, 0.2)  $size.y  "row_" + $iteration  if($winch, 0.4, 0.2)
+//
+// Numbers are f64; a vector and a number combine part by part (the number goes to every part); comparisons, && and ||
+// give 1 or 0 (0 is false, anything else true); + joins texts (numbers in them written out). Functions: abs, floor,
+// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, pow, if, length, x, y, z, w.
+
+namespace GLT::graph {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What an expression gives: 1 to 4 numbers, or a text (width 0)
+    struct value {
+
+        u32                                         width = 1;
+        std::array<f64, 4>                          numbers = [0.0, 0.0, 0.0, 0.0];
+        std::string                                 text = default;
+
+        // A number, a vector of `parts` (1 to 4) and a text
+        static GLT::graph::value number(f64 v);
+        static GLT::graph::value vector(std::span<f64> parts);
+        static GLT::graph::value of_text(std::str t);
+
+        bool is_text();
+
+        // Whether it counts as true: a number that isn't 0, a text that isn't empty
+        bool truth();
+
+        // The value as a setting's plain text: "1.5", "(1, 0, 2)", "\"oak\""
+        std::string to_text();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Whether `text` is an expression (a $ or an @ outside quotes) rather than a plain value
+    bool is_expression(std::str text);
+    // `text` with commas used as decimal points made points: a comma before a digit outside parentheses and quotes
+    // (",5" and "0,5" are 0.5; in "(0, 5)" and "max(1,5)" commas still part the values)
+    std::string decimal_commas(std::str text);
+
+    // Where a name ($parameter, @detail, function: letters, digits after the first, _) starting at `from` ends in `text`
+    usize name_end(std::str text, usize from);
+    // Whether `name` is a word of the expressions themselves (true, false, pi) rather than a name of the graph's
+    bool is_constant_word(std::str name);
+
+    // `v` with the shortest text that reads back the same
+    std::string number_text(f64 v);
+
+    // A plain value's text read as a value: a number, "(a, b, c)", "true"/"false" (1 and 0), a quoted text; none when it
+    // is none of these
+    std::option<GLT::graph::value> read_plain(std::str text);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Works out `text`. `lookup(name, detail)` gives the value of `$name` (detail false) or `@name` (detail true), none
+    // when there is no such thing; the error says what couldn't be read or found
+    template<type F>
+    std::result<GLT::graph::value, std::string> evaluate(std::str text, F lookup);
+
+}

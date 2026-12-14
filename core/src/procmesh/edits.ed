@@ -1,0 +1,675 @@
+import std;
+import procmesh::geometry;
+import procmesh::ops;
+import procmesh::curves;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time u32 none_here = 0xffffffff;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // An edge of subdivide: its two points and the polygons on it (a third one makes it a border too)
+    private struct cc_edge {
+
+        u32                                         a = 0;
+        u32                                         b = 0;
+        u32                                         face0 = 0xffffffff;
+        u32                                         face1 = 0xffffffff;
+        u32                                         faces = 0;
+        u32                                         point = 0;              // its new point
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The key of the edge between points `a` and `b` (either way)
+    private u64 edge_key(u32 a, u32 b) { return (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b)); }
+
+
+    // Where an element of `o` is: a point's position, a primitive's centre
+    private std::math::vec3 where_is(GLT::procmesh::geometry& g, GLT::procmesh::owner o, u32 i) {
+
+        if (o == GLT::procmesh::owner::primitive) { return g.primitive_center(i); }
+        return g.positions[cast<usize>(i)];
+    }
+
+
+    // Where `x` is from `from` to `to` (0 to 1, held past them)
+    private f32 ramp_place(f32 x, f32 from, f32 to) {
+
+        if ((to - from).abs() < 1.0e-9) { return if (x >= to) { 1.0 } else { 0.0 }; }
+        return ((x - from) / (to - from)).clamp(0.0, 1.0);
+    }
+
+
+    // The points' normals: the attribute "N" when there is one, else their polygons' normals summed by area
+    private std::darray<std::math::vec3> point_normals(GLT::procmesh::geometry& g) {
+
+        mut std::darray<std::math::vec3> out = default;
+        GLT::procmesh::handle n = g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+        if (n.valid()) {
+            for (u32 i : 0..g.point_count()) { out.push(std::math::normalize_or_zero(g.get_vec3(n, i))); }
+            return out;
+        }
+        out.resize(g.positions.length(), std::math::vec3::make(0.0, 0.0, 0.0));
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            std::math::vec3 weighted = g.primitive_normal(p) * g.primitive_area(p);
+            for (u32 k : 0..g.size_of(p)) {
+                usize at = cast<usize>(g.point_of(p, k));
+                out[at] = out[at] + weighted;
+            }
+        }
+        for (mut std::math::vec3& v : out.as_mut_span()) { v = std::math::normalize_or_zero(v); }
+        return out;
+    }
+
+
+    // The number attributes of `o` of new element `to` set to the average of `from`'s (integers and texts: the first's)
+    private void blend_into(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::span<u32> from, u32 to) {
+
+        if (from.is_empty()) { return; }
+        for (mut GLT::procmesh::attribute& a : g.attributes.as_mut_span()) {
+            if (a.owner != o) { continue; }
+            if (a.kind == GLT::procmesh::attribute_kind::number) {
+                usize w = cast<usize>(a.width);
+                for (usize k : 0..w) {
+                    mut f32 sum = 0.0;
+                    for (u32 f : from) { sum += a.numbers[cast<usize>(f) * w + k]; }
+                    a.numbers[cast<usize>(to) * w + k] = sum / cast::round<f32>(from.length());
+                }
+            } else {
+                a.integers[cast<usize>(to)] = a.integers[cast<usize>(from[0])];
+            }
+        }
+    }
+
+
+    // One step of Catmull-Clark
+    private GLT::procmesh::geometry subdivide_once(GLT::procmesh::geometry& source) {
+
+        mut GLT::procmesh::geometry g = source.clone();
+        u32 old_points = g.point_count();
+        u32 prims = g.primitive_count();
+
+        // the edges of the polygons, and the polygons around each point
+        mut std::darray<GLT::procmesh::cc_edge> edges = default;
+        mut std::hash_map<u64, u32> edge_index = default;
+        for (u32 p : 0..prims) {
+            if (!g.is_closed(p)) { continue; }
+            u32 n = g.size_of(p);
+            for (u32 i : 0..n) {
+                u32 a = g.point_of(p, i);
+                u32 b = g.point_of(p, (i + 1) % n);
+                u64 key = GLT::procmesh::edge_key(a, b);
+                u32 e = match (edge_index.get(key)) {
+                    std::some(found) => found,
+                    std::none => {
+                        u32 made = cast::truncate<u32>(edges.length());
+                        edges.push(GLT::procmesh::cc_edge{ .a = a, .b = b });
+                        _ = edge_index.insert(key, made);
+                        made
+                    },
+                };
+                mut GLT::procmesh::cc_edge& ed = edges[cast<usize>(e)];
+                if (ed.faces == 0) { ed.face0 = p; } else if (ed.faces == 1) { ed.face1 = p; }
+                ed.faces += 1;
+            }
+        }
+
+        // face points: their polygons' averages
+        mut std::darray<u32> face_point = default;
+        face_point.resize(cast<usize>(prims), GLT::procmesh::none_here);
+        mut std::darray<std::math::vec3> face_at = default;
+        face_at.resize(cast<usize>(prims), std::math::vec3::make(0.0, 0.0, 0.0));
+        for (u32 p : 0..prims) {
+            if (!g.is_closed(p)) { continue; }
+            u32 n = g.size_of(p);
+            mut std::math::vec3 sum = std::math::vec3::make(0.0, 0.0, 0.0);
+            mut std::darray<u32> corners = default;
+            for (u32 i : 0..n) {
+                sum = sum + source.positions[cast<usize>(source.point_of(p, i))];
+                corners.push(source.point_of(p, i));
+            }
+            face_at[cast<usize>(p)] = sum * (1.0 / cast::round<f32>(n));
+            u32 made = g.add_point(face_at[cast<usize>(p)]);
+            GLT::procmesh::blend_into(mut g, GLT::procmesh::owner::point, corners.as_span(), made);
+            face_point[cast<usize>(p)] = made;
+        }
+        // edge points: inside, the average of its ends and the face points beside it; on a border, its middle
+        for (mut GLT::procmesh::cc_edge& e : edges.as_mut_span()) {
+            std::math::vec3 a = source.positions[cast<usize>(e.a)];
+            std::math::vec3 b = source.positions[cast<usize>(e.b)];
+            std::math::vec3 at = if (e.faces == 2) {
+                (a + b + face_at[cast<usize>(e.face0)] + face_at[cast<usize>(e.face1)]) * 0.25
+            } else { (a + b) * 0.5 };
+            u32 made = g.add_point(at);
+            std::array<u32, 2> ends = [e.a, e.b];
+            GLT::procmesh::blend_into(mut g, GLT::procmesh::owner::point, ends.as_span(), made);
+            e.point = made;
+        }
+        // the old points move: inside (F + 2R + (n - 3) S) / n, on a border 3/4 S and 1/8 of each border neighbour
+        mut std::darray<std::math::vec3> face_sum = default;
+        face_sum.resize(cast<usize>(old_points), std::math::vec3::make(0.0, 0.0, 0.0));
+        mut std::darray<u32> face_count = default;
+        face_count.resize(cast<usize>(old_points), 0);
+        mut std::darray<std::math::vec3> mid_sum = default;
+        mid_sum.resize(cast<usize>(old_points), std::math::vec3::make(0.0, 0.0, 0.0));
+        mut std::darray<u32> edge_count = default;
+        edge_count.resize(cast<usize>(old_points), 0);
+        mut std::darray<std::math::vec3> border_sum = default;
+        border_sum.resize(cast<usize>(old_points), std::math::vec3::make(0.0, 0.0, 0.0));
+        mut std::darray<u32> border_count = default;
+        border_count.resize(cast<usize>(old_points), 0);
+        for (u32 p : 0..prims) {
+            if (!g.is_closed(p)) { continue; }
+            for (u32 i : 0..source.size_of(p)) {
+                usize at = cast<usize>(source.point_of(p, i));
+                face_sum[at] = face_sum[at] + face_at[cast<usize>(p)];
+                face_count[at] += 1;
+            }
+        }
+        for (GLT::procmesh::cc_edge& e : edges) {
+            std::math::vec3 a = source.positions[cast<usize>(e.a)];
+            std::math::vec3 b = source.positions[cast<usize>(e.b)];
+            std::math::vec3 mid = (a + b) * 0.5;
+            std::array<u32, 2> ends = [e.a, e.b];
+            for (u32 x : ends) {
+                usize at = cast<usize>(x);
+                mid_sum[at] = mid_sum[at] + mid;
+                edge_count[at] += 1;
+                if (e.faces != 2) {
+                    border_sum[at] = border_sum[at] + (if (x == e.a) { b } else { a });
+                    border_count[at] += 1;
+                }
+            }
+        }
+        for (u32 i : 0..old_points) {
+            usize at = cast<usize>(i);
+            if (face_count[at] == 0) { continue; }
+            std::math::vec3 s = source.positions[at];
+            if (border_count[at] > 0) {
+                if (border_count[at] == 2) { g.positions[at] = s * 0.75 + border_sum[at] * 0.125; }
+                continue;
+            }
+            f32 n = cast::round<f32>(edge_count[at]);
+            std::math::vec3 f = face_sum[at] * (1.0 / cast::round<f32>(face_count[at]));
+            std::math::vec3 r = mid_sum[at] * (1.0 / n);
+            g.positions[at] = (f + r * 2.0 + s * (n - 3.0)) * (1.0 / n);
+        }
+
+        // the new primitives: a quad per corner of every polygon (corner, next edge, face, previous edge); polylines as
+        // they were
+        mut std::darray<u32> vertex_from = default;
+        mut std::darray<u32> points = default;
+        mut std::darray<u32> starts = default;
+        mut std::darray<u8> closed = default;
+        mut std::darray<u32> primitive_from = default;
+        // vertex blends to do after the rebuild: new vertex, the old vertices it averages
+        mut std::darray<u32> blend_to = default;
+        mut std::darray<std::darray<u32>> blend_from = default;
+        for (u32 p : 0..prims) {
+            u32 first = source.first_vertex(p);
+            u32 n = source.size_of(p);
+            if (!source.is_closed(p)) {
+                starts.push(cast::truncate<u32>(vertex_from.length()));
+                closed.push(0);
+                primitive_from.push(p);
+                for (u32 i : 0..n) {
+                    vertex_from.push(first + i);
+                    points.push(source.point_of(p, i));
+                }
+                continue;
+            }
+            mut std::darray<u32> all = default;
+            for (u32 i : 0..n) { all.push(first + i); }
+            for (u32 i : 0..n) {
+                u32 a = source.point_of(p, i);
+                u32 next = source.point_of(p, (i + 1) % n);
+                u32 prev = source.point_of(p, (i + n - 1) % n);
+                u32 e_next = edges[cast<usize>(edge_index[GLT::procmesh::edge_key(a, next)])].point;
+                u32 e_prev = edges[cast<usize>(edge_index[GLT::procmesh::edge_key(prev, a)])].point;
+                starts.push(cast::truncate<u32>(vertex_from.length()));
+                closed.push(1);
+                primitive_from.push(p);
+                vertex_from.push(first + i);
+                points.push(a);
+                blend_to.push(cast::truncate<u32>(vertex_from.length()));
+                blend_from.push(std::darray<u32>::from([first + i, first + (i + 1) % n]));
+                vertex_from.push(first + i);
+                points.push(e_next);
+                blend_to.push(cast::truncate<u32>(vertex_from.length()));
+                blend_from.push(all.clone());
+                vertex_from.push(first + i);
+                points.push(face_point[cast<usize>(p)]);
+                blend_to.push(cast::truncate<u32>(vertex_from.length()));
+                blend_from.push(std::darray<u32>::from([first + (i + n - 1) % n, first + i]));
+                vertex_from.push(first + i);
+                points.push(e_prev);
+            }
+        }
+        // the vertex attributes blended from the old vertices (read from the source: the rebuild replaces them)
+        mut std::darray<std::darray<f32>> blended = default;
+        for (usize k : 0..blend_to.length()) {
+            mut std::darray<f32> values = default;
+            for (GLT::procmesh::attribute& a : source.attributes) {
+                if (a.owner != GLT::procmesh::owner::vertex || a.kind != GLT::procmesh::attribute_kind::number) { continue; }
+                usize w = cast<usize>(a.width);
+                for (usize c : 0..w) {
+                    mut f32 sum = 0.0;
+                    for (u32 v : blend_from[k]) { sum += a.numbers[cast<usize>(v) * w + c]; }
+                    values.push(sum / cast::round<f32>(blend_from[k].length()));
+                }
+            }
+            blended.push(move values);
+        }
+        g.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
+        for (usize v : 0..points.length()) { g.vertex_points[v] = points[v]; }
+        for (usize k : 0..blend_to.length()) {
+            mut usize at = 0;
+            usize v = cast<usize>(blend_to[k]);
+            for (mut GLT::procmesh::attribute& a : g.attributes.as_mut_span()) {
+                if (a.owner != GLT::procmesh::owner::vertex || a.kind != GLT::procmesh::attribute_kind::number) { continue; }
+                usize w = cast<usize>(a.width);
+                for (usize c : 0..w) {
+                    a.numbers[v * w + c] = blended[k][at];
+                    at += 1;
+                }
+            }
+        }
+        return g;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type F>
+    u32 group_by(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, F keep) {
+
+        u32 group = g.add_group(o, name);
+        mut u32 count = 0;
+        for (u32 i : 0..g.count_of(o)) {
+            bool in = keep(g, i);
+            g.set_in_group(group, i, in);
+            if (in) { count += 1; }
+        }
+        return count;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void bevel(mut GLT::procmesh::geometry& g, std::str group, f32 width) {
+
+        if (width <= 0.0) { return; }
+        std::darray<bool> chosen = GLT::procmesh::primitives_in(g, group);
+        GLT::procmesh::edges e = GLT::procmesh::edges_of(g);
+        u32 vertices = g.vertex_count();
+        u32 prims = g.primitive_count();
+        mut std::darray<u32> previous = default;
+        previous.resize(cast<usize>(vertices), 0);
+        for (u32 v : 0..vertices) { previous[cast<usize>(e.next[cast<usize>(v)])] = v; }
+        mut std::darray<bool> shrinks = default;
+        for (u32 p : 0..prims) { shrinks.push(chosen[cast<usize>(p)] && g.is_closed(p) && g.size_of(p) >= 3); }
+
+        // each corner of a shrinking polygon gets a point of its own
+        mut std::darray<u32> corner = default;
+        for (u32 v : 0..vertices) { corner.push(g.vertex_points[cast<usize>(v)]); }
+        for (u32 p : 0..prims) {
+            if (!shrinks[cast<usize>(p)]) { continue; }
+            std::math::vec3 n = g.primitive_normal(p);
+            for (u32 i : 0..g.size_of(p)) {
+                std::math::vec3 at = GLT::procmesh::inset_corner(g, p, i, width, n);
+                u32 old = g.point_of(p, i);
+                u32 made = g.add_point(at);
+                g.copy_element(GLT::procmesh::owner::point, old, made);
+                corner[cast<usize>(g.first_vertex(p) + i)] = made;
+            }
+        }
+
+        mut std::darray<u32> vertex_from = default;
+        mut std::darray<u32> points = default;
+        mut std::darray<u32> starts = default;
+        mut std::darray<u8> closed = default;
+        mut std::darray<u32> primitive_from = default;
+        // the primitives as they were, on their corners' points
+        for (u32 p : 0..prims) {
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            closed.push(if (g.is_closed(p)) { 1 } else { 0 });
+            primitive_from.push(p);
+            for (u32 i : 0..g.size_of(p)) {
+                u32 v = g.first_vertex(p) + i;
+                vertex_from.push(v);
+                points.push(corner[cast<usize>(v)]);
+            }
+        }
+        // a strip across every edge with a shrinking polygon on a side
+        for (u32 v : 0..vertices) {
+            u32 u = e.twin[cast<usize>(v)];
+            if (u == GLT::procmesh::none_here || u < v) { continue; }
+            u32 p = e.primitive_of[cast<usize>(v)];
+            u32 q = e.primitive_of[cast<usize>(u)];
+            if (!shrinks[cast<usize>(p)] && !shrinks[cast<usize>(q)]) { continue; }
+            u32 vn = e.next[cast<usize>(v)];
+            u32 un = e.next[cast<usize>(u)];
+            std::array<u32, 4> ring = [vn, v, un, u];
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            closed.push(1);
+            primitive_from.push(p);
+            for (u32 x : ring) {
+                vertex_from.push(x);
+                points.push(corner[cast<usize>(x)]);
+            }
+        }
+        // a polygon in every old corner around which polygons shrank (walked through the edges' twins)
+        mut std::darray<bool> done = default;
+        done.resize(g.positions.length(), false);
+        for (u32 v0 : 0..vertices) {
+            u32 point = g.vertex_points[cast<usize>(v0)];
+            if (done[cast<usize>(point)] || !shrinks[cast<usize>(e.primitive_of[cast<usize>(v0)])]) { continue; }
+            done[cast<usize>(point)] = true;
+            mut std::darray<u32> around = default;
+            mut u32 v = v0;
+            mut bool whole = true;
+            mut u32 guard = 0;
+            while (true) {
+                around.push(v);
+                u32 back = e.twin[cast<usize>(previous[cast<usize>(v)])];
+                if (back == GLT::procmesh::none_here) {
+                    whole = false;
+                    break;
+                }
+                v = back;
+                guard += 1;
+                if (v == v0 || guard > 64) { break; }
+            }
+            if (!whole || around.length() < 3) { continue; }
+            // its corners without repeats, turned to face out
+            mut std::darray<u32> ring = default;
+            for (u32 x : around) {
+                if (!ring.is_empty() && corner[cast<usize>(ring[ring.length() - 1])] == corner[cast<usize>(x)]) { continue; }
+                ring.push(x);
+            }
+            while (ring.length() > 1 && corner[cast<usize>(ring[0])] == corner[cast<usize>(ring[ring.length() - 1])]) { _ = ring.pop(); }
+            if (ring.length() < 3) { continue; }
+            mut std::math::vec3 outward = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (u32 x : around) { outward = outward + g.primitive_normal(e.primitive_of[cast<usize>(x)]); }
+            mut std::math::vec3 newell = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (usize k : 0..ring.length()) {
+                std::math::vec3 a = g.positions[cast<usize>(corner[cast<usize>(ring[k])])];
+                std::math::vec3 b = g.positions[cast<usize>(corner[cast<usize>(ring[(k + 1) % ring.length()])])];
+                newell = newell + std::math::cross(a, b);
+            }
+            if (std::math::dot(newell, outward) < 0.0) {
+                mut std::darray<u32> flipped = default;
+                mut usize k = ring.length();
+                while (k > 0) {
+                    k -= 1;
+                    flipped.push(ring[k]);
+                }
+                ring = move flipped;
+            }
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            closed.push(1);
+            primitive_from.push(e.primitive_of[cast<usize>(v0)]);
+            for (u32 x : ring) {
+                vertex_from.push(x);
+                points.push(corner[cast<usize>(x)]);
+            }
+        }
+        g.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
+        for (usize v : 0..points.length()) { g.vertex_points[v] = points[v]; }
+        g.remove_unused_points();
+    }
+
+
+    GLT::procmesh::geometry subdivide(GLT::procmesh::geometry& g, u32 levels) {
+
+        mut GLT::procmesh::geometry out = g.clone();
+        for (u32 i : 0..levels.min(5)) { out = GLT::procmesh::subdivide_once(out); }
+        return out;
+    }
+
+
+    GLT::procmesh::geometry copy_to_points(GLT::procmesh::geometry& piece, GLT::procmesh::geometry& points, std::str group) {
+
+        mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};
+        GLT::procmesh::handle facing = points.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+        GLT::procmesh::handle up = points.find(GLT::procmesh::owner::point, GLT::procmesh::up_name);
+        GLT::procmesh::handle size = points.find(GLT::procmesh::owner::point, GLT::procmesh::scale_name);
+        GLT::procmesh::handle size_x = points.find(GLT::procmesh::owner::point, GLT::procmesh::scale_x_name);
+        GLT::procmesh::handle size_y = points.find(GLT::procmesh::owner::point, GLT::procmesh::scale_y_name);
+        GLT::procmesh::handle size_z = points.find(GLT::procmesh::owner::point, GLT::procmesh::scale_z_name);
+        mut u32 number = 0;
+        for (u32 i : 0..points.point_count()) {
+            if (!points.selected(GLT::procmesh::owner::point, group, i)) { continue; }
+            f32 s = if (size.valid()) { points.get_f32(size, i) } else { 1.0 };
+            f32 sx = if (size_x.valid()) { points.get_f32(size_x, i) } else { 1.0 };
+            f32 sy = if (size_y.valid()) { points.get_f32(size_y, i) } else { 1.0 };
+            f32 sz = if (size_z.valid()) { points.get_f32(size_z, i) } else { 1.0 };
+            mut std::math::vec3 z = std::math::vec3::make(0.0, 0.0, 1.0);
+            mut std::math::vec3 y = std::math::vec3::make(0.0, 1.0, 0.0);
+            if (facing.valid()) {
+                std::math::vec3 n = std::math::normalize_or_zero(points.get_vec3(facing, i));
+                if (std::math::length(n) > 0.5) { z = n; }
+            }
+            if (up.valid()) {
+                std::math::vec3 u = std::math::normalize_or_zero(points.get_vec3(up, i));
+                if (std::math::length(u) > 0.5) { y = u; }
+            }
+            // y made square to z (another axis when they run together)
+            mut std::math::vec3 square = y - z * std::math::dot(y, z);
+            if (std::math::length(square) < 1.0e-4) {
+                std::math::vec3 other = if (z.y.abs() < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+                square = other - z * std::math::dot(other, z);
+            }
+            y = std::math::normalize_or_zero(square);
+            std::math::vec3 x = std::math::cross(y, z);
+            mut GLT::procmesh::geometry copy = piece.clone();
+            GLT::procmesh::handle which = copy.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::copy_name, 0);
+            for (u32 p : 0..copy.primitive_count()) { copy.set_i32(which, p, cast::saturate<i32>(number)); }
+            GLT::procmesh::transform(mut copy, std::math::mat4x3::from_columns(x * (s * sx), y * (s * sy), z * (s * sz), points.positions[cast<usize>(i)]), "");
+            out.append(copy);
+            number += 1;
+        }
+        return out;
+    }
+
+
+    GLT::procmesh::geometry array_along(GLT::procmesh::geometry& piece, GLT::procmesh::curve& path, f32 spacing, std::math::vec3 up) {
+
+        GLT::procmesh::curve stops = GLT::procmesh::resample_by_length(path, spacing);
+        std::darray<std::math::mat4x3> frames = GLT::procmesh::frames_along(stops, up);
+        mut GLT::procmesh::geometry targets = GLT::procmesh::geometry{};
+        std::array<f32, 3> ahead = [0.0, 0.0, 1.0];
+        std::array<f32, 3> above = [0.0, 1.0, 0.0];
+        GLT::procmesh::handle n = targets.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::normal_name, 3, ahead.as_span());
+        GLT::procmesh::handle u = targets.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::up_name, 3, above.as_span());
+        for (std::math::mat4x3 f : frames) {
+            u32 p = targets.add_point(f.c3);
+            targets.set_vec3(n, p, std::math::vec3::make(f.c2.x, f.c2.y, f.c2.z));
+            targets.set_vec3(u, p, std::math::vec3::make(f.c1.x, f.c1.y, f.c1.z));
+        }
+        return GLT::procmesh::copy_to_points(piece, targets, "");
+    }
+
+
+    void ramp(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, std::math::vec3 direction, f32 from, f32 to,
+        std::span<f32> values) {
+
+        std::array<f32, 1> zero = [0.0];
+        GLT::procmesh::handle h = g.add_attribute(o, name, 1, zero.as_span());
+        if (values.is_empty()) { return; }
+        std::math::vec3 d = std::math::normalize_or_zero(direction);
+        for (u32 i : 0..g.count_of(o)) {
+            f32 t = GLT::procmesh::ramp_place(std::math::dot(GLT::procmesh::where_is(g, o, i), d), from, to);
+            f32 k = t * cast::round<f32>(values.length() - 1);
+            usize at = cast::truncate<usize>(k.floor()).min(values.length() - 1);
+            usize next = (at + 1).min(values.length() - 1);
+            f32 f = k - cast::round<f32>(at);
+            g.set_f32(h, i, values[at] + (values[next] - values[at]) * f);
+        }
+    }
+
+
+    void ramp_curve(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, std::math::vec3 direction, f32 from, f32 to,
+        GLT::procmesh::curve& profile) {
+
+        std::array<f32, 1> one = [1.0];
+        GLT::procmesh::handle h = g.add_attribute(o, name, 1, one.as_span());
+        if (profile.points.is_empty()) { return; }
+        // the profile's points by x
+        mut std::darray<std::math::vec3> by_x = profile.points.clone();
+        by_x.sort_by([](std::math::vec3& a, std::math::vec3& b) { return a.x < b.x; });
+        usize last = by_x.length() - 1;
+        std::math::vec3 d = std::math::normalize_or_zero(direction);
+        for (u32 i : 0..g.count_of(o)) {
+            f32 t = GLT::procmesh::ramp_place(std::math::dot(GLT::procmesh::where_is(g, o, i), d), from, to);
+            mut f32 value = by_x[0].y;
+            if (t >= by_x[last].x) {
+                value = by_x[last].y;
+            } else if (t > by_x[0].x) {
+                for (usize k : 0..last) {
+                    std::math::vec3 a = by_x[k];
+                    std::math::vec3 b = by_x[k + 1];
+                    if (t < a.x || t > b.x) { continue; }
+                    f32 span = b.x - a.x;
+                    value = if (span < 1.0e-9) { b.y } else { a.y + (b.y - a.y) * ((t - a.x) / span) };
+                    break;
+                }
+            }
+            g.set_f32(h, i, value);
+        }
+    }
+
+
+    void ramp_color(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::math::vec3 direction, f32 from, f32 to,
+        std::span<std::math::vec3> colors) {
+
+        std::array<f32, 3> white = [1.0, 1.0, 1.0];
+        GLT::procmesh::handle h = g.add_attribute(o, GLT::procmesh::color_name, 3, white.as_span());
+        if (colors.is_empty()) { return; }
+        std::math::vec3 d = std::math::normalize_or_zero(direction);
+        for (u32 i : 0..g.count_of(o)) {
+            f32 t = GLT::procmesh::ramp_place(std::math::dot(GLT::procmesh::where_is(g, o, i), d), from, to);
+            f32 k = t * cast::round<f32>(colors.length() - 1);
+            usize at = cast::truncate<usize>(k.floor()).min(colors.length() - 1);
+            usize next = (at + 1).min(colors.length() - 1);
+            f32 f = k - cast::round<f32>(at);
+            g.set_vec3(h, i, colors[at] + (colors[next] - colors[at]) * f);
+        }
+    }
+
+
+    void noise_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, f32 size, f32 amplitude, u32 octaves,
+        u32 seed) {
+
+        std::array<f32, 1> zero = [0.0];
+        GLT::procmesh::handle h = g.add_attribute(o, name, 1, zero.as_span());
+        f32 scale = 1.0 / size.max(1.0e-4);
+        for (u32 i : 0..g.count_of(o)) {
+            std::math::vec3 p = GLT::procmesh::where_is(g, o, i) * scale;
+            g.set_f32(h, i, std::math::noise::fbm(p, octaves.max(1), 2.0, 0.5, seed) * amplitude);
+        }
+    }
+
+
+    void displace_by_noise(mut GLT::procmesh::geometry& g, std::str group, f32 size, f32 amplitude, u32 octaves, u32 seed) {
+
+        std::darray<bool> moving = GLT::procmesh::points_in(g, group);
+        std::darray<std::math::vec3> normals = GLT::procmesh::point_normals(g);
+        f32 scale = 1.0 / size.max(1.0e-4);
+        for (u32 i : 0..g.point_count()) {
+            if (!moving[cast<usize>(i)]) { continue; }
+            std::math::vec3 p = g.positions[cast<usize>(i)];
+            f32 d = std::math::noise::fbm(p * scale, octaves.max(1), 2.0, 0.5, seed) * amplitude;
+            g.positions[cast<usize>(i)] = p + normals[cast<usize>(i)] * d;
+        }
+    }
+
+
+    void color_group(mut GLT::procmesh::geometry& g, std::str group, std::math::vec3 color) {
+
+        std::array<f32, 3> white = [1.0, 1.0, 1.0];
+        GLT::procmesh::handle h = g.add_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::color_name, 3, white.as_span());
+        std::darray<bool> chosen = GLT::procmesh::primitives_in(g, group);
+        for (u32 p : 0..g.primitive_count()) { if (chosen[cast<usize>(p)]) { g.set_vec3(h, p, color); } }
+    }
+
+
+    u32 group_every(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, u32 every, u32 offset) {
+
+        u32 step = every.max(1);
+        return GLT::procmesh::group_by(mut g, name, o, [step, offset](GLT::procmesh::geometry& x, u32 i) {
+            return i >= offset && (i - offset) % step == 0;
+        });
+    }
+
+
+    u32 group_by_attribute(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, std::str attribute, f32 low, f32 high) {
+
+        GLT::procmesh::handle h = g.find(o, attribute);
+        if (!h.valid()) {
+            _ = g.add_group(o, name);
+            return 0;
+        }
+        return GLT::procmesh::group_by(mut g, name, o, [h, low, high](GLT::procmesh::geometry& x, u32 i) {
+            f32 v = x.get_f32(h, i);
+            return v >= low && v <= high;
+        });
+    }
+
+
+    void uv_cylinder(mut GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 axis, f32 scale) {
+
+        std::array<f32, 2> zero = [0.0, 0.0];
+        GLT::procmesh::handle uv = g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero.as_span());
+        std::math::vec3 a = std::math::normalize_or_zero(axis);
+        std::math::vec3 helper = if (a.y.abs() < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+        std::math::vec3 side = std::math::normalize_or_zero(std::math::cross(helper, a));
+        std::math::vec3 other = std::math::cross(a, side);
+        for (u32 p : 0..g.primitive_count()) {
+            u32 first = g.first_vertex(p);
+            u32 n = g.size_of(p);
+            mut std::darray<std::math::vec2> made = default;
+            mut f32 low = 2.0;
+            mut f32 high = -1.0;
+            for (u32 i : 0..n) {
+                std::math::vec3 rel = g.positions[cast<usize>(g.point_of(p, i))] - origin;
+                f32 h = std::math::dot(rel, a);
+                f32 u = cast<f32>(std::math::atan2(std::math::dot(rel, other), std::math::dot(rel, side))) / std::math::tau + 0.5;
+                low = low.min(u);
+                high = high.max(u);
+                made.push(std::math::vec2::make(u, h * scale));
+            }
+            // across the seam: the low side carried round
+            if (high - low > 0.5) {
+                for (mut std::math::vec2& t : made.as_mut_span()) { if (t.x < 0.5) { t.x += 1.0; } }
+            }
+            for (u32 i : 0..n) { g.set_vec2(uv, first + i, made[cast<usize>(i)]); }
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

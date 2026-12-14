@@ -90,6 +90,36 @@ namespace GLT::editor {
     }
 
 
+    // The environment's background (sky = material): a list of the background materials and instances the library
+    // knows (the engine's, the asset packs', the project's); one that isn't there (any more) is shown as it is named
+    private void background_field(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
+        mut GLT::render::material_library& library, std::ecs::entity e) {
+
+        if (!world.has<GLT::render::environment>(e)) { return; }
+        if (world.get<GLT::render::environment>(e).sky != GLT::render::sky_kind::material) { return; }
+        std::string shown = world.get<GLT::render::environment>(e).background.clone();
+        mut std::darray<std::string> names = default;
+        for (GLT::render::material_entry& entry : library.entries()) {
+            std::shared_ptr<GLT::render::material_instance> m = library.find(entry.name.as_str());
+            if (!(*m).broken() && (*m).settings().domain == GLT::render::material_domain::background) { names.push(entry.name.clone()); }
+        }
+        mut bool known = false;
+        for (std::string& n : names) { if (n.as_str() == shown.as_str()) { known = true; } }
+        if (!known) { names.push(shown.clone()); }
+        mut usize at = 0;
+        mut std::darray<std::str> labels = default;
+        for (usize i : 0..names.length()) {
+            labels.push(names[i].as_str());
+            if (names[i].as_str() == shown.as_str()) { at = i; }
+        }
+        if (w.combo("Background", mut at, labels.as_span())) {
+            world.get_mut<GLT::render::environment>(e).background = names[at].clone();
+            GLT::editor::region_changed(mut world, e);
+        }
+        if (!known) { w.muted(f"{shown.as_str()} isn't a background material the engine knows (an asset pack that isn't copied?)"); }
+    }
+
+
     // An entity field of a script: a list of the named entities (those with the script a ref<T> wants, when it wants
     // one), and entities dragged from the World panel onto it
     private bool entity_field(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
@@ -849,6 +879,9 @@ namespace GLT::editor {
                     match (entry) {
                         std::some(en) => {
                             mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
+                            if (type_name == std::type_name<GLT::render::environment>()) {
+                                GLT::editor::background_field(mut fat, mut world, mut services.materials, e);
+                            }
                             mut std::ui::immediate::scope drawn = fat.id(en.id);
                             std::ui::edit edited = unsafe { (en.draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&drawn),
                                 cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) };

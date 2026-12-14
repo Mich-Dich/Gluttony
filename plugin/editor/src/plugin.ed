@@ -17,6 +17,8 @@ import window::layouts;
 import panel::profiler;
 import panel::material_editor;
 import panel::mesh;
+import panel::procmesh;
+import engine::procmesh::world;
 import panel::import_window;
 import window::outside;
 import window::presenters;
@@ -33,6 +35,8 @@ import engine::inspect::registry;
 import engine::game::session_manager;
 import engine::game::session;
 import engine::edit::history;
+import engine::graph::look;
+import engine::settings::registry;
 
 
 
@@ -95,6 +99,12 @@ namespace GLT::editor {
         bool                                        maximize = false;
         bool                                        mesh = false;
         std::string                                 mesh_path = default;    // a mesh to open in the mesh editor
+        std::string                                 procmesh_path = default; // a procedural mesh to open (content-relative)
+        std::string                                 procmesh_sheet = default; // what its Spreadsheet lists first (points, vertices, ...)
+        std::string                                 procmesh_world = default; // the test world it builds in first (none, slope, shore, dark_corner)
+        u64                                         procmesh_pick = 0;      // a graph's node picked first (the Graph panel shows its level)
+        std::option<std::string>                    procmesh_menu = std::none;  // the graph's add menu open first, with this search ("-": none)
+        bool                                        procmesh_convert = false;   // the graph opened is written as an Edax recipe at once
         std::string                                 import_files = default; // files to show in the import window
         bool                                        floating = false;
         bool                                        settings = false;
@@ -104,6 +114,7 @@ namespace GLT::editor {
         usize                                       stress = 0;              // entities to add before the first frame
         u64                                         switch_away = 0;         // the frame a switch is faked (0: never)
         u64                                         reconnect = 0;           // the frame the Scene asks again (0: never)
+        u64                                         play = 0;                // the frame Play starts (0: never)
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -149,6 +160,8 @@ namespace GLT::editor {
             // editor's code, so they go when the editor is unloaded
             GLT::inspect::register_managed_component<std::ecs::parent>(mut ctx.services.inspectors);
             GLT::inspect::register_managed_component<std::ecs::children>(mut ctx.services.inspectors);
+            // Settings › Graphs: how every node graph looks (with the editor's code)
+            GLT::settings::add<GLT::graph::graph_look>(mut ctx.services.settings);
             poster = std::some(ctx.events.poster());
             // the primary session is the world the editor edits: nothing simulates in it, and the keyboard and mouse
             // reach it only while its camera flies
@@ -200,6 +213,12 @@ namespace GLT::editor {
                 .maximize = GLT::editor::env_flag("GLT_EDITOR_MAXIMIZE"),
                 .mesh = GLT::editor::env_flag("GLT_EDITOR_MESH"),
                 .mesh_path = std::env::variable("GLT_EDITOR_MESH").value_or(std::string{}),
+                .procmesh_path = std::env::variable("GLT_EDITOR_PROCMESH").value_or(std::string{}),
+                .procmesh_sheet = std::env::variable("GLT_EDITOR_PROCMESH_SHEET").value_or(std::string{}),
+                .procmesh_world = std::env::variable("GLT_EDITOR_PROCMESH_WORLD").value_or(std::string{}),
+                .procmesh_pick = std::env::variable("GLT_EDITOR_PROCMESH_PICK").value_or(std::string{}).as_str().parse<u64>().value_or(0),
+                .procmesh_convert = std::env::variable("GLT_EDITOR_PROCMESH_CONVERT").is_some(),
+                .procmesh_menu = std::env::variable("GLT_EDITOR_PROCMESH_MENU"),
                 .import_files = std::env::variable("GLT_EDITOR_IMPORT").value_or(std::string{}),
                 .floating = GLT::editor::env_flag("GLT_EDITOR_FLOATING"),
                 .settings = GLT::editor::env_flag("GLT_EDITOR_SETTINGS"),
@@ -209,9 +228,11 @@ namespace GLT::editor {
                 .stress = std::env::variable("GLT_EDITOR_STRESS").value_or(std::string::from("0")).as_str().parse<usize>().value_or(0),
                 .switch_away = std::env::variable("GLT_EDITOR_SWITCH_AWAY").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
                 .reconnect = std::env::variable("GLT_EDITOR_RECONNECT").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
+                .play = std::env::variable("GLT_EDITOR_PLAY").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
             };
             st.world_filter = std::env::variable("GLT_EDITOR_FILTER").value_or(std::string{});
             st.prefab_open = std::env::variable("GLT_EDITOR_PREFAB").value_or(std::string{});
+            st.settings_search = std::env::variable("GLT_EDITOR_SETTINGS_SEARCH").value_or(std::string{});
             if (GLT::editor::env_flag("GLT_EDITOR_OPEN_REGIONS")) {     // the World panel lists every region's entities
                 for (u32 id : 0..65) { st.world.open_regions.push(id); }
             }
@@ -232,6 +253,7 @@ namespace GLT::editor {
 
             if (hooks.screenshot.is_empty()) { save_layout_now(); }
             if (look_dirty) { save_look_now(); }
+            for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) { GLT::editor::stop_procmesh_builds(mut d); }
             outsides = default;
             gpu = std::none;                                    // the GPU objects go while the windows are still there
             window_events = std::none;
@@ -314,6 +336,7 @@ namespace GLT::editor {
             leave_active();
             apply_documents(mut ctx);
             update_mesh_preview(mut ctx);
+            update_procmesh_previews(mut ctx);
             enter_active();
             GLT::editor::route_input(mut st, mut ctx.sessions, mut ctx.windows, ctx.main_window, typing);
             leave_active();
@@ -386,6 +409,7 @@ namespace GLT::editor {
                 }
             }
             if (hooks.reconnect > 0 && frames == hooks.reconnect) { st.scene.reconnect = true; }
+            if (hooks.play > 0 && frames == hooks.play) { st.play.toggle = true; }
             mut bool captured = false;
             match (mut gpu) {
                 std::some(g) => {
@@ -425,6 +449,7 @@ namespace GLT::editor {
                     st.scene.pixel_scale = if (size.x > 0.0) { cast::round<f32>(pixels.width) / size.x } else { 1.0 };
                     GLT::editor::material_requests(mut st, mut ctx.services.materials, mut ctx.services.assets);
                     GLT::editor::mesh_requests(mut st, mut ctx.services);
+                    GLT::editor::procmesh_requests(mut st, mut ctx.services);
                     // files added, imported or removed: the Content window reads its folder again
                     usize files = ctx.services.assets.catalog().length() + ctx.services.assets.strays().length();
                     if (files != st.content.files_seen) {
@@ -452,6 +477,7 @@ namespace GLT::editor {
                         st.mesh.open[m].preview = move preview;
                     }
                     st.mesh.active = focused_mesh;
+                    GLT::editor::sync_procmesh_previews(mut g, mut st);
                     std::ui::theme theme = g.ui.theme();
                     f32 tab_row = (theme.controls.window.tab_height * theme.density).round();
                     f32 top = GLT::editor::top_height(st.tokens);
@@ -911,6 +937,21 @@ namespace GLT::editor {
             if (hooks.mesh_path.as_str().ends_with(".gmesh")) {
                 GLT::editor::open_mesh(mut st, hooks.mesh_path.as_str());
             }
+            if (hooks.procmesh_path.as_str().ends_with(".gpmesh") || hooks.procmesh_path.as_str().ends_with(".gpgraph")) {
+                GLT::editor::open_procmesh(mut st, hooks.procmesh_path.as_str());
+            }
+            std::str sheet = hooks.procmesh_sheet.as_str();
+            st.procmesh.first_sheet = if (sheet == "vertices") { GLT::editor::procmesh_sheet::vertices }
+                else if (sheet == "primitives") { GLT::editor::procmesh_sheet::primitives }
+                else if (sheet == "detail") { GLT::editor::procmesh_sheet::detail }
+                else { GLT::editor::procmesh_sheet::points };
+            st.procmesh.first_pick = hooks.procmesh_pick;
+            st.procmesh.first_convert = hooks.procmesh_convert;
+            st.procmesh.first_menu = hooks.procmesh_menu.clone();
+            std::str test_world = hooks.procmesh_world.as_str();
+            if (test_world == "none") { st.procmesh.first_scene = GLT::procmesh::test_scene_kind::none; }
+            else if (test_world == "shore") { st.procmesh.first_scene = GLT::procmesh::test_scene_kind::shore; }
+            else if (test_world == "dark_corner") { st.procmesh.first_scene = GLT::procmesh::test_scene_kind::dark_corner; }
             if (hooks.maximize) { _ = ws.toggle_maximized(GLT::editor::scene_name); }
             if (hooks.settings) {
                 ws.set_open_floating(st.open_floating);
@@ -1092,6 +1133,10 @@ namespace GLT::editor {
         void built(std::str name, GLT::editor::code_build& done) mut {
 
             std::string what = if (name == GLT::editor::game_plugin) { std::string::from("Game code") } else { std::format(f"Plugin {name}") };
+            if (name == GLT::editor::game_plugin) {
+                st.code_output = done.output.clone();
+                st.code_builds += 1;
+            }
             for (std::str line : done.output.as_str().split('\n')) {
                 if (line.trim().is_empty()) { continue; }
                 if (done.ok) { std::log::debug(f"plugin [{name}]: {line}"); }
@@ -1437,6 +1482,93 @@ namespace GLT::editor {
         }
 
 
+        // Each open procedural mesh's preview, like the Mesh view's: a session (role preview) and a view of the renderer
+        // while its View panel was drawn last frame and the Scene's renderer draws; its world kept in step with it.
+        // Ended when it isn't wanted, and when the renderer closed its target (made again next frame)
+        void update_procmesh_previews(mut GLT::api::update_context& ctx) mut {
+
+            bool can_draw = !st.scene.renderer.is_empty() && st.scene.texture.is_some();
+            for (usize d : 0..st.procmesh.open.length()) {
+                bool wanted = st.procmesh.open[d].preview.drawn && can_draw;
+                st.procmesh.open[d].preview.drawn = false;
+                bool closed = match (st.procmesh.open[d].preview.target) {
+                    std::some(t) => (*t).is_closed(),
+                    std::none => false,
+                };
+                if (st.procmesh.open[d].preview.session.is_some() && (!wanted || closed)) { release_procmesh_preview(mut ctx, d); }
+                if (!wanted) { continue; }
+                if (st.procmesh.open[d].preview.session.is_none()) {
+                    std::graphics::vulkan::device<GLT::platform::vulkan> device = match (gpu) {
+                        std::some(g) => match (g.vk) {
+                            std::some(p) => p.device().clone(),
+                            std::none => return,
+                        },
+                        std::none => return,
+                    };
+                    GLT::game::session_id session = ctx.sessions.create("Procedural mesh preview", GLT::game::session_role::preview,
+                        std::none);
+                    std::shared_ptr<GLT::api::offscreen_target> target = GLT::api::offscreen_target::make(move device,
+                        std::windowing::size{ .width = 640, .height = 480 });
+                    st.play.last_view += 1;
+                    u64 view = st.play.last_view;
+                    match (mut poster) {
+                        std::some(p) => {
+                            _ = p.post(GLT::api::view_requested{ .id = view, .session = session,
+                                .target = std::some(target.clone()) });
+                        },
+                        std::none => {},
+                    }
+                    st.procmesh.open[d].preview.session = std::some(session);
+                    st.procmesh.open[d].preview.view = view;
+                    st.procmesh.open[d].preview.target = std::some(move target);
+                }
+                match (st.procmesh.open[d].preview.session) {
+                    std::some(id) => match (ctx.sessions.find_mut(id)) {
+                        std::some(s) => GLT::editor::update_procmesh_world(mut s.world, mut st, d),
+                        std::none => {},
+                    },
+                    std::none => {},
+                }
+            }
+        }
+
+
+        // Ends the preview of the open procedural mesh `d`: its view, its session and its texture
+        void release_procmesh_preview(mut GLT::api::update_context& ctx, usize d) mut {
+
+            mut GLT::editor::mesh_preview v = std::take(mut st.procmesh.open[d].preview);
+            match (mut poster) {
+                std::some(p) => { _ = p.post(GLT::api::view_released{ .id = v.view }); },
+                std::none => {},
+            }
+            match (v.session) {
+                std::some(id) => { if (ctx.sessions.find(id).is_some()) { ctx.sessions.end(id); } },
+                std::none => {},
+            }
+            match (std::take(mut v.texture)) {
+                std::some(texture) => match (mut gpu) {
+                    std::some(g) => match (mut g.vk) {
+                        std::some(p) => p.release(texture),
+                        std::none => {},
+                    },
+                    std::none => {},
+                },
+                std::none => {},
+            }
+            v.session = std::none;
+            v.target = std::none;
+            v.generation = 0;
+            v.camera = std::ecs::entity::null();
+            v.mesh = std::ecs::entity::null();
+            v.ground = std::ecs::entity::null();
+            v.bounds = std::ecs::entity::null();
+            v.shown = std::string{};
+            v.statistics = std::none;
+            st.procmesh.open[d].preview = move v;
+            st.procmesh.open[d].wire = std::ecs::entity::null();
+        }
+
+
         // Ends the Mesh view's preview: its view, its session and its texture
         void release_mesh_preview(mut GLT::api::update_context& ctx) mut {
 
@@ -1508,13 +1640,35 @@ namespace GLT::editor {
                     st.mesh.active = m;
                 }
             }
+            // a graph recipe's window has the focus: its graph's edits
+            mut bool graph = false;
             if (!mesh) {
+                for (usize p : 0..st.procmesh.open.length()) {
+                    if (st.procmesh.open[p].is_graph && GLT::editor::document_focused(mut ws, st.procmesh.open[p].names)) {
+                        graph = true;
+                        if (undo) { st.procmesh.open[p].undo_request = true; } else { st.procmesh.open[p].redo_request = true; }
+                    }
+                }
+            }
+            if (graph) {
+                return;
+            } else if (!mesh) {
                 st.world_requested.push(if (undo) { GLT::editor::action::undo } else { GLT::editor::action::redo });
             } else if (undo) {
                 st.mesh.undo_request = true;
             } else {
                 st.mesh.redo_request = true;
             }
+        }
+
+
+        // The graph recipe whose window has the focus (copy, cut and paste go to its graph then)
+        std::option<usize> focused_graph() mut {
+
+            for (usize p : 0..st.procmesh.open.length()) {
+                if (st.procmesh.open[p].is_graph && GLT::editor::document_focused(mut ws, st.procmesh.open[p].names)) { return std::some(p); }
+            }
+            return std::none;
         }
 
 
@@ -1771,6 +1925,10 @@ namespace GLT::editor {
                     ws.set_icon(names.panels[0].as_str(), std::ui::icon::chart);
                     ws.set_icon(names.panels[1].as_str(), std::ui::icon::eye);
                     ws.set_icon(names.panels[2].as_str(), std::ui::icon::list);
+                    // the panels stay in their window: their tabs need no window's name
+                    ws.set_title(names.panels[0].as_str(), "Outliner");
+                    ws.set_title(names.panels[1].as_str(), "View");
+                    ws.set_title(names.panels[2].as_str(), "Details");
                     st.mesh.open[m].names = move names;
                     st.mesh.open[m].show_request = false;
                 } else if (std::take(mut st.mesh.open[m].show_request)) {
@@ -1797,6 +1955,68 @@ namespace GLT::editor {
             }
             if (st.mesh.active >= st.mesh.open.length()) { st.mesh.active = 0; }
             if (std::take(mut st.mesh.show_report)) { ws.reopen(GLT::editor::mesh_report_name); }
+
+            // procedural meshes: the same
+            for (usize pi : 0..st.procmesh.open.length()) {
+                if (st.procmesh.open[pi].names.window.is_empty()) {
+                    std::string title = std::format(f"Procedural {GLT::editor::procmesh_title(st.procmesh.open[pi].path.as_str()).as_str()}");
+                    std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
+                    u64 id = st.next_document;
+                    st.next_document += 1;
+                    mut GLT::editor::document_names names = GLT::editor::document_names{
+                        .id = id,
+                        .window = window.clone(),
+                        .space = std::format(f"document {id}"),
+                    };
+                    names.panels.push(std::format(f"{window.as_str()} · Parameters"));
+                    names.panels.push(std::format(f"{window.as_str()} · View"));
+                    names.panels.push(std::format(f"{window.as_str()} · Spreadsheet"));
+                    names.panels.push(if (st.procmesh.open[pi].is_graph) { std::format(f"{window.as_str()} · Graph") }
+                        else { std::format(f"{window.as_str()} · Code") });
+                    std::ui::dock::layout start = if (GLT::editor::env_flag("GLT_EDITOR_PROCMESH_BIG_VIEW")) {
+                        GLT::editor::procmesh_view_layout(names.panels[0].as_str(), names.panels[1].as_str(), names.panels[2].as_str(),
+                            names.panels[3].as_str())
+                    } else {
+                        GLT::editor::procmesh_document_layout(names.panels[0].as_str(), names.panels[1].as_str(), names.panels[2].as_str(),
+                            names.panels[3].as_str())
+                    };
+                    GLT::editor::open_document_windows(mut ws, names, move start, std::ui::icon::bolt);
+                    ws.set_icon(names.panels[0].as_str(), std::ui::icon::list);
+                    ws.set_icon(names.panels[1].as_str(), std::ui::icon::eye);
+                    ws.set_icon(names.panels[2].as_str(), std::ui::icon::grid);
+                    ws.set_icon(names.panels[3].as_str(), if (st.procmesh.open[pi].is_graph) { std::ui::icon::layout } else { std::ui::icon::code });
+                    // the panels stay in their window: their tabs need no window's name
+                    ws.set_title(names.panels[0].as_str(), "Parameters");
+                    ws.set_title(names.panels[1].as_str(), "View");
+                    ws.set_title(names.panels[2].as_str(), "Spreadsheet");
+                    ws.set_title(names.panels[3].as_str(), if (st.procmesh.open[pi].is_graph) { "Graph" } else { "Code" });
+                    st.procmesh.open[pi].names = move names;
+                    st.procmesh.open[pi].show_request = false;
+                } else if (std::take(mut st.procmesh.open[pi].show_request)) {
+                    ws.reopen(st.procmesh.open[pi].names.window.as_str());
+                }
+            }
+            mut usize pm = st.procmesh.open.length();
+            while (pm > 0) {
+                pm -= 1;
+                bool by_tab = GLT::editor::document_window_closed(mut ws, st.procmesh.open[pm].names);
+                bool asked = std::take(mut st.procmesh.open[pm].close_request);
+                if (!asked && !by_tab) { continue; }
+                if (by_tab && GLT::editor::procmesh_dirty(st.procmesh.open[pm])) {
+                    // closed by its tab with changes: they stay, so does the window
+                    ws.reopen(st.procmesh.open[pm].names.window.as_str());
+                    GLT::editor::notify(mut st, "The procedural mesh has changes that aren't saved: Save them, or Close in its Parameters", true);
+                    continue;
+                }
+                release_procmesh_preview(mut ctx, pm);
+                GLT::editor::stop_procmesh_builds(mut st.procmesh.open[pm]);
+                GLT::editor::close_document_windows(mut ws, st.procmesh.open[pm].names);
+                _ = st.procmesh.open.remove(pm);
+            }
+            for (usize k : 0..st.procmesh.open.length()) {
+                if (GLT::editor::document_focused(mut ws, st.procmesh.open[k].names)) { st.procmesh.active = k; }
+            }
+            if (st.procmesh.active >= st.procmesh.open.length()) { st.procmesh.active = 0; }
         }
 
 
@@ -1898,6 +2118,9 @@ namespace GLT::editor {
             ws.set_icon(names.panels[0].as_str(), std::ui::icon::layers);
             ws.set_icon(names.panels[1].as_str(), std::ui::icon::camera);
             ws.set_icon(names.panels[2].as_str(), std::ui::icon::list);
+            ws.set_title(names.panels[0].as_str(), "World");
+            ws.set_title(names.panels[1].as_str(), "View");
+            ws.set_title(names.panels[2].as_str(), "Inspector");
             mut GLT::editor::edit_context c = GLT::editor::edit_context{};
             c.prefab.session = std::some(session);
             c.prefab.path = std::string::from(path);
@@ -2285,10 +2508,26 @@ namespace GLT::editor {
                     },
                     GLT::editor::action::undo => undo_or_redo(true),
                     GLT::editor::action::redo => undo_or_redo(false),
-                    GLT::editor::action::copy => st.world_requested.push(a),
-                    GLT::editor::action::cut => st.world_requested.push(a),
-                    GLT::editor::action::paste => st.world_requested.push(a),
-                    GLT::editor::action::duplicate => st.world_requested.push(a),
+                    GLT::editor::action::copy => {
+                        match (focused_graph()) {
+                            std::some(p) => { st.procmesh.open[p].copy_request = true; },
+                            std::none => st.world_requested.push(a),
+                        }
+                    },
+                    GLT::editor::action::cut => {
+                        match (focused_graph()) {
+                            std::some(p) => { st.procmesh.open[p].cut_request = true; },
+                            std::none => st.world_requested.push(a),
+                        }
+                    },
+                    GLT::editor::action::paste => {
+                        match (focused_graph()) {
+                            std::some(p) => { st.procmesh.open[p].paste_request = true; },
+                            std::none => st.world_requested.push(a),
+                        }
+                    },
+                    // a graph duplicates its own nodes (Ctrl+D in its canvas)
+                    GLT::editor::action::duplicate => { if (focused_graph().is_none()) { st.world_requested.push(a); } },
                     GLT::editor::action::toggle_recording => {
                         GLT::editor::toggle_recording(mut st);
                         if (std::trace::enabled()) { ws.reopen(GLT::editor::profiler_name); }

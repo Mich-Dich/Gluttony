@@ -1,0 +1,110 @@
+import std;
+import render::material;
+import asset::packs;
+
+
+
+// Asset packs and background materials without a GPU: a pack folder's materials, instances and images added to a
+// material library as "<pack>:<path>", a file changed on disk read again, a broken file reported and left out, and
+// background materials read and written (domain = background, background() instead of surface()). The engine's own
+// background, engine:sky, is there. `edaxc test` in core runs it
+
+// A background material: blue above, its tint times everything
+compile_time std::str stars =
+    "material {\n    domain = background;\n}\n\nparameters {\n    color tint = (1, 1, 1, 1);\n}\n\n"
+    "void background(background_input i, inout background_output o) {\n    o.color = vec3(0.0, 0.0, max(i.direction.y, 0.0)) * params.tint.rgb;\n}\n";
+
+compile_time std::str dim =
+    "instance {\n    parent = \"demo:stars\";\n}\n\nparameters {\n    tint = (0.5, 0.5, 0.5, 1);\n}\n";
+
+
+// Removes `dir` and everything below it
+void remove_tree(std::filesystem::path& dir) {
+
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+
+void write(std::filesystem::path p, std::str text) {
+
+    _ = std::filesystem::write_text(p, text);
+}
+
+
+std::exit_code main() {
+
+    // names: the pack, the path, no extension
+    run_time check (GLT::asset::pack_asset_name("space_sky", "starfield.material").as_str() == "space_sky:starfield") else "a file in the pack";
+    run_time check (GLT::asset::pack_asset_name("p", "material/a.b/c.minst").as_str() == "p:material/a.b/c") else "a file in a folder";
+
+    // background materials: read, written back, checked
+    GLT::render::material_source read = GLT::render::parse_material(stars).expect("a background material reads");
+    run_time check (read.settings.domain == GLT::render::material_domain::background) else "domain = background";
+    std::string written = GLT::render::write_material(read);
+    run_time check (written.as_str().contains("domain = background;")) else "the domain is written back";
+    GLT::render::material_source again = GLT::render::parse_material(written.as_str()).expect("what was written reads");
+    run_time check (again.settings.domain == GLT::render::material_domain::background) else "and reads as a background again";
+    run_time check (GLT::render::parse_material("material {\n    domain = background;\n}\n\nvoid surface(surface_input i, inout surface_output o) {}\n").is_error())
+        else "a background material without background() is refused";
+    run_time check (GLT::render::parse_material("material {\n    domain = sky;\n}\n\nvoid background(background_input i, inout background_output o) {}\n").is_error())
+        else "an unknown domain is refused";
+    run_time check (GLT::render::background_bake_main().as_str().contains("background(i, o);")) else "the bake's main calls background()";
+
+    mut GLT::render::material_library library = GLT::render::material_library::make();
+    std::shared_ptr<GLT::render::material_instance> sky = library.find(GLT::render::sky_material);
+    run_time check (!(*sky).broken()) else "engine:sky is a material";
+    run_time check ((*sky).settings().domain == GLT::render::material_domain::background) else "engine:sky is a background";
+    run_time check ((*sky).defines().as_str().contains("MATERIAL_DOMAIN_BACKGROUND")) else "its variant says so";
+
+    // a pack folder
+    std::filesystem::path root = std::filesystem::path::from("/tmp/glt_packs_test");
+    remove_tree(root);
+    _ = std::filesystem::create_directories(root / "demo" / "material");
+    _ = std::filesystem::create_directories(root / "demo" / "texture");
+    write(root / "demo" / "stars.material", stars);
+    write(root / "demo" / "material" / "dim.minst", dim);
+    write(root / "demo" / "README.md", "not an asset");
+    std::image::rgba8 dot = std::image::rgba8::filled(2, 2, 255, 255, 255, 255);
+    _ = std::filesystem::write_bytes(root / "demo" / "texture" / "dot.png", std::image::encode_png(dot).as_span());
+
+    mut GLT::asset::asset_packs packs = GLT::asset::asset_packs::make(root.clone());
+    run_time check (packs.update(mut library)) else "the first update reads the packs";
+    run_time check (packs.packs().length() == 1 && packs.packs()[0].name.as_str() == "demo") else "one pack, demo";
+    run_time check (packs.packs()[0].materials.length() == 2 && packs.packs()[0].textures.length() == 1) else "two materials, one image";
+    run_time check (packs.problems().is_empty()) else "nothing wrong";
+    std::shared_ptr<GLT::render::material_instance> found = library.find("demo:stars");
+    run_time check (!(*found).broken() && (*found).settings().domain == GLT::render::material_domain::background) else "demo:stars is a background";
+    std::shared_ptr<GLT::render::material_instance> dimmed = library.find("demo:material/dim");
+    run_time check (!(*dimmed).broken() && (*dimmed).base().name() == "demo:stars") else "the instance's parent is the pack's material";
+    run_time check ((*dimmed).settings().domain == GLT::render::material_domain::background) else "and it is a background too";
+    mut bool texture_known = false;
+    for (std::string& n : library.texture_names()) { texture_known = texture_known || n.as_str() == "demo:texture/dot"; }
+    run_time check (texture_known) else "the image is a texture";
+    run_time check (!packs.update(mut library)) else "a second update at once reads nothing";
+
+    // a broken file: reported, left out; fixed: read
+    write(root / "demo" / "broken.material", "material {\n    blend = sideways;\n}\n");
+    packs.rescan(mut library);
+    run_time check (packs.problems().length() == 1 && packs.problems()[0].file.as_str() == "demo/broken.material") else "the broken file is reported";
+    run_time check ((*library.find("demo:broken")).broken()) else "and isn't a material";
+    std::thread::sleep(std::time::duration::milliseconds(1100));
+    write(root / "demo" / "broken.material", stars);
+    run_time check (packs.update(mut library)) else "the changed file is read again";
+    run_time check (packs.problems().is_empty()) else "and isn't reported any more";
+    run_time check (!(*library.find("demo:broken")).broken()) else "it is a material now";
+
+    remove_tree(root);
+    std::println("packs: ok");
+    return std::exit_code::success;
+}

@@ -15,6 +15,7 @@ import render::particles;
 import animation::animator;
 import animation::graph;
 import animation::ik;
+import procmesh::component;
 import prefab::prefab;
 import render::material;
 import render::mesh;
@@ -26,6 +27,7 @@ import game::session;
 import game::session_manager;
 import game::services;
 import game::spectator;
+import game::chase;
 import script::script;
 import script::c_api;
 
@@ -259,6 +261,8 @@ namespace GLT {
         ~application() {
 
             std::log::trace("application shutting down");
+            // procedural mesh builds still running end first: their code (the game's) goes with the plugins
+            GLT::procmesh::finish_variant_builds(mut services.mesh_variants);
             {   // the renderer goes before the plugins whose scene it draws, and before the window
                 mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
                     .project = info,
@@ -654,6 +658,7 @@ namespace GLT {
                     services.actions.evaluate(mut s.world);
                     // spectators fly also while the session doesn't simulate (an editor's camera)
                     GLT::game::move_spectators(mut s.world, seconds);
+                    GLT::game::steer_booms(mut s.world);
                 },
                 std::none => return,
             }
@@ -684,6 +689,11 @@ namespace GLT {
                     // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
                     // children that follow their parents placed, booms too
                     GLT::prefab::update_instances(mut s.world, mut services.assets, services.asset_changes.as_span());
+                    // entities with a procedural mesh: their variants built, the finished ones shown (before the hierarchy
+                    // places the children hanging at their sockets)
+                    GLT::procmesh::update_procedural_meshes(mut s.world, mut services.generators, mut services.assets,
+                        services.mesh_processing.clone(), mut services.mesh_variants,
+                        (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
                     GLT::render::update_hierarchy(mut s.world, clock.delta, !clock.running());
                     // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
                     GLT::animation::solve_ik(mut s.world, pool, if (clock.running()) { clock.delta } else { 0.0 });

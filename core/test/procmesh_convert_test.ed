@@ -1,0 +1,320 @@
+import std;
+import script::script;
+import procmesh::geometry;
+import procmesh::recipe;
+import procmesh::nodes;
+import procmesh::graph;
+import procmesh::convert;
+import procmesh::ops;
+
+// Graph recipes written as Edax (procmesh::convert): the converter's text for a graph that uses every kind of node,
+// parameter and expression is the code below (between the markers, compiled with this test), and that code makes the
+// same geometry to the byte as the graph, with its defaults and with parameters set
+
+
+// A code node: lifts the points of its group by `height`
+@GLT::procmesh::code{ .name = "lift", .over = GLT::procmesh::owner::point }
+struct lift {
+    f32 height = 0.2;
+
+    void run(mut GLT::procmesh::geometry& g, u32 index, mut GLT::procmesh::context& ctx) mut {
+        g.positions[cast<usize>(index)].y += height;
+    }
+}
+
+
+// A node of the test's own: `count` boards on top of its input's bounds
+@GLT::procmesh::node{ .name = "boards", .category = "Test" }
+struct boards {
+    @GLT::procmesh::input GLT::procmesh::geometry base = default;
+    u32 count = 3;
+
+    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::math::aabb<f32> b = base.bounds();
+        mut std::darray<GLT::procmesh::geometry> parts = default;
+        parts.push(std::take(mut base));
+        f32 width = (b.max.x - b.min.x) / cast::round<f32>(count);
+        for (u32 i : 0..count) {
+            mut GLT::procmesh::geometry board = GLT::procmesh::box(std::math::vec3::make(width * 0.9, 0.05, b.max.z - b.min.z));
+            f32 x = b.min.x + width * (cast::round<f32>(i) + 0.5);
+            GLT::procmesh::transform(mut board, std::math::mat4x3::translation(std::math::vec3::make(x, b.max.y + 0.025, 0.0)), "");
+            parts.push(move board);
+        }
+        return GLT::procmesh::merge(parts.as_span());
+    }
+}
+
+
+private compile_time std::static_str castle_graph = "// a castle of every kind of node\nprocedural_graph {\n    seed = 7;\n}\nparameter size {\n    kind = number;\n    value = 4;\n    min = 1;\n    max = 10;\n    tooltip = \"Its side (m)\";\n}\nparameter lots {\n    kind = integer;\n    value = 3;\n}\nparameter towers {\n    kind = boolean;\n    value = true;\n}\nparameter lift {\n    kind = vec3;\n    value = (0, 0.25, 0);\n}\nparameter stone {\n    kind = text;\n    value = \"test:stone\";\n}\nvariable blocks_results {\n    kind = geometry;\n}\nvariable grow_current {\n    kind = geometry;\n}\nnode 24 start at (-300, 0) {\n}\nnode 1 grid at (0, 0) called \"ground\" {\n    size = ($size, $size);\n    columns = $lots;\n    rows = $lots;\n}\nnode 2 for_each at (300, 0) called \"blocks\" {\n}\nnode 4 extrude at (600, 460) called \"raise\" {\n    distance = 0.2 + ($index % 3) * 0.25 * if($towers, 1, 0.5);\n    inset = min(0.1, $size / 40);\n    separate = true;\n}\nnode 5 set_variable at (900, 460) {\n    variable = \"blocks_results\";\n    append = true;\n}\nnode 8 bevel at (600, 0) called \"trim\" {\n    width = 0.02;\n}\nnode 10 lift at (900, 0) {\n    height = $lift.y;\n    group = \"extrude_front\";\n}\nnode 25 math at (1160, -220) called \"one more\" {\n    formula = \"a + b\";\n    a = $lots;\n    b = 1;\n}\nnode 11 boards at (1200, 0) {\n}\nnode 13 measure at (1500, 0) {\n}\nnode 12 box at (1800, 0) called \"cap\" {\n    size = ($size / 4, 0.1, $size / 4);\n    center = $lift * 4;\n}\nnode 29 measure at (2100, 0) {\n}\nnode 14 while at (2400, 0) called \"grow\" {\n    condition = @size_y < 1.2;\n    limit = 3;\n}\nnode 16 transform at (2700, 460) {\n    translate = (0, 0.1, 0);\n    scale = (1.05, 1, 1.05);\n}\nnode 17 measure at (3000, 460) {\n}\nnode 19 set_variable at (3300, 460) {\n    variable = \"grow_current\";\n}\nnode 20 merge at (2700, 0) {\n}\nnode 21 material at (3000, 0) {\n    name = $stone;\n}\nnode 22 normals at (3300, 0) {\n    cusp = 30;\n}\nnode 26 branch at (3600, 0) called \"towers?\" {\n    condition = $towers;\n}\nnode 23 output at (3900, 0) {\n}\nnode 28 transform at (3900, 300) called \"lower\" {\n    scale = (1, 0.5, 1);\n}\nnode 27 output at (4200, 300) {\n}\nnode 30 get_variable at (340, 330) {\n    variable = \"blocks_results\";\n}\nnode 31 get_variable at (2440, 330) {\n    variable = \"grow_current\";\n}\nnode 32 set_variable at (2360, -200) {\n    variable = \"grow_current\";\n}\nstep 24 -> 1;\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 5;\nstep 2.1 -> 8;\nstep 8 -> 10;\nstep 10 -> 11;\nstep 11 -> 13;\nstep 13 -> 12;\nstep 12 -> 29;\nstep 29 -> 32;\nstep 14 -> 16;\nstep 16 -> 17;\nstep 17 -> 19;\nstep 14.1 -> 20;\nstep 20 -> 21;\nstep 21 -> 22;\nstep 22 -> 26;\nstep 26 -> 23;\nstep 26.1 -> 28;\nstep 28 -> 27;\nstep 32 -> 14;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 4 -> 5.0;\nlink 30 -> 8.0;\nlink 8 -> 10.0;\nlink 10 -> 11.0;\nlink 25 -> 11.count;\nlink 11 -> 13.0;\nlink 12 -> 29.0;\nlink 29 -> 32.0;\nlink 31 -> 16.0;\nlink 16 -> 17.0;\nlink 17 -> 19.0;\nlink 13 -> 20.0;\nlink 31 -> 20.0;\nlink 20 -> 21.0;\nlink 21 -> 22.0;\nlink 22 -> 23.0;\nlink 22 -> 28.0;\nlink 28 -> 27.0;\nlink 31 -> 14.0;\n";
+
+
+// <converted> (written by graph_to_edax: run the test, and paste what it prints when the text changed)
+namespace game {
+
+    // castle: converted from castle.gpgraph (its parameters are the fields); build makes it node by node
+    @GLT::procmesh::generator{ .name = "castle", .description = "Converted from castle.gpgraph" }
+    struct castle {
+
+        @GLT::procmesh::parameter{ .min = 1.0, .max = 10.0, .tooltip = "Its side (m)" }
+        f64 size = 4.0;
+
+        i64 lots = 3;
+
+        bool towers = true;
+
+        std::math::vec3 lift = std::math::vec3::make(0.0, 0.25, 0.0);
+
+        std::string stone = std::string::from("test:stone");
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {
+
+            mut GLT::procmesh::geometry blocks_results = GLT::procmesh::geometry{};
+            mut GLT::procmesh::geometry grow_current = GLT::procmesh::geometry{};
+            // ground: grid
+            std::math::vec2<f32> ground_size = std::math::vec2::make(cast::round<f32>(this.size), cast::round<f32>(this.size));
+            u32 ground_columns = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
+            u32 ground_rows = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
+            GLT::procmesh::geometry ground = GLT::procmesh::run_node(GLT::procmesh::grid_node{
+                .size = ground_size,
+                .columns = ground_columns,
+                .rows = ground_rows,
+            }, mut ctx);
+            // blocks: for_each
+            std::string blocks_over = std::string::from("primitives");
+            u32 blocks_count = 4;
+            std::string blocks_group = std::string::from("");
+            GLT::procmesh::geometry blocks_source = move ground;
+            std::darray<GLT::procmesh::geometry> blocks_pieces = GLT::procmesh::loop_pieces(blocks_source, blocks_over.as_str(), blocks_count, blocks_group.as_str(), mut ctx);
+            f64 blocks_total = cast::round<f64>(blocks_pieces.length());
+            GLT::procmesh::geometry blocks_count_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_pieces.length()));
+            for (usize blocks_i : 0..blocks_pieces.length()) {
+                if (!ctx.check(1)) { break; }
+                f64 blocks_index = cast::round<f64>(blocks_i);
+                GLT::procmesh::geometry blocks_element = blocks_pieces[blocks_i].clone();
+                GLT::procmesh::geometry blocks_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_i));
+                // raise: extrude
+                f32 raise_distance = cast::round<f32>((0.2f64 + ((GLT::procmesh::graph_mod(blocks_index, 3.0f64) * 0.25f64) * (if ((this.towers)) { 1.0f64 } else { 0.5f64 }))));
+                f32 raise_inset = cast::round<f32>((0.1f64).min(GLT::procmesh::graph_div(this.size, 40.0f64)));
+                GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
+                    .source = blocks_element.clone(),
+                    .distance = raise_distance,
+                    .inset = raise_inset,
+                    .separate = true,
+                }, mut ctx);
+                // set blocks results: set_variable
+                blocks_results = GLT::procmesh::append_to_variable(GLT::procmesh::value_kind::geometry, std::take(mut blocks_results), raise.clone());
+            }
+            // trim: bevel
+            GLT::procmesh::geometry trim = GLT::procmesh::run_node(GLT::procmesh::bevel_node{
+                .source = blocks_results.clone(),
+                .width = 0.02,
+            }, mut ctx);
+            // lift 10
+            f32 lift_10_height = cast::round<f32>(cast<f64>(this.lift.y));
+            GLT::procmesh::geometry lift_10 = GLT::procmesh::run_code(lift{
+                .height = lift_10_height,
+            }, "extrude_front", move trim, mut ctx);
+            // one more: math
+            f64 one_more_a = cast::round<f64>(this.lots);
+            f64 one_more_b = 1.0;
+            GLT::procmesh::geometry one_more = GLT::procmesh::number_value((one_more_a + one_more_b));
+            // boards 11
+            GLT::procmesh::geometry boards_11_count_from = move one_more;
+            u32 boards_11_count = cast::saturate<u32>(std::math::floor(GLT::procmesh::value_part(boards_11_count_from, 0) + 0.5));
+            GLT::procmesh::geometry boards_11 = GLT::procmesh::run_node(boards{
+                .base = move lift_10,
+                .count = boards_11_count,
+            }, mut ctx);
+            // measure 13
+            GLT::procmesh::geometry measure_13 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+                .source = move boards_11,
+            }, mut ctx);
+            // cap: box
+            std::math::vec3<f32> cap_size = std::math::vec3::make(cast::round<f32>(GLT::procmesh::graph_div(this.size, 4.0f64)), cast::round<f32>(0.1f64), cast::round<f32>(GLT::procmesh::graph_div(this.size, 4.0f64)));
+            std::math::vec3<f32> cap_center = std::math::vec3::make(cast::round<f32>((cast<f64>(this.lift.x) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.y) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.z) * 4.0f64)));
+            GLT::procmesh::geometry cap = GLT::procmesh::run_node(GLT::procmesh::box_node{
+                .size = cap_size,
+                .center = cap_center,
+            }, mut ctx);
+            // measure 29
+            GLT::procmesh::geometry measure_29 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+                .source = move cap,
+            }, mut ctx);
+            // set grow current: set_variable
+            grow_current = move measure_29;
+            // grow: while
+            u32 grow_limit = 3;
+            for (u32 grow_i : 0..grow_limit) {
+                if (!ctx.check(1)) { break; }
+                f64 grow_index = cast::round<f64>(grow_i);
+                f64 grow_total = grow_index + 1.0;
+                GLT::procmesh::geometry grow_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(grow_i));
+                GLT::procmesh::geometry grow_source = grow_current.clone();
+                bool grow_condition = (GLT::procmesh::detail_number(grow_source, "size_y") < 1.2f64);
+                if (!grow_condition) { break; }
+                // transform 16
+                GLT::procmesh::geometry transform_16 = GLT::procmesh::run_node(GLT::procmesh::transform_node{
+                    .source = grow_current.clone(),
+                    .translate = std::math::vec3::make(0.0, 0.1, 0.0),
+                    .scale = std::math::vec3::make(1.05, 1.0, 1.05),
+                }, mut ctx);
+                // measure 17
+                GLT::procmesh::geometry measure_17 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+                    .source = transform_16.clone(),
+                }, mut ctx);
+                // set grow current: set_variable
+                grow_current = measure_17.clone();
+            }
+            // merge 20
+            mut std::darray<GLT::procmesh::geometry> merge_20_parts = default;
+            merge_20_parts.push(move measure_13);
+            merge_20_parts.push(grow_current.clone());
+            GLT::procmesh::geometry merge_20 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
+                .parts = move merge_20_parts,
+            }, mut ctx);
+            // material 21
+            std::string material_21_name = this.stone.clone();
+            GLT::procmesh::geometry material_21 = GLT::procmesh::run_node(GLT::procmesh::material_node{
+                .source = move merge_20,
+                .name = material_21_name.clone(),
+            }, mut ctx);
+            // normals 22
+            GLT::procmesh::geometry normals_22 = GLT::procmesh::run_node(GLT::procmesh::normals_node{
+                .source = move material_21,
+                .cusp = 30.0,
+            }, mut ctx);
+            // towers_26: branch
+            bool towers_26_condition = (this.towers);
+            if (towers_26_condition) {
+                return normals_22.clone();
+            } else {
+                // lower: transform
+                GLT::procmesh::geometry lower = GLT::procmesh::run_node(GLT::procmesh::transform_node{
+                    .source = normals_22.clone(),
+                    .scale = std::math::vec3::make(1.0, 0.5, 1.0),
+                }, mut ctx);
+                return move lower;
+            }
+        }
+    }
+
+}
+// </converted>
+
+
+// Whether two lists hold the same values
+template<type T>
+bool same_list(std::darray<T>& a, std::darray<T>& b) {
+
+    if (a.length() != b.length()) { return false; }
+    for (usize i : 0..a.length()) { if (!(a[i] == b[i])) { return false; } }
+    return true;
+}
+
+
+// Whether two geometries are the same to the byte: points, primitives, attributes and groups
+bool identical(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b) {
+
+    if (a.positions.length() != b.positions.length() || !same_list(a.vertex_points, b.vertex_points) || !same_list(a.starts, b.starts)
+        || !same_list(a.closed, b.closed) || a.attributes.length() != b.attributes.length() || a.groups.length() != b.groups.length()) { return false; }
+    for (usize i : 0..a.positions.length()) {
+        std::math::vec3 p = a.positions[i];
+        std::math::vec3 q = b.positions[i];
+        if (std::bit_cast<u32>(p.x) != std::bit_cast<u32>(q.x) || std::bit_cast<u32>(p.y) != std::bit_cast<u32>(q.y)
+            || std::bit_cast<u32>(p.z) != std::bit_cast<u32>(q.z)) { return false; }
+    }
+    for (usize k : 0..a.attributes.length()) {
+        GLT::procmesh::attribute& x = a.attributes[k];
+        GLT::procmesh::attribute& y = b.attributes[k];
+        if (!(x.name == y.name) || x.numbers.length() != y.numbers.length() || !same_list(x.integers, y.integers) || !same_list(x.texts, y.texts)) { return false; }
+        for (usize i : 0..x.numbers.length()) { if (std::bit_cast<u32>(x.numbers[i]) != std::bit_cast<u32>(y.numbers[i])) { return false; } }
+    }
+    for (usize k : 0..a.groups.length()) { if (!(a.groups[k].name == b.groups[k].name) || !same_list(a.groups[k].bits, b.groups[k].bits)) { return false; } }
+    return true;
+}
+
+
+// The text between the markers of this file (none when the source can't be read from where the test runs)
+std::option<std::string> pasted(implicit compile_time std::call_site where) {
+
+    match (std::filesystem::read_text(std::filesystem::path::from(where.file))) {
+        std::ok(text) => {
+            std::str t = text.as_str();
+            usize from = match (t.find("// <converted>")) {
+                std::some(i) => i,
+                std::none => return std::none,
+            };
+            usize to = match (t.find("// </converted>")) {
+                std::some(i) => i,
+                std::none => return std::none,
+            };
+            std::str between = t.slice(from, to);
+            usize line_end = match (between.find("\n")) {
+                std::some(i) => i + 1,
+                std::none => return std::none,
+            };
+            return std::some(std::string::from(between.slice(line_end, between.length())));
+        },
+        std::error(_) => return std::none,
+    }
+}
+
+
+// The graph's geometry and the converted generator's, with `values` set on both
+void compare(GLT::procmesh::generator_registry& registry, GLT::procmesh::graph_asset& asset, std::span<GLT::procmesh::recipe_value> given) {
+
+    mut std::darray<std::string> problems = default;
+    GLT::procmesh::generator_table graph = GLT::procmesh::graph_table(asset, "castle.gpgraph", registry, std::none).expect("a graph table");
+    GLT::procmesh::generator_table code = registry.find("castle").expect("the converted generator (paste the printed code)").clone();
+    mut GLT::procmesh::recipe_asset written = GLT::procmesh::recipe_asset{};
+    for (GLT::procmesh::recipe_value& v : given) { written.values.push(v.clone()); }
+    std::darray<GLT::script::field_value> graph_values = GLT::procmesh::values_of(graph, written, mut problems);
+    std::darray<GLT::script::field_value> code_values = GLT::procmesh::values_of(code, written, mut problems);
+    run_time check (problems.is_empty()) else f"the values read ({problems.length()})";
+    mut GLT::procmesh::context a = GLT::procmesh::context::make(7);
+    GLT::procmesh::geometry from_graph = GLT::procmesh::run(graph, graph_values.as_span(), mut a).expect("the graph builds");
+    mut GLT::procmesh::context b = GLT::procmesh::context::make(7);
+    GLT::procmesh::geometry from_code = GLT::procmesh::run(code, code_values.as_span(), mut b).expect("the code builds");
+    run_time check (from_graph.primitive_count() > 50) else f"a castle ({from_graph.primitive_count()})";
+    run_time check (identical(from_graph, from_code)) else f"the same bytes ({from_graph.primitive_count()} and {from_code.primitive_count()} primitives, {from_graph.point_count()} and {from_code.point_count()} points)";
+    std::println(f"converted castle: {from_code.primitive_count()} primitives, the same as the graph's");
+}
+
+
+i32 main() {
+
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    GLT::procmesh::register_all(mut registry);
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(castle_graph).expect("it reads");
+    mut GLT::procmesh::convert_settings settings = GLT::procmesh::convert_settings{ .engine = std::string{}, .source = std::string::from("castle.gpgraph") };
+    GLT::procmesh::edax_recipe converted = GLT::procmesh::graph_to_edax(asset, registry, "Castle", settings).expect("it converts");
+    run_time check (converted.name.as_str() == "castle" && converted.recipe_text.as_str().contains("generator = \"castle\";")
+        && converted.recipe_text.as_str().contains("seed = 7;")) else "the generator's name and the .gpmesh";
+    run_time check (converted.header.as_str().contains("f64 size = 4.0;") && converted.body.as_str().contains("import procmesh::nodes;"))
+        else "a header and a body";
+    match (pasted()) {
+        std::some(text) => {
+            if (!(text == converted.inline_text)) {
+                std::println(f"{converted.inline_text.as_str()}");
+                run_time check (false) else "the converter's text changed: paste the code printed above between the markers";
+            }
+        },
+        std::none => { std::println("procmesh_convert_test: the source isn't readable from here, its text isn't compared"); },
+    }
+    compare(registry, asset, std::darray<GLT::procmesh::recipe_value>{}.as_span());
+    mut std::darray<GLT::procmesh::recipe_value> set = default;
+    set.push(GLT::procmesh::recipe_value{ .name = std::string::from("size"), .text = std::string::from("6.3") });
+    set.push(GLT::procmesh::recipe_value{ .name = std::string::from("lots"), .text = std::string::from("4") });
+    set.push(GLT::procmesh::recipe_value{ .name = std::string::from("towers"), .text = std::string::from("false") });
+    set.push(GLT::procmesh::recipe_value{ .name = std::string::from("lift"), .text = std::string::from("(0.1, 0.37, 0)") });
+    set.push(GLT::procmesh::recipe_value{ .name = std::string::from("stone"), .text = std::string::from("\"test:brick\"") });
+    compare(registry, asset, set.as_span());
+
+    // what doesn't convert says so: a loop body's node read after the loop
+    mut GLT::procmesh::graph_asset broken = asset.clone();
+    _ = broken.connect(4, 20, 0, true);
+    run_time check (GLT::procmesh::graph_to_edax(broken, registry, "castle", settings).is_error()) else "a body's node read after its loop told";
+    std::println("procmesh_convert_test: passed");
+    return 0;
+}

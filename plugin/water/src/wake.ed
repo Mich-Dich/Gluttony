@@ -1,0 +1,175 @@
+import std;
+import engine::render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace water {
+
+    // INTERNAL CONSTANTS ==============================================================================================
+
+    // A new place of the trail this often (s), and a new patch of wash
+    private compile_time f32 point_every = water::trail_seconds / 10.0;
+    private compile_time f32 patch_every = water::wash_seconds / 11.0;
+
+    // INTERNAL MACROS =================================================================================================
+
+    // INTERNAL TYPES ==================================================================================================
+
+    // INTERNAL STATIC VARIABLES =======================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A material value `name` = `v`
+    private GLT::render::parameter_override value_of(std::string name, std::math::vec4 v) {
+
+        return GLT::render::parameter_override{ .name = move name, .value = GLT::render::parameter_value::vector(v) };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void advance(mut water::wake_trail& trail, water::wake& w, std::math::vec2<f64> bow, std::math::vec2<f64> propeller,
+        std::math::vec2 heading, f32 seconds) {
+
+        if (!trail.started) {
+            trail.bow = bow;
+            trail.propeller = propeller;
+            trail.heading = heading;
+            trail.started = true;
+            return;
+        }
+        std::math::vec2<f64> step = bow - trail.bow;
+        trail.bow = bow;
+        trail.propeller = propeller;
+        trail.heading = heading;
+        if (seconds <= 0.0) { return; }
+        std::math::vec2 velocity = std::math::vec2::make(cast::round<f32>(step.x), cast::round<f32>(step.y)) / seconds;
+        // (a jump, a boat put somewhere else: not a speed)
+        if (std::math::length(velocity) > 80.0) {
+            trail.points.clear();
+            trail.wash.clear();
+            trail.speed = 0.0;
+            return;
+        }
+        f32 ahead = (velocity.x * heading.x + velocity.y * heading.y).max(0.0);
+        trail.speed += (ahead - trail.speed) * (seconds * 5.0).min(1.0);
+
+        // the trail: older, the oldest gone, a new place when the newest is old enough and the bow has left it
+        mut std::darray<water::trail_point> kept = default;
+        for (water::trail_point& p : trail.points) {
+            if (p.age + seconds < water::trail_seconds) { kept.push(water::trail_point{ .at = p.at, .age = p.age + seconds, .speed = p.speed }); }
+        }
+        bool due = kept.is_empty() || kept[0].age >= water::point_every;
+        f64 left = if (kept.is_empty()) { 1.0 } else { std::math::length(bow - kept[0].at) };
+        if (due && left > 0.3 && trail.speed > 0.2) {
+            mut std::darray<water::trail_point> with_new = default;
+            with_new.push(water::trail_point{ .at = bow, .age = 0.0, .speed = trail.speed });
+            for (water::trail_point& p : kept) {
+                if (with_new.length() < water::trail_points - 1) { with_new.push(p); }
+            }
+            kept = move with_new;
+        }
+        trail.points = move kept;
+
+        // the wash: thrown back from the propeller, slowing down, gone after a while
+        mut std::darray<water::wash_patch> boiling = default;
+        f32 slowed = std::math::exp(-1.2 * seconds);
+        for (water::wash_patch& p : trail.wash) {
+            if (p.age + seconds >= water::wash_seconds) { continue; }
+            boiling.push(water::wash_patch{
+                .at = p.at + std::math::vec2<f64>::make(cast<f64>(p.velocity.x * seconds), cast<f64>(p.velocity.y * seconds)),
+                .velocity = p.velocity * slowed,
+                .age = p.age + seconds,
+                .strength = p.strength
+            });
+        }
+        trail.since_wash += seconds;
+        if (w.wash > 0.05 && trail.since_wash >= water::patch_every) {
+            trail.since_wash = 0.0;
+            mut std::darray<water::wash_patch> with_new = default;
+            with_new.push(water::wash_patch{
+                .at = propeller,
+                .velocity = velocity - heading * (w.wash.clamp(0.0, 1.0) * w.wash_speed),
+                .age = 0.0,
+                .strength = w.wash.clamp(0.0, 1.0)
+            });
+            for (water::wash_patch& p : boiling) {
+                if (with_new.length() < water::wash_patches - 1) { with_new.push(p); }
+            }
+            boiling = move with_new;
+        }
+        trail.wash = move boiling;
+    }
+
+
+    std::darray<GLT::render::parameter_override> wake_values(water::wake& w, water::wake_trail& trail, std::math::vec2<f64> center) {
+
+        mut std::darray<GLT::render::parameter_override> out = default;
+        std::math::vec2<f64> bow = trail.bow - center;
+        f32 beam = w.beam.max(0.2);
+        out.push(water::value_of(std::string::from("wake_boat"), std::math::vec4::make(cast::round<f32>(bow.x), cast::round<f32>(bow.y),
+            trail.heading.x, trail.heading.y)));
+        out.push(water::value_of(std::string::from("wake_boat_b"), std::math::vec4::make(trail.speed, w.wash.clamp(0.0, 1.0), beam,
+            w.strength.max(0.0))));
+
+        // the trail: the bow now, then where it has been
+        mut usize points = 1;
+        mut f64 reach = 0.0;                        // the farthest of it all from the bow
+        mut f64 walked = 0.0;
+        mut std::math::vec2<f64> before = trail.bow;
+        out.push(water::value_of(std::string::from("wake_trail_0"), std::math::vec4::make(cast::round<f32>(bow.x), cast::round<f32>(bow.y),
+            0.0, trail.speed)));
+        for (water::trail_point& p : trail.points) {
+            if (points >= water::trail_points) { break; }
+            std::math::vec2<f64> at = p.at - center;
+            out.push(water::value_of(std::format(f"wake_trail_{points}"), std::math::vec4::make(cast::round<f32>(at.x),
+                cast::round<f32>(at.y), p.age, p.speed)));
+            walked += std::math::length(p.at - before);
+            before = p.at;
+            reach = reach.max(std::math::length(p.at - trail.bow));
+            points += 1;
+        }
+
+        // the wash: the water boiling at the propeller, then what it threw back
+        mut usize patches = 0;
+        if (w.wash > 0.02) {
+            std::math::vec2<f64> at = trail.propeller - center;
+            out.push(water::value_of(std::string::from("wake_wash_0"), std::math::vec4::make(cast::round<f32>(at.x), cast::round<f32>(at.y),
+                0.35 * beam + 0.2, w.wash.clamp(0.0, 1.0))));
+            reach = reach.max(std::math::length(trail.propeller - trail.bow));
+            patches = 1;
+        }
+        for (water::wash_patch& p : trail.wash) {
+            if (patches >= water::wash_patches) { break; }
+            std::math::vec2<f64> at = p.at - center;
+            f32 fresh = (1.0 - p.age / water::wash_seconds).clamp(0.0, 1.0);
+            out.push(water::value_of(std::format(f"wake_wash_{patches}"), std::math::vec4::make(cast::round<f32>(at.x),
+                cast::round<f32>(at.y), 0.3 * beam + 0.5 * p.age, p.strength * fresh * fresh.sqrt())));
+            reach = reach.max(std::math::length(p.at - trail.bow));
+            patches += 1;
+        }
+        out.push(water::value_of(std::string::from("wake_look"), std::math::vec4::make(cast::round<f32>(points), cast::round<f32>(patches),
+            water::trail_seconds, 0.0)));
+        // a circle around all of it: the V is 0.34 of the way back wide, and then a few meters of waves
+        f32 around = cast::round<f32>(reach + 0.34 * walked) + beam + 4.0;
+        out.push(water::value_of(std::string::from("wake_bounds"), std::math::vec4::make(cast::round<f32>(bow.x), cast::round<f32>(bow.y),
+            around, 1.0)));
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

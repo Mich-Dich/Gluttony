@@ -337,6 +337,110 @@ namespace path_tracer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::result<void, std::string> prepare_background(vk::device<GLT::platform::vulkan>& g,
+        mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
+        std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size) {
+
+        s.background_active = false;
+        std::shared_ptr<GLT::render::material_instance> chosen = match (move wanted) {
+            std::some(m) => move m,
+            std::none => return std::ok(),
+        };
+        GLT::render::material_instance& m = *chosen;
+        if (m.broken()) { return std::ok(); }   // the library says what is wrong with it
+        if (m.settings().domain != GLT::render::material_domain::background) {
+            ctx.reports.report(m.base().name(), m.base().serial(), "path_tracer",
+                "isn't a background material (domain = background): the environment's background stays black");
+            return std::ok();
+        }
+        // the pipeline of its variant, compiled the first time
+        u64 id = m.shader_key();
+        usize pipeline = match (s.background_variant_of.get(id)) {
+            std::some(state) => match (state) {
+                path_tracer::variant_state::ready(i) => i,
+                path_tracer::variant_state::failed => return std::ok(),
+            },
+            std::none => {
+                if (s.background_set.is_none()) {
+                    std::array<vk::set_binding, 1> bindings = [
+                        vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT },
+                    ];
+                    vk::set_layout<GLT::platform::vulkan> made_set = vk::set_layout<GLT::platform::vulkan>::make(g, bindings.as_span())?;
+                    std::array<u64, 2> sets = [s.table.layout(), made_set.handle()];
+                    s.background_layout = std::some(vk::pipeline_layout<GLT::platform::vulkan>::make(g, sets.as_span(),
+                        cast::truncate<u32>(std::size_of<path_tracer::background_constants>()))?);
+                    s.background_set = std::some(move made_set);
+                }
+                mut std::string source = std::string::from(path_tracer::shader_header);
+                source.push_str(s.device_defines.as_str());
+                source.push_str(m.defines().as_str());
+                path_tracer::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
+                path_tracer::append_file(mut source, "path_tracer/textures.glsl", std::embed_text("../../shader/textures.glsl"));
+                source.push_str(m.glsl().as_str());
+                path_tracer::append_file(mut source, "engine:background", GLT::render::background_bake_main().as_str());
+                std::str name = m.base().name();
+                match (path_tracer::compile_text(g, mut ctx.compiler, source.as_str(), name, shaders::stage::compute)) {
+                    std::ok(shader) => {
+                        u64 layout = match (s.background_layout) {
+                            std::some(l) => l.handle(),
+                            std::none => 0,
+                        };
+                        s.background_pipelines.push(vk::pipeline<GLT::platform::vulkan>::make_compute(g, layout, shader.handle(), "main", 0)?);
+                        usize index = s.background_pipelines.length() - 1;
+                        _ = s.background_variant_of.insert(id, path_tracer::variant_state::ready(index));
+                        index
+                    },
+                    std::error(message) => {
+                        _ = s.background_variant_of.insert(id, path_tracer::variant_state::failed);
+                        std::log::warn(f"path tracer: background {name} doesn't compile: {message.as_str()}");
+                        ctx.reports.report(name, m.base().serial(), "path_tracer", message.as_str());
+                        return std::ok();
+                    },
+                }
+            },
+        };
+        // its parameter block with its textures' table indices, and what that draws
+        mut std::darray<u8> block = default;
+        mut bool uploaded = false;
+        _ = path_tracer::append_block(g, mut s, mut ctx, m, mut block, mut uploaded)?;
+        u32 side = size.clamp(16, 4096);
+        mut u64 key = 1469598103934665603 ^ id;
+        for (u8 b : block) { key = (key ^ cast<u64>(b)) *% 1099511628211; }
+        key = (key ^ cast<u64>(side)) *% 1099511628211;
+        s.background_active = true;
+        if (key == s.background_key && !s.background_pending) { return std::ok(); }
+        // a cube of that size (a new one when the size changes)
+        bool fits = match (s.background_cube) {
+            std::some(cube) => cube.desc().width == side,
+            std::none => false,
+        };
+        if (!fits) {
+            s.background_cube = std::some(vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{
+                .format = vk::VK_FORMAT_R16G16B16A16_SFLOAT,
+                .width = side,
+                .height = side,
+                .layers = 6,
+                .kind = vk::image_kind::cube,
+                .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_STORAGE_BIT,
+                .name = "path tracer background"
+            })?);
+        }
+        while ((block.length() % 16) != 0) { block.push(0); }
+        mut vk::buffer<GLT::platform::vulkan> made_block = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+            .size = cast<u64>(block.length()),
+            .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .memory = vk::memory_usage::gpu_upload,
+            .name = "path tracer background parameters"
+        })?;
+        made_block.write(0, block.as_span());
+        s.background_block = std::some(move made_block);
+        s.background_pipeline = pipeline;
+        s.background_key = key;
+        s.background_pending = true;
+        return std::ok();
+    }
+
+
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
         mut shaders::compiler& c, std::str defines, bool traced, std::str body, std::str name, shaders::stage stage) {
 

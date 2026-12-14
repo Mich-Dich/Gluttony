@@ -12,7 +12,12 @@ import std;
 // the surface, and shows deep water where nothing is below the surface.
 //
 // Waves are Gerstner waves whose wave numbers are whole numbers of waves per world_tile meters (the material
-// contract's WORLD_TILE), so water_height gives the same surface as a material that draws them
+// contract's WORLD_TILE), so water_height gives the same surface as a material that draws them.
+//
+// Breakers are trains of waves that break: a wave of the body and the two after it (its side waves, which make it
+// travel in groups) whose crests get sharp and lean forward where a group is at its highest, throw a lip over and
+// crash. breaker_at says where in that life a point of the surface is; breaker_lean how far the crest leans there
+// (water_height counts it in, so what floats rides the leaning crest; the lip itself is only drawn)
 
 namespace GLT::render {
 
@@ -21,9 +26,47 @@ namespace GLT::render {
     // Meters per tile of the world (the material contract's WORLD_TILE)
     compile_time f64 world_tile = 4096.0;
 
+    // How a breaking crest is shaped (the water material's code uses the same numbers): how sharp its crest gets (1: a
+    // cusp), how far its upper part leans forward and how long its lip is (both per meter of the wave's height there),
+    // and how far round the lip curls (rad)
+    compile_time f64 breaker_sharpness = 0.75;
+    compile_time f64 breaker_shear = 3.0;
+    compile_time f64 breaker_lip = 3.0;
+    compile_time f64 breaker_curl = 2.6;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
+
+    // A train of breaking waves: `wave` in the body's waves carries it, the two waves after it are its side waves
+    // (each `gain` / 2 of its height, so the train is 1 + gain times as high at a group's top). Groups are counted
+    // along `group` (whole groups per tile, moving at the waves' group speed) and split into lobes along the crests by
+    // `across`; `share` of the lobes break, picked by `seed`
+    struct water_breaker {
+
+        u32                                         wave = 0;
+        f32                                         gain = 0.75;
+        std::math::vec2                             group = default;        // n.x, n.z (whole groups per tile)
+        f32                                         group_phase = 0.0;      // now (rad, 0 to 2pi)
+        f32                                         group_turns = 0.0;      // the whole turns before it (below 4096)
+        std::math::vec2                             across = default;       // n.x, n.z (whole lobes per tile)
+        f32                                         across_phase = 0.0;     // now (rad, 0 to 2pi)
+        f32                                         across_turns = 0.0;     // the whole turns before it (below 4096)
+        f32                                         share = 0.5;            // of the lobes that break, 0 to 1
+        u32                                         seed = 1;
+    }
+
+
+    // Where a point of a breaker train is in its group's life
+    struct breaker_state {
+
+        f32                                         strength = 0.0;         // 0: this lobe doesn't break; up to 1
+        f32                                         steep = 0.0;            // how sharp and leaning the crest is, 0 to 1
+        f32                                         curl = 0.0;             // how far the lip has gone over, 0 to 1
+        f32                                         crash = 0.0;            // how far it has fallen apart, 0 to 1
+        f32                                         life = 0.0;             // turns from the group's top, -0.5 to 0.5
+        f32                                         height = 0.0;           // the train's height here (m): the carrier's and its group's
+    }
 
     // A body of water: a square of side 2 * half_size centred on `center`, its level at center.y
     struct water_volume {
@@ -35,6 +78,7 @@ namespace GLT::render {
         f32                                         caustics = 1.0;         // how bright the caustics on what is under it are
         f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
         std::darray<std::math::vec4>                waves = default;        // n.x, n.z (whole waves per tile), height (m), phase now (rad)
+        std::darray<GLT::render::water_breaker>     breakers = default;     // the trains among them that break
     }
 
     // The surface over a world point: its height relative to the level and its normal
@@ -64,6 +108,17 @@ namespace GLT::render {
     // The surface of `v` over (x, z) with its normal (water_height and one more pass over the waves: for floating
     // things that tilt with the water)
     GLT::render::water_point water_at(GLT::render::water_volume& v, f64 x, f64 z);
+
+    // Where the point of `b`'s train that started at the world point (x, z) is in its group's life; `carrier` is the
+    // train's wave (n.x, n.z, height, phase now)
+    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z);
+
+    // How far `b`'s train moves the point that started at (x, z) along its way (m): the sharper crest and its lean
+    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z);
+
+    // A number from 0 to 1 for the lobe (`group`, `lobe`) of a train with `seed` (which lobes break; the water
+    // material's code makes the same one)
+    f32 breaker_pick(i32 group, i32 lobe, u32 seed);
 
     // Whether the world point (x, z) is over `v`'s square
     bool over_water(GLT::render::water_volume& v, f64 x, f64 z);

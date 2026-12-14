@@ -1,0 +1,125 @@
+
+import std;
+import procmesh::geometry;
+import procmesh::curves;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// More operations on geometry: rounding (bevel, subdivide), copies (to points, along a curve), attributes (ramps, noise,
+// colours), groups (by a test, every n-th, by an attribute) and cylinder texture coordinates.
+//
+//     GLT::procmesh::bevel(mut hull, "", 0.04);                              // the edges chamfered
+//     GLT::procmesh::geometry smooth = GLT::procmesh::subdivide(hull, 2);    // Catmull-Clark, twice
+//     u32 portholes = GLT::procmesh::group_by(mut hull, "portholes", GLT::procmesh::owner::primitive,
+//         [](GLT::procmesh::geometry& g, u32 p) { return g.primitive_center(p).y > 1.0; });
+//
+// Copies are turned by the point attributes "N" (where the piece's +z goes) and "up" (its +y), and sized by "pscale"
+// (one number) and "scale_x", "scale_y", "scale_z" (the piece's own axes, on top of pscale) when the points have them;
+// each copy's primitives get the integer attribute "copy" (its number).
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The point attributes copies follow, and the primitive attribute they get
+    compile_time std::static_str up_name = "up";
+    compile_time std::static_str scale_name = "pscale";
+    compile_time std::static_str scale_x_name = "scale_x";
+    compile_time std::static_str scale_y_name = "scale_y";
+    compile_time std::static_str scale_z_name = "scale_z";
+    compile_time std::static_str copy_name = "copy";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // ROUNDING --------------------------------------------------------------------------------------------------------
+
+    // Chamfers the edges of the closed polygons in `group` ("" all) by `width`: each one shrinks in its plane, a
+    // strip joins two neighbours across their old edge and a polygon fills each old corner. Meant for closed shapes;
+    // across the border of a group the strip slopes from the shrunken polygon to its unchanged neighbour
+    void bevel(mut GLT::procmesh::geometry& g, std::str group, f32 width);
+
+
+    // `levels` steps of Catmull-Clark subdivision of the polygons (polylines are left out): every polygon becomes a
+    // quad per corner, the shape smooths towards a limit surface; borders stay where they are (as curves). Primitive
+    // attributes and groups go to the new quads, vertex and point attributes are blended
+    GLT::procmesh::geometry subdivide(GLT::procmesh::geometry& g, u32 levels);
+
+
+    // COPIES ----------------------------------------------------------------------------------------------------------
+
+    // A copy of `piece` at every point of `points` in `group` ("" all), turned and sized by its attributes (see the top
+    // of this file)
+    GLT::procmesh::geometry copy_to_points(GLT::procmesh::geometry& piece, GLT::procmesh::geometry& points, std::str group);
+
+
+    // Copies of `piece` along `path` every `spacing` metres, its +z along the path and its +y towards `up`
+    GLT::procmesh::geometry array_along(GLT::procmesh::geometry& piece, GLT::procmesh::curve& path, f32 spacing, std::math::vec3 up);
+
+
+    // ATTRIBUTES ------------------------------------------------------------------------------------------------------
+
+    // The number attribute `name` of the points (or primitives: their centres) from a ramp along `direction`: `values`
+    // spread evenly from where the position along it is `from` to where it is `to` (blended between, held past them)
+    void ramp(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, std::math::vec3 direction, f32 from, f32 to,
+        std::span<f32> values);
+
+
+    // The number attribute `name` of the points (or primitives) from a profile curve: where an element is along
+    // `direction`, from `from` (0) to `to` (1), is looked up as x on the profile's points and their y is the value (a
+    // straight line between two points, the end points' y past them). A profile with no points gives 1 everywhere
+    void ramp_curve(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, std::math::vec3 direction, f32 from, f32 to,
+        GLT::procmesh::curve& profile);
+
+
+    // The colour "Cd" of the points (or primitives) from a ramp of `colors`, as ramp does
+    void ramp_color(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::math::vec3 direction, f32 from, f32 to,
+        std::span<std::math::vec3> colors);
+
+
+    // The number attribute `name` of the points (or primitives) from noise at their position: `octaves` of Perlin
+    // noise with features `size` metres apart, about -amplitude to amplitude
+    void noise_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, f32 size, f32 amplitude, u32 octaves,
+        u32 seed);
+
+
+    // The points of `group` ("" all) moved along their normals by noise (as noise_attribute makes it): rocks, worn
+    // wood, waves on a sail
+    void displace_by_noise(mut GLT::procmesh::geometry& g, std::str group, f32 size, f32 amplitude, u32 octaves, u32 seed);
+
+
+    // The colour "Cd" of the primitives in `group`
+    void color_group(mut GLT::procmesh::geometry& g, std::str group, std::math::vec3 color);
+
+
+    // GROUPS ----------------------------------------------------------------------------------------------------------
+
+    // The group `name` of the elements (points or primitives) of `o`: every `every`-th one, starting at `offset`;
+    // those whose number attribute `attribute` (its first component) is from `low` to `high`; how many are in it
+    u32 group_every(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, u32 every, u32 offset);
+    u32 group_by_attribute(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, std::str attribute, f32 low, f32 high);
+
+
+    // TEXTURE COORDINATES ---------------------------------------------------------------------------------------------
+
+    // Vertex texture coordinates "uv" around the axis through `origin` along `axis`: u the angle (0 to 1, a polygon
+    // across the seam kept whole), v the height along the axis times `scale`
+    void uv_cylinder(mut GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 axis, f32 scale);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // The group `name` of the elements (points or primitives) of `o` for which `keep(g, index)` says true (any Edax
+    // lambda: `bool(GLT::procmesh::geometry&, u32)`); how many are in it
+    template<type F>
+    u32 group_by(mut GLT::procmesh::geometry& g, std::str name, GLT::procmesh::owner o, F keep);
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

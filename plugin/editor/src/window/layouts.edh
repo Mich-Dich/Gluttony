@@ -70,6 +70,14 @@ namespace GLT::editor {
     // The layout a mesh's window starts with: the outliner left, the view in the middle, the details right
     std::ui::dock::layout mesh_document_layout(std::str outliner, std::str view, std::str details);
 
+    // The layout a procedural mesh's window starts with: the view left on top (three tenths high), the parameters and
+    // the spreadsheet as tabs under it, the graph (or code) three quarters wide right
+    std::ui::dock::layout procmesh_document_layout(std::str parameters, std::str view, std::str sheet, std::str code);
+
+    // The layout for pictures of the result (GLT_EDITOR_PROCMESH_BIG_VIEW): the view seven tenths wide with the
+    // parameters and the spreadsheet as tabs behind it, the graph (or code) right
+    std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code);
+
     // The window of the document that has the focus (the stack last pressed in): the window itself or a panel of it
     bool document_focused(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names);
 

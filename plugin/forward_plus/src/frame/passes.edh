@@ -21,6 +21,10 @@ namespace forward_plus {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // The compute pass that draws the background material (render_state.background_pipeline, background_block) into
+    // `cube` (imported), `size` texels a side
+    void background_pass(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture cube, u32 size);
+
     // Adds the passes of a frame of `width` x `height` to `graph` (begun, `target` imported): the culling and the depth
     // prepass of the opaque and masked surfaces, the shadow views (culled, then drawn into the shadow atlas), the light
     // culling into the clusters, the forward pass (surfaces, then blended draws) into the HDR target, bloom and

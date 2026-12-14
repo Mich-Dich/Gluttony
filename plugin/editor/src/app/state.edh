@@ -13,6 +13,13 @@ import asset::content;
 import app::outline;
 import app::game_code;
 import ui::icons;
+import engine::script::script;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::world;
+import engine::procmesh::graph;
+import engine::graph::runtime;
+import engine::graph::look;
 
 
 
@@ -297,6 +304,7 @@ namespace GLT::editor {
         bool                                        delete_key = false;
         bool                                        f2 = false;
         bool                                        select_all = false;     // Ctrl+A
+        bool                                        comment_key = false;    // C without Ctrl (none while typing)
         // arrows, Backspace, Home and End (none while a text field has the keyboard)
         bool                                        left = false;
         bool                                        right = false;
@@ -567,6 +575,228 @@ namespace GLT::editor {
     }
 
 
+    // What the Procedural mesh editor's Spreadsheet lists: points, vertices, primitives or the detail
+    enum procmesh_sheet : u8 {
+
+        points = 0,
+        vertices,
+        primitives,
+        detail,
+    }
+
+
+    // Which file of the recipe's module the Code panel shows: its header (the parameters) or its body (build)
+    enum procmesh_code_file : u8 {
+
+        header = 0,
+        body,
+    }
+
+
+    // A problem a build of the game code found in a file: its line and what it said
+    struct code_problem {
+
+        u32                                         line = 0;
+        bool                                        in_header = false;      // the module's header, else its body
+        bool                                        error = true;           // else a warning
+        std::string                                 message = default;
+    }
+
+
+    // A finished build of a procedural mesh: the geometry, the mesh the preview draws, its edges as lines and what it
+    // took (`made` is an error when the recipe failed or was stopped; `cancelled` when a newer change stopped it)
+    struct procmesh_build_result {
+
+        u64                                         number = 0;
+        std::result<GLT::procmesh::geometry, std::string> made;
+        std::option<GLT::render::mesh_asset>        mesh = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;  // what its world queries did, as lines
+        u64                                         query_count = 0;
+        bool                                        cancelled = false;
+        std::string                                 mesh_problem = default; // why the geometry gave no mesh ("" when it did)
+        f64                                         seconds = 0.0;
+        u64                                         steps = 0;
+        std::darray<GLT::procmesh::timing_mark>     marks = default;
+        // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost node's edges
+        std::option<GLT::procmesh::graph_cache>     cache = std::none;
+        std::darray<GLT::graph::node_report>        reports = default;
+        u64                                         failed_node = 0;
+        u64                                         node_runs = 0;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> ghost = std::none;
+    }
+
+
+    // A build of a procedural mesh on a thread of its own; `cancel` stops it at its next check
+    struct procmesh_build {
+
+        u64                                         number = 0;
+        f64                                         began = 0.0;            // st.clock when it started
+        std::option<std::shared_ptr<std::atomic<bool>>> cancel = std::none;
+        std::option<std::channel<GLT::editor::procmesh_build_result>> channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::procmesh_build_result>> results = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+
+    // A $name a setting of a graph can read, and what it is (the $ list of a setting shows both)
+    struct known_name {
+
+        std::string                                 name = default;
+        std::string                                 about = default;
+    }
+
+
+    // A procedural mesh (.gpmesh) open in a window of its own: its recipe as edited, the parameters' values, the last
+    // build and the preview
+    struct procmesh_document {
+
+        std::string                                 path = default;         // content-relative
+        GLT::procmesh::recipe_asset                 recipe = default;       // as edited (Save writes it)
+        std::string                                 saved = default;        // the file's text when it was read or saved
+        // every parameter of the generator: the recipe's values, the defaults for the others
+        std::darray<GLT::script::field_value>       values = default;
+        std::darray<GLT::script::field_info>        parameters = default;
+        std::string                                 description = default;
+        bool                                        found = false;          // the game code has the generator
+        bool                                        looks = false;          // it looks around (a test world can be picked)
+        GLT::procmesh::test_scene_kind              test_scene = GLT::procmesh::test_scene_kind::slope;
+        u64                                         generation = 0xffffffffffffffff;    // the registry's when values were made
+        std::darray<std::string>                    problems = default;     // values the generator can't take
+        // builds: wanted after a change, the ones running (at most one not cancelled), the number of the last started
+        // and of the one shown
+        bool                                        build_wanted = false;
+        std::darray<GLT::editor::procmesh_build>    builds = default;
+        u64                                         started = 0;
+        u64                                         shown = 0;
+        // the last build that worked, and why the last one didn't ("" when it did)
+        std::option<GLT::procmesh::geometry>        result = std::none;
+        std::option<GLT::render::mesh_asset>        mesh = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;   // its world queries as lines
+        u64                                         query_count = 0;
+        std::string                                 error = default;
+        f64                                         seconds = 0.0;
+        u64                                         steps = 0;
+        u64                                         triangles = 0;
+        std::darray<GLT::procmesh::timing_mark>     marks = default;
+        u64                                         result_number = 0;      // bumped by each new result (the preview follows)
+        // the module: its files (absolute), their text and when they were last read, and the problems the last build
+        // of the game code found in them (line, what)
+        std::string                                 header_file = default;
+        std::string                                 body_file = default;
+        std::string                                 header_rel = default;   // as the build names them (src/mesh/x.edh)
+        std::string                                 body_rel = default;
+        std::string                                 header_text = default;
+        std::string                                 body_text = default;
+        i64                                         header_time = 0;
+        i64                                         body_time = 0;
+        f64                                         code_checked = -10.0;
+        u64                                         code_output_seen = 0xffffffffffffffff;
+        std::darray<GLT::editor::code_problem>      code_problems = default;
+        GLT::editor::procmesh_code_file             code_file = GLT::editor::procmesh_code_file::body;
+        // the windows, the preview and its world's entity of edges, what the panels show
+        GLT::editor::document_names                 names = default;
+        GLT::editor::mesh_preview                   preview = default;
+        std::ecs::entity                            wire = std::ecs::entity::null();
+        std::ecs::entity                            scene = std::ecs::entity::null();   // the test world's lines
+        std::ecs::entity                            asked = std::ecs::entity::null();   // the queries' lines
+        GLT::procmesh::test_scene_kind              scene_shown = GLT::procmesh::test_scene_kind::none;
+        bool                                        show_queries = true;
+        u64                                         preview_result = 0;     // the result the preview's world shows
+        bool                                        show_wire = true;
+        GLT::editor::procmesh_sheet                 sheet = GLT::editor::procmesh_sheet::points;
+        bool                                        close_request = false;
+        bool                                        show_request = false;
+        bool                                        save_request = false;
+        bool                                        bake_request = false;
+        // a graph recipe (.gpgraph): the graph as edited (its parameters' values are the parameters' defaults), the
+        // node whose settings Parameters shows, the results kept between builds (with the build while it runs), the
+        // threads its nodes run on, what the last build said per node
+        bool                                        is_graph = false;
+        GLT::procmesh::graph_asset                  graph = default;
+        u64                                         picked = 0;
+        std::option<GLT::procmesh::graph_cache>     graph_cache = std::some(GLT::procmesh::graph_cache{});
+        std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        std::darray<GLT::graph::node_report>        reports = default;
+        u64                                         failed_node = 0;
+        u64                                         node_runs = 0;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> ghost_edges = std::none;
+        std::ecs::entity                            ghost = std::ecs::entity::null();
+        // the Graph panel: its view, the add menu (where it opens, a link dropped there, the search), why the last edit
+        // was refused, undo (the graph's text before each step, the steps undone) and the setting last typed in (one
+        // step while typing)
+        std::ui::nodes::view_state                  graph_view = default;
+        u64                                         look_version = 0;       // the settings' version its style was made from
+        std::darray<GLT::procmesh::node_table>      node_kinds = default;   // the registry's nodes when the graph was looked at
+        std::option<std::ui::vec2>                  menu_at = std::none;
+        std::ui::vec2                               menu_screen = default;
+        std::option<std::ui::nodes::canvas_drop>    menu_drop = std::none;
+        bool                                        menu_flip = false;
+        std::string                                 menu_search = default;
+        // a node's right-click menu (its node, where it opens, opened this frame) and what it asked for that runs with
+        // the next frame's edits (duplicate, delete, a comment around it)
+        u64                                         node_menu = 0;
+        std::ui::vec2                               node_menu_screen = default;
+        bool                                        node_menu_flip = false;
+        bool                                        duplicate_next = false;
+        bool                                        delete_next = false;
+        bool                                        comment_next = false;
+        std::string                                 new_parameter = default;    // the name of the parameter to add
+        std::string                                 new_variable = default;     // the name of the local variable to add
+        usize                                       new_variable_kind = 0;      // geometry, number, integer, truth, vector, text
+        // the content folder (include nodes read their assets there), what the last build read for each include node,
+        // and the procedural mesh assets in the content folder (for an include node's recipe; listed when one is picked)
+        std::filesystem::path                       content_root = default;
+        std::darray<GLT::procmesh::included_recipe> included = default;
+        std::darray<std::string>                    recipe_files = default;
+        u64                                         recipe_files_for = 0;
+        usize                                       new_parameter_kind = 0;     // number, integer, truth, vector, text
+        std::option<std::string>                    menu_first = std::none; // open the add menu with this search when drawn
+        std::string                                 graph_note = default;
+        std::darray<std::string>                    undo_steps = default;
+        std::darray<std::string>                    redo_steps = default;
+        std::string                                 typing = default;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        bool                                        convert_request = false;    // written as an Edax recipe next frame
+        // copy, cut and paste asked for (the window has the focus); the comment whose text is typed (and whether its
+        // field takes the keyboard next frame), the comment picked (Parameters shows it) and the last click on a
+        // comment's title (a second one soon after edits its text)
+        bool                                        copy_request = false;
+        bool                                        cut_request = false;
+        bool                                        paste_request = false;
+        std::option<std::string>                    copied = std::none;     // nodes copied, for the editor's clipboard
+        // a name put into a setting from the $ list: the setting's field types on with its caret here next frame
+        std::string                                 refocus_field = default;
+        usize                                       refocus_caret = 0;
+        u64                                         names_popup = 0;        // the setting whose $ list is open
+        std::option<u64>                            comment_editing = std::none;
+        bool                                        comment_focus = false;
+        u64                                         picked_comment = 0;
+        u64                                         comment_clicked = 0;
+        f64                                         comment_clicked_at = -10.0;
+    }
+
+
+    // The Procedural mesh editor: the recipes open (a window each) and the one whose panels draw
+    struct procmesh_window {
+
+        std::darray<GLT::editor::procmesh_document> open = default;
+        usize                                       active = 0;
+        std::option<std::string>                    open_request = std::none;   // open this one next frame
+        GLT::editor::procmesh_sheet                 first_sheet = GLT::editor::procmesh_sheet::points;  // a recipe opened lists this first
+        GLT::procmesh::test_scene_kind              first_scene = GLT::procmesh::test_scene_kind::slope;    // and builds in this test world
+        u64                                         first_pick = 0;         // a graph opened picks this node (0: its display node)
+        bool                                        first_convert = false;  // a graph opened is written as an Edax recipe at once
+        std::option<std::string>                    first_menu = std::none; // a graph opened shows its add menu, with this search
+        // Settings › Graphs as last read, and how often they changed (the graphs take a new style when it grows)
+        GLT::graph::graph_look                      look = default;
+        u64                                         look_version = 0;
+        std::string                                 clipboard = default;    // nodes copied from a graph (a graph's text)
+    }
+
+
     struct mesh_window {
 
         std::darray<GLT::editor::mesh_document>       open = default;
@@ -756,8 +986,11 @@ namespace GLT::editor {
         GLT::editor::scene_view                     scene = default;
         GLT::editor::material_view                  material = default;
         GLT::editor::mesh_window                    mesh = default;
+        GLT::editor::procmesh_window                procmesh = default;
         u64                                         plugins = 0;                  // active plugins (application_ready)
         std::string                                 code_status = default;        // the game code's build: "", building, built, failed
+        std::string                                 code_output = default;        // what the last build of the game code wrote
+        u64                                         code_builds = 0;              // the game code's builds finished (code_output's)
         bool                                        code_wanted = false;          // Build game code asked for (the menu, a new script)
         std::string                                 script_name = default;        // the Content browser's New › Script field
         std::option<GLT::editor::script_language>   script_request = std::none;   // a new script of script_name asked for
@@ -781,7 +1014,6 @@ namespace GLT::editor {
         // the game settings window's search and section chip (the editor settings window has settings_search/_filter)
         std::string                                 game_settings_search = default;
         usize                                       game_settings_filter = 0;
-        std::hash_map<std::string, f32>             settings_heights = default;   // a plugin section's card, last frame
         std::trace::capture                         trace = default;              // the newest seconds recorded
         std::ui::profiler::view_state               trace_view = default;
         bool                                        trace_tail = false;           // recording stopped: collect once more

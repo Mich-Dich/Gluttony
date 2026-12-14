@@ -8,8 +8,13 @@ import world::naming;
 import inspect::registry;
 import input::action;
 import game::spectator;
+import game::chase;
 import physics::body;
 import script::script;
+import procmesh::recipe;
+import procmesh::component;
+import procmesh::nodes;
+import procmesh::graph;
 import prefab::prefab;
 import render::follow;
 import render::particles;
@@ -63,15 +68,20 @@ namespace GLT::game {
             mut GLT::game::services out = GLT::game::services{
                 .assets = move assets,
                 .materials = GLT::render::material_library::make(),
+                .packs = GLT::asset::asset_packs::beside_engine(),
                 .inspectors = GLT::inspect::registry::make(),
                 .actions = GLT::input::action_registry::make(),
                 .templates = GLT::asset::template_registry::make(),
                 .settings = GLT::settings::settings_registry::make(),
                 .scripts = GLT::script::registry::make(),
+                .generators = GLT::procmesh::generator_registry::make(),
             };
             GLT::render::register_meshes(mut out.assets);
             GLT::render::register_materials(mut out.assets);
             GLT::prefab::register_prefabs(mut out.assets, mut out.templates);
+            GLT::procmesh::register_recipe_templates(mut out.templates);
+            GLT::procmesh::register_graph_templates(mut out.templates);
+            GLT::procmesh::register_builtin_nodes(mut out.generators);
             GLT::audio::register_sounds(mut out.assets);
             GLT::animation::register_animation(mut out.assets);
             GLT::animation::register_graphs(mut out.assets);
@@ -139,6 +149,8 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::animation::animation_graph>(mut out.inspectors);
             GLT::inspect::register_component<GLT::animation::ik>(mut out.inspectors);
             GLT::inspect::register_component<GLT::animation::foot_placement>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::procmesh::procedural_mesh>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::procmesh::mesh_socket>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::part>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::editor_only>(mut out.inspectors);
             GLT::inspect::register_managed_component_with<GLT::prefab::instance>(mut out.inspectors, [](
@@ -205,6 +217,7 @@ namespace GLT::game {
             out.actions.load(move bindings);
             out.settings.load(content / "config" / "settings.cfg");
             GLT::input::register_actions<GLT::game::spectator_actions>(mut out.actions);
+            GLT::input::register_actions<GLT::game::chase_actions>(mut out.actions);
             return out;
         }
 
@@ -214,6 +227,7 @@ namespace GLT::game {
             assets.update();
             asset_changes = assets.take_changes();
             materials.update(mut assets, asset_changes.as_span());
+            _ = packs.update(mut materials);
         }
     }
 

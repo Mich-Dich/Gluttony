@@ -1,0 +1,410 @@
+# Procedural meshes (`GLT::procmesh`)
+
+Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mesh.md`.
+
+| Module | What it has |
+|---|---|
+| `geometry` | `GLT::procmesh::geometry`: points, vertices, primitives (polygons, open polylines) and the detail, attributes on any of them (numbers 1 to 4 wide, integers, texts) and groups of points or primitives; edges found on demand (`edges_of`) |
+| `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal` |
+| `output` | `to_mesh`: geometry to a `GLT::render::mesh_asset` (triangles, a vertex per different point, normal and uv, tangents, a part per `material`) |
+| `recipe` | Generators (`@GLT::procmesh::generator`), nodes (`@GLT::procmesh::node`, `@GLT::procmesh::code`) and their registry (`GLT::game::services.generators`), the context (seed, random streams, step and time budget, cancel, timing marks), `.gpmesh` assets and the Content browser's template |
+| `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), value nodes (Values: `number`, `integer`, `vector`, `split`, `math`, `vector_math`, `vector_measure`, `compare`, `choose`, `random`, `random_vector`), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for_each`, `while`, `branch`, `sequence`, and `input` for included graphs), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
+| `convert` | Graph recipes written as Edax recipes (`graph_to_edax`, `write_edax_recipe`): the editor's *To Edax* |
+| `solid` | Booleans of closed meshes (`boolean`: union, difference, intersection; BSP trees after csg.js) and `volume_of` |
+| `sdf` | Signed distance fields (spheres, boxes, capsules, tori, cylinders; smooth union, difference and intersection; moved, turned, scaled; noise) and their meshing (`mesh_sdf`: surface nets) |
+| `graph` | Graph recipes: `.gpgraph` files (`parse_graph`, `write_graph`), running them (`evaluate_graph`: only what the result needs, a cache between runs, worker threads, loops, the node limit), `graph_table` (a graph as a generator), the Content template |
+
+The parts of a graph runtime that don't care what flows through it are in `core/src/graph` (shared with the level
+generators of `procedural.md`): `expression` (the settings' expressions), `runtime` (waves, keys, the result cache,
+the node budget, per-node reports) and `look` (*Settings › Graphs*: how every graph editor looks, and the colour of
+each type on pins and links).
+
+## Writing a recipe in Edax
+
+Content › New › *Procedural mesh (Edax)* in a folder of `content/` makes the asset (`Procedural mesh (Edax).gpmesh`,
+rename it as you like) and a module in the game code, `code/src/mesh/<name>.edh` and `.ed`, with a generator to start
+from. The project needs game code first (make a script once). The game plugin registers generators in `on_activate`:
+
+```
+GLT::script::register_all(mut ctx.services.scripts);
+GLT::procmesh::register_all(mut ctx.services.generators);
+```
+
+(the editor's game-code skeleton does it; older game plugins need the second line and `import engine::procmesh::recipe;`).
+
+A generator is a struct: its fields are the parameters, `build` makes the geometry.
+
+```
+@GLT::procmesh::generator{ .name = "crate", .description = "A wooden crate" }
+struct crate {
+    @GLT::procmesh::parameter{ .min = 0.2, .max = 3.0, .tooltip = "Its edge (m)" }
+    f32 size = 1.0;
+    bool lid = true;
+
+    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {
+        mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(size, size, size));
+        if (!lid) {
+            _ = GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
+            GLT::procmesh::delete_primitives(mut g, "top");
+        }
+        GLT::procmesh::normals(mut g, 30.0);
+        GLT::procmesh::uv_box(mut g, 1.0);
+        return g;
+    }
+}
+```
+
+- Parameters can be numbers, integers, bools, `vec2` to `vec4` and texts; `@GLT::procmesh::parameter` gives a range,
+  a step and a tooltip.
+- Random numbers come from `ctx.random("name")`: a stream of its own per name, the same for the same seed, so a recipe
+  gives the same geometry every time.
+- Long loops call `ctx.check(1)` and return when it says false: the run went over its steps (4,000,000 by default),
+  its time (10 s), or was cancelled.
+- `ctx.fail("why")` gives up with a reason; `ctx.mark("hull")` notes how long a part took.
+
+The asset:
+
+```
+// A crate for the harbour
+procedural_mesh {
+    generator = "crate";
+    seed = 7;
+}
+parameters {
+    size = 1.5;
+    lid = false;
+}
+```
+
+Parameters it doesn't name keep the struct's defaults. In code: `parse_recipe`, `values_of` (the asset's texts as the
+parameters' kinds, with what didn't fit), `run` (the geometry, or why not), `to_mesh`.
+
+## In the editor
+
+A double-click on the `.gpmesh` in Content opens it in the Procedural mesh editor (`plugin/editor/README.md`): its
+parameters to change (written to the asset by Save), the result lit, its points, vertices, primitives and detail as
+tables, and the module with what the last build of the game code found in it. Builds run on a worker thread; code that
+runs builds elsewhere does the same as the editor:
+
+```
+std::shared_ptr<GLT::procmesh::build_watch> watch = services.generators.begin_build();
+// on the worker: ctx.watch = std::some(watch.clone()); run(...); GLT::procmesh::end_build(watch);
+```
+
+so unloading the game code (`generator_registry::forget_code`) stops the builds running with it (`ctx.check` says
+false) and waits for them before the code goes.
+
+## Graph recipes
+
+Content › New › *Procedural mesh (graph)* makes a `.gpgraph`: nodes, links and the graph's parameters in a text file,
+run without building anything. A double-click opens it in the Procedural mesh editor, where the Graph panel takes the
+Code panel's place (nodes on a canvas, the add menu on a right click or Space, the white step line and the data links,
+a node's menu on a right click on it with Display, Ghost, Duplicate, Copy, Comment around it and Delete, comments, copy
+and paste, undo) and Parameters shows the graph's parameters, its local variables and the picked node's settings.
+
+```
+// A post with a cap
+procedural_graph {
+    seed = 1;
+    display = 3;
+}
+parameter height {
+    kind = number;
+    value = 1.2;
+    min = 0.5;
+    max = 3;
+}
+node 4 start at (-300, 0) {
+}
+node 1 box at (0, 0) {
+    size = (0.1, $height, 0.1);
+    center = (0, $height / 2, 0);
+}
+node 2 bevel at (300, 0) called "chamfer" {
+    width = 0.01;
+}
+node 3 output at (600, 0) {
+}
+step 4 -> 1;
+step 1 -> 2;
+step 2 -> 3;
+link 1 -> 2.0;
+link 2 -> 3.0;
+comment 5 at (-40, -60) size (620, 220) color #00000080 "The post";
+```
+
+- **The white line** (`step a -> b;`, `step a.1 -> b;` for a node's second step output) is the order things happen,
+  as in Unreal's Blueprints: a run starts at the `start` node and runs each step node in turn (operations, includes,
+  `set_variable`, the flow nodes); a step node pulls what its inputs and settings need along the data links
+  (`link a.2 -> b.i;`: output 2 of `a`). Data nodes (values, `input`) have no step pins and are worked out when pulled,
+  once per run for the same values. The run ends at the first `output` node it reaches.
+- **Loops and branches** stay on the canvas. A loop only repeats its body and carries no data of its own: `for_each`
+  has two step outputs, *loop body* (run once per piece) and *completed* (after the last), and the data outputs
+  *element*, *index* and *count*. `while` runs its body again while `condition` holds, at most `limit` times, giving
+  *index*; it works out its settings and its source again before each pass, so a body that changes a local variable
+  the source reads ends it.
+  `branch` takes *true* or *false* by `condition`; `sequence` runs *then 0* to *then 3* in turn. In a loop body
+  `$index` (also `$iteration`), `$count` and `$piece` are variables of the settings.
+- **Local variables** (`variable <name> { kind = geometry; value = ...; }`) are the graph's own buffers: not
+  parameters, nothing outside sets them, and every run starts them from their start value (empty geometry, or the
+  value written). `set_variable` is a step that sets one (geometry from its `piece` input, a value from its `value`
+  setting) or, with `append`, adds to it (geometry merged, numbers added, texts joined); `get_variable` is a data
+  node that reads it as it is when pulled. A value variable also reads as `$name` in expressions. What a loop
+  collects goes this way: the body appends to a variable, and the step after *completed* reads it.
+- **Comments** (`comment <id> at (x, y) size (w, h) color #RRGGBBAA "text";`) are boxes over nodes: they change
+  nothing in a run. Old graphs with nodes inside nodes (`in <id>`) no longer read; `python3 tools/graph_to_steps.py <files>` (in
+  the repository root) turns them into the white-line form and old math operations into formulas.
+
+- **Nodes** are node tables of the registry: every operation (`procmesh::nodes`: make, curves, change, join, solids,
+  copy, attributes, groups, out; curves are open polylines in a graph) and the game's own. A struct of the game code with
+  `@GLT::procmesh::node` is a node (fields with `@GLT::procmesh::input` are its inputs, a `std::darray` of geometries
+  for any number of links; the other fields its settings; `build` its result). A struct with `@GLT::procmesh::code` is a
+  code node: its `run(g, index, ctx)` is called for every point (or primitive) of its input in its `group`. Both are
+  registered by `register_all`, like generators.
+- **Settings** are plain values or expressions (`graph::expression`): `$height * 0.5`, `(0, $height, 0)`,
+  `@primitives < 500` (a detail attribute of the first input), `if($winch, 0.4, 0.2)`, `"row_" + $iteration`. A comma
+  before a digit (outside brackets and texts) is a decimal point: `0,5` and `,5` are 0.5 (`graph::decimal_commas`).
+- **Values** flow too. A node says what it gives (`@GLT::procmesh::node{ .gives = ... }`): geometry (shown apart as
+  `curve`, `points` and `field`, all geometry) or a value (`number`, `integer`, `truth`, `vector`, `text`). A value
+  node's result is geometry holding its value in the detail attribute `value`, so it is cached and threaded like any
+  result; `link 6 -> 7.y;` gives node 6's value to node 7's setting `y` in place of what is written there (converted as
+  an expression's would be: a number spreads over a vector, a number rounds into an integer). Values link into settings
+  only, geometry into inputs only. A `math` node works out a `formula` (`((x / f) + 0,5) / b`, `max(a, $size)`,
+  `length(v)`): each name it reads is a setting of its own (linked or written), a number unless `types` says otherwise
+  (`"v: vector, n: integer"`; number, integer, truth, vector, text), and it gives a number, a vector or a text as the
+  formula does; `check_formula` tells when the names' kinds don't fit together and which to change, `math_value`
+  works it out. The Values group makes and combines them (`math`, `vector_math`, `compare`,
+  `choose`, `random`, ...); their settings take values too, so they chain. Points without primitives are a list of
+  places: `random_points`, `scatter` (on surfaces, with `N`), `points_on_curve` (with `N` along it, for copies that
+  follow it), `jitter`, and `curve_through` (a curve through them in order). `props/path.gpgraph` in the tests: a line's
+  places jittered into a spline, posts copied along it, their height one random number linked through a vector and
+  a `math` node.
+- **What it gives** is what its `output` node took. A run (`evaluate_graph`) keeps every step node's and data node's
+  result in a `graph_cache` by a key of its kind, settings as worked out and inputs: the next run runs only what
+  changed. Asked for another node's result, it gives that node's last result on the line.
+- **Include nodes** use another procedural mesh asset as a node: `recipe` names a `.gpgraph` or `.gpmesh` in the
+  content, and the asset's parameters are the node's settings (written by name like any setting, values or expressions;
+  values link into them; those not written keep what the `.gpmesh` sets, else the asset's own default). Geometry linked
+  into the node goes to the included graph's top-level `input` nodes by index. `program_in` (and `graph_table_in`)
+  read the included assets from the content folder when the program is made; `program_of` doesn't, and its include
+  nodes fail. An asset that can't be read, includes itself or goes deeper than 8 makes its node fail with why, not the
+  program. The node's key mixes in its file's text, so a changed asset runs again; the editor builds open graphs that
+  include a saved asset again, and entities rebuild when an included file changes (`variant_cache` stamps a graph with
+  its includes' times). *To Edax* stops at an include node.
+- **Texts** in settings may be written with or without quotes (`operation = intersection`).
+- **for_each** pieces (`over`: primitives, parts, points, groups, count) are cached by their content: a piece that
+  didn't change doesn't run again.
+- **The node limit**: every node run counts, loops too; over `node_limit` (4,000,000 by default) the run stops with an
+  error naming the node and the iteration it got to.
+- **On entities** a `.gpgraph` is a recipe like a `.gpmesh` (`graph_table` makes it a generator table with its
+  parameters as overrides); the variant cache runs graphs on threads of its own (`variant_cache.workers`).
+
+## Graph to Edax
+
+*To Edax* in the Graph panel (or `graph_to_edax` and `write_edax_recipe`) writes a graph as an Edax recipe:
+`code/src/mesh/<name>.edh/.ed` (a generator whose fields are the graph's parameters) and `<name>.gpmesh` next to the
+graph, which the editor opens; the game code builds it. The code is ordinary code to read and change from then on, not
+kept in step with the graph:
+
+```
+// raise: extrude
+f32 raise_distance = cast::round<f32>((0.1f64 + (GLT::procmesh::graph_div(GLT::procmesh::graph_mod((each_lot_iteration * 7.0f64), 5.0f64), 4.0f64) * this.height)));
+GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
+    .source = move input_3,
+    .distance = raise_distance,
+    .inset = 0.05,
+    .separate = true,
+}, mut ctx);
+```
+
+- One statement per node in the order the graph runs them, its variable named after the node (its label, else its kind
+  and id); a result read once more is copied, its last read moves it. Code nodes go through `run_code`.
+- Expressions become f64 arithmetic (parameters as `this.name`, loop variables as locals; `graph_div` and `graph_mod`
+  divide like the expressions, by 0 giving 0) and are turned into the setting's type the way the runtime turns them,
+  so the recipe makes the same geometry to the byte.
+- The white line is the order of the statements: for_each and while are loops (`loop_pieces`, `detail_truth`), a
+  branch an if/else, an `output` a return, a local variable a local (`set_variable` an assignment or an
+  `append_to_variable`); data nodes are written where a step first needs
+  them. A math node is its names as locals, then its formula as f64 arithmetic.
+- A value linked to a setting is read from its node's result (`value_part`, `value_text`) and turned into the setting's
+  type the same way (`props/path.gpgraph` converted gives the same 300 points and 272 primitives).
+- What doesn't convert is told: an input's index written as an expression, a detail read with nothing linked, a
+  vector joined to a text, a step node's result read outside the block it was made in, a math node whose names'
+  kinds don't fit together.
+
+## On entities
+
+An entity with the component `GLT::procmesh::procedural_mesh` ("Procedural mesh" in the Inspector) shows what its
+recipe makes:
+
+| Field | What it does |
+|---|---|
+| `recipe` | the content's `.gpmesh` |
+| `when` | *baked*: the `.gmesh` baked for its values (`<recipe>_<key>.gmesh` next to the recipe), built like *on load* while there is none; *on load*: built when the entity appears (and when it changes outside a running game); *live*: built again whenever it changes, also while the game runs |
+| `overrides` | parameters set on this entity in place of the recipe's (name and text, as in the `.gpmesh`) |
+| `seed` | 0 takes the recipe's |
+| `levels` | levels of detail made by the mesh processor (the mesh_optimizer plugin) |
+| `collision` | *none* leaves the collider alone; *box* (around the mesh), *convex hull*, *mesh* (its triangles, still bodies) set the entity's `GLT::physics::collider` shape |
+
+- The mesh is a resident asset `procmesh:<key>` built on a worker thread; the key is the hash of the generator, the
+  seed, the values set and `levels`, so entities whose values come out the same share one mesh. It is built again when
+  the game code is built again or the recipe file changes (looked at every second). Until it is ready the entity keeps
+  what it showed.
+- **Sockets**: `GLT::procmesh::add_socket(mut g, "lamp", at, facing, up)` in a recipe (last: fuse and delete take
+  unused points with them) names a frame on the mesh. A child entity with `GLT::procmesh::mesh_socket{ .name = "lamp" }`
+  hangs there: its `follow_parent` is set to the socket, and follows the mesh when it changes.
+- **Baking**: *Bake* in the Procedural mesh editor writes the recipe's own mesh and every variant the entities use as
+  `.gmesh` files next to the recipe, the sockets beside each in a `.sockets` text file (`bake_variants`,
+  `write_baked`). Entities that build *baked* load those and build nothing. Bake again after the code changed: a baked
+  file isn't rebuilt by itself.
+- **Materials**: a `material` text that names a material (with a `:`, as `storm_keeper:boat_deck`, or a `.gmat` or
+  `.gminst` path) fills that slot of the entity's `GLT::render::material` (add the component; slots with other names
+  stay as they are), so a recipe can paint its parts with materials the game adds by `material_library.add_instance`.
+  The editor's View draws them the same way.
+- **In the game**: builds run on the variant cache's worker threads (`variant_cache.workers`), at most as many at once
+  as there are workers (`max_running`); the rest start in a later pass. Taking finished builds and showing them on
+  entities keeps to `pass_budget` (2 ms of the session's thread per pass; one of each always), the rest waits for the
+  next pass (`deferred` counts it). An entity shows its old mesh until the new one is there. *live* entities build
+  again while the game runs, *on load* ones keep their mesh. `waiting_meshes(world)` and `pending_builds(cache)` say
+  what a loading screen waits for. The same code runs in a shipped game without the editor: Edax recipes come with the
+  game plugin, graph recipes need only core.
+- `update_procedural_meshes` runs in every session's pass (after the scripts, before the hierarchy places the
+  children); `GLT::game::services.mesh_variants` is the cache the sessions share.
+
+## Looking around
+
+A generator with `.looks_around = true` in its `@GLT::procmesh::generator` gets the world around its entity in
+`ctx.world` (`core/src/procmesh/world.edh`), in the entity's own space:
+
+```
+std::option<f32> floor = ctx.world.terrain_height(x, z);                  // the height fields' ground
+std::darray<f32> grid = ctx.world.terrain_heights(points, 0.0);           // many at once
+std::option<f32> sea = ctx.world.water_level(x, z);                       // calm level (water_surface: with waves)
+std::option<GLT::procmesh::world_hit> hit = ctx.world.cast_ray(from, direction, reach);
+std::darray<GLT::procmesh::world_thing> around = ctx.world.near(at, radius, GLT::procmesh::near_filter::colliders);
+std::option<GLT::procmesh::surface_point> wall = ctx.world.nearest_surface(at, radius);
+GLT::procmesh::light_sample light = ctx.world.light_at(at, normal);       // colour, brightness, sun, sky
+```
+
+- The world is a snapshot taken when the build starts: height fields, colliders (boxes, spheres, capsules, cylinders,
+  hulls and meshes by their triangles), entities with meshes, lights or colliders, water volumes, the environment's
+  ambient light. The entity and its children aren't in it.
+- Light is worked out on the CPU: a shadow ray per directional light, 16 sky rays, point and spot lights by distance
+  and range with a shadow ray each. The same world gives the same answer every run (the water's surface with waves
+  is the exception: it is the waves of that moment).
+- Its variant is the entity's own. In a session such recipes build one after the other, lower `build_order` first (then
+  by entity), so later ones see what earlier ones made.
+- Every query records the world box it read. When a collider, a mesh, a light or a height field changes inside one
+  (a height field reports only the samples that changed), the entity builds again; a result that comes out the same
+  stops it. Rebuilds caused only by other procedural meshes stop after `settle_passes` (8) in a row, with a note.
+  A baked entity says "bake it again" instead.
+- In the Procedural mesh editor a recipe that looks around builds in a *Test world*: a slope, a shore (water at 0), a
+  dark corner (two walls and a weak lamp) or none; the View draws the test world and what the queries did.
+
+## Geometry in short
+
+```
+mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+u32 a = g.add_point(std::math::vec3::make(0.0, 0.0, 0.0));
+...
+u32 face = g.add_polygon([a, b, c, d]);          // counter-clockwise seen from the side it faces
+GLT::procmesh::handle cd = g.add_attribute(GLT::procmesh::owner::primitive, "Cd", 3, [1.0, 1.0, 1.0]);
+g.set_vec3(cd, face, std::math::vec3::make(0.8, 0.2, 0.1));
+u32 top = g.add_group(GLT::procmesh::owner::primitive, "top");
+g.set_in_group(top, face, true);
+```
+
+Operations that take a group name work on its elements (`""`: all). Attributes and groups follow every change. The
+outputs read `N` (normals), `uv`, and the primitive text `material` (the mesh's slots).
+
+## The operations
+
+| Module | What |
+|---|---|
+| `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude, inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
+| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points), `resample`, `resample_by_length`, `frames_along` (no twisting), `curve_of` a primitive; shapes: `polygon`, `sweep` (a profile along a path: caps, taper, twist), `loft` (through sections: a hull through its frames), `revolve` (around y: buoys, bollards, masts), `sphere` |
+| `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
+| `procmesh::output` | `to_mesh`, sockets |
+
+Profiles for sweep and revolve lie in the XY plane (x to the side or out from the axis, y up). Sweep, loft and revolve
+give their shapes texture coordinates (u around the profile, v along the path in metres times `uv_scale`; revolve's v
+goes round from 0 to 1) and turn closed shapes to face out; call `normals` after.
+
+```
+GLT::procmesh::curve keel = GLT::procmesh::spline([bow, mid, stern], 8, false);
+GLT::procmesh::geometry rail = GLT::procmesh::sweep(GLT::procmesh::circle_curve(0.04, 8), keel,
+    GLT::procmesh::sweep_settings{ .caps = true });
+GLT::procmesh::geometry posts = GLT::procmesh::array_along(post, keel, 0.8, std::math::vec3::unit_y());
+GLT::procmesh::geometry hull = GLT::procmesh::subdivide(GLT::procmesh::loft(frames.as_span(), true, false, 1.0), 2);
+```
+
+## Solids and distance fields
+
+`boolean(a, b, op)` cuts two closed meshes against each other: `union_of`, `difference` (a without b) and
+`intersection`. Each input has to be one closed shape facing out: two boxes merged into one geometry overlap and aren't
+one, so join them with a union first. Kept are positions, texture coordinates, materials and colours; faces the other
+shape only passes by come out whole; flat faces that bend inwards (a loft's cap through a curve with a dent) are cut
+into triangles first, since the cutting tree needs convex faces. The cut faces are sealed afterwards: corners closer than a millionth of the size
+are welded, a corner is put into every edge that a neighbour has one on (no T-junctions), and the pieces of one
+face are joined again where their outline is one loop. So every edge has two faces and bevel, inset and the edge
+tools work on the result.
+Normals after. `volume_of` measures a closed mesh.
+
+A distance field (`sdf`) is a small program of shapes and how they meet, measured anywhere with `sdf_distance` and
+made into a mesh by `mesh_sdf(field, cell)` (surface nets on a grid of `cell` metres around `sdf_bounds`: quads, closed,
+smooth normals from the field, at most 192 cells a side). Shapes: `sdf_sphere`, `sdf_box` (rounded corners),
+`sdf_capsule`, `sdf_torus`, `sdf_cylinder`; `sdf_combine` joins two with a union, difference or intersection, `smooth`
+metres round where they meet; `sdf_moved` moves, turns and scales one; `sdf_noisy` pushes the surface in and out by
+noise (the same seed, the same rock).
+
+```
+GLT::procmesh::sdf dome = GLT::procmesh::sdf_sphere(std::math::vec3::make(0.0, 0.9, 0.0), 1.0);
+GLT::procmesh::sdf spur = GLT::procmesh::sdf_capsule(std::math::vec3::make(0.4, 0.5, 0.2), std::math::vec3::make(1.3, 0.3, 0.6), 0.35);
+GLT::procmesh::sdf rock = GLT::procmesh::sdf_noisy(GLT::procmesh::sdf_combine(dome, spur, GLT::procmesh::boolean_op::union_of, 0.35),
+    0.18, 0.55, 4, 3);
+GLT::procmesh::geometry g = GLT::procmesh::boolean(GLT::procmesh::mesh_sdf(rock, 0.05), GLT::procmesh::tube(0.22, 0.22, 4.0, 24, 1, true),
+    GLT::procmesh::boolean_op::difference);
+```
+
+In a graph the *Solids* nodes do the same: `boolean`; `sdf_sphere`, `sdf_box`, `sdf_capsule`, `sdf_torus`,
+`sdf_cylinder`, `sdf_combine`, `sdf_transform`, `sdf_noise`, which pass a field along (as the detail text `sdf`), and
+`sdf_mesh`, which makes it a mesh.
+
+## Test
+
+`edaxc test procmesh_solid_test` in `core/`: booleans of two unit cubes overlapping by half (union 1.5, difference and
+intersection 0.5), two cubes apart keeping their twelve faces whole, a slab with a tube drilled through it (the volume, materials and uv kept); fields: a sphere's volume
+within 2 % and its points on the surface, a smooth union bigger than a sharp one, a box without a sphere, moved and
+scaled fields, noise the same every run, the text form read back; and a graph of Solids nodes making what the code
+makes; sealing: a difference and a union of two boxes and a corner cut out of a cube have no open edge, the right
+number of faces and volume, and stay closed after a bevel; an L-shaped prism (concave caps) cut by a slab keeps
+nothing outside the L. A sphere of radius 1 at 5 cm cells (7502 quads) meshes in about 20 ms in a debug build.
+
+`procmesh_graph_test` covers include nodes (a parameter written, linked and left to its default, geometry handed to
+the included graph's input, a missing file told at its node, a changed file run again, an asset that includes itself,
+*To Edax* refusing) and `ramp_curve` with copies sized per axis.
+
+`edaxc test procmesh_graph_test` in `core/` (also the game's side: twelve variants with two building at once and one
+shown per pass, all built once; while the game runs a live entity builds again and shows the old mesh meanwhile, an on
+load one keeps its mesh): expressions, waves, keys, the cache and the budget; the nodes' tables; a
+graph read and written back the same that makes exactly what the same recipe in Edax makes (with a parameter set too);
+for_each (the same geometry as the code doing it, on one thread and on four), while, the node limit with the
+place it stopped; a flat line in place of a subgraph, a node in a loop body as the target, a code node and a game node; the cache (a second run runs
+nothing, a changed setting runs only what follows it); a problem at its node; a graph on entities with an override.
+A loop over 1024 quads (3075 node runs) takes about 60 ms on one thread in a debug build.
+Values and points: five values linked to settings read and written back the same, a random height the same every run,
+posts that tall at every place along a jittered spline, a number spread over a box's size, a chain of math and a
+comparison, and geometry linked into a setting refused. Formulas: their names in order with their kinds, a decimal comma,
+a type added and taken away, what they give, a name of the wrong kind found, and `((x/f)+0,5)/b` and a vector formula
+worked out in a graph.
+
+`edaxc test procmesh_convert_test` in `core/`: a graph with every kind of node, parameter and expression (loops on
+the white line, a branch with two outputs, a math formula, a code node, a game node, details) converted: the text is the code compiled into the test (between its
+markers: when the converter changes, the test prints the new code to paste there), and that code makes the graph's
+geometry to the byte with its defaults and with every parameter set.
+
+`edaxc test procmesh_test` in `core/`: the geometry's bookkeeping, every maker and operation on closed shapes (still
+closed, facing out, the volume and counts right), the mesh output, generators (parameters by reflection, assets read
+and written, the same seed giving the same geometry, the step limit, cancelling, failing), the Content template, and a
+timing: a 100 by 100 grid with every other square extruded and inset, normals, uv and triangulated (60,000 triangles)
+takes about 14 ms in a release build.

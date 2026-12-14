@@ -60,6 +60,14 @@ namespace path_tracer {
     // The ray tracing pipeline of every variant and its binding table, made when the variants changed since it was
     std::result<void, std::string> ensure_pipeline(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s);
 
+    // The environment's background this frame: `wanted` (sky = material) drawn into s.background_cube, `size` texels a
+    // side, when the cube doesn't hold it yet (s.background_pending: record_background draws it before the trace). A
+    // material that isn't a background one or doesn't compile is reported and leaves the sky black
+    // (s.background_active false), as does none
+    std::result<void, std::string> prepare_background(vk::device<GLT::platform::vulkan>& g,
+        mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
+        std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size);
+
 
     // Frees the textures no hit used for texture_idle_frames
     void drop_idle_textures(mut path_tracer::render_state& s, u64 frame);

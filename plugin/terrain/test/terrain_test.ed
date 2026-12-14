@@ -1,0 +1,76 @@
+
+import std;
+import engine::render::scene;
+import field;
+
+
+
+// The terrain plugin without a window: the heights (within the relief, the same for the same seed, others for
+// another), the mesh (a vertex per sample, two triangles per cell, normals facing up and matching the slopes) and the
+// heights the collider gets. `edaxc test` in plugin/terrain runs it
+
+void heights() {
+
+    terrain::field f = terrain::field{ .size = 256.0, .resolution = 128, .edge_width = 0.0 };
+    terrain::heights h = terrain::heights_of(f);
+    run_time check (h.side == 128 && h.values.length() == 128 * 128) else "a height per sample";
+    run_time check ((h.spacing - 256.0 / 127.0).abs() < 1.0e-5) else "samples from edge to edge";
+    mut f32 lowest = 1000.0;
+    mut f32 highest = -1000.0;
+    for (f32 v : h.values) {
+        lowest = lowest.min(v);
+        highest = highest.max(v);
+    }
+    std::println(f"heights from {lowest} to {highest} m");
+    run_time check (lowest >= f.height - f.relief - 0.001 && highest <= f.height + f.relief + 0.001) else "within the relief";
+    run_time check (highest - lowest > f.relief * 0.5) else "hills and valleys";
+
+    run_time check (terrain::heights_of(f).values[777] == h.values[777]) else "the same field, the same heights";
+    terrain::field other = terrain::field{ .size = 256.0, .resolution = 128, .seed = 2, .edge_width = 0.0 };
+    run_time check (terrain::heights_of(other).values[777] != h.values[777]) else "another seed, other heights";
+    run_time check (terrain::side_of(terrain::field{ .resolution = 101 }) == 96 && terrain::side_of(terrain::field{ .resolution = 3 }) == 16)
+        else "multiples of 8 between 16 and 2048";
+
+    // the edge slopes down to the edge height; the middle is untouched
+    terrain::field edged = terrain::field{ .size = 256.0, .resolution = 128 };
+    run_time check ((terrain::height_at(edged, 128.0, 10.0) - edged.edge_height).abs() < 0.001) else "the edge at the edge height";
+    run_time check (terrain::height_at(edged, 5.0, -7.0) == terrain::height_at(f, 5.0, -7.0)) else "the middle as it was";
+
+    // flat ground: no relief
+    terrain::heights flat = terrain::heights_of(terrain::field{ .resolution = 16, .relief = 0.0, .height = -4.0, .edge_width = 0.0 });
+    run_time check (flat.values[50] == -4.0) else "no relief, flat at its height";
+}
+
+
+void mesh() {
+
+    terrain::field f = terrain::field{ .size = 128.0, .resolution = 64 };
+    terrain::heights h = terrain::heights_of(f);
+    std::shared_ptr<GLT::render::geometry_data> m = terrain::mesh_of(f, h);
+    run_time check ((*m).get_element_count() == 64 * 64) else "a vertex per sample";
+    run_time check ((*m).get_indices().length() == 63 * 63 * 6) else "two triangles per cell";
+
+    // the normal from the heights: tilted against the slope
+    std::darray<terrain::vertex> vertices = terrain::vertices_of(f, h);
+    usize at = 30 * 64 + 30;
+    f32 slope_x = (h.values[at + 1] - h.values[at - 1]) / (2.0 * h.spacing);
+    terrain::vertex v = vertices[at];
+    run_time check (v.normal.y > 0.0 && (v.normal.x / v.normal.y + slope_x).abs() < 0.001) else "the normal follows the slope";
+    run_time check (v.position.y == h.values[at] && (v.position.x - (-64.0 + 30.0 * h.spacing)).abs() < 0.001) else "the vertex at its sample";
+
+    // the first triangle faces up
+    std::darray<u32> indices = terrain::indices_of(h.side);
+    std::math::vec3 a = vertices[cast<usize>(indices[0])].position;
+    std::math::vec3 b = vertices[cast<usize>(indices[1])].position;
+    std::math::vec3 c = vertices[cast<usize>(indices[2])].position;
+    run_time check (std::math::cross(b - a, c - a).y > 0.0) else "counter-clockwise from above";
+}
+
+
+i32 main() {
+
+    heights();
+    mesh();
+    std::println("terrain: all passed");
+    return 0;
+}

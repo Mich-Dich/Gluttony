@@ -1,0 +1,240 @@
+import std;
+import script::script;
+import procmesh::geometry;
+import procmesh::ops;
+import procmesh::recipe;
+import procmesh::nodes;
+import procmesh::graph;
+import procmesh::solid;
+import procmesh::edits;
+import procmesh::curves;
+import procmesh::sdf;
+import procmesh::output;
+
+// Booleans of closed meshes and signed distance fields (procmesh::solid, procmesh::sdf): the volumes they hold, which
+// way they face, what they keep, the same bytes for the same input, and the graph's nodes doing what the functions do
+
+
+// A cube of side `size` around `center`
+GLT::procmesh::geometry cube(f32 size, std::math::vec3 center) {
+
+    mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(size, size, size));
+    GLT::procmesh::transform(mut g, std::math::mat4x3::translation(center), "");
+    return g;
+}
+
+
+// Whether `got` is `wanted` within `share` of it
+bool near(f64 got, f64 wanted, f64 share) { return (got - wanted).abs() <= wanted.abs() * share + 1.0e-9; }
+
+
+void booleans() {
+
+    // two unit cubes overlapping by half along x: the union holds 1.5, the difference 0.5, the intersection 0.5
+    GLT::procmesh::geometry a = cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::geometry b = cube(1.0, std::math::vec3::make(0.5, 0.0, 0.0));
+    run_time check (near(GLT::procmesh::volume_of(a), 1.0, 1.0e-6)) else f"a cube holds 1 ({GLT::procmesh::volume_of(a)})";
+    GLT::procmesh::geometry u = GLT::procmesh::boolean(a, b, GLT::procmesh::boolean_op::union_of);
+    GLT::procmesh::geometry d = GLT::procmesh::boolean(a, b, GLT::procmesh::boolean_op::difference);
+    GLT::procmesh::geometry i = GLT::procmesh::boolean(a, b, GLT::procmesh::boolean_op::intersection);
+    run_time check (near(GLT::procmesh::volume_of(u), 1.5, 1.0e-5)) else f"the union ({GLT::procmesh::volume_of(u)})";
+    run_time check (near(GLT::procmesh::volume_of(d), 0.5, 1.0e-5)) else f"the difference ({GLT::procmesh::volume_of(d)})";
+    run_time check (near(GLT::procmesh::volume_of(i), 0.5, 1.0e-5)) else f"the intersection ({GLT::procmesh::volume_of(i)})";
+    run_time check (d.bounds().max.x <= 0.0 + 1.0e-5 && d.bounds().min.x >= -0.5 - 1.0e-5) else "the difference is the left half";
+    run_time check (d.problem().is_none() && u.problem().is_none()) else "in step";
+
+    // faces the other shape only passes by come out whole: two cubes apart keep their twelve faces
+    GLT::procmesh::geometry apart = GLT::procmesh::boolean(a, cube(1.0, std::math::vec3::make(3.0, 0.0, 0.0)), GLT::procmesh::boolean_op::union_of);
+    run_time check (apart.primitive_count() == 12) else f"twelve whole faces ({apart.primitive_count()})";
+    run_time check (near(GLT::procmesh::volume_of(apart), 2.0, 1.0e-6)) else "both cubes";
+
+    // a hole through a box: a tube's worth less, its material kept on the box's faces and the hole's
+    mut GLT::procmesh::geometry slab = cube(2.0, std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::set_material(mut slab, "", "test:stone");
+    GLT::procmesh::uv_box(mut slab, 1.0);
+    mut GLT::procmesh::geometry drill = GLT::procmesh::tube(0.5, 0.5, 3.0, 32, 1, true);
+    GLT::procmesh::set_material(mut drill, "", "test:metal");
+    GLT::procmesh::geometry holed = GLT::procmesh::boolean(slab, drill, GLT::procmesh::boolean_op::difference);
+    f64 hole = 32.0 * 0.5 * 0.5 * 0.5 * std::math::sin(std::math::deg_f64(360.0 / 32.0)) * 2.0;
+    run_time check (near(GLT::procmesh::volume_of(holed), 8.0 - hole, 1.0e-4)) else f"the slab with a hole ({GLT::procmesh::volume_of(holed)}, {8.0 - hole})";
+    GLT::procmesh::handle material = holed.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
+    mut u32 stone = 0;
+    mut u32 metal = 0;
+    for (u32 p : 0..holed.primitive_count()) {
+        if (holed.get_text(material, p) == "test:stone") { stone += 1; }
+        if (holed.get_text(material, p) == "test:metal") { metal += 1; }
+    }
+    run_time check (stone > 0 && metal >= 32) else f"each face keeps its material ({stone} stone, {metal} metal)";
+    run_time check (holed.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name).valid()) else "and its uv";
+    GLT::procmesh::geometry again = GLT::procmesh::boolean(slab, drill, GLT::procmesh::boolean_op::difference);
+    run_time check (again.point_count() == holed.point_count() && again.primitive_count() == holed.primitive_count()) else "the same again";
+    mut GLT::procmesh::geometry shaded = holed.clone();
+    GLT::procmesh::normals(mut shaded, 30.0);
+    run_time check (GLT::procmesh::to_mesh(shaded).is_ok()) else "a mesh to draw";
+}
+
+
+void fields() {
+
+    // a sphere: its distance, its bounds, its mesh holding about 4/3 pi
+    GLT::procmesh::sdf ball = GLT::procmesh::sdf_sphere(std::math::vec3::make(0.0, 1.0, 0.0), 1.0);
+    run_time check ((GLT::procmesh::sdf_distance(ball, std::math::vec3::make(0.0, 3.0, 0.0)) - 1.0).abs() < 1.0e-6) else "a sphere's distance";
+    std::time::instant started = std::time::instant::now();
+    GLT::procmesh::geometry mesh = GLT::procmesh::mesh_sdf(ball, 0.05);
+    f64 ms = started.elapsed().as_seconds_f64() * 1000.0;
+    f64 v = GLT::procmesh::volume_of(mesh);
+    run_time check (near(v, 4.0 / 3.0 * 3.141592653589793, 0.02)) else f"the sphere's volume ({v})";
+    run_time check (mesh.problem().is_none() && mesh.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name).valid()) else "with normals";
+    mut f64 worst = 0.0;
+    for (std::math::vec3 p : mesh.positions) { worst = worst.max(cast<f64>(GLT::procmesh::sdf_distance(ball, p).abs())); }
+    run_time check (worst < 0.01) else f"its points on the surface ({worst})";
+    GLT::procmesh::geometry closed = mesh.clone();
+    GLT::procmesh::edges e = GLT::procmesh::edges_of(closed);
+    mut u32 open = 0;
+    for (u32 t : e.twin) { if (t == 0xffffffff) { open += 1; } }
+    run_time check (open == 0) else f"closed ({open} open edges)";
+    std::println(f"sdf: a sphere at 5 cm, {mesh.primitive_count()} quads in {ms} ms");
+
+    // combined: a smooth union holds more than a sharp one; a box minus a sphere; moved and scaled
+    GLT::procmesh::sdf left = GLT::procmesh::sdf_sphere(std::math::vec3::make(-0.5, 0.0, 0.0), 0.6);
+    GLT::procmesh::sdf right = GLT::procmesh::sdf_sphere(std::math::vec3::make(0.5, 0.0, 0.0), 0.6);
+    f64 sharp = GLT::procmesh::volume_of(GLT::procmesh::mesh_sdf(GLT::procmesh::sdf_combine(left, right, GLT::procmesh::boolean_op::union_of, 0.0), 0.04));
+    f64 smooth = GLT::procmesh::volume_of(GLT::procmesh::mesh_sdf(GLT::procmesh::sdf_combine(left, right, GLT::procmesh::boolean_op::union_of, 0.3), 0.04));
+    run_time check (smooth > sharp * 1.02) else f"a smooth union fills the waist ({sharp}, {smooth})";
+    GLT::procmesh::sdf block = GLT::procmesh::sdf_box(std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 1.0, 1.0), 0.0);
+    GLT::procmesh::sdf scoop = GLT::procmesh::sdf_sphere(std::math::vec3::make(1.0, 1.0, 1.0), 1.0);
+    f64 scooped = GLT::procmesh::volume_of(GLT::procmesh::mesh_sdf(GLT::procmesh::sdf_combine(block, scoop, GLT::procmesh::boolean_op::difference, 0.0), 0.04));
+    run_time check (near(scooped, 8.0 - 3.141592653589793 / 6.0, 0.02)) else f"a box less an eighth of a sphere ({scooped})";
+    GLT::procmesh::sdf grown = GLT::procmesh::sdf_moved(ball, std::math::vec3::make(3.0, 0.0, 0.0), std::math::vec3::make(0.0, 45.0, 0.0), 2.0);
+    run_time check ((GLT::procmesh::sdf_distance(grown, std::math::vec3::make(3.0, 2.0, 0.0)) + 2.0).abs() < 1.0e-5) else "moved and scaled";
+    std::math::aabb<f32> b = GLT::procmesh::sdf_bounds(grown);
+    run_time check (b.min.y <= 0.0 + 1.0e-4 && b.max.y >= 4.0 - 1.0e-4 && b.min.x < 1.1) else "its bounds moved too";
+
+    // noise: a rock, the same bytes for the same seed, another for another
+    GLT::procmesh::sdf rock = GLT::procmesh::sdf_noisy(ball, 0.15, 0.6, 4, 3);
+    GLT::procmesh::geometry r1 = GLT::procmesh::mesh_sdf(rock, 0.05);
+    GLT::procmesh::geometry r2 = GLT::procmesh::mesh_sdf(rock, 0.05);
+    GLT::procmesh::geometry r3 = GLT::procmesh::mesh_sdf(GLT::procmesh::sdf_noisy(ball, 0.15, 0.6, 4, 4), 0.05);
+    mut bool same = r1.point_count() == r2.point_count();
+    for (usize k : 0..r1.positions.length().min(r2.positions.length())) {
+        if (std::bit_cast<u32>(r1.positions[k].x) != std::bit_cast<u32>(r2.positions[k].x)) { same = false; }
+    }
+    run_time check (same && !(r1.point_count() == r3.point_count() && r1.positions[0].x == r3.positions[0].x)) else "the same rock for the same seed";
+    run_time check (GLT::procmesh::volume_of(r1) > 0.0) else "facing out";
+
+    // through a graph: the text form reads back the same field
+    GLT::procmesh::geometry carried = GLT::procmesh::sdf_geometry(rock);
+    GLT::procmesh::sdf back = GLT::procmesh::sdf_of(carried).expect("a field");
+    run_time check (back.ops.length() == rock.ops.length() && GLT::procmesh::sdf_distance(back, std::math::vec3::make(0.3, 0.7, 0.2))
+        == GLT::procmesh::sdf_distance(rock, std::math::vec3::make(0.3, 0.7, 0.2))) else "carried in a geometry";
+}
+
+
+private compile_time std::static_str solids_graph = "procedural_graph {\n    seed = 1;\n}\nnode 9 start at (0, 0) {\n}\nnode 1 sdf_sphere at (300, 0) {\n    center = (0, 1, 0);\n    radius = 1;\n}\nnode 2 sdf_box at (600, 0) {\n    center = (0, -0.25, 0);\n    half = (1.5, 0.5, 1.5);\n}\nnode 3 sdf_combine at (900, 0) {\n    operation = \"difference\";\n    smooth = 0.1;\n}\nnode 4 sdf_noise at (1200, 0) {\n    amplitude = 0.15;\n    size = 0.6;\n    seed = 3;\n}\nnode 5 sdf_mesh at (1500, 0) {\n    cell = 0.06;\n}\nnode 6 box at (1800, 0) {\n    size = (0.6, 3, 0.6);\n    center = (0, 1, 0);\n}\nnode 7 boolean at (2100, 0) {\n    operation = \"difference\";\n}\nnode 8 output at (2400, 0) {\n}\nstep 9 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nstep 6 -> 7;\nstep 7 -> 8;\nlink 1 -> 3.0;\nlink 2 -> 3.1;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\nlink 5 -> 7.0;\nlink 6 -> 7.1;\nlink 7 -> 8.0;\n";
+
+
+void through_a_graph() {
+
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(solids_graph).expect("it reads");
+    GLT::procmesh::generator_table table = GLT::procmesh::graph_table(asset, "rock.gpgraph", registry, std::none).expect("a table");
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    GLT::procmesh::geometry from_graph = GLT::procmesh::run(table, std::darray<GLT::script::field_value>{}.as_span(), mut ctx).expect("it builds");
+    // the same in code
+    GLT::procmesh::sdf dome = GLT::procmesh::sdf_combine(GLT::procmesh::sdf_sphere(std::math::vec3::make(0.0, 1.0, 0.0), 1.0),
+        GLT::procmesh::sdf_box(std::math::vec3::make(0.0, -0.25, 0.0), std::math::vec3::make(1.5, 0.5, 1.5), 0.0), GLT::procmesh::boolean_op::difference, 0.1);
+    GLT::procmesh::geometry rock = GLT::procmesh::mesh_sdf(GLT::procmesh::sdf_noisy(dome, 0.15, 0.6, 4, 3), 0.06);
+    GLT::procmesh::geometry shaft = cube(1.0, std::math::vec3::make(0.0, 1.0, 0.0));
+    mut GLT::procmesh::geometry post = GLT::procmesh::box(std::math::vec3::make(0.6, 3.0, 0.6));
+    GLT::procmesh::transform(mut post, std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.0, 0.0)), "");
+    GLT::procmesh::geometry in_code = GLT::procmesh::boolean(rock, post, GLT::procmesh::boolean_op::difference);
+    run_time check (from_graph.point_count() == in_code.point_count() && from_graph.primitive_count() == in_code.primitive_count()
+        && (GLT::procmesh::volume_of(from_graph) - GLT::procmesh::volume_of(in_code)).abs() < 1.0e-9) else f"the graph makes what the code makes ({from_graph.primitive_count()}, {in_code.primitive_count()})";
+    run_time check (GLT::procmesh::volume_of(from_graph) > 0.5) else f"a dome with a shaft through it ({GLT::procmesh::volume_of(from_graph)})";
+}
+
+
+// The edges used by one face only: a closed mesh has none, a T-junction leaves some
+usize open_edges(GLT::procmesh::geometry& g) {
+    mut std::hash_map<u64, i32> uses = default;
+    for (u32 p : 0..g.primitive_count()) {
+        u32 n = g.size_of(p);
+        for (u32 i : 0..n) {
+            u64 a = cast<u64>(g.point_of(p, i));
+            u64 b = cast<u64>(g.point_of(p, (i + 1) % n));
+            u64 key = if (a < b) { a * 1000003 + b } else { b * 1000003 + a };
+            match (uses.get(key)) {
+                std::some(c) => { _ = uses.insert(key, c + 1); },
+                std::none => { _ = uses.insert(key, 1); },
+            }
+        }
+    }
+    mut usize open = 0;
+    for (std::map_entry<u64, i32> e : uses.entries()) { if (e.value == 1) { open += 1; } }
+    return open;
+}
+
+// Booleans that later operations can walk: a box cut by a box that shares two of its faces' planes, and the two
+// joined, have no open edges (no T-junctions), the cut faces joined into single polygons, and stay closed when
+// bevelled
+void sealed_for_bevel() {
+
+    mut GLT::procmesh::geometry a = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
+    GLT::procmesh::transform(mut a, std::math::mat4x3::trs(std::math::vec3::make(0.0, 0.5, 0.0), std::math::quat::identity(), std::math::vec3::one()), "");
+    mut GLT::procmesh::geometry b = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
+    GLT::procmesh::transform(mut b, std::math::mat4x3::trs(std::math::vec3::make(0.5, 0.5, 0.5), std::math::quat::identity(), std::math::vec3::one()), "");
+    mut GLT::procmesh::geometry d = GLT::procmesh::boolean(a, b, GLT::procmesh::boolean_op::difference);
+    run_time check (open_edges(d) == 0) else f"the difference is closed ({open_edges(d)} open edges)";
+    run_time check (d.primitive_count() == 8) else f"its cut faces joined: 8 faces ({d.primitive_count()})";
+    run_time check (near(GLT::procmesh::volume_of(d), 0.75, 1.0e-6)) else "three quarters left";
+    GLT::procmesh::bevel(mut d, "", 0.05);
+    run_time check (open_edges(d) == 0) else f"bevelled, still closed ({open_edges(d)} open edges)";
+    mut GLT::procmesh::geometry u = GLT::procmesh::boolean(a, b, GLT::procmesh::boolean_op::union_of);
+    run_time check (open_edges(u) == 0) else f"the union is closed ({open_edges(u)} open edges)";
+    run_time check (near(GLT::procmesh::volume_of(u), 1.75, 1.0e-6)) else "a box and three quarters";
+    GLT::procmesh::bevel(mut u, "", 0.05);
+    run_time check (open_edges(u) == 0) else f"bevelled, still closed ({open_edges(u)} open edges)";
+    // the corner cut out of a centred cube: three L faces, three whole, three inside
+    mut GLT::procmesh::geometry c = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
+    GLT::procmesh::geometry corner = GLT::procmesh::boolean(c, b, GLT::procmesh::boolean_op::difference);
+    run_time check (open_edges(corner) == 0 && corner.primitive_count() == 9) else f"a corner cut out: 9 faces, closed ({corner.primitive_count()}, {open_edges(corner)})";
+}
+
+
+// A flat face that bends inwards (an L-shaped cap) cut by a boolean: nothing of the other mesh is kept outside it
+void concave_faces() {
+
+    // an L of area 3 in XY, lofted 1 deep with caps: a closed prism whose two caps are concave
+    mut GLT::procmesh::curve l = GLT::procmesh::curve{ .closed = true };
+    l.points.push(std::math::vec3::make(0.0, 0.0, 0.0));
+    l.points.push(std::math::vec3::make(2.0, 0.0, 0.0));
+    l.points.push(std::math::vec3::make(2.0, 1.0, 0.0));
+    l.points.push(std::math::vec3::make(1.0, 1.0, 0.0));
+    l.points.push(std::math::vec3::make(1.0, 2.0, 0.0));
+    l.points.push(std::math::vec3::make(0.0, 2.0, 0.0));
+    mut GLT::procmesh::curve far = l.clone();
+    for (mut std::math::vec3& q : far.points.as_mut_span()) { q.z = 1.0; }
+    std::array<GLT::procmesh::curve, 2> rings = [move l, move far];
+    GLT::procmesh::geometry prism = GLT::procmesh::loft(rings.as_span(), true, false, 1.0);
+    run_time check (near(GLT::procmesh::volume_of(prism), 3.0, 1.0e-6)) else f"the L prism holds 3 ({GLT::procmesh::volume_of(prism)})";
+    // a slab far bigger than it, through it across z: kept only inside the L
+    mut GLT::procmesh::geometry slab = GLT::procmesh::box(std::math::vec3::make(10.0, 10.0, 0.1));
+    GLT::procmesh::transform(mut slab, std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 0.5)), "");
+    GLT::procmesh::geometry cut = GLT::procmesh::boolean(prism, slab, GLT::procmesh::boolean_op::intersection);
+    run_time check (near(GLT::procmesh::volume_of(cut), 0.3, 1.0e-5)) else f"an L 0.1 thick ({GLT::procmesh::volume_of(cut)})";
+    std::math::aabb<f32> b = cut.bounds();
+    run_time check (b.min.x > -1.0e-4 && b.min.y > -1.0e-4 && b.max.x < 2.0001 && b.max.y < 2.0001) else "nothing outside the L";
+    run_time check (open_edges(cut) == 0) else f"closed ({open_edges(cut)} open edges)";
+}
+
+i32 main() {
+
+    booleans();
+    sealed_for_bevel();
+    concave_faces();
+    fields();
+    through_a_graph();
+    std::println("procmesh_solid_test: passed");
+    return 0;
+}

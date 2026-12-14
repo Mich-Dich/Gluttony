@@ -1,0 +1,41 @@
+
+import std;
+
+namespace build {
+
+    // The terrain plugin. It builds wherever it is: in the engine's plugin folder (the engine's build walks it and puts it
+    // with the other plugins) or in a project's plugin/ folder (into the project's build/plugin, where the engine runs
+    // the project's own plugins). The engine's core comes from -Dengine=<path to Gluttony/core>, else from the
+    // environment variable GLT_ENGINE_CORE, else from ../../core (the engine's plugin folder)
+    compile_time void build(mut std::build::graph& graph) {
+
+        std::static_str given = graph.option<std::static_str>("engine", "", "the engine's core folder (Gluttony/core)");
+        std::static_str from_environment = graph.env("GLT_ENGINE_CORE");
+        std::static_str engine = if (given != "") { given } else if (from_environment != "") { from_environment } else { "../../core" };
+
+        // the engine's modules (its plugin API, the scene, materials, the Inspector's registry) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = engine });
+        std::build::target terrain = graph.add_plugin(std::build::edax_target{
+            .name = "terrain",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        graph.import_modules(terrain, core, "engine");
+        // what a game imports as `terrain::...` (Storm Keeper's harbour makes sea floors)
+        graph.export_modules(terrain, "terrain", "src");
+        std::trace::add_options(mut graph, terrain);            // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // `edaxc test`: the heights, the mesh and the collider's data, without a window
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "terrain_test",
+            .root = "test/terrain_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(tests, core, "engine");
+
+        // built on its own: next to the project's game code (../../build/plugin from <project>/plugin/terrain); in the
+        // engine's plugin folder the engine's build puts it with the other plugins instead
+        graph.output_dir("../../build/{name}/{mode}");
+        graph.output_dir(terrain, "../../build/plugin");
+    }
+}

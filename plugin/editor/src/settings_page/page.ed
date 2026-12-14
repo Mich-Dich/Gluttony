@@ -166,37 +166,129 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 30.0);
     }
 
-    // A plugin's settings (entry `i` of the registry) as a section: its title and note left, its fields in a card (as
-    // high as they were last frame). Shown when its title or note matches the search
+    // The icon of a plugin setting's row, by how it is edited
+    private std::ui::icon field_icon(GLT::settings::field_control c) {
+
+        return match (c) {
+            GLT::settings::field_control::toggle => std::ui::icon::checkmark,
+            GLT::settings::field_control::slider => std::ui::icon::scale,
+            GLT::settings::field_control::number => std::ui::icon::scale,
+            GLT::settings::field_control::choice => std::ui::icon::list,
+            GLT::settings::field_control::text => std::ui::icon::code,
+            GLT::settings::field_control::color => std::ui::icon::layers,
+        };
+    }
+
+
+    // The control of field `f` of plugin entry `i` in `inner`, in the look of the editor's own rows
+    private void field_control(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st,
+        mut GLT::settings::settings_registry& settings, usize i, usize f, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        GLT::settings::field_about about = settings.entries()[i].fields[f].clone();
+        std::string now = settings.field_text(i, f);
+        match (about.control) {
+            GLT::settings::field_control::toggle => {
+                std::array<std::str, 2> labels = ["Off", "On"];
+                mut usize chosen = if (now.as_str() == "true") { 1 } else { 0 };
+                if (GLT::editor::segmented(mut inner, t, labels.as_span(), mut chosen, id)) {
+                    settings.set_field_text(i, f, if (chosen == 1) { "true" } else { "false" });
+                }
+            },
+            GLT::settings::field_control::choice => {
+                mut std::darray<std::string> shown = default;
+                mut usize chosen = 0;
+                for (usize k : 0..about.choices.length()) {
+                    if (about.choices[k].as_str() == now.as_str()) { chosen = k; }
+                    shown.push(std::ui::label_of(about.choices[k].as_str()));
+                }
+                mut std::darray<std::str> labels = default;
+                for (std::string& l : shown) { labels.push(l.as_str()); }
+                usize before = chosen;
+                if (labels.length() <= 5) { _ = GLT::editor::segmented(mut inner, t, labels.as_span(), mut chosen, id); }
+                else { _ = inner.width(std::ui::px(360.0)).combo("", mut chosen, labels.as_span()); }
+                if (chosen != before) { settings.set_field_text(i, f, about.choices[chosen].as_str()); }
+            },
+            GLT::settings::field_control::slider => {
+                mut f32 v = cast::round<f32>(now.as_str().parse<f64>().value_or(0.0));
+                if (inner.width(std::ui::px(360.0)).slider("", mut v, cast::round<f32>(about.min), cast::round<f32>(about.max))) {
+                    std::string text = if (about.whole) { std::format(f"{cast::saturate<i64>(v.round())}") } else { std::format(f"{v}") };
+                    settings.set_field_text(i, f, text.as_str());
+                }
+            },
+            GLT::settings::field_control::number => {
+                mut f64 v = now.as_str().parse<f64>().value_or(0.0);
+                if (inner.width(std::ui::px(200.0)).drag("", mut v, if (about.whole) { 1.0 } else { 0.1 })) {
+                    std::string text = if (about.whole) { std::format(f"{cast::saturate<i64>(v.round())}") } else { std::format(f"{v}") };
+                    settings.set_field_text(i, f, text.as_str());
+                }
+            },
+            GLT::settings::field_control::text => {
+                mut std::string v = now.clone();
+                if (inner.width(std::ui::px(360.0)).input_text("", mut v)) { settings.set_field_text(i, f, v.as_str()); }
+            },
+            GLT::settings::field_control::color => {
+                mut std::ui::immediate::scope row = inner.row();
+                f32 side = (26.0 * t.density).round();
+                std::ui::rect swatch = row.allocate(std::ui::vec2{ .x = side * 1.6, .y = side });
+                mut std::ui::color c = GLT::settings::color_of_text(now.as_str()).value_or(std::ui::color::black());
+                if (row.color_picker(std::format(f"plugin colour {id}").as_str(), swatch, mut c, true, false)) {
+                    settings.set_field_text(i, f, GLT::settings::color_text(c).as_str());
+                }
+                mut std::string hex = now.clone();
+                if (row.width(std::ui::px((120.0 * t.density).round())).input_text("", mut hex)) {
+                    match (GLT::settings::color_of_text(hex.as_str())) {
+                        std::some(_) => settings.set_field_text(i, f, hex.as_str()),
+                        std::none => {},
+                    }
+                }
+            },
+        }
+    }
+
+
+    // A plugin's settings (entry `i` of the registry) as a section like the editor's own: its title and note left, a card
+    // with a row per field (an icon, the label, its group and tooltip, the control right). The rows that match the
+    // search, or all when the section's title does
     private void plugin_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
         mut GLT::settings::settings_registry& settings, usize i) {
 
         std::ui::styled::tokens t = st.tokens;
-        GLT::settings::settings_entry& e = settings.entries()[i];
-        std::string title = e.title.clone();
-        std::string note = if (e.note.is_empty()) { std::format(f"{e.type_name}") } else { e.note.clone() };
+        std::string title = settings.entries()[i].title.clone();
+        std::string note = if (settings.entries()[i].note.is_empty()) { std::format(f"{settings.entries()[i].type_name}") }
+            else { settings.entries()[i].note.clone() };
         std::string query = GLT::editor::lower(st.settings_search.as_str());
-        if (!query.is_empty() && !GLT::editor::lower(title.as_str()).as_str().contains(query.as_str())
-            && !GLT::editor::lower(note.as_str()).as_str().contains(query.as_str())) { return; }
-        st.settings_shown += 1;
+        bool whole_section = query.is_empty() || GLT::editor::lower(title.as_str()).as_str().contains(query.as_str())
+            || GLT::editor::lower(note.as_str()).as_str().contains(query.as_str());
+        mut std::darray<usize> shown = default;
+        for (usize f : 0..settings.entries()[i].fields.length()) {
+            GLT::settings::field_about& about = settings.entries()[i].fields[f];
+            if (whole_section || GLT::editor::lower(about.label.as_str()).as_str().contains(query.as_str())
+                || GLT::editor::lower(about.tooltip.as_str()).as_str().contains(query.as_str())) { shown.push(f); }
+        }
+        if (shown.is_empty()) { return; }
+        st.settings_shown += shown.length();
         f32 width = w.available_width();
         bool stacked = width < 760.0;
         f32 explain = if (stacked) { width } else { GLT::editor::explain_width };
         f32 card_x_offset = if (stacked) { 0.0 } else { explain + 32.0 };
         f32 card_w = if (stacked) { width } else { width - explain - 32.0 };
+        bool beside = card_w >= 700.0;
+        f32 text_w = if (beside) { (card_w * 0.42).round() } else { card_w };
+        f32 c = (36.0 * t.density.max(1.0)).round();
+        f32 row_h = if (beside) { (c + 22.0).max((GLT::editor::setting_row_height * t.density).round()) } else { 54.0 + c + 14.0 };
         f32 head_h = {
             mut std::ui::painter p = w.painter();
             30.0 + p.measure(note.as_str(), GLT::editor::ui_text(13.0, t.muted)).y.max(18.0) * 3.0
         };
-        f32 fields_h = st.settings_heights.get(title.clone()).value_or(120.0);
-        f32 card_h = fields_h + 28.0;
-        f32 total = if (stacked) { head_h + card_h + 12.0 } else { card_h.max(head_h) };
+        f32 rows_h = row_h * cast::round<f32>(shown.length());
+        f32 total = if (stacked) { head_h + rows_h + 12.0 } else { rows_h.max(head_h) };
         std::ui::rect area = w.allocate(std::ui::vec2{ .x = width, .y = total });
         std::ui::rect card_r = std::ui::rect{
             .x = area.x + card_x_offset,
             .y = if (stacked) { area.y + head_h + 4.0 } else { area.y },
             .width = card_w,
-            .height = card_h
+            .height = rows_h
         };
         {
             mut std::ui::painter p = w.painter();
@@ -205,20 +297,37 @@ namespace GLT::editor {
                 note.as_str(), GLT::editor::ui_text(13.0, t.muted));
             GLT::editor::card(mut p, t, card_r);
         }
-        {
-            std::ui::rect inside = std::ui::rect{
-                .x = card_r.x + 18.0,
-                .y = card_r.y + 14.0,
-                .width = card_r.width - 36.0,
-                .height = fields_h
+        mut f32 y = card_r.y;
+        for (usize k : 0..shown.length()) {
+            usize f = shown[k];
+            GLT::settings::field_about about = settings.entries()[i].fields[f].clone();
+            u64 id = std::hash_combine(std::hash(title.as_str()), std::hash(about.name.as_str()));
+            std::string line = if (about.group.is_empty()) { about.tooltip.clone() }
+                else if (about.tooltip.is_empty()) { about.group.clone() }
+                else { std::format(f"{about.group.as_str()} · {about.tooltip.as_str()}") };
+            {
+                mut std::ui::painter p = w.painter();
+                if (k > 0) {
+                    p.list.fill(std::ui::rect{ .x = card_r.x + 18.0, .y = y, .width = card_r.width - 36.0, .height = 1.0 }, t.line, 0.0);
+                }
+                GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = card_r.x + 18.0, .y = y + 13.0, .width = 32.0, .height = 32.0 },
+                    GLT::editor::field_icon(about.control), false);
+                p.list.push_clip(std::ui::rect{ .x = card_r.x + 64.0, .y = y, .width = (text_w - 80.0).max(60.0), .height = row_h });
+                GLT::editor::match_text(mut p, std::ui::vec2{ .x = card_r.x + 64.0, .y = y + 11.0 }, about.label.as_str(),
+                    st.settings_search.as_str(), t);
+                _ = p.text(std::ui::vec2{ .x = card_r.x + 64.0, .y = y + 31.0 }, line.as_str(), GLT::editor::ui_text(12.0, t.faint));
+                p.list.pop_clip();
+            }
+            std::ui::rect controls = if (beside) {
+                std::ui::rect{ .x = card_r.x + text_w, .y = y + ((row_h - c) * 0.5).round(), .width = card_r.width - text_w - 18.0, .height = c }
+            } else {
+                std::ui::rect{ .x = card_r.x + 64.0, .y = y + 54.0, .width = card_r.width - 82.0, .height = c }
             };
-            mut std::ui::immediate::scope fields = w.region(std::hash_combine(std::hash("settings plugin"), std::hash(title.as_str())),
-                inside, 0.0);
-            f32 top = fields.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 }).y;
-            _ = settings.draw(i, mut fields);
-            f32 bottom = fields.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 }).y;
-            f32 used = (bottom - top).max(24.0);
-            if (std::math::abs(used - fields_h) > 0.5) { st.settings_heights.insert(title.clone(), used); }
+            {
+                mut std::ui::immediate::scope inner = w.region(std::hash_combine(std::hash("settings plugin field"), id), controls, 0.0);
+                GLT::editor::field_control(mut inner, mut st, mut settings, i, f, id);
+            }
+            y += row_h;
         }
         std::ui::styled::gap(mut w, 30.0);
     }

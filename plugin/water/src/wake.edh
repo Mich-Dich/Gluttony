@@ -1,0 +1,111 @@
+import std;
+import engine::render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Boat wakes. An entity with a water::wake ("Wake" in the Inspector) and a transform leaves one on the ocean: the V of
+// waves behind it and the churned water between them (from where its bow has been), the water piled up at its bow, and
+// the white water its propeller throws back (`wash`, which the game sets: how hard the propeller works). The plugin
+// keeps the trail (water::wake_trail, updated every pass) and gives it to the ocean's material; one wake is drawn, the
+// one nearest the active camera
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    // What the material takes: places the bow has been (the bow now among them) and patches of wash
+    compile_time usize trail_points = 12;
+    compile_time usize wash_patches = 12;
+
+    // How long a place of the trail and a patch of wash stay (s)
+    compile_time f32 trail_seconds = 10.0;
+    compile_time f32 wash_seconds = 4.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A place the bow has been
+    struct trail_point {
+
+        std::math::vec2<f64>                        at = default;           // world x, z
+        f32                                         age = 0.0;              // s
+        f32                                         speed = 0.0;            // m/s then
+    }
+
+
+    // Water the propeller threw back
+    struct wash_patch {
+
+        std::math::vec2<f64>                        at = default;           // world x, z
+        std::math::vec2                             velocity = default;     // m/s
+        f32                                         age = 0.0;              // s
+        f32                                         strength = 0.0;         // how hard the propeller worked then, 0 to 1
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // A boat's wake: what its hull and its propeller do to the water. `bow` and `propeller` are in the entity's space
+    // (the boat heads along `forward`); `wash` is set by whatever drives the boat
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "water.wake" }
+    struct wake {
+
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 0.2, .max = 20.0 }
+        @std::ui::tooltip{ .text = "The hull's width at the water" }
+        f32                                         beam = 2.0;
+
+        @std::ui::tooltip{ .text = "Where the hull parts the water (entity space)" }
+        std::math::vec3                             bow = std::math::vec3::make(0.0, 0.0, -2.0);
+
+        @std::ui::tooltip{ .text = "Where the propeller is (entity space)" }
+        std::math::vec3                             propeller = std::math::vec3::make(0.0, -0.4, 2.0);
+
+        @std::ui::tooltip{ .text = "Where the boat heads (entity space)" }
+        std::math::vec3                             forward = std::math::vec3::make(0.0, 0.0, -1.0);
+
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::tooltip{ .text = "How high the wake's waves are (1: a small boat's)" }
+        f32                                         strength = 1.0;
+
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How hard the propeller works now (the game sets it): the white water behind the stern" }
+        f32                                         wash = 0.0;
+
+        @std::ui::unit{ .text = "m/s" }
+        @std::ui::range{ .min = 0.0, .max = 30.0 }
+        @std::ui::tooltip{ .text = "How fast the propeller throws the water back at full wash" }
+        f32                                         wash_speed = 6.0;
+    }
+
+
+    // A wake's trail, kept by the plugin
+    @std::ecs::transient
+    struct wake_trail {
+
+        std::darray<water::trail_point>             points = default;       // newest first, without the bow now
+        std::darray<water::wash_patch>              wash = default;         // newest first
+        std::math::vec2<f64>                        bow = default;          // where the bow is now (world x, z)
+        std::math::vec2<f64>                        propeller = default;
+        std::math::vec2                             heading = std::math::vec2::make(0.0, -1.0);
+        f32                                         speed = 0.0;            // m/s along the heading, now (smoothed)
+        f32                                         since_wash = 0.0;       // s since the last patch
+        bool                                        started = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Moves `trail` on by `seconds`: the bow is at `bow` and the propeller at `propeller` now (world x, z), the boat
+    // heads along `heading` (a unit vector); new places and patches are added, old ones leave
+    void advance(mut water::wake_trail& trail, water::wake& w, std::math::vec2<f64> bow, std::math::vec2<f64> propeller,
+        std::math::vec2 heading, f32 seconds);
+
+    // The water material's values for `w` with `trail` on an ocean centred on `center` (world x, z)
+    std::darray<GLT::render::parameter_override> wake_values(water::wake& w, water::wake_trail& trail, std::math::vec2<f64> center);
+
+}

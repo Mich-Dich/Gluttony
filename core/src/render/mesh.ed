@@ -270,7 +270,11 @@ namespace GLT::render {
                 },
                 std::error(why) => {
                     if (world.has<GLT::render::geometry>(e)) { world.remove<GLT::render::geometry>(e); }
-                    std::log::warn(f"entity {e} shows the mesh \"{GLT::render::shown(wanted[i]).as_str()}\": {why.as_str()}");
+                    // (a procedural mesh saved with its world comes once its recipe has built: not worth a warning)
+                    std::string named = GLT::render::shown(wanted[i]);
+                    if (!named.as_str().starts_with("procmesh:")) {
+                        std::log::warn(f"entity {e} shows the mesh \"{named.as_str()}\": {why.as_str()}");
+                    }
                 },
             }
         }

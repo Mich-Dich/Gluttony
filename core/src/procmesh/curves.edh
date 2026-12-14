@@ -1,0 +1,130 @@
+
+import std;
+import procmesh::geometry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Curves, and the shapes made from them: the hull of a boat lofted through its frames, a rail swept along its path, a
+// buoy revolved from its outline.
+//
+//     GLT::procmesh::curve keel = GLT::procmesh::spline([a, b, c, d], 8, false);
+//     GLT::procmesh::curve rope = GLT::procmesh::circle_curve(0.03, 8);
+//     GLT::procmesh::geometry g = GLT::procmesh::sweep(rope, keel, GLT::procmesh::sweep_settings{ .caps = true });
+//
+// A curve is a row of points, open or closed (a loop). Profiles (what sweep moves along a path, what revolve turns)
+// lie in the XY plane: x to the side, y up. Sweep puts a profile's x along the path's side and its y along the up
+// (from `up`, carried along the path without twisting), facing along the path. Revolve turns a profile around the
+// y axis, x being the distance from it.
+//
+// The shapes come with vertex texture coordinates "uv": u around the profile (0 to 1), v along the path or the
+// sections in metres times `uv_scale`; normals come from GLT::procmesh::normals afterwards. Open profiles make open
+// surfaces; closed ones with `caps` close the ends of open paths.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A row of points, open or closed
+    struct curve {
+
+        std::darray<std::math::vec3>                points = default;
+        bool                                        closed = false;
+    }
+
+
+    // How sweep makes its shape
+    struct sweep_settings {
+
+        bool                                        caps = false;           // close the ends (open path, closed profile)
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);   // the profile's y at the start
+        f32                                         scale_end = 1.0;        // the profile's size at the end (1 at the start)
+        f32                                         twist = 0.0;            // degrees the profile turns from start to end
+        f32                                         uv_scale = 1.0;         // v per metre along the path
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // CURVES ----------------------------------------------------------------------------------------------------------
+
+    // A curve through `points`
+    GLT::procmesh::curve polyline(std::span<std::math::vec3> points, bool closed);
+
+
+    // A circle (closed) of `radius` around the origin in the XY plane, from +x towards +y
+    GLT::procmesh::curve circle_curve(f32 radius, u32 segments);
+
+
+    // An arc of `radius` in the XY plane from `from` to `to` degrees (0 is +x, 90 is +y), `segments` pieces
+    GLT::procmesh::curve arc(f32 radius, f32 from, f32 to, u32 segments);
+
+
+    // A rectangle (closed) of `size` around the origin in the XY plane, its corners cut by `corner` (0: square)
+    GLT::procmesh::curve rectangle(std::math::vec2 size, f32 corner);
+
+
+    // A smooth curve through `through` (Catmull-Rom), `per_segment` points between two of them
+    GLT::procmesh::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed);
+
+
+    // The curve of primitive `p` of `g` (its points in order; closed when it is a polygon), and a curve as geometry
+    // (an open one a polyline, a closed one a polygon)
+    GLT::procmesh::curve curve_of(GLT::procmesh::geometry& g, u32 p);
+    GLT::procmesh::geometry curve_geometry(GLT::procmesh::curve& c);
+
+
+    // A curve's length; the point at `t` (0 to 1) of its length; how far along each point is
+    f32 length_of(GLT::procmesh::curve& c);
+    std::math::vec3 point_at(GLT::procmesh::curve& c, f32 t);
+    std::darray<f32> distances_of(GLT::procmesh::curve& c);
+
+
+    // `c` with `count` points evenly along its length, or one every `spacing` metres (its ends kept)
+    GLT::procmesh::curve resample(GLT::procmesh::curve& c, u32 count);
+    GLT::procmesh::curve resample_by_length(GLT::procmesh::curve& c, f32 spacing);
+
+
+    // `c` moved by `m`
+    GLT::procmesh::curve transformed(GLT::procmesh::curve& c, std::math::mat4x3 m);
+
+
+    // A frame at every point of `path`: x to the side, y up (from `up`, carried along without twisting; a closed path
+    // shares the mismatch out so that it meets itself), z along the path, the point
+    std::darray<std::math::mat4x3> frames_along(GLT::procmesh::curve& path, std::math::vec3 up);
+
+
+    // SHAPES ----------------------------------------------------------------------------------------------------------
+
+    // A polygon through `points`
+    GLT::procmesh::geometry polygon(std::span<std::math::vec3> points);
+
+
+    // `profile` (XY) moved along `path` (see the top of this file)
+    GLT::procmesh::geometry sweep(GLT::procmesh::curve& profile, GLT::procmesh::curve& path, GLT::procmesh::sweep_settings settings);
+
+
+    // A surface through `sections` in their order (each resampled to the most points among them when they differ):
+    // `caps` closes the first and the last when they are closed, `loop` joins the last back to the first
+    GLT::procmesh::geometry loft(std::span<GLT::procmesh::curve> sections, bool caps, bool loop, f32 uv_scale);
+
+
+    // `profile` (XY, x the distance from the axis) turned `degrees` around the y axis in `segments` steps; points on
+    // the axis are shared (the shape closes there); `caps` closes the ends of a part turn when the profile is closed
+    GLT::procmesh::geometry revolve(GLT::procmesh::curve& profile, f32 degrees, u32 segments, bool caps);
+
+
+    // A sphere of `radius` around the origin: `segments` around, `rings` from pole to pole
+    GLT::procmesh::geometry sphere(f32 radius, u32 segments, u32 rings);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

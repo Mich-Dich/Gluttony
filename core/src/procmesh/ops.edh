@@ -1,0 +1,121 @@
+import std;
+import procmesh::geometry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The operations of procedural meshes: plain functions on GLT::procmesh::geometry, the same for an Edax recipe and (as
+// nodes) for a graph. Makers return new geometry; the others change what they are given. Where an operation takes a
+// `group`, it works on the elements of that group ("" for all of them).
+//
+// Shapes are made around the origin with y up; polygons wind counter-clockwise seen from the side they face, so their
+// normals point out of a closed shape
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How extrude works
+    struct extrude_settings {
+
+        f32                                         distance = 1.0;         // along the faces' normals (negative: inwards)
+        f32                                         inset = 0.0;            // how far each moved face shrinks at its edges (m; with `separate`)
+        bool                                        separate = false;       // each face on its own (else touching faces move as one)
+        std::static_str                             front_group = "extrude_front"; // the moved faces ("": none)
+        std::static_str                             side_group = "extrude_side";   // the walls made between ("": none)
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Adds a polygon through `points`, turned so that it faces `outward`; its index
+    u32 face(mut GLT::procmesh::geometry& g, std::span<u32> points, std::math::vec3 outward);
+
+
+    // Which primitives a group names: one bool per primitive ("" all; a point group: the primitives all of whose
+    // points are in it), and which points (a primitive group: their points)
+    std::darray<bool> primitives_in(GLT::procmesh::geometry& g, std::str group);
+    std::darray<bool> points_in(GLT::procmesh::geometry& g, std::str group);
+
+
+    // Where corner `i` of polygon `p` (facing `normal`) goes when the polygon shrinks by `amount` at its edges
+    std::math::vec3 inset_corner(GLT::procmesh::geometry& g, u32 p, u32 i, f32 amount, std::math::vec3 normal);
+
+
+    // A box of `size` around the origin: 8 points, 6 quads
+    GLT::procmesh::geometry box(std::math::vec3 size);
+
+    // A flat grid of `size` (x, z) around the origin facing up, `columns` by `rows` quads
+    GLT::procmesh::geometry grid(std::math::vec2 size, u32 columns, u32 rows);
+
+    // A tube along y from -height/2 to height/2: `segments` around, `rows` along, radius `bottom` at the bottom and `top`
+    // at the top; `caps` closes its ends with a polygon each
+    GLT::procmesh::geometry tube(f32 bottom, f32 top, f32 height, u32 segments, u32 rows, bool caps);
+
+    // A circle in the x-z plane of `radius` and `segments` points: one polygon facing up
+    GLT::procmesh::geometry circle(f32 radius, u32 segments);
+
+    // An open polyline of `points` points from `from` to `to`
+    GLT::procmesh::geometry line(std::math::vec3 from, std::math::vec3 to, u32 points);
+
+    // Moves the points of `group` (a point group, or a primitive group's points) by `m`; normals ("N") turn with them,
+    // and a mirroring `m` reverses the primitives so they still face out
+    void transform(mut GLT::procmesh::geometry& g, std::math::mat4x3 m, std::str group);
+
+    // Everything of `parts` in one geometry
+    GLT::procmesh::geometry merge(std::span<GLT::procmesh::geometry> parts);
+
+    // Pushes the polygons of `group` out along their normals and builds walls between them and where they were
+    void extrude(mut GLT::procmesh::geometry& g, std::str group, GLT::procmesh::extrude_settings settings);
+
+    // Shrinks each polygon of `group` by `amount` at its edges, with a ring of quads around it (the inner polygons go
+    // into `inner_group` when it isn't "")
+    void inset(mut GLT::procmesh::geometry& g, std::str group, f32 amount, std::str inner_group);
+
+    // Reverses the order of the vertices of the primitives of `group` (they face the other way)
+    void reverse(mut GLT::procmesh::geometry& g, std::str group);
+
+    // Adds a copy mirrored across the plane through `origin` with `normal`; the copy's points within `weld` of the
+    // plane are fused with the originals there (0: none)
+    void mirror(mut GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 normal, f32 weld);
+
+    // Fuses points closer than `distance` into one (the first of them), then takes away the vertices that became
+    // repeats in a primitive and the primitives that collapsed; how many points went
+    u32 fuse(mut GLT::procmesh::geometry& g, f32 distance);
+
+    // Splits the polygons of `group` with more than three corners into triangles (ear clipping in their plane, so
+    // concave ones too)
+    void triangulate(mut GLT::procmesh::geometry& g, std::str group);
+
+    // Takes away the primitives of `group`, and the points nothing uses any more
+    void delete_primitives(mut GLT::procmesh::geometry& g, std::str group);
+
+    // Vertex normals ("N"): the polygons around a point are averaged, weighted by their area, where they meet at less
+    // than `cusp` degrees; at a sharper edge each side keeps its own (a box: flat sides; a sphere: smooth)
+    void normals(mut GLT::procmesh::geometry& g, f32 cusp);
+
+    // Vertex texture coordinates ("uv") projected from the sides of a box: each polygon onto the plane its normal is
+    // closest to, `scale` meters per unit
+    void uv_box(mut GLT::procmesh::geometry& g, f32 scale);
+
+    // Vertex texture coordinates ("uv") projected along `direction`, `scale` meters per unit
+    void uv_planar(mut GLT::procmesh::geometry& g, std::math::vec3 direction, f32 scale);
+
+    // Sets the primitive attribute "material" of `group` to `name` (the material slot the outputs give them)
+    void set_material(mut GLT::procmesh::geometry& g, std::str group, std::str name);
+
+    // Puts the primitives whose centre is inside `box` into the primitive group `name` (made when missing); how many
+    u32 group_by_box(mut GLT::procmesh::geometry& g, std::str name, std::math::aabb<f32> box);
+
+    // Puts the polygons whose normal is within `spread` degrees of `direction` into the primitive group `name`; how many
+    u32 group_by_normal(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 direction, f32 spread);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

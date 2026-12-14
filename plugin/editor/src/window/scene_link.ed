@@ -262,7 +262,25 @@ namespace GLT::editor {
 
     void sync_mesh_preview(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
 
-        mut GLT::editor::mesh_preview& v = st.mesh.preview;
+        GLT::api::detail_controls detail = GLT::api::detail_controls{
+            .forced_level = st.mesh.forced_level,
+            .error_scale = st.mesh.error_scale,
+            .forced_mode = st.mesh.forced_mode
+        };
+        GLT::editor::sync_preview(mut g, mut st.mesh.preview, detail);
+    }
+
+
+    void sync_procmesh_previews(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) {
+            GLT::editor::sync_preview(mut g, mut d.preview, GLT::api::detail_controls{});
+        }
+    }
+
+
+    void sync_preview(mut GLT::editor::gpu_parts& g, mut GLT::editor::mesh_preview& v, GLT::api::detail_controls detail) {
+
         std::shared_ptr<GLT::api::offscreen_target> target = match (v.target) {
             std::some(t) => t.clone(),
             std::none => return,
@@ -270,11 +288,7 @@ namespace GLT::editor {
         GLT::api::offscreen_target& t = *target;
         t.request(v.wanted);
         t.choose_view(v.view_mode);
-        t.set_detail(GLT::api::detail_controls{
-            .forced_level = st.mesh.forced_level,
-            .error_scale = st.mesh.error_scale,
-            .forced_mode = st.mesh.forced_mode
-        });
+        t.set_detail(detail);
         v.statistics = t.statistics();
         std::option<GLT::api::offscreen_image> latest = if (t.is_closed()) { std::none } else { t.latest() };
         match (mut g.vk) {

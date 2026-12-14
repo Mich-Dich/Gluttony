@@ -4,14 +4,17 @@ import std;
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// Assets made from nothing: what the Content browser's New menu offers besides folders and materials. The engine and
-// its plugins register them (one registry for every session: GLT::game::services.templates); a plugin's go when it is
-// unloaded, like its inspectors and action structs.
+// Assets made from nothing: what the Content browser's New asset menu offers besides folders. The engine and its plugins
+// register them (one registry for every session: GLT::game::services.templates); a plugin's go when it is unloaded, like
+// its inspectors and action structs. The menu lists them by `category` (a heading each, by name), each with a bar of
+// its `color` (0xRRGGBB) so the kinds stay apart when there are many.
 //
 //     ctx.services.templates.add(GLT::asset::asset_template{
 //         .label = "World",
 //         .extension = "world",
 //         .note = "An empty world with a start region",
+//         .category = "Worlds",
+//         .color = 0x4f9f5f,
 //         .create = [](std::str file) -> std::result<void, std::string> { ... write it ... },
 //     });
 
@@ -29,6 +32,8 @@ namespace GLT::asset {
         std::string                                 label = default;        // "World": the menu's item, the new file's name
         std::string                                 extension = default;    // without the dot
         std::string                                 note = default;         // what it makes (a tooltip)
+        std::string                                 category = std::string::from("Other");    // the menu's heading it is under
+        u32                                         color = 0x8a94a6;       // its bar in the menu (0xRRGGBB)
         // writes a new asset at the absolute path `file` (free: nothing is there); what went wrong otherwise
         std::fn_ptr<std::result<void, std::string>(std::str)> create;
     }

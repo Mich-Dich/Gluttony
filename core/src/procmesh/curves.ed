@@ -1,0 +1,560 @@
+import std;
+import procmesh::geometry;
+import procmesh::ops;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time f32 on_axis = 1.0e-5;                     // a revolved point this close to the axis is on it
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A corner of a polygon being made: its point and texture coordinates
+    private struct corner {
+
+        u32                                         point = 0;
+        std::math::vec2                             uv = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A polygon through `corners` (corners on the same point as the one before left out) with their texture
+    // coordinates; none when fewer than three are left
+    private void corner_polygon(mut GLT::procmesh::geometry& g, GLT::procmesh::handle uv, std::span<GLT::procmesh::corner> corners) {
+
+        mut std::darray<GLT::procmesh::corner> kept = default;
+        for (GLT::procmesh::corner& c : corners) {
+            if (!kept.is_empty() && kept[kept.length() - 1].point == c.point) { continue; }
+            kept.push(c);
+        }
+        while (kept.length() > 1 && kept[0].point == kept[kept.length() - 1].point) { _ = kept.pop(); }
+        if (kept.length() < 3) { return; }
+        mut std::darray<u32> points = default;
+        for (GLT::procmesh::corner& c : kept) { points.push(c.point); }
+        u32 p = g.add_polygon(points.as_span());
+        u32 first = g.first_vertex(p);
+        for (usize i : 0..kept.length()) { g.set_vec2(uv, first + cast::truncate<u32>(i), kept[i].uv); }
+    }
+
+
+    // Quads between rows of points: `rows[r][j]`, `us[j]` along a row (`us` has one more when rows are closed: the
+    // last corner of the closing quad), `vs[r]` across them (one more when `loop`)
+    private void stitch(mut GLT::procmesh::geometry& g, GLT::procmesh::handle uv, std::span<std::darray<u32>> rows, bool closed, bool loop,
+        std::span<f32> us, std::span<f32> vs) {
+
+        if (rows.length() < 2) { return; }
+        usize n = rows[0].length();
+        usize across = if (loop) { rows.length() } else { rows.length() - 1 };
+        usize along = if (closed) { n } else { n - 1 };
+        for (usize r : 0..across) {
+            usize r2 = (r + 1) % rows.length();
+            for (usize j : 0..along) {
+                usize j2 = (j + 1) % n;
+                std::array<GLT::procmesh::corner, 4> quad = [
+                    GLT::procmesh::corner{ .point = rows[r][j], .uv = std::math::vec2::make(us[j], vs[r]) },
+                    GLT::procmesh::corner{ .point = rows[r][j2], .uv = std::math::vec2::make(us[j + 1], vs[r]) },
+                    GLT::procmesh::corner{ .point = rows[r2][j2], .uv = std::math::vec2::make(us[j + 1], vs[r + 1]) },
+                    GLT::procmesh::corner{ .point = rows[r2][j], .uv = std::math::vec2::make(us[j], vs[r + 1]) },
+                ];
+                GLT::procmesh::corner_polygon(mut g, uv, quad.as_span());
+            }
+        }
+    }
+
+
+    // The volume `g`'s polygons enclose, with its sign (negative: they face inwards)
+    private f32 signed_volume(GLT::procmesh::geometry& g) {
+
+        mut f32 v = 0.0;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            u32 n = g.size_of(p);
+            std::math::vec3 a = g.positions[cast<usize>(g.point_of(p, 0))];
+            for (u32 i : 1..n - 1) {
+                std::math::vec3 b = g.positions[cast<usize>(g.point_of(p, i))];
+                std::math::vec3 c = g.positions[cast<usize>(g.point_of(p, i + 1))];
+                v += std::math::dot(a, std::math::cross(b, c)) / 6.0;
+            }
+        }
+        return v;
+    }
+
+
+    // A closed shape turned to face outwards
+    private void face_out(mut GLT::procmesh::geometry& g) {
+
+        if (GLT::procmesh::signed_volume(g) < 0.0) { GLT::procmesh::reverse(mut g, ""); }
+    }
+
+
+    // The unit direction along `c` at point `i`
+    private std::math::vec3 tangent_at(GLT::procmesh::curve& c, usize i) {
+
+        usize n = c.points.length();
+        if (n < 2) { return std::math::vec3::make(0.0, 0.0, 1.0); }
+        std::math::vec3 before = if (i > 0) { c.points[i - 1] } else if (c.closed) { c.points[n - 1] } else { c.points[i] };
+        std::math::vec3 after = if (i + 1 < n) { c.points[i + 1] } else if (c.closed) { c.points[0] } else { c.points[i] };
+        mut std::math::vec3 t = std::math::normalize_or_zero(after - before);
+        if (std::math::length(t) < 0.5) { t = std::math::normalize_or_zero(c.points[n - 1] - c.points[0]); }
+        if (std::math::length(t) < 0.5) { t = std::math::vec3::make(0.0, 0.0, 1.0); }
+        return t;
+    }
+
+
+    // `v` turned by `angle` (radians) around the unit `axis`
+    private std::math::vec3 turned(std::math::vec3 v, std::math::vec3 axis, f32 angle) {
+
+        f32 c = angle.cos();
+        f32 s = angle.sin();
+        return v * c + std::math::cross(axis, v) * s + axis * (std::math::dot(axis, v) * (1.0 - c));
+    }
+
+
+    // `up` made square to `t` (another axis when it runs along it)
+    private std::math::vec3 square_to(std::math::vec3 up, std::math::vec3 t) {
+
+        mut std::math::vec3 u = up - t * std::math::dot(up, t);
+        if (std::math::length(u) < 1.0e-4) {
+            std::math::vec3 other = if (t.y.abs() < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+            u = other - t * std::math::dot(other, t);
+        }
+        return std::math::normalize_or_zero(u);
+    }
+
+
+    // The distances along a profile as u from 0 to 1 (one more for a closed one: the way back to its start)
+    private std::darray<f32> profile_us(GLT::procmesh::curve& profile) {
+
+        mut std::darray<f32> us = GLT::procmesh::distances_of(profile);
+        f32 total = GLT::procmesh::length_of(profile).max(1.0e-9);
+        for (mut f32& u : us.as_mut_span()) { u = u / total; }
+        if (profile.closed) { us.push(1.0); }
+        return us;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::procmesh::curve polyline(std::span<std::math::vec3> points, bool closed) {
+
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{ .closed = closed };
+        for (std::math::vec3 p : points) { c.points.push(p); }
+        return c;
+    }
+
+
+    GLT::procmesh::curve circle_curve(f32 radius, u32 segments) {
+
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{ .closed = true };
+        u32 n = segments.max(3);
+        for (u32 i : 0..n) {
+            f32 a = std::math::tau * cast::round<f32>(i) / cast::round<f32>(n);
+            c.points.push(std::math::vec3::make(a.cos() * radius, a.sin() * radius, 0.0));
+        }
+        return c;
+    }
+
+
+    GLT::procmesh::curve arc(f32 radius, f32 from, f32 to, u32 segments) {
+
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{};
+        u32 n = segments.max(1);
+        for (u32 i : 0..n + 1) {
+            f32 degrees = from + (to - from) * cast::round<f32>(i) / cast::round<f32>(n);
+            f32 a = degrees * std::math::tau / 360.0;
+            c.points.push(std::math::vec3::make(a.cos() * radius, a.sin() * radius, 0.0));
+        }
+        return c;
+    }
+
+
+    GLT::procmesh::curve rectangle(std::math::vec2 size, f32 corner) {
+
+        f32 hx = size.x * 0.5;
+        f32 hy = size.y * 0.5;
+        f32 k = corner.max(0.0).min(hx.min(hy) * 0.999);
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{ .closed = true };
+        if (k <= 0.0) {
+            c.points.push(std::math::vec3::make(hx, -hy, 0.0));
+            c.points.push(std::math::vec3::make(hx, hy, 0.0));
+            c.points.push(std::math::vec3::make(-hx, hy, 0.0));
+            c.points.push(std::math::vec3::make(-hx, -hy, 0.0));
+            return c;
+        }
+        c.points.push(std::math::vec3::make(hx, -hy + k, 0.0));
+        c.points.push(std::math::vec3::make(hx, hy - k, 0.0));
+        c.points.push(std::math::vec3::make(hx - k, hy, 0.0));
+        c.points.push(std::math::vec3::make(-hx + k, hy, 0.0));
+        c.points.push(std::math::vec3::make(-hx, hy - k, 0.0));
+        c.points.push(std::math::vec3::make(-hx, -hy + k, 0.0));
+        c.points.push(std::math::vec3::make(-hx + k, -hy, 0.0));
+        c.points.push(std::math::vec3::make(hx - k, -hy, 0.0));
+        return c;
+    }
+
+
+    GLT::procmesh::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed) {
+
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{ .closed = closed };
+        usize n = through.length();
+        if (n < 3) {
+            for (std::math::vec3 p : through) { c.points.push(p); }
+            return c;
+        }
+        u32 steps = per_segment.max(1);
+        usize segments = if (closed) { n } else { n - 1 };
+        for (usize s : 0..segments) {
+            std::math::vec3 p1 = through[s];
+            std::math::vec3 p2 = through[(s + 1) % n];
+            // past the ends of an open one: the end mirrored
+            std::math::vec3 p0 = if (s > 0) { through[s - 1] } else if (closed) { through[n - 1] } else { p1 * 2.0 - p2 };
+            std::math::vec3 p3 = if (s + 2 < n) { through[s + 2] } else if (closed) { through[(s + 2) % n] } else { p2 * 2.0 - p1 };
+            for (u32 k : 0..steps) {
+                f32 t = cast::round<f32>(k) / cast::round<f32>(steps);
+                c.points.push(std::math::catmull_rom(p0, p1, p2, p3, t));
+            }
+        }
+        if (!closed) { c.points.push(through[n - 1]); }
+        return c;
+    }
+
+
+    GLT::procmesh::curve curve_of(GLT::procmesh::geometry& g, u32 p) {
+
+        mut GLT::procmesh::curve c = GLT::procmesh::curve{};
+        if (p >= g.primitive_count()) { return c; }
+        c.closed = g.is_closed(p);
+        for (u32 i : 0..g.size_of(p)) { c.points.push(g.positions[cast<usize>(g.point_of(p, i))]); }
+        return c;
+    }
+
+
+    GLT::procmesh::geometry curve_geometry(GLT::procmesh::curve& c) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        mut std::darray<u32> run = default;
+        for (std::math::vec3 p : c.points) { run.push(g.add_point(p)); }
+        if (run.length() < 2) { return g; }
+        if (c.closed && run.length() >= 3) { _ = g.add_polygon(run.as_span()); } else { _ = g.add_polyline(run.as_span()); }
+        return g;
+    }
+
+
+    f32 length_of(GLT::procmesh::curve& c) {
+
+        std::darray<f32> d = GLT::procmesh::distances_of(c);
+        if (d.is_empty()) { return 0.0; }
+        mut f32 total = d[d.length() - 1];
+        if (c.closed && c.points.length() > 1) { total += std::math::length(c.points[0] - c.points[c.points.length() - 1]); }
+        return total;
+    }
+
+
+    std::darray<f32> distances_of(GLT::procmesh::curve& c) {
+
+        mut std::darray<f32> out = default;
+        mut f32 total = 0.0;
+        for (usize i : 0..c.points.length()) {
+            if (i > 0) { total += std::math::length(c.points[i] - c.points[i - 1]); }
+            out.push(total);
+        }
+        return out;
+    }
+
+
+    std::math::vec3 point_at(GLT::procmesh::curve& c, f32 t) {
+
+        usize n = c.points.length();
+        if (n == 0) { return std::math::vec3::make(0.0, 0.0, 0.0); }
+        if (n == 1) { return c.points[0]; }
+        f32 total = GLT::procmesh::length_of(c);
+        mut f32 left = t.clamp(0.0, 1.0) * total;
+        usize pieces = if (c.closed) { n } else { n - 1 };
+        for (usize i : 0..pieces) {
+            std::math::vec3 a = c.points[i];
+            std::math::vec3 b = c.points[(i + 1) % n];
+            f32 l = std::math::length(b - a);
+            if (left <= l || i + 1 == pieces) {
+                f32 k = if (l > 1.0e-9) { (left / l).clamp(0.0, 1.0) } else { 0.0 };
+                return a + (b - a) * k;
+            }
+            left -= l;
+        }
+        return c.points[n - 1];
+    }
+
+
+    GLT::procmesh::curve resample(GLT::procmesh::curve& c, u32 count) {
+
+        mut GLT::procmesh::curve out = GLT::procmesh::curve{ .closed = c.closed };
+        u32 n = count.max(2);
+        for (u32 i : 0..n) {
+            // a closed one doesn't repeat its start at the end
+            f32 t = if (c.closed) { cast::round<f32>(i) / cast::round<f32>(n) } else { cast::round<f32>(i) / cast::round<f32>(n - 1) };
+            out.points.push(GLT::procmesh::point_at(c, t));
+        }
+        return out;
+    }
+
+
+    GLT::procmesh::curve resample_by_length(GLT::procmesh::curve& c, f32 spacing) {
+
+        f32 total = GLT::procmesh::length_of(c);
+        u32 pieces = cast::truncate<u32>((total / spacing.max(1.0e-4)).round().max(1.0));
+        u32 count = if (c.closed) { pieces.max(3) } else { pieces + 1 };
+        return GLT::procmesh::resample(c, count);
+    }
+
+
+    GLT::procmesh::curve transformed(GLT::procmesh::curve& c, std::math::mat4x3 m) {
+
+        mut GLT::procmesh::curve out = GLT::procmesh::curve{ .closed = c.closed };
+        for (std::math::vec3 p : c.points) { out.points.push(std::math::transform_point(m, p)); }
+        return out;
+    }
+
+
+    std::darray<std::math::mat4x3> frames_along(GLT::procmesh::curve& path, std::math::vec3 up) {
+
+        mut std::darray<std::math::mat4x3> out = default;
+        usize n = path.points.length();
+        if (n == 0) { return out; }
+        mut std::darray<std::math::vec3> tangents = default;
+        for (usize i : 0..n) { tangents.push(GLT::procmesh::tangent_at(path, i)); }
+        mut std::darray<std::math::vec3> ups = default;
+        ups.push(GLT::procmesh::square_to(up, tangents[0]));
+        // carried along: turned as little as the path turns
+        for (usize i : 1..n) {
+            std::math::vec3 a = tangents[i - 1];
+            std::math::vec3 b = tangents[i];
+            std::math::vec3 axis = std::math::cross(a, b);
+            f32 s = std::math::length(axis);
+            mut std::math::vec3 u = ups[i - 1];
+            if (s > 1.0e-6) {
+                f32 angle = s.min(1.0).asin();
+                f32 angle_full = if (std::math::dot(a, b) < 0.0) { std::math::tau * 0.5 - angle } else { angle };
+                u = GLT::procmesh::turned(u, axis * (1.0 / s), angle_full);
+            }
+            ups.push(GLT::procmesh::square_to(u, b));
+        }
+        // a closed path: the turn it is off by when it comes back, shared out along it
+        if (path.closed && n > 2) {
+            std::math::vec3 a = tangents[n - 1];
+            std::math::vec3 b = tangents[0];
+            std::math::vec3 axis = std::math::cross(a, b);
+            f32 s = std::math::length(axis);
+            mut std::math::vec3 back = ups[n - 1];
+            if (s > 1.0e-6) {
+                f32 angle = s.min(1.0).asin();
+                f32 angle_full = if (std::math::dot(a, b) < 0.0) { std::math::tau * 0.5 - angle } else { angle };
+                back = GLT::procmesh::turned(back, axis * (1.0 / s), angle_full);
+            }
+            back = GLT::procmesh::square_to(back, b);
+            f32 cosine = std::math::dot(back, ups[0]).clamp(-1.0, 1.0);
+            mut f32 off = cosine.acos();
+            if (std::math::dot(std::math::cross(back, ups[0]), b) < 0.0) { off = -off; }
+            for (usize i : 1..n) {
+                f32 share = off * cast::round<f32>(i) / cast::round<f32>(n);
+                ups[i] = GLT::procmesh::square_to(GLT::procmesh::turned(ups[i], tangents[i], share), tangents[i]);
+            }
+        }
+        for (usize i : 0..n) {
+            std::math::vec3 z = tangents[i];
+            std::math::vec3 y = ups[i];
+            std::math::vec3 x = std::math::cross(y, z);
+            out.push(std::math::mat4x3::from_columns(x, y, z, path.points[i]));
+        }
+        return out;
+    }
+
+
+    GLT::procmesh::geometry polygon(std::span<std::math::vec3> points) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        mut std::darray<u32> ring = default;
+        for (std::math::vec3 p : points) { ring.push(g.add_point(p)); }
+        if (ring.length() >= 3) { _ = g.add_polygon(ring.as_span()); }
+        return g;
+    }
+
+
+    GLT::procmesh::geometry sweep(GLT::procmesh::curve& profile, GLT::procmesh::curve& path, GLT::procmesh::sweep_settings settings) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        if (profile.points.length() < 2 || path.points.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        GLT::procmesh::handle uv = g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero.as_span());
+        std::darray<std::math::mat4x3> frames = GLT::procmesh::frames_along(path, settings.up);
+        std::darray<f32> along = GLT::procmesh::distances_of(path);
+        f32 total = GLT::procmesh::length_of(path).max(1.0e-9);
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        for (usize i : 0..frames.length()) {
+            f32 t = along[i] / total;
+            f32 size = 1.0 + (settings.scale_end - 1.0) * t;
+            f32 twist = settings.twist * t * std::math::tau / 360.0;
+            std::math::mat4x3 f = frames[i];
+            std::math::vec3 x = std::math::vec3::make(f.c0.x, f.c0.y, f.c0.z);
+            std::math::vec3 y = std::math::vec3::make(f.c1.x, f.c1.y, f.c1.z);
+            mut std::darray<u32> ring = default;
+            for (std::math::vec3 p : profile.points) {
+                f32 px = (p.x * twist.cos() - p.y * twist.sin()) * size;
+                f32 py = (p.x * twist.sin() + p.y * twist.cos()) * size;
+                ring.push(g.add_point(f.c3 + x * px + y * py));
+            }
+            rows.push(move ring);
+            vs.push(along[i] * settings.uv_scale);
+        }
+        if (path.closed) { vs.push(total * settings.uv_scale); }
+        std::darray<f32> us = GLT::procmesh::profile_us(profile);
+        GLT::procmesh::stitch(mut g, uv, rows.as_span(), profile.closed, path.closed, us.as_span(), vs.as_span());
+        if (settings.caps && profile.closed && !path.closed && profile.points.length() >= 3) {
+            usize last = rows.length() - 1;
+            std::math::mat4x3 f0 = frames[0];
+            std::math::mat4x3 f1 = frames[last];
+            u32 a = GLT::procmesh::face(mut g, rows[0].as_span(), std::math::vec3::make(f0.c2.x, f0.c2.y, f0.c2.z) * -1.0);
+            u32 b = GLT::procmesh::face(mut g, rows[last].as_span(), std::math::vec3::make(f1.c2.x, f1.c2.y, f1.c2.z));
+            // the caps' texture: the profile laid flat
+            std::array<u32, 2> caps = [a, b];
+            for (u32 cap : caps) {
+                for (u32 k : 0..g.size_of(cap)) {
+                    u32 point = g.point_of(cap, k);
+                    std::math::vec3 local = profile.points[cast<usize>(point % cast::truncate<u32>(profile.points.length()))];
+                    g.set_vec2(uv, g.first_vertex(cap) + k, std::math::vec2::make(local.x, local.y) * settings.uv_scale);
+                }
+            }
+        }
+        if (profile.closed && (settings.caps || path.closed)) { GLT::procmesh::face_out(mut g); }
+        return g;
+    }
+
+
+    GLT::procmesh::geometry loft(std::span<GLT::procmesh::curve> sections, bool caps, bool loop, f32 uv_scale) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        if (sections.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        GLT::procmesh::handle uv = g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero.as_span());
+        mut usize most = 0;
+        for (GLT::procmesh::curve& c : sections) { most = most.max(c.points.length()); }
+        if (most < 2) { return g; }
+        bool closed = sections[0].closed;
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        mut f32 v = 0.0;
+        mut std::math::vec3 last_center = default;
+        mut std::darray<std::math::vec3> centers = default;
+        for (usize s : 0..sections.length()) {
+            GLT::procmesh::curve c = if (sections[s].points.length() == most) { sections[s].clone() }
+                else { GLT::procmesh::resample(sections[s], cast::truncate<u32>(most)) };
+            mut std::math::vec3 center = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (std::math::vec3 p : c.points) { center = center + p; }
+            center = center * (1.0 / cast::round<f32>(c.points.length()));
+            if (s > 0) { v += std::math::length(center - last_center) * uv_scale; }
+            last_center = center;
+            centers.push(center);
+            mut std::darray<u32> ring = default;
+            for (std::math::vec3 p : c.points) { ring.push(g.add_point(p)); }
+            rows.push(move ring);
+            vs.push(v);
+        }
+        if (loop) { vs.push(v + std::math::length(centers[0] - last_center) * uv_scale); }
+        std::darray<f32> us = GLT::procmesh::profile_us(GLT::procmesh::resample(sections[0], cast::truncate<u32>(most)));
+        GLT::procmesh::stitch(mut g, uv, rows.as_span(), closed, loop, us.as_span(), vs.as_span());
+        if (caps && closed && !loop && most >= 3) {
+            usize last = rows.length() - 1;
+            _ = GLT::procmesh::face(mut g, rows[0].as_span(), centers[0] - centers[1]);
+            _ = GLT::procmesh::face(mut g, rows[last].as_span(), centers[last] - centers[last - 1]);
+        }
+        if (closed && (caps || loop)) { GLT::procmesh::face_out(mut g); }
+        return g;
+    }
+
+
+    GLT::procmesh::geometry revolve(GLT::procmesh::curve& profile, f32 degrees, u32 segments, bool caps) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        if (profile.points.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        GLT::procmesh::handle uv = g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero.as_span());
+        u32 steps = segments.max(3);
+        bool full = degrees.abs() >= 359.99;
+        u32 ring_count = if (full) { steps } else { steps + 1 };
+        // the points on the axis, made once
+        mut std::darray<u32> axis_point = default;
+        for (std::math::vec3 p : profile.points) {
+            if (p.x.abs() < GLT::procmesh::on_axis) { axis_point.push(g.add_point(std::math::vec3::make(0.0, p.y, 0.0))); }
+            else { axis_point.push(0xffffffff); }
+        }
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        for (u32 r : 0..ring_count) {
+            f32 a = degrees * std::math::tau / 360.0 * cast::round<f32>(r) / cast::round<f32>(steps);
+            mut std::darray<u32> ring = default;
+            for (usize j : 0..profile.points.length()) {
+                std::math::vec3 p = profile.points[j];
+                if (axis_point[j] != 0xffffffff) {
+                    ring.push(axis_point[j]);
+                } else {
+                    f32 d = p.x.abs();
+                    ring.push(g.add_point(std::math::vec3::make(a.cos() * d, p.y, a.sin() * d)));
+                }
+            }
+            rows.push(move ring);
+            vs.push(cast::round<f32>(r) / cast::round<f32>(steps));
+        }
+        if (full) { vs.push(1.0); }
+        std::darray<f32> us = GLT::procmesh::profile_us(profile);
+        // the rows run around the axis: the profile's points are the rows' columns
+        GLT::procmesh::stitch(mut g, uv, rows.as_span(), profile.closed, full, us.as_span(), vs.as_span());
+        if (caps && !full && profile.closed && profile.points.length() >= 3) {
+            usize last = rows.length() - 1;
+            f32 end = degrees * std::math::tau / 360.0;
+            _ = GLT::procmesh::face(mut g, rows[0].as_span(), std::math::vec3::make(0.0, 0.0, -1.0));
+            _ = GLT::procmesh::face(mut g, rows[last].as_span(), std::math::vec3::make(-end.sin(), 0.0, end.cos()));
+        }
+        // a closed shape (a full turn of a closed profile or one that starts and ends on the axis) faces out
+        bool ends_on_axis = axis_point[0] != 0xffffffff && axis_point[axis_point.length() - 1] != 0xffffffff;
+        if (full && (profile.closed || ends_on_axis)) { GLT::procmesh::face_out(mut g); }
+        else if (caps && profile.closed) { GLT::procmesh::face_out(mut g); }
+        return g;
+    }
+
+
+    GLT::procmesh::geometry sphere(f32 radius, u32 segments, u32 rings) {
+
+        u32 n = rings.max(2);
+        mut GLT::procmesh::curve outline = GLT::procmesh::curve{};
+        for (u32 i : 0..n + 1) {
+            f32 a = std::math::tau * 0.5 * cast::round<f32>(i) / cast::round<f32>(n);
+            f32 x = if (i == 0 || i == n) { 0.0 } else { a.sin() * radius };
+            outline.points.push(std::math::vec3::make(x, -a.cos() * radius, 0.0));
+        }
+        return GLT::procmesh::revolve(outline, 360.0, segments, false);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

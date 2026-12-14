@@ -1,0 +1,205 @@
+import std;
+import render::scene;
+import render::mesh;
+import render::shapes;
+import procmesh::geometry;
+import procmesh::ops;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // INTERNAL CONSTANTS ==============================================================================================
+
+    // INTERNAL MACROS =================================================================================================
+
+    // INTERNAL TYPES ==================================================================================================
+
+    // INTERNAL STATIC VARIABLES =======================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether two vertices of the mesh are the same where it counts
+    private bool same_vertex(GLT::render::shapes::vertex& a, GLT::render::shapes::vertex& b) {
+
+        return a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.uv.x == b.uv.x && a.uv.y == b.uv.y;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<GLT::render::mesh_asset, std::string> to_mesh(GLT::procmesh::geometry& source) {
+
+        match (source.problem()) {
+            std::some(p) => return std::error(move p),
+            std::none => {},
+        }
+        mut GLT::procmesh::geometry g = source.clone();
+        // only polygons, as triangles
+        mut std::darray<bool> polygons = default;
+        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3); }
+        g.keep_primitives(polygons.as_span());
+        if (g.primitive_count() == 0) { return std::error(std::string::from("there are no polygons")); }
+        if (!g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name).valid() && !g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name).valid()) {
+            GLT::procmesh::normals(mut g, 30.0);
+        }
+        GLT::procmesh::triangulate(mut g, "");
+        GLT::procmesh::handle vertex_n = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name);
+        GLT::procmesh::handle point_n = g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+        GLT::procmesh::handle vertex_uv = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name);
+        GLT::procmesh::handle point_uv = g.find(GLT::procmesh::owner::point, GLT::procmesh::uv_name);
+        GLT::procmesh::handle material = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
+
+        // the slots, in the order they first come
+        mut std::darray<GLT::render::material_slot> slots = default;
+        mut std::darray<u32> slot_of = default;
+        for (u32 p : 0..g.primitive_count()) {
+            std::str wanted = if (material.valid() && g.attributes[cast<usize>(material.index)].kind == GLT::procmesh::attribute_kind::text
+                && !g.get_text(material, p).is_empty()) { g.get_text(material, p) } else { GLT::procmesh::default_slot };
+            mut u32 found = cast::truncate<u32>(slots.length());
+            for (usize s : 0..slots.length()) { if (slots[s].name.as_str() == wanted) { found = cast::truncate<u32>(s); } }
+            if (found == cast::truncate<u32>(slots.length())) { slots.push(GLT::render::material_slot{ .name = std::string::from(wanted) }); }
+            slot_of.push(found);
+        }
+
+        // a vertex per different (point, normal, uv): the ones made for a point are looked through
+        mut std::darray<GLT::render::shapes::vertex> vertices = default;
+        mut std::darray<u32> made_for = default;         // per mesh vertex: the next one made for the same point
+        mut std::darray<u32> first_made = default;       // per point: its first mesh vertex
+        for (u32 i : 0..g.point_count()) { first_made.push(0xffffffff); }
+        mut std::darray<u32> corner = default;            // per geometry vertex: its mesh vertex
+        for (u32 v : 0..g.vertex_count()) {
+            u32 q = g.vertex_points[cast<usize>(v)];
+            std::math::vec3 n = if (vertex_n.valid()) { g.get_vec3(vertex_n, v) } else { g.get_vec3(point_n, q) };
+            std::math::vec2 uv = if (vertex_uv.valid()) { g.get_vec2(vertex_uv, v) } else if (point_uv.valid()) { g.get_vec2(point_uv, q) }
+                else { std::math::vec2::make(0.0, 0.0) };
+            GLT::render::shapes::vertex made = GLT::render::shapes::vertex{ .position = g.positions[cast<usize>(q)],
+                .normal = std::math::normalize(n), .uv = uv };
+            mut u32 at = first_made[cast<usize>(q)];
+            mut u32 found = 0xffffffff;
+            while (at != 0xffffffff) {
+                if (GLT::procmesh::same_vertex(vertices[cast<usize>(at)], made)) {
+                    found = at;
+                    break;
+                }
+                at = made_for[cast<usize>(at)];
+            }
+            if (found == 0xffffffff) {
+                found = cast::truncate<u32>(vertices.length());
+                vertices.push(made);
+                made_for.push(first_made[cast<usize>(q)]);
+                first_made[cast<usize>(q)] = found;
+            }
+            corner.push(found);
+        }
+
+        // tangents from the texture coordinates, per triangle, gathered at the vertices
+        mut std::darray<std::math::vec3> along_u = default;
+        mut std::darray<std::math::vec3> along_v = default;
+        for (usize i : 0..vertices.length()) {
+            along_u.push(std::math::vec3::zero());
+            along_v.push(std::math::vec3::zero());
+        }
+        for (u32 p : 0..g.primitive_count()) {
+            u32 f = g.first_vertex(p);
+            u32 a = corner[cast<usize>(f)];
+            u32 b = corner[cast<usize>(f + 1)];
+            u32 c = corner[cast<usize>(f + 2)];
+            GLT::render::shapes::vertex& va = vertices[cast<usize>(a)];
+            GLT::render::shapes::vertex& vb = vertices[cast<usize>(b)];
+            GLT::render::shapes::vertex& vc = vertices[cast<usize>(c)];
+            std::math::vec3 e1 = vb.position - va.position;
+            std::math::vec3 e2 = vc.position - va.position;
+            std::math::vec2 d1 = vb.uv - va.uv;
+            std::math::vec2 d2 = vc.uv - va.uv;
+            f32 det = d1.x * d2.y - d2.x * d1.y;
+            if (det.abs() < 1.0e-12) { continue; }
+            f32 r = 1.0 / det;
+            std::math::vec3 t = (e1 * d2.y - e2 * d1.y) * r;
+            std::math::vec3 s = (e2 * d1.x - e1 * d2.x) * r;
+            std::array<u32, 3> three = [a, b, c];
+            for (u32 k : three) {
+                along_u[cast<usize>(k)] = along_u[cast<usize>(k)] + t;
+                along_v[cast<usize>(k)] = along_v[cast<usize>(k)] + s;
+            }
+        }
+        for (usize i : 0..vertices.length()) {
+            std::math::vec3 n = vertices[i].normal;
+            mut std::math::vec3 t = along_u[i] - n * std::math::dot(n, along_u[i]);
+            if (std::math::length(t) < 1.0e-9) {
+                // no texture direction: any direction across the normal
+                std::math::vec3 helper = if (n.y.abs() < 0.99) { std::math::vec3::unit_y() } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+                t = std::math::cross(helper, n);
+            }
+            t = std::math::normalize(t);
+            f32 handed = if (std::math::dot(std::math::cross(n, t), along_v[i]) < 0.0) { -1.0 } else { 1.0 };
+            vertices[i].tangent = std::math::vec4::make(t.x, t.y, t.z, handed);
+        }
+
+        // the triangles by slot: one part each
+        mut std::darray<u32> indices = std::darray<u32>::with_capacity(cast<usize>(g.vertex_count()));
+        mut std::darray<GLT::render::submesh> parts = default;
+        for (usize s : 0..slots.length()) {
+            u32 first = cast::truncate<u32>(indices.length());
+            for (u32 p : 0..g.primitive_count()) {
+                if (cast<usize>(slot_of[cast<usize>(p)]) != s) { continue; }
+                u32 f = g.first_vertex(p);
+                for (u32 k : 0..3) { indices.push(corner[cast<usize>(f + k)]); }
+            }
+            parts.push(GLT::render::submesh{ .first_index = first, .index_count = cast::truncate<u32>(indices.length()) - first,
+                .material_slot = cast::truncate<u32>(s) });
+        }
+        return std::ok(GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(), indices.as_span(),
+            parts.as_span(), slots.as_span()));
+    }
+
+
+    u32 add_socket(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up) {
+
+        std::array<f32, 3> ahead = [0.0, 0.0, 1.0];
+        std::array<f32, 3> above = [0.0, 1.0, 0.0];
+        GLT::procmesh::handle named = g.add_text_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_name, "");
+        GLT::procmesh::handle z = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_z_name, 3, ahead.as_span());
+        GLT::procmesh::handle y = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_y_name, 3, above.as_span());
+        u32 p = g.add_point(at);
+        g.set_text(named, p, name);
+        g.set_vec3(z, p, facing);
+        g.set_vec3(y, p, up);
+        return p;
+    }
+
+
+    std::darray<GLT::procmesh::socket> sockets_of(GLT::procmesh::geometry& g) {
+
+        mut std::darray<GLT::procmesh::socket> out = default;
+        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_name);
+        if (!named.valid()) { return out; }
+        GLT::procmesh::handle z = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_z_name);
+        GLT::procmesh::handle y = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_y_name);
+        for (u32 p : 0..g.point_count()) {
+            std::str name = g.get_text(named, p);
+            if (name.is_empty()) { continue; }
+            std::math::vec3 facing = if (z.valid()) { g.get_vec3(z, p) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
+            std::math::vec3 up = if (y.valid()) { g.get_vec3(y, p) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+            mut std::math::vec3 forward = std::math::normalize_or_zero(facing);
+            if (std::math::length(forward) < 0.5) { forward = std::math::vec3::make(0.0, 0.0, 1.0); }
+            mut std::math::vec3 right = std::math::normalize_or_zero(std::math::cross(up, forward));
+            if (std::math::length(right) < 0.5) {
+                right = std::math::normalize_or_zero(std::math::cross(std::math::vec3::make(0.0, 1.0, 0.0), forward));
+                if (std::math::length(right) < 0.5) { right = std::math::vec3::make(1.0, 0.0, 0.0); }
+            }
+            std::math::vec3 true_up = std::math::cross(forward, right);
+            out.push(GLT::procmesh::socket{ .name = std::string::from(name),
+                .frame = std::math::mat4x3::from_columns(right, true_up, forward, g.positions[cast<usize>(p)]) });
+        }
+        return out;
+    }
+
+}

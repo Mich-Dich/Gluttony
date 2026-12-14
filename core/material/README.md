@@ -66,6 +66,40 @@ void surface(surface_input i, inout surface_output o) {    // required
 - **Code:** everything after the blocks is GLSL. `params.<name>` reads a parameter; switches are constants
   (`if (use_wind)` is folded away). Errors name the file and its line.
 
+## A background
+
+A material with `domain = background;` in its material block is what the world shows behind everything: the
+environment's `background` names it (`engine:sky`, a gradient, by default; an asset pack's, `space_sky:starfield`). Its
+code defines `background()` instead of `surface()` (no `vertex()`); it can have parameters, textures and instances like any
+material. The renderers draw it into a cube on the GPU whenever it or the environment's `background_resolution`
+changes (`GLT::render::background_bake_main`), not every frame, so it can't animate, and add the sun's disc and the fog
+on top. A surface material named as the background is reported and leaves the sky black.
+
+```glsl
+material {
+    domain = background;                          // the material's own: an instance can't change it
+}
+
+parameters {
+    color zenith = (0.16, 0.32, 0.62, 1);
+    color horizon = (0.62, 0.72, 0.82, 1);
+}
+
+void background(background_input i, inout background_output o) {
+    // i.direction: where it looks (world space, +y up); i.texel_angle: a texel's size in radians
+    o.color = mix(params.horizon.rgb, params.zenith.rgb, clamp(i.direction.y, 0.0, 1.0));
+}
+```
+
+## Asset packs
+
+Materials, instances and images can also come with the engine: an asset pack is a folder under the engine's
+`asset_pack/` (next to its `plugin/`), read by `GLT::asset::asset_packs` (`core/src/asset/packs`) when the engine starts
+and again when a file changes. Its `.material` and `.minst` files (the text form below) and its images (PNG, JPEG, QOI)
+are added to the library as `<pack>:<path without the extension>`: `asset_pack/space_sky/starfield.material` is
+`space_sky:starfield`. Nothing is imported into the project; a project's material or instance can name a pack's as its
+parent.
+
 ## An instance
 
 ```glsl
@@ -89,7 +123,7 @@ the instance broken.
 
 - Content files: paths relative to the content folder, `material/stone.gmat`, `material/stone_wet.gminst`,
   `texture/rock.gtex`.
-- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:glass` (tint, roughness, index of refraction, transmission, the inside's colour after a distance), `engine:error`; textures
+- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:glass` (tint, roughness, index of refraction, transmission, the inside's colour after a distance), `engine:error`, the background `engine:sky` (zenith, horizon and ground colours); textures
   `engine:white`, `engine:black`, `engine:grey`, `engine:flat_normal`, `engine:checker`.
 - From code: any name with a `:` (`demo:gold`), added with `add_material`, `add_instance`, `add_texture`.
 

@@ -312,8 +312,7 @@ namespace GLT::editor {
     }
 
 
-    // The preview's world made: a camera, a key, a fill and a rim light, the ground, the bounds and the mesh's entity
-    private void make_preview_world(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview) {
+    void make_preview_world(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview) {
 
         std::math::vec3 origin = std::math::vec3::make(0.0, 0.0, 0.0);
         preview.camera = world.spawn(GLT::render::transform{ .world = GLT::editor::looking(
@@ -2017,6 +2016,12 @@ namespace GLT::editor {
             std::some(a) => a.bounds,
             std::none => return,
         };
+        GLT::editor::place_preview(mut world, mut preview, bounds);
+    }
+
+
+    void place_preview(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview, GLT::render::mesh_bounds bounds) {
+
         f32 radius = bounds.sphere.radius.max(0.001);
         std::math::vec3 center = bounds.sphere.center;
         if (!(bounds.box == preview.placed.box) || !(bounds.sphere == preview.placed.sphere)) {

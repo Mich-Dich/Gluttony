@@ -7,11 +7,28 @@ namespace GLT::render {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // 0 below `low`, 1 above `high`, smooth between
+    private f64 ease(f64 low, f64 high, f64 x) {
+
+        f64 t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+
     // The waves' sideways move at (x, z), from where they started
     private std::math::vec2<f64> water_sideways(GLT::render::water_volume& v, f64 x, f64 z) {
 
         mut std::math::vec2<f64> moved = default;
         f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+        for (GLT::render::water_breaker& b : v.breakers) {
+            if (cast<usize>(b.wave) >= v.waves.length()) { continue; }
+            std::math::vec4 carrier = v.waves[cast<usize>(b.wave)];
+            f64 n = std::math::sqrt(cast<f64>(carrier.x) * cast<f64>(carrier.x) + cast<f64>(carrier.y) * cast<f64>(carrier.y));
+            if (n <= 0.0) { continue; }
+            f64 lean = GLT::render::breaker_lean(b, carrier, x, z);
+            moved.x += cast<f64>(carrier.x) / n * lean;
+            moved.y += cast<f64>(carrier.y) / n * lean;
+        }
         for (std::math::vec4& w : v.waves) {
             f64 kx = cast<f64>(w.x) * unit;
             f64 kz = cast<f64>(w.y) * unit;
@@ -26,6 +43,68 @@ namespace GLT::render {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    f32 breaker_pick(i32 group, i32 lobe, u32 seed) {
+
+        // (the indices moved up so they are positive: the same bits here and in GLSL's uint(int))
+        u32 i = cast::truncate<u32>(cast<i64>(group) + 1048576);
+        u32 j = cast::truncate<u32>(cast<i64>(lobe) + 1048576);
+        mut u32 h = (i *% 0x9e3779b1) ^ (j *% 0x85ebca6b) ^ (seed *% 0xc2b2ae35);
+        h = h ^ (h >> 15);
+        h = h *% 0x2c1b3c6d;
+        h = h ^ (h >> 12);
+        h = h *% 0x297a2d39;
+        h = h ^ (h >> 15);
+        return cast::round<f32>(h >> 8) / 16777216.0;
+    }
+
+
+    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z) {
+
+        f64 tile = GLT::render::world_tile;
+        // where the point is among the groups and the lobes, in turns (0 at a group's top, at a lobe's middle)
+        f64 q = (cast<f64>(b.group.x) * x + cast<f64>(b.group.y) * z) / tile
+            - (cast<f64>(b.group_turns) + cast<f64>(b.group_phase) / std::math::tau_f64);
+        f64 r = (cast<f64>(b.across.x) * x + cast<f64>(b.across.y) * z) / tile
+            - (cast<f64>(b.across_turns) + cast<f64>(b.across_phase) / std::math::tau_f64);
+        // the break runs along the crest: one side of a lobe goes first
+        f64 peeled = q + 0.03 * std::math::sin(std::math::rad_f64(std::math::tau_f64 * r));
+        f64 group = std::math::floor(peeled + 0.5);
+        f64 lobe = std::math::floor(r + 0.5);
+        f64 u = peeled - group;
+        f64 across = GLT::render::ease(-0.2, 0.6, std::math::cos(std::math::rad_f64(std::math::tau_f64 * (r - lobe))));
+        i32 gi = cast::truncate<i32>(group);
+        i32 li = cast::truncate<i32>(lobe);
+        f32 pick = GLT::render::breaker_pick(gi, li, b.seed);
+        f32 size = 0.7 + 0.3 * GLT::render::breaker_pick(li, gi, b.seed +% 77);
+        f64 strength = if (pick < b.share) { cast<f64>(size) * across } else { 0.0 };
+        return GLT::render::breaker_state{
+            .strength = cast::round<f32>(strength),
+            .steep = cast::round<f32>(GLT::render::ease(-0.24, -0.05, u) * (1.0 - GLT::render::ease(0.03, 0.22, u))),
+            .curl = cast::round<f32>(GLT::render::ease(-0.075, -0.005, u)),
+            .crash = cast::round<f32>(GLT::render::ease(0.0, 0.05, u)),
+            .life = cast::round<f32>(u),
+            .height = cast::round<f32>(cast<f64>(carrier.z) * (1.0 + cast<f64>(b.gain) * std::math::cos(std::math::rad_f64(std::math::tau_f64 * q)))),
+        };
+    }
+
+
+    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z) {
+
+        f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+        f64 kx = cast<f64>(carrier.x) * unit;
+        f64 kz = cast<f64>(carrier.y) * unit;
+        f64 k = std::math::sqrt(kx * kx + kz * kz);
+        if (k <= 0.0 || carrier.z <= 0.0) { return 0.0; }
+        GLT::render::breaker_state at = GLT::render::breaker_at(b, carrier, x, z);
+        f64 on = cast<f64>(at.strength) * cast<f64>(at.steep);
+        if (on <= 0.0) { return 0.0; }
+        std::math::radians_f64 phi = std::math::rad_f64(kx * x + kz * z - cast<f64>(carrier.w));
+        f64 crest = 0.5 + 0.5 * std::math::cos(phi);
+        return -(GLT::render::breaker_sharpness * on / k) * std::math::sin(phi)
+            + GLT::render::breaker_shear * cast<f64>(at.height) * on * crest * crest;
+    }
+
+
     f64 water_height(GLT::render::water_volume& v, f64 x, f64 z) { return GLT::render::water_at(v, x, z).height; }
 
 
@@ -33,10 +112,13 @@ namespace GLT::render {
 
         mut f64 x0 = x;
         mut f64 z0 = z;
-        for (u32 i : 0..5) {
+        // (a breaking crest leans so far that plain steps would jump back and forth over it: smaller steps, more of them)
+        u32 steps = if (v.breakers.is_empty()) { 5 } else { 10 };
+        f64 step = if (v.breakers.is_empty()) { 1.0 } else { 0.6 };
+        for (u32 i : 0..steps) {
             std::math::vec2<f64> moved = GLT::render::water_sideways(v, x0, z0);
-            x0 = x - moved.x;
-            z0 = z - moved.y;
+            x0 += (x - moved.x - x0) * step;
+            z0 += (z - moved.y - z0) * step;
         }
         // the height, and its slope along x and z where the surface started (the crests' lean left out of the slope)
         mut f64 height = 0.0;

@@ -1,0 +1,91 @@
+import std;
+import render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Asset packs: folders of assets that come with the engine instead of a project, copied in by hand when they are
+// wanted, the way a plugin's .so is. Each pack is a folder under the engine's `asset_pack/` (next to its `plugin/`):
+//
+//     build/engine/debug/asset_pack/space_sky/
+//         README.md                          what the pack is (not loaded)
+//         starfield.material                 "space_sky:starfield"
+//         material/dim_stars.minst           "space_sky:material/dim_stars"
+//         texture/glow.png                   "space_sky:texture/glow"
+//
+// Its materials and instances (the text form, `.material` and `.minst`) and its images (`.png`, `.jpg`, `.qoi`) are
+// added to the session's material library under `<pack>:<path without the extension>`, so a project names them like
+// the engine's own ("engine:sky"): an entity's material, the environment's background. Nothing is imported or copied
+// into the project; a file changed on disk is read again (checked about once a second). The services keep the packs
+// (GLT::game::services.packs) and update them with the assets.
+
+namespace GLT::asset {
+
+    // CONSTANTS =======================================================================================================
+
+    // The folder of the engine's packs, beside the engine's executable
+    compile_time std::static_str pack_folder = "asset_pack";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A pack as it was found: its name (the folder's) and the names it added
+    struct pack_info {
+
+        std::string                                 name = default;
+        std::darray<std::string>                    materials = default;    // materials and instances
+        std::darray<std::string>                    textures = default;
+    }
+
+
+    // A file of a pack that couldn't be used: where, and why
+    struct pack_problem {
+
+        std::string                                 file = default;         // relative to the packs' folder
+        std::string                                 message = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The name a pack's file is known by: `pack:path` without the extension ("space_sky:material/stars")
+    std::string pack_asset_name(std::str pack, std::str relative_file);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The packs under one folder and what was read of them
+    class asset_packs {
+    public:
+
+        // The packs under `root` (a folder of pack folders; it may not exist), read by the first update
+        static GLT::asset::asset_packs make(std::filesystem::path root);
+
+        // The packs beside the engine's executable (pack_folder)
+        static GLT::asset::asset_packs beside_engine();
+
+        // GETTERS -----------------------------------------------------------------------------------------------------
+
+        std::filesystem::path& root();
+
+        std::span<GLT::asset::pack_info> packs();
+
+        // The files the last scan couldn't use (they are left out; a fixed file is read again)
+        std::span<GLT::asset::pack_problem> problems();
+
+        // FRAME -------------------------------------------------------------------------------------------------------
+
+        // Reads what is new or changed in the packs (at most about once a second, the first call at once) into
+        // `materials`: images first, then materials, then instances. True when anything was added again
+        bool update(mut GLT::render::material_library& materials) mut;
+
+        // Reads every pack again now, whatever changed
+        void rescan(mut GLT::render::material_library& materials) mut;
+
+    }
+
+}

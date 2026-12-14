@@ -7,6 +7,7 @@ import panel::console;
 import panel::content;
 import panel::inspector;
 import panel::mesh;
+import panel::procmesh;
 import engine::edit::history;
 import panel::profiler;
 import panel::material_editor;
@@ -261,6 +262,21 @@ namespace GLT::editor {
     }
 
 
+    std::ui::dock::layout procmesh_document_layout(std::str parameters, std::str view, std::str sheet, std::str code) {
+
+        // the view over the parameters and spreadsheet (tabs of one stack); the graph (or code) beside, three quarters wide
+        return std::ui::dock::split_x(0.25,
+            std::ui::dock::split_y(0.3, std::ui::dock::tabs([view]), std::ui::dock::tabs([parameters, sheet])),
+            std::ui::dock::tabs([code]));
+    }
+
+
+    std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code) {
+
+        return std::ui::dock::split_x(0.7, std::ui::dock::tabs([view, parameters, sheet]), std::ui::dock::tabs([code]));
+    }
+
+
     bool document_focused_main(mut std::ui::dock::workspace& ws) {
 
         std::string focused = ws.focused_window();
@@ -418,6 +434,36 @@ namespace GLT::editor {
             if (i < st.mesh.open.length()) { st.mesh.open[i].preview = move preview; }
         }
         st.mesh.active = focused_mesh;
+        // each open procedural mesh in a window of its own: its panels draw with it as the active one
+        usize focused_procmesh = st.procmesh.active;
+        for (usize i : 0..st.procmesh.open.length()) {
+            if (st.procmesh.open[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.procmesh.open[i].names.clone();
+            st.procmesh.active = i;
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                _ = w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::procmesh_view(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::procmesh_parameters(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::procmesh_spreadsheet(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[3].as_str());
+                if (w.open()) {
+                    if (st.procmesh.open[i].is_graph) { GLT::editor::procmesh_graph(mut w, mut st); } else { GLT::editor::procmesh_code(mut w, mut st); }
+                }
+            }
+        }
+        st.procmesh.active = focused_procmesh;
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_report_name);
             if (w.open()) { GLT::editor::mesh_report_panel(mut w, mut st, mut services); }

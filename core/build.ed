@@ -44,6 +44,13 @@ namespace build {
             .modules = "src"
         });
            
+        // asset packs and background materials without a GPU
+        _ = graph.add_test(std::build::edax_target{
+            .name = "packs_test",
+            .root = "test/packs_test.ed",
+            .modules = "src"
+        });
+
         // mesh assets (parts, slots, bounds, version 1 files) without a window
         _ = graph.add_test(std::build::edax_target{
             .name = "meshes_test",
@@ -59,6 +66,36 @@ namespace build {
         });
 
         // sessions and input without a window
+        _ = graph.add_test(std::build::edax_target{
+            .name = "procmesh_test",
+            .root = "test/procmesh_test.ed",
+            .modules = "src"
+        });
+
+        _ = graph.add_test(std::build::edax_target{
+            .name = "procmesh_graph_test",
+            .root = "test/procmesh_graph_test.ed",
+            .modules = "src"
+        });
+
+        _ = graph.add_test(std::build::edax_target{
+            .name = "procmesh_convert_test",
+            .root = "test/procmesh_convert_test.ed",
+            .modules = "src"
+        });
+
+        _ = graph.add_test(std::build::edax_target{
+            .name = "procmesh_solid_test",
+            .root = "test/procmesh_solid_test.ed",
+            .modules = "src"
+        });
+
+        _ = graph.add_test(std::build::edax_target{
+            .name = "chase_test",
+            .root = "test/chase_test.ed",
+            .modules = "src"
+        });
+
         _ = graph.add_test(std::build::edax_target{
             .name = "session_test",
             .root = "test/session_test.ed",

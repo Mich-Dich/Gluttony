@@ -1,0 +1,25 @@
+// The engine's background ("engine:sky", what a world's environment shows by default): a sky that fades from the
+// horizon up to the zenith, and to the ground below the horizon. The renderer adds the sun's disc and the fog.
+
+material {
+    domain = background;
+}
+
+parameters {
+    color   zenith = (0.16, 0.32, 0.62, 1)      { group = "Sky"; description = "Straight up, linear RGB"; }
+    color   horizon = (0.62, 0.72, 0.82, 1)     { group = "Sky"; description = "At the horizon"; }
+    color   ground = (0.18, 0.17, 0.16, 1)      { group = "Sky"; description = "Below the horizon"; }
+    float   sharpness = 2.5                     { group = "Sky"; min = 0.5; max = 8; description = "How quickly the horizon's colour gives way to the zenith's"; }
+    float   intensity = 1                       { group = "Sky"; min = 0; max = 20; description = "Times every colour"; }
+}
+
+void background(background_input i, inout background_output o) {
+    float up = i.direction.y;
+    vec3 c;
+    if (up >= 0.0) {
+        c = mix(params.horizon.rgb, params.zenith.rgb, pow(clamp(up, 0.0, 1.0), 1.0 / params.sharpness));
+    } else {
+        c = mix(params.horizon.rgb, params.ground.rgb, clamp(-up * 6.0, 0.0, 1.0));
+    }
+    o.color = c * params.intensity;
+}

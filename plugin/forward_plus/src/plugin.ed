@@ -736,7 +736,7 @@ namespace forward_plus {
             eye_world = space.eye().at;
             mut std::option<GLT::render::environment> surroundings = std::none;
             ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
-                if (surroundings.is_none()) { surroundings = std::some(env); }
+                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
             });
             // test hook: GLT_FORWARD_SKY=1 gives a world without one the default surroundings
             if (surroundings.is_none() && sky_hook) { surroundings = std::some(GLT::render::environment{}); }
@@ -745,7 +745,7 @@ namespace forward_plus {
                 std::some(env) => { if (fog_hook > 0.0) { env.fog_density = fog_hook; } },
                 std::none => {},
             }
-            environment = surroundings;
+            environment = surroundings.clone();
             // the body of water nearest the camera
             water = std::none;
             if (ctx.world.has_resource<GLT::render::water_volumes>()) {
@@ -915,6 +915,9 @@ namespace forward_plus {
         std::option<GLT::render::water_volume>                  water = std::none;              // the body of water nearest the camera
         std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload in prepare
         u64                                                     sky_taken = 0;                  // the version of the last one taken
+        // the environment's background material this frame (sky = material) and its cube's size
+        std::option<std::shared_ptr<GLT::render::material_instance>> background_material = std::none;
+        u32                                                     background_size = 1024;
         std::option<vk::shader<GLT::platform::vulkan>>          histogram_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          adapt_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          bloom_down_shader = std::none;
@@ -1326,6 +1329,7 @@ namespace forward_plus {
             std::trace::zone traced = std::trace::begin("forward+ record");
             forward_plus::lighting_inputs inputs = forward_plus::add_passes(mut frame_graph, s, shown, tonemap, f.width.max(1), f.height.max(1),
                 clear, offscreen);
+            s.background_pending = false;   // drawn in this frame's passes
             if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap, inputs); }
             frame_graph.execute(f.commands, mut s)?;
             return std::ok(true);
@@ -1497,7 +1501,7 @@ namespace forward_plus {
                     std::math::vec3 below = env.ambient_below * env.ambient_intensity;
                     s.globals.ambient = std::math::vec4::make(above.x, above.y, above.z, 0.0);
                     s.globals.ambient_below = std::math::vec4::make(below.x, below.y, below.z, 0.0);
-                    s.globals.sky = std::math::vec4::make(if (env.sky == GLT::render::sky_kind::provided) { 1.0 } else { 0.0 },
+                    s.globals.sky = std::math::vec4::make(if (env.sky == GLT::render::sky_kind::color) { 0.0 } else { 1.0 },
                         0.0, 0.0, 0.0);
                     s.globals.sun = std::math::vec4::make(std::math::cos(std::math::deg(env.sun_size.max(0.01) * 0.5)), env.sun_brightness,
                         if (directional_count > 0) { 0.0 } else { -1.0 }, 0.0);
@@ -1661,7 +1665,8 @@ namespace forward_plus {
                     .fallback = broken.clone(),
                     .frame = s.pass
                 };
-                forward_plus::prepare_draws(g, mut s, mut ctx, placements.as_span(), eye, move job)
+                std::result<void, std::string> drawn = forward_plus::prepare_draws(g, mut s, mut ctx, placements.as_span(), eye, move job);
+                if (drawn.is_ok()) { forward_plus::prepare_background(g, mut s, mut ctx, background_material.clone(), background_size) } else { move drawn }
             };
             // a new sky: its cube replaces the one drawn (which goes once the frames in flight are done)
             match (std::take(mut new_sky)) {
@@ -1758,6 +1763,12 @@ namespace forward_plus {
                 std::some(t) => (*t).take_preview(),
                 std::none => std::none,
             };
+            // the background (environment.sky = material): the first environment's, the default one for the test hook
+            mut std::option<GLT::render::environment> surroundings = std::none;
+            ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
+                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
+            });
+            if (surroundings.is_none() && sky_hook) { surroundings = std::some(GLT::render::environment{}); }
             mut GLT::render::material_library& library = ctx.services.materials;
             for (usize i : 0..wanting.length()) {
                 mut std::darray<std::shared_ptr<GLT::render::material_instance>> found = default;
@@ -1766,6 +1777,13 @@ namespace forward_plus {
                 }
                 _ = material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
+            background_material = match (surroundings) {
+                std::some(env) => if (env.sky == GLT::render::sky_kind::material) {
+                    background_size = env.background_resolution;
+                    std::some(library.find(env.background.as_str()))
+                } else { std::none },
+                std::none => std::none,
+            };
             fallback = std::some(library.find(GLT::render::error_material));
             reports = std::some(library.reports());
             wanted_preview = match (asked) {

@@ -39,6 +39,11 @@ namespace GLT::render {
     // Takes `child` from its parent; it stays where it is
     void detach(mut std::ecs::world& world, std::ecs::entity child);
 
+    // Turns the boom `e` by a player: `yaw` and `pitch` radians on top of its own (pitch kept between its min_pitch and
+    // max_pitch), its length times `zoom` (kept between min_length and max_length). Does nothing on a boom without
+    // user_orbit. The turn eases back behind the parent after return_delay seconds without input
+    void orbit_boom(mut std::ecs::world& world, std::ecs::entity e, f32 yaw, f32 pitch, f32 zoom);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // COMPONENTS ======================================================================================================
@@ -65,7 +70,10 @@ namespace GLT::render {
     // A camera arm: puts the entity `length` meters behind the parent's `pivot`, looking at it from `pitch` above.
     // With `follow_yaw` it turns with the parent's heading; `keep_level` leaves out the parent's pitch and roll (a
     // boat rocking on waves doesn't rock the view). Each lag is how fast it catches up (per second; higher is
-    // tighter) and can be switched off. Children of the boom's entity follow it (a camera under it)
+    // tighter) and can be switched off. Children of the boom's entity follow it (a camera under it). With
+    // `user_orbit` the player who controls the parent turns it with the mouse and zooms with the wheel
+    // (GLT::game::chase_actions); after `return_delay` seconds without that it swings back behind the parent
+    // (0: it stays where it was turned)
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.camera_boom" }
     struct camera_boom {
@@ -95,6 +103,25 @@ namespace GLT::render {
         @std::ui::range{ .min = 0.0, .max = 50.0 }
         @std::ui::unit{ .text = "m" }
         f32                                         max_lag = 6.0;
+        bool                                        user_orbit = false;
+        @std::ui::label{ .text = "Orbit speed (per mouse unit)" }
+        @std::ui::range{ .min = 0.0, .max = 0.05 }
+        f32                                         orbit_speed = 0.004;
+        @std::ui::label{ .text = "Lowest pitch" }
+        std::math::radians                          min_pitch = std::math::deg(-10.0);
+        @std::ui::label{ .text = "Highest pitch" }
+        std::math::radians                          max_pitch = std::math::deg(70.0);
+        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         min_length = 3.0;
+        @std::ui::range{ .min = 0.0, .max = 200.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         max_length = 30.0;
+        @std::ui::range{ .min = 0.0, .max = 30.0 }
+        @std::ui::unit{ .text = "s" }
+        f32                                         return_delay = 2.0;
+        @std::ui::range{ .min = 0.1, .max = 60.0 }
+        f32                                         return_lag = 1.5;
     }
 
 
@@ -106,6 +133,10 @@ namespace GLT::render {
         f32                                         heading = 0.0;          // radians around y
         std::math::quat                             tilt = std::math::quat::identity();     // the parent's pitch and roll (keep_level off)
         bool                                        started = false;
+        f32                                         orbit_yaw = 0.0;        // radians the player turned it
+        f32                                         orbit_pitch = 0.0;
+        f32                                         zoom = 1.0;             // times length
+        f32                                         idle = 0.0;             // seconds since the player turned it
     }
 
     // CLASS DECLARATION ===============================================================================================

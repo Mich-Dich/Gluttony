@@ -1,0 +1,1122 @@
+import std;
+import render::scene;
+import render::mesh;
+import render::water;
+import physics::body;
+import world::naming;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time usize most_reads = 32;                     // more read boxes than this are merged into one
+    private compile_time f32 sun_reach = 500.0;                     // m a shadow ray towards a directional light goes
+    private compile_time f32 sky_reach = 50.0;                      // m a sky ray goes
+    private compile_time usize sky_rays = 16;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A ray's hit in world space
+    private struct ray_found {
+
+        f32                                         t = 0.0;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        u64                                         entity = 0;
+        bool                                        terrain = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // GEOMETRY --------------------------------------------------------------------------------------------------------
+
+    // The box around `local` placed by `m`
+    private std::math::aabb<f32> placed_box(std::math::mat4x3 m, std::math::aabb<f32> local) {
+
+        mut std::math::aabb<f32> out = std::math::aabb<f32>::empty();
+        for (u32 i : 0..8) {
+            f32 x = if ((i & 1) != 0) { local.max.x } else { local.min.x };
+            f32 y = if ((i & 2) != 0) { local.max.y } else { local.min.y };
+            f32 z = if ((i & 4) != 0) { local.max.z } else { local.min.z };
+            std::math::vec3 p = std::math::transform_point(m, std::math::vec3::make(x, y, z));
+            out.min = std::math::min(out.min, p);
+            out.max = std::math::max(out.max, p);
+        }
+        return out;
+    }
+
+
+    // The box around the points `a` and `b`, grown by `margin`
+    private std::math::aabb<f32> segment_box(std::math::vec3 a, std::math::vec3 b, f32 margin) {
+
+        std::math::vec3 m = std::math::vec3::make(margin, margin, margin);
+        return std::math::aabb<f32>{ .min = std::math::min(a, b) - m, .max = std::math::max(a, b) + m };
+    }
+
+
+    // The corners of `data`'s triangles in its own space (three per triangle)
+    private std::darray<std::math::vec3> triangles_of(GLT::render::geometry_data& data) {
+
+        mut std::darray<std::math::vec3> out = default;
+        if (data.get_topology() != GLT::render::topology::triangles) { return out; }
+        GLT::render::found_field found = match (data.find_field("position")) {
+            std::some(f) => f,
+            std::none => return out,
+        };
+        GLT::render::stream& s = data.get_streams()[found.stream];
+        usize stride = cast<usize>(s.layout.size);
+        usize offset = cast<usize>(found.field.offset);
+        mut std::darray<std::math::vec3> points = std::darray<std::math::vec3>::with_capacity(s.count);
+        for (usize i : 0..s.count) {
+            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(i * stride + offset)) };
+            points.push(unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) });
+        }
+        std::span<u32> indices = data.get_indices();
+        if (indices.is_empty()) {
+            usize n = points.length() - points.length() % 3;
+            for (usize i : 0..n) { out.push(points[i]); }
+        } else {
+            usize n = indices.length() - indices.length() % 3;
+            for (usize i : 0..n) {
+                usize k = cast<usize>(indices[i]);
+                if (k < points.length()) { out.push(points[k]); } else { out.push(std::math::vec3::make(0.0, 0.0, 0.0)); }
+            }
+        }
+        return out;
+    }
+
+
+    // The point of the triangle (a, b, c) nearest to `p` (Ericson, Real-Time Collision Detection 5.1.5)
+    private std::math::vec3 closest_on_triangle(std::math::vec3 p, std::math::vec3 a, std::math::vec3 b, std::math::vec3 c) {
+
+        std::math::vec3 ab = b - a;
+        std::math::vec3 ac = c - a;
+        std::math::vec3 ap = p - a;
+        f32 d1 = std::math::dot(ab, ap);
+        f32 d2 = std::math::dot(ac, ap);
+        if (d1 <= 0.0 && d2 <= 0.0) { return a; }
+        std::math::vec3 bp = p - b;
+        f32 d3 = std::math::dot(ab, bp);
+        f32 d4 = std::math::dot(ac, bp);
+        if (d3 >= 0.0 && d4 <= d3) { return b; }
+        f32 vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { return a + ab * (d1 / (d1 - d3)); }
+        std::math::vec3 cp = p - c;
+        f32 d5 = std::math::dot(ab, cp);
+        f32 d6 = std::math::dot(ac, cp);
+        if (d6 >= 0.0 && d5 <= d6) { return c; }
+        f32 vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { return a + ac * (d2 / (d2 - d6)); }
+        f32 va = d3 * d6 - d5 * d4;
+        if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) { return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))); }
+        f32 denom = 1.0 / (va + vb + vc);
+        return a + ab * (vb * denom) + ac * (vc * denom);
+    }
+
+
+    // RAYS IN A SHAPE'S OWN SPACE (the direction needn't be unit: t is the same along the world ray) ------------------
+
+    // The box from `low` to `high`: t and the normal of the side hit
+    private std::option<GLT::procmesh::ray_found> ray_box(std::math::vec3 o, std::math::vec3 d, std::math::vec3 low,
+        std::math::vec3 high) {
+
+        mut f32 near = -1.0e30;
+        mut f32 far = 1.0e30;
+        mut std::math::vec3 normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::array<f32, 3> os = [o.x, o.y, o.z];
+        std::array<f32, 3> ds = [d.x, d.y, d.z];
+        std::array<f32, 3> lows = [low.x, low.y, low.z];
+        std::array<f32, 3> highs = [high.x, high.y, high.z];
+        for (usize k : 0..3) {
+            if (ds[k].abs() < 1.0e-12) {
+                if (os[k] < lows[k] || os[k] > highs[k]) { return std::none; }
+                continue;
+            }
+            f32 t1 = (lows[k] - os[k]) / ds[k];
+            f32 t2 = (highs[k] - os[k]) / ds[k];
+            f32 enter = t1.min(t2);
+            f32 leave = t1.max(t2);
+            if (enter > near) {
+                near = enter;
+                f32 side = if (t1 < t2) { -1.0 } else { 1.0 };
+                normal = if (k == 0) { std::math::vec3::make(side, 0.0, 0.0) } else if (k == 1) { std::math::vec3::make(0.0, side, 0.0) }
+                    else { std::math::vec3::make(0.0, 0.0, side) };
+            }
+            far = far.min(leave);
+            if (near > far) { return std::none; }
+        }
+        if (far < 0.0) { return std::none; }
+        if (near < 0.0) { return std::some(GLT::procmesh::ray_found{ .t = 0.0, .normal = std::math::normalize_or_zero(d) * -1.0 }); }
+        return std::some(GLT::procmesh::ray_found{ .t = near, .normal = normal });
+    }
+
+
+    // The sphere of `radius` around `c`
+    private std::option<GLT::procmesh::ray_found> ray_sphere(std::math::vec3 o, std::math::vec3 d, std::math::vec3 c, f32 radius) {
+
+        std::math::vec3 m = o - c;
+        f32 a = std::math::dot(d, d);
+        f32 b = std::math::dot(m, d);
+        f32 k = std::math::dot(m, m) - radius * radius;
+        if (k <= 0.0) { return std::some(GLT::procmesh::ray_found{ .t = 0.0, .normal = std::math::normalize_or_zero(d) * -1.0 }); }
+        f32 disc = b * b - a * k;
+        if (disc < 0.0 || a <= 0.0) { return std::none; }
+        f32 t = (-b - disc.sqrt()) / a;
+        if (t < 0.0) { return std::none; }
+        return std::some(GLT::procmesh::ray_found{ .t = t, .normal = std::math::normalize_or_zero(m + d * t) });
+    }
+
+
+    // The cylinder along y around `c`: `radius`, from -half_height to half_height, with its caps
+    private std::option<GLT::procmesh::ray_found> ray_cylinder(std::math::vec3 o, std::math::vec3 d, std::math::vec3 c, f32 radius,
+        f32 half_height) {
+
+        std::math::vec3 m = o - c;
+        mut std::option<GLT::procmesh::ray_found> best = std::none;
+        // the side
+        f32 a = d.x * d.x + d.z * d.z;
+        if (a > 1.0e-12) {
+            f32 b = m.x * d.x + m.z * d.z;
+            f32 k = m.x * m.x + m.z * m.z - radius * radius;
+            f32 disc = b * b - a * k;
+            if (disc >= 0.0) {
+                f32 t = (-b - disc.sqrt()) / a;
+                f32 y = m.y + d.y * t;
+                if (t >= 0.0 && y.abs() <= half_height) {
+                    best = std::some(GLT::procmesh::ray_found{ .t = t,
+                        .normal = std::math::normalize_or_zero(std::math::vec3::make(m.x + d.x * t, 0.0, m.z + d.z * t)) });
+                }
+            }
+        }
+        // the caps
+        if (d.y.abs() > 1.0e-12) {
+            std::array<f32, 2> caps = [half_height, -half_height];
+            for (f32 h : caps) {
+                f32 t = (h - m.y) / d.y;
+                f32 x = m.x + d.x * t;
+                f32 z = m.z + d.z * t;
+                bool better = match (best) {
+                    std::some(f) => t < f.t,
+                    std::none => true,
+                };
+                if (t >= 0.0 && x * x + z * z <= radius * radius && better) {
+                    best = std::some(GLT::procmesh::ray_found{ .t = t, .normal = std::math::vec3::make(0.0, if (h > 0.0) { 1.0 } else { -1.0 }, 0.0) });
+                }
+            }
+        }
+        return best;
+    }
+
+
+    // Triangles (three corners each)
+    private std::option<GLT::procmesh::ray_found> ray_triangles(std::math::vec3 o, std::math::vec3 d, std::span<std::math::vec3> corners) {
+
+        std::math::ray<f32> r = std::math::ray<f32>{ .origin = o, .direction = d };
+        mut std::option<GLT::procmesh::ray_found> best = std::none;
+        mut usize i = 0;
+        while (i + 2 < corners.length()) {
+            match (std::math::intersect_triangle(r, corners[i], corners[i + 1], corners[i + 2])) {
+                std::some(t) => {
+                    bool better = match (best) {
+                        std::some(f) => t < f.t,
+                        std::none => true,
+                    };
+                    if (t >= 0.0 && better) {
+                        best = std::some(GLT::procmesh::ray_found{ .t = t, .normal = std::math::normalize_or_zero(
+                            std::math::cross(corners[i + 1] - corners[i], corners[i + 2] - corners[i])) });
+                    }
+                },
+                std::none => {},
+            }
+            i += 3;
+        }
+        return best;
+    }
+
+
+    // TERRAIN ---------------------------------------------------------------------------------------------------------
+
+    // The height of `t` at (x, z) of its own space (between its samples); none outside it
+    private std::option<f32> terrain_sample(GLT::procmesh::view_terrain& t, f32 x, f32 z) {
+
+        if (t.side < 2 || t.heights.length() < cast<usize>(t.side * t.side)) { return std::none; }
+        f32 last = cast::round<f32>(t.side - 1);
+        f32 gx = x / t.spacing;
+        f32 gz = z / t.spacing;
+        if (gx < 0.0 || gz < 0.0 || gx > last || gz > last) { return std::none; }
+        u32 ix = cast::truncate<u32>(gx.floor()).min(t.side - 2);
+        u32 iz = cast::truncate<u32>(gz.floor()).min(t.side - 2);
+        f32 fx = gx - cast::round<f32>(ix);
+        f32 fz = gz - cast::round<f32>(iz);
+        usize row = cast<usize>(t.side);
+        f32 h00 = t.heights[cast<usize>(iz) * row + cast<usize>(ix)];
+        f32 h10 = t.heights[cast<usize>(iz) * row + cast<usize>(ix) + 1];
+        f32 h01 = t.heights[(cast<usize>(iz) + 1) * row + cast<usize>(ix)];
+        f32 h11 = t.heights[(cast<usize>(iz) + 1) * row + cast<usize>(ix) + 1];
+        return std::some((h00 * (1.0 - fx) + h10 * fx) * (1.0 - fz) + (h01 * (1.0 - fx) + h11 * fx) * fz);
+    }
+
+
+    // The highest ground over the world point (x, z): its world height and the terrain's index
+    private std::option<std::math::vec2> ground_at(GLT::procmesh::world_view& view, f32 x, f32 z) {
+
+        mut std::option<std::math::vec2> best = std::none;
+        for (usize i : 0..view.terrains.length()) {
+            GLT::procmesh::view_terrain& t = view.terrains[i];
+            if (x < t.box.min.x || x > t.box.max.x || z < t.box.min.z || z > t.box.max.z) { continue; }
+            std::math::vec3 inside = std::math::transform_point(t.inverse, std::math::vec3::make(x, 0.0, z));
+            match (GLT::procmesh::terrain_sample(t, inside.x, inside.z)) {
+                std::some(h) => {
+                    f32 y = std::math::transform_point(t.place, std::math::vec3::make(inside.x, h, inside.z)).y;
+                    bool higher = match (best) {
+                        std::some(b) => y > b.x,
+                        std::none => true,
+                    };
+                    if (higher) { best = std::some(std::math::vec2::make(y, cast::round<f32>(i))); }
+                },
+                std::none => {},
+            }
+        }
+        return best;
+    }
+
+
+    // The ground's normal at the world point (x, z) (world space)
+    private std::option<std::math::vec3> ground_normal(GLT::procmesh::world_view& view, f32 x, f32 z) {
+
+        f32 e = 0.25;
+        mut std::option<f32> hx0 = std::none;
+        match (GLT::procmesh::ground_at(view, x - e, z)) { std::some(g) => { hx0 = std::some(g.x); }, std::none => {}, }
+        mut std::option<f32> hx1 = std::none;
+        match (GLT::procmesh::ground_at(view, x + e, z)) { std::some(g) => { hx1 = std::some(g.x); }, std::none => {}, }
+        mut std::option<f32> hz0 = std::none;
+        match (GLT::procmesh::ground_at(view, x, z - e)) { std::some(g) => { hz0 = std::some(g.x); }, std::none => {}, }
+        mut std::option<f32> hz1 = std::none;
+        match (GLT::procmesh::ground_at(view, x, z + e)) { std::some(g) => { hz1 = std::some(g.x); }, std::none => {}, }
+        f32 here = match (GLT::procmesh::ground_at(view, x, z)) {
+            std::some(g) => g.x,
+            std::none => return std::none,
+        };
+        f32 a = hx0.value_or(here);
+        f32 b = hx1.value_or(here);
+        f32 c = hz0.value_or(here);
+        f32 d = hz1.value_or(here);
+        std::math::vec3 along_x = std::math::vec3::make(2.0 * e, b - a, 0.0);
+        std::math::vec3 along_z = std::math::vec3::make(0.0, d - c, 2.0 * e);
+        return std::some(std::math::normalize_or_zero(std::math::cross(along_z, along_x)));
+    }
+
+
+    // A ray marched over the height fields (world space, `d` unit)
+    private std::option<GLT::procmesh::ray_found> ray_ground(GLT::procmesh::world_view& view, std::math::vec3 o, std::math::vec3 d, f32 reach) {
+
+        if (view.terrains.is_empty()) { return std::none; }
+        mut f32 step = 1.0e30;
+        for (GLT::procmesh::view_terrain& t : view.terrains) {
+            f32 scale = std::math::length(std::math::transform_vector(t.place, std::math::vec3::make(1.0, 0.0, 0.0)));
+            step = step.min(t.spacing * scale * 0.5);
+        }
+        step = step.max(0.05);
+        f32 above_at_start = match (GLT::procmesh::ground_at(view, o.x, o.z)) {
+            std::some(g) => o.y - g.x,
+            std::none => 1.0,
+        };
+        if (above_at_start < 0.0) { return std::none; }
+        mut f32 t = 0.0;
+        mut f32 last = 0.0;
+        while (t <= reach) {
+            std::math::vec3 p = o + d * t;
+            match (GLT::procmesh::ground_at(view, p.x, p.z)) {
+                std::some(g) => {
+                    if (p.y <= g.x) {
+                        // the crossing between the last step and this one
+                        mut f32 lo = last;
+                        mut f32 hi = t;
+                        for (u32 k : 0..12) {
+                            f32 mid = (lo + hi) * 0.5;
+                            std::math::vec3 q = o + d * mid;
+                            bool below = match (GLT::procmesh::ground_at(view, q.x, q.z)) {
+                                std::some(h) => q.y <= h.x,
+                                std::none => false,
+                            };
+                            if (below) { hi = mid; } else { lo = mid; }
+                        }
+                        std::math::vec3 at = o + d * hi;
+                        std::math::vec3 n = GLT::procmesh::ground_normal(view, at.x, at.z).value_or(std::math::vec3::make(0.0, 1.0, 0.0));
+                        u64 entity = view.terrains[cast::truncate<usize>(g.y)].entity;
+                        return std::some(GLT::procmesh::ray_found{ .t = hi, .normal = n, .entity = entity, .terrain = true });
+                    }
+                },
+                std::none => {},
+            }
+            last = t;
+            t += step;
+        }
+        return std::none;
+    }
+
+
+    // WORLD QUERIES (world space) ------------------------------------------------------------------------------------
+
+    // The first hit along the world ray (`d` unit) within `reach`; `triangles` keeps the colliders' triangles read
+    private std::option<GLT::procmesh::ray_found> ray_world(GLT::procmesh::world_view& view,
+        mut std::hash_map<usize, std::darray<std::math::vec3>>& triangles, std::math::vec3 o, std::math::vec3 d, f32 reach) {
+
+        mut std::option<GLT::procmesh::ray_found> best = GLT::procmesh::ray_ground(view, o, d, reach);
+        std::math::ray<f32> world_ray = std::math::ray<f32>{ .origin = o, .direction = d };
+        for (usize i : 0..view.colliders.length()) {
+            GLT::procmesh::view_collider& c = view.colliders[i];
+            f32 limit = match (best) {
+                std::some(b) => b.t,
+                std::none => reach,
+            };
+            match (std::math::intersect(world_ray, c.box)) {
+                std::some(t) => { if (t > limit) { continue; } },
+                std::none => continue,
+            }
+            std::math::vec3 lo = std::math::transform_point(c.inverse, o);
+            std::math::vec3 ld = std::math::transform_vector(c.inverse, d);
+            std::option<GLT::procmesh::ray_found> hit = match (c.shape) {
+                GLT::physics::shape_kind::box => GLT::procmesh::ray_box(lo, ld, c.offset - c.half_extent, c.offset + c.half_extent),
+                GLT::physics::shape_kind::sphere => GLT::procmesh::ray_sphere(lo, ld, c.offset, c.radius),
+                GLT::physics::shape_kind::cylinder => GLT::procmesh::ray_cylinder(lo, ld, c.offset, c.radius, c.half_height),
+                // a capsule as its cylinder and the two half spheres
+                GLT::physics::shape_kind::capsule => {
+                    mut std::option<GLT::procmesh::ray_found> found = GLT::procmesh::ray_cylinder(lo, ld, c.offset, c.radius, c.half_height);
+                    std::array<f32, 2> ends = [c.half_height, -c.half_height];
+                    for (f32 h : ends) {
+                        match (GLT::procmesh::ray_sphere(lo, ld, c.offset + std::math::vec3::make(0.0, h, 0.0), c.radius)) {
+                            std::some(s) => {
+                                bool better = match (found) {
+                                    std::some(f) => s.t < f.t,
+                                    std::none => true,
+                                };
+                                if (better) { found = std::some(s); }
+                            },
+                            std::none => {},
+                        }
+                    }
+                    found
+                },
+                GLT::physics::shape_kind::mesh => {
+                    if (!triangles.contains(i)) {
+                        std::darray<std::math::vec3> made = match (c.data) {
+                            std::some(data) => GLT::procmesh::triangles_of(*data),
+                            std::none => std::darray<std::math::vec3>{},
+                        };
+                        _ = triangles.insert(i, move made);
+                    }
+                    GLT::procmesh::ray_triangles(lo, ld, triangles[i].as_span())
+                },
+                GLT::physics::shape_kind::convex_hull => {
+                    if (!triangles.contains(i)) {
+                        std::darray<std::math::vec3> made = match (c.data) {
+                            std::some(data) => GLT::procmesh::triangles_of(*data),
+                            std::none => std::darray<std::math::vec3>{},
+                        };
+                        _ = triangles.insert(i, move made);
+                    }
+                    GLT::procmesh::ray_triangles(lo, ld, triangles[i].as_span())
+                },
+                _ => std::none,
+            };
+            match (hit) {
+                std::some(h) => {
+                    if (h.t <= limit) {
+                        mut std::math::vec3 n = std::math::normalize_or_zero(std::math::transform_vector(c.place, h.normal));
+                        if (std::math::dot(n, d) > 0.0) { n = n * -1.0; }
+                        best = std::some(GLT::procmesh::ray_found{ .t = h.t, .normal = n, .entity = c.entity });
+                    }
+                },
+                std::none => {},
+            }
+        }
+        return best;
+    }
+
+
+    // `count` directions over the hemisphere around `n` (a spiral, the same every time)
+    private std::darray<std::math::vec3> hemisphere(std::math::vec3 n, usize count) {
+
+        mut std::math::vec3 helper = std::math::vec3::make(0.0, 0.0, 1.0);
+        if (n.z.abs() > 0.9) { helper = std::math::vec3::make(1.0, 0.0, 0.0); }
+        std::math::vec3 u = std::math::normalize_or_zero(std::math::cross(helper, n));
+        std::math::vec3 v = std::math::cross(n, u);
+        mut std::darray<std::math::vec3> out = default;
+        f32 golden = 2.39996323;
+        for (usize i : 0..count) {
+            f32 k = (cast::round<f32>(i) + 0.5) / cast::round<f32>(count);
+            f32 up = 1.0 - k;                                   // cosine of the angle from n
+            f32 side = (1.0 - up * up).max(0.0).sqrt();
+            f32 a = golden * cast::round<f32>(i);
+            out.push(std::math::normalize_or_zero(n * up + u * (side * a.cos()) + v * (side * a.sin())));
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    u64 entity_id(std::ecs::entity e) { return (cast<u64>(e.index) << 32) | cast<u64>(e.generation); }
+
+    std::ecs::entity entity_of(u64 id) {
+
+        return std::ecs::entity{ .index = cast::truncate<u32>(id >> 32), .generation = cast::truncate<u32>(id & 0xffffffff) };
+    }
+
+
+    std::shared_ptr<GLT::procmesh::world_view> take_snapshot(mut std::ecs::world& world, std::ecs::entity e,
+        std::span<std::ecs::entity> procedural) {
+
+        mut GLT::procmesh::world_view view = GLT::procmesh::world_view{};
+        if (world.alive(e) && world.has<GLT::render::transform>(e)) {
+            view.placement = world.get<GLT::render::transform>(e).world;
+            view.inverse = std::math::inverse(view.placement);
+        }
+        // the entity and everything under it are left out
+        mut std::darray<std::ecs::entity> mine = default;
+        mine.push(e);
+        mut usize next = 0;
+        while (next < mine.length()) {
+            std::ecs::entity at = mine[next];
+            next += 1;
+            if (!world.alive(at)) { continue; }
+            for (std::ecs::entity c : world.children_of(at)) { mine.push(c); }
+        }
+
+        mut std::darray<std::ecs::entity> placed = default;
+        world.each([mut &placed](std::ecs::entity x, GLT::render::transform& t) { placed.push(x); });
+        for (std::ecs::entity x : placed) {
+            if (mine.contains(x)) { continue; }
+            std::math::mat4x3 place = world.get<GLT::render::transform>(x).world;
+            mut u8 kinds = 0;
+            mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+            mut std::option<std::shared_ptr<GLT::render::geometry_data>> data = std::none;
+            if (world.has<GLT::render::geometry>(x)) {
+                std::shared_ptr<GLT::render::geometry_data> d = world.get<GLT::render::geometry>(x).data.clone();
+                if ((*d).get_topology() == GLT::render::topology::triangles) {
+                    kinds = kinds | GLT::procmesh::thing_mesh;
+                    GLT::render::mesh_bounds b = GLT::render::bounds_of(*d);
+                    box = GLT::procmesh::placed_box(place, b.box);
+                    data = std::some(d.clone());
+                }
+            }
+            if (world.has<GLT::render::mesh>(x)) { kinds = kinds | GLT::procmesh::thing_mesh; }
+            if (world.has<GLT::render::light>(x)) {
+                kinds = kinds | GLT::procmesh::thing_light;
+                GLT::render::light l = world.get<GLT::render::light>(x);
+                std::math::vec3 p = place.c3;
+                if (box.is_empty()) { box = std::math::aabb<f32>::from_center_extents(p, std::math::vec3::make(0.25, 0.25, 0.25)); }
+                f32 cos_outer = std::math::cos(l.outer_angle);
+                f32 cos_inner = std::math::cos(l.inner_angle);
+                std::math::vec3 facing = std::math::normalize_or_zero(place.c2);
+                view.lights.push(GLT::procmesh::view_light{
+                    .kind = l.kind,
+                    .position = p,
+                    .direction = if (l.kind == GLT::render::light_kind::directional) { facing } else { facing * -1.0 },
+                    .color = l.color,
+                    .intensity = l.intensity,
+                    .range = l.range,
+                    .cos_inner = cos_inner,
+                    .cos_outer = cos_outer,
+                });
+            }
+            if (world.has<GLT::physics::collider>(x)) {
+                kinds = kinds | GLT::procmesh::thing_collider;
+                GLT::physics::collider c = world.get<GLT::physics::collider>(x);
+                if (c.shape == GLT::physics::shape_kind::height_field) {
+                    if (world.has<GLT::physics::height_field>(x)) {
+                        GLT::physics::height_field& h = world.get<GLT::physics::height_field>(x);
+                        std::math::mat4x3 field_place = place * std::math::mat4x3::translation(c.offset);
+                        mut f32 low = 1.0e30;
+                        mut f32 high = -1.0e30;
+                        for (f32 v : h.heights) {
+                            low = low.min(v);
+                            high = high.max(v);
+                        }
+                        if (h.heights.is_empty()) {
+                            low = 0.0;
+                            high = 0.0;
+                        }
+                        f32 extent = cast::round<f32>(h.side.max(1) - 1) * h.spacing;
+                        std::math::aabb<f32> local = std::math::aabb<f32>{ .min = std::math::vec3::make(0.0, low, 0.0),
+                            .max = std::math::vec3::make(extent, high, extent) };
+                        std::math::aabb<f32> field_box = GLT::procmesh::placed_box(field_place, local);
+                        view.terrains.push(GLT::procmesh::view_terrain{
+                            .entity = GLT::procmesh::entity_id(x),
+                            .place = field_place,
+                            .inverse = std::math::inverse(field_place),
+                            .side = h.side,
+                            .spacing = h.spacing,
+                            .heights = h.heights.clone(),
+                            .box = field_box,
+                        });
+                        box = field_box;
+                    }
+                } else {
+                    std::math::vec3 r = std::math::vec3::make(c.radius, c.radius, c.radius);
+                    mut std::option<std::shared_ptr<GLT::render::geometry_data>> shape_data = std::none;
+                    std::math::aabb<f32> local = match (c.shape) {
+                        GLT::physics::shape_kind::box => std::math::aabb<f32>{ .min = c.offset - c.half_extent, .max = c.offset + c.half_extent },
+                        GLT::physics::shape_kind::sphere => std::math::aabb<f32>{ .min = c.offset - r, .max = c.offset + r },
+                        GLT::physics::shape_kind::capsule => std::math::aabb<f32>{
+                            .min = c.offset - std::math::vec3::make(c.radius, c.half_height + c.radius, c.radius),
+                            .max = c.offset + std::math::vec3::make(c.radius, c.half_height + c.radius, c.radius) },
+                        GLT::physics::shape_kind::cylinder => std::math::aabb<f32>{
+                            .min = c.offset - std::math::vec3::make(c.radius, c.half_height, c.radius),
+                            .max = c.offset + std::math::vec3::make(c.radius, c.half_height, c.radius) },
+                        _ => match (data) {
+                            std::some(d) => {
+                                shape_data = std::some(d.clone());
+                                GLT::render::bounds_of(*d).box
+                            },
+                            std::none => std::math::aabb<f32>::empty(),
+                        },
+                    };
+                    if (!local.is_empty()) {
+                        std::math::aabb<f32> world_box = GLT::procmesh::placed_box(place, local);
+                        view.colliders.push(GLT::procmesh::view_collider{
+                            .entity = GLT::procmesh::entity_id(x),
+                            .shape = c.shape,
+                            .place = place,
+                            .inverse = std::math::inverse(place),
+                            .half_extent = c.half_extent,
+                            .radius = c.radius,
+                            .half_height = c.half_height,
+                            .offset = c.offset,
+                            .data = move shape_data,
+                            .box = world_box,
+                        });
+                        if (box.is_empty()) { box = world_box; }
+                    }
+                }
+            }
+            mut bool is_procedural = false;
+            for (std::ecs::entity pe : procedural) { if (pe == x) { is_procedural = true; } }
+            if (is_procedural) { kinds = kinds | GLT::procmesh::thing_procedural; }
+            if (kinds == 0) { continue; }
+            if (box.is_empty()) { box = std::math::aabb<f32>::from_center_extents(place.c3, std::math::vec3::make(0.1, 0.1, 0.1)); }
+            std::string name = if (world.has<GLT::world::name>(x)) { world.get<GLT::world::name>(x).text.clone() } else { std::string{} };
+            view.things.push(GLT::procmesh::view_thing{ .entity = GLT::procmesh::entity_id(x), .name = move name, .kinds = kinds,
+                .place = place, .box = box, .data = move data });
+        }
+        if (world.has_resource<GLT::render::water_volumes>()) {
+            view.water = world.resource<GLT::render::water_volumes>().volumes.clone();
+        }
+        mut bool lit = false;
+        world.each([mut &view, mut &lit](std::ecs::entity x, GLT::render::environment& env) {
+            if (lit) { return; }
+            lit = true;
+            view.ambient_above = env.ambient_above;
+            view.ambient_below = env.ambient_below;
+        });
+        return std::shared_ptr<GLT::procmesh::world_view>::make(move view);
+    }
+
+
+    std::shared_ptr<GLT::procmesh::world_view> test_scene(GLT::procmesh::test_scene_kind kind) {
+
+        mut GLT::procmesh::world_view view = GLT::procmesh::world_view{};
+        if (kind == GLT::procmesh::test_scene_kind::none) { return std::shared_ptr<GLT::procmesh::world_view>::make(move view); }
+        u32 side = 65;
+        f32 spacing = 1.0;
+        f32 half = 32.0;
+        mut std::darray<f32> heights = default;
+        for (u32 z : 0..side) {
+            for (u32 x : 0..side) {
+                f32 wx = cast::round<f32>(x) * spacing - half;
+                f32 h = match (kind) {
+                    GLT::procmesh::test_scene_kind::slope => wx * 0.3,
+                    GLT::procmesh::test_scene_kind::shore => 1.5 - wx * 0.2,
+                    _ => 0.0,
+                };
+                heights.push(h);
+            }
+        }
+        mut f32 low = 1.0e30;
+        mut f32 high = -1.0e30;
+        for (f32 h : heights) {
+            low = low.min(h);
+            high = high.max(h);
+        }
+        std::math::mat4x3 place = std::math::mat4x3::translation(std::math::vec3::make(-half, 0.0, -half));
+        view.terrains.push(GLT::procmesh::view_terrain{
+            .entity = 1,
+            .place = place,
+            .inverse = std::math::inverse(place),
+            .side = side,
+            .spacing = spacing,
+            .heights = move heights,
+            .box = std::math::aabb<f32>{ .min = std::math::vec3::make(-half, low, -half), .max = std::math::vec3::make(half, high, half) },
+        });
+        if (kind == GLT::procmesh::test_scene_kind::shore) {
+            view.water.push(GLT::render::water_volume{ .center = std::math::vec3<f64>::make(0.0, 0.0, 0.0), .half_size = 100.0 });
+        }
+        if (kind == GLT::procmesh::test_scene_kind::dark_corner) {
+            // two walls meeting behind the recipe, a weak lamp in front, a dim sky
+            std::array<std::math::vec3, 2> centers = [std::math::vec3::make(-3.0, 2.0, 0.0), std::math::vec3::make(0.0, 2.0, -3.0)];
+            std::array<std::math::vec3, 2> extents = [std::math::vec3::make(0.2, 2.0, 3.2), std::math::vec3::make(3.2, 2.0, 0.2)];
+            for (usize i : 0..2) {
+                std::math::mat4x3 at = std::math::mat4x3::translation(centers[i]);
+                view.colliders.push(GLT::procmesh::view_collider{
+                    .entity = cast<u64>(i) + 2,
+                    .shape = GLT::physics::shape_kind::box,
+                    .place = at,
+                    .inverse = std::math::inverse(at),
+                    .half_extent = extents[i],
+                    .box = std::math::aabb<f32>::from_center_extents(centers[i], extents[i]),
+                });
+                view.things.push(GLT::procmesh::view_thing{ .entity = cast<u64>(i) + 2, .name = std::string::from("wall"),
+                    .kinds = GLT::procmesh::thing_collider, .place = at,
+                    .box = std::math::aabb<f32>::from_center_extents(centers[i], extents[i]) });
+            }
+            view.lights.push(GLT::procmesh::view_light{ .kind = GLT::render::light_kind::point,
+                .position = std::math::vec3::make(2.5, 2.5, 2.5), .color = std::math::vec3::make(1.0, 0.8, 0.55), .intensity = 4.0,
+                .range = 9.0 });
+            view.ambient_above = std::math::vec3::make(0.02, 0.02, 0.03);
+            view.ambient_below = std::math::vec3::make(0.01, 0.01, 0.01);
+        } else {
+            view.lights.push(GLT::procmesh::view_light{ .kind = GLT::render::light_kind::directional,
+                .direction = std::math::normalize_or_zero(std::math::vec3::make(0.4, 0.8, 0.45)),
+                .color = std::math::vec3::make(1.0, 0.96, 0.9), .intensity = 3.0 });
+            view.ambient_above = std::math::vec3::make(0.3, 0.35, 0.42);
+        }
+        return std::shared_ptr<GLT::procmesh::world_view>::make(move view);
+    }
+
+
+    std::darray<std::math::vec3> scene_lines(GLT::procmesh::world_view& view) {
+
+        mut std::darray<std::math::vec3> out = default;
+        for (GLT::procmesh::view_terrain& t : view.terrains) {
+            if (t.side < 2) { continue; }
+            u32 every = (t.side / 16).max(1);
+            mut u32 k = 0;
+            while (k < t.side) {
+                for (u32 i : 0..t.side - 1) {
+                    usize row = cast<usize>(t.side);
+                    f32 a = t.heights[cast<usize>(k) * row + cast<usize>(i)];
+                    f32 b = t.heights[cast<usize>(k) * row + cast<usize>(i) + 1];
+                    out.push(std::math::transform_point(t.place, std::math::vec3::make(cast::round<f32>(i) * t.spacing, a, cast::round<f32>(k) * t.spacing)));
+                    out.push(std::math::transform_point(t.place, std::math::vec3::make(cast::round<f32>(i + 1) * t.spacing, b, cast::round<f32>(k) * t.spacing)));
+                    f32 c = t.heights[cast<usize>(i) * row + cast<usize>(k)];
+                    f32 d = t.heights[(cast<usize>(i) + 1) * row + cast<usize>(k)];
+                    out.push(std::math::transform_point(t.place, std::math::vec3::make(cast::round<f32>(k) * t.spacing, c, cast::round<f32>(i) * t.spacing)));
+                    out.push(std::math::transform_point(t.place, std::math::vec3::make(cast::round<f32>(k) * t.spacing, d, cast::round<f32>(i + 1) * t.spacing)));
+                }
+                k += every;
+            }
+        }
+        for (GLT::render::water_volume& w : view.water) {
+            f32 s = w.half_size.min(32.0);
+            f32 y = cast::round<f32>(w.center.y);
+            f32 cx = cast::round<f32>(w.center.x);
+            f32 cz = cast::round<f32>(w.center.z);
+            // short segments: a long line that passes behind the camera is drawn wrongly by some renderers
+            mut f32 x = -s;
+            while (x <= s) {
+                mut f32 along = -s;
+                while (along < s) {
+                    f32 next = (along + 2.0).min(s);
+                    out.push(std::math::vec3::make(cx + x, y, cz + along));
+                    out.push(std::math::vec3::make(cx + x, y, cz + next));
+                    out.push(std::math::vec3::make(cx + along, y, cz + x));
+                    out.push(std::math::vec3::make(cx + next, y, cz + x));
+                    along = next;
+                }
+                x += 4.0;
+            }
+        }
+        for (GLT::procmesh::view_collider& c : view.colliders) {
+            std::math::aabb<f32> b = c.box;
+            std::array<u32, 24> edges = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7];
+            for (u32 i : edges) {
+                f32 x = if ((i & 1) != 0) { b.max.x } else { b.min.x };
+                f32 y = if ((i & 2) != 0) { b.max.y } else { b.min.y };
+                f32 z = if ((i & 4) != 0) { b.max.z } else { b.min.z };
+                out.push(std::math::vec3::make(x, y, z));
+            }
+        }
+        return out;
+    }
+
+
+    bool any_overlap(std::span<std::math::aabb<f32>> a, std::span<std::math::aabb<f32>> b) {
+
+        for (std::math::aabb<f32>& x : a) {
+            for (std::math::aabb<f32>& y : b) {
+                if (std::math::intersects(x, y)) { return true; }
+            }
+        }
+        return false;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class world_access {
+    public:
+
+        static GLT::procmesh::world_access make(std::shared_ptr<GLT::procmesh::world_view> view, bool tracing) {
+
+            mut GLT::procmesh::world_access out = GLT::procmesh::world_access{};
+            out.view = std::some(move view);
+            out.tracing = tracing;
+            return out;
+        }
+
+
+        bool available() { return view.is_some(); }
+
+
+        std::math::mat4x3 placement() {
+
+            return match (view) {
+                std::some(v) => (*v).placement,
+                std::none => std::math::mat4x3::identity(),
+            };
+        }
+
+
+        std::option<f32> terrain_height(f32 x, f32 z) mut {
+
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return std::none,
+            };
+            count += 1;
+            std::math::vec3 at = std::math::transform_point((*v).placement, std::math::vec3::make(x, 0.0, z));
+            mut std::option<f32> out = std::none;
+            match (GLT::procmesh::ground_at(*v, at.x, at.z)) {
+                std::some(g) => {
+                    std::math::vec3 ground = std::math::vec3::make(at.x, g.x, at.z);
+                    record(GLT::procmesh::segment_box(ground, ground, 0.5));
+                    std::math::vec3 local = std::math::transform_point((*v).inverse, ground);
+                    trace(std::math::vec3::make(x, local.y + 0.5, z), std::math::vec3::make(x, local.y, z), 0);
+                    out = std::some(local.y);
+                },
+                std::none => { record(GLT::procmesh::segment_box(at, at, 0.5)); },
+            }
+            return out;
+        }
+
+
+        std::option<std::math::vec3> terrain_normal(f32 x, f32 z) mut {
+
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return std::none,
+            };
+            count += 1;
+            std::math::vec3 at = std::math::transform_point((*v).placement, std::math::vec3::make(x, 0.0, z));
+            record(GLT::procmesh::segment_box(at, at, 0.75));
+            return match (GLT::procmesh::ground_normal(*v, at.x, at.z)) {
+                std::some(n) => std::some(std::math::normalize_or_zero(std::math::transform_vector((*v).inverse, n))),
+                std::none => std::none,
+            };
+        }
+
+
+        std::darray<f32> terrain_heights(std::span<std::math::vec2> points, f32 missing) mut {
+
+            mut std::darray<f32> out = std::darray<f32>::with_capacity(points.length());
+            for (std::math::vec2 p : points) { out.push(terrain_height(p.x, p.y).value_or(missing)); }
+            return out;
+        }
+
+
+        std::option<f32> water_level(f32 x, f32 z) mut { return water(x, z, false); }
+
+        std::option<f32> water_surface(f32 x, f32 z) mut { return water(x, z, true); }
+
+
+        std::option<GLT::procmesh::world_hit> cast_ray(std::math::vec3 origin, std::math::vec3 direction, f32 reach) mut {
+
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return std::none,
+            };
+            count += 1;
+            std::math::vec3 unit = std::math::normalize_or_zero(direction);
+            if (std::math::length(unit) < 0.5) { return std::none; }
+            std::math::vec3 o = std::math::transform_point((*v).placement, origin);
+            std::math::vec3 along = std::math::transform_vector((*v).placement, unit);
+            f32 scale = std::math::length(along).max(1.0e-6);
+            std::math::vec3 d = along * (1.0 / scale);
+            std::option<GLT::procmesh::ray_found> found = GLT::procmesh::ray_world(*v, mut collider_triangles, o, d, reach * scale);
+            f32 went = match (found) {
+                std::some(f) => f.t,
+                std::none => reach * scale,
+            };
+            record(GLT::procmesh::segment_box(o, o + d * went, 0.25));
+            trace(origin, origin + unit * (went / scale), 1);
+            return match (found) {
+                std::some(f) => std::some(GLT::procmesh::world_hit{
+                    .distance = f.t / scale,
+                    .point = std::math::transform_point((*v).inverse, o + d * f.t),
+                    .normal = std::math::normalize_or_zero(std::math::transform_vector((*v).inverse, f.normal)),
+                    .entity = f.entity,
+                    .terrain = f.terrain,
+                }),
+                std::none => std::none,
+            };
+        }
+
+
+        std::darray<std::option<GLT::procmesh::world_hit>> cast_rays(std::span<std::math::vec3> origins,
+            std::span<std::math::vec3> directions, f32 reach) mut {
+
+            mut std::darray<std::option<GLT::procmesh::world_hit>> out = default;
+            for (usize i : 0..origins.length().min(directions.length())) { out.push(cast_ray(origins[i], directions[i], reach)); }
+            return out;
+        }
+
+
+        std::darray<GLT::procmesh::world_thing> near(std::math::vec3 at, f32 radius, GLT::procmesh::near_filter filter) mut {
+
+            mut std::darray<GLT::procmesh::world_thing> out = default;
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return out,
+            };
+            count += 1;
+            std::math::vec3 p = std::math::transform_point((*v).placement, at);
+            f32 scale = std::math::length(std::math::transform_vector((*v).placement, std::math::vec3::make(1.0, 0.0, 0.0))).max(1.0e-6);
+            f32 reach = radius * scale;
+            record(GLT::procmesh::segment_box(p, p, reach));
+            u8 wanted = match (filter) {
+                GLT::procmesh::near_filter::meshes => GLT::procmesh::thing_mesh,
+                GLT::procmesh::near_filter::procedural => GLT::procmesh::thing_procedural,
+                GLT::procmesh::near_filter::lights => GLT::procmesh::thing_light,
+                GLT::procmesh::near_filter::colliders => GLT::procmesh::thing_collider,
+                _ => 0xff,
+            };
+            for (GLT::procmesh::view_thing& t : (*v).things) {
+                if ((t.kinds & wanted) == 0) { continue; }
+                std::math::vec3 nearest = std::math::closest_point(t.box, p);
+                f32 d = std::math::length(nearest - p);
+                if (d > reach) { continue; }
+                std::math::vec3 center = std::math::transform_point((*v).inverse, t.box.center());
+                out.push(GLT::procmesh::world_thing{ .entity = t.entity, .name = t.name.clone(), .kinds = t.kinds, .center = center,
+                    .distance = d / scale });
+                trace(at, center, 2);
+            }
+            out.sort_by([](GLT::procmesh::world_thing& a, GLT::procmesh::world_thing& b) {
+                return a.distance < b.distance || (a.distance == b.distance && a.entity < b.entity);
+            });
+            return out;
+        }
+
+
+        std::option<GLT::procmesh::surface_point> nearest_surface(std::math::vec3 at, f32 radius) mut {
+
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return std::none,
+            };
+            count += 1;
+            std::math::vec3 p = std::math::transform_point((*v).placement, at);
+            f32 scale = std::math::length(std::math::transform_vector((*v).placement, std::math::vec3::make(1.0, 0.0, 0.0))).max(1.0e-6);
+            f32 reach = radius * scale;
+            record(GLT::procmesh::segment_box(p, p, reach));
+            mut std::option<GLT::procmesh::surface_point> best = std::none;
+            mut f32 best_distance = reach;
+            for (usize i : 0..(*v).things.length()) {
+                GLT::procmesh::view_thing& t = (*v).things[i];
+                if (t.data.is_none()) { continue; }
+                if (std::math::length(std::math::closest_point(t.box, p) - p) > best_distance) { continue; }
+                if (!thing_triangles.contains(i)) {
+                    std::darray<std::math::vec3> made = match (t.data) {
+                        std::some(data) => GLT::procmesh::triangles_of(*data),
+                        std::none => std::darray<std::math::vec3>{},
+                    };
+                    _ = thing_triangles.insert(i, move made);
+                }
+                std::span<std::math::vec3> corners = thing_triangles[i].as_span();
+                mut usize k = 0;
+                while (k + 2 < corners.length()) {
+                    std::math::vec3 a = std::math::transform_point(t.place, corners[k]);
+                    std::math::vec3 b = std::math::transform_point(t.place, corners[k + 1]);
+                    std::math::vec3 c = std::math::transform_point(t.place, corners[k + 2]);
+                    std::math::vec3 q = GLT::procmesh::closest_on_triangle(p, a, b, c);
+                    f32 d = std::math::length(q - p);
+                    if (d <= best_distance) {
+                        best_distance = d;
+                        best = std::some(GLT::procmesh::surface_point{ .distance = d / scale,
+                            .point = std::math::transform_point((*v).inverse, q), .entity = t.entity });
+                    }
+                    k += 3;
+                }
+            }
+            match (best) {
+                std::some(s) => trace(at, s.point, 2),
+                std::none => {},
+            }
+            return best;
+        }
+
+
+        GLT::procmesh::light_sample light_at(std::math::vec3 at, std::math::vec3 normal) mut {
+
+            mut GLT::procmesh::light_sample out = GLT::procmesh::light_sample{};
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(shared) => shared.clone(),
+                std::none => return out,
+            };
+            count += 1;
+            std::math::vec3 p = std::math::transform_point((*v).placement, at);
+            mut std::math::vec3 n = std::math::normalize_or_zero(std::math::transform_vector((*v).placement, normal));
+            if (std::math::length(n) < 0.5) { n = std::math::vec3::make(0.0, 1.0, 0.0); }
+            std::math::vec3 start = p + n * 0.02;
+            mut std::math::vec3 color = std::math::vec3::make(0.0, 0.0, 0.0);
+            mut f32 suns = 0.0;
+            mut f32 sun_seen = 0.0;
+            for (GLT::procmesh::view_light& l : (*v).lights) {
+                if (l.kind == GLT::render::light_kind::directional) {
+                    suns += 1.0;
+                    f32 facing = std::math::dot(n, l.direction);
+                    if (facing <= 0.0) { continue; }
+                    std::option<GLT::procmesh::ray_found> blocked = GLT::procmesh::ray_world(*v, mut collider_triangles, start, l.direction,
+                        GLT::procmesh::sun_reach);
+                    f32 went = match (blocked) {
+                        std::some(b) => b.t,
+                        std::none => GLT::procmesh::sun_reach,
+                    };
+                    record(GLT::procmesh::segment_box(start, start + l.direction * went.min(100.0), 0.25));
+                    if (blocked.is_none()) {
+                        sun_seen += 1.0;
+                        color = color + l.color * (l.intensity * facing);
+                    }
+                } else {
+                    std::math::vec3 to = l.position - p;
+                    f32 d = std::math::length(to);
+                    if (d >= l.range || d < 1.0e-4) { continue; }
+                    std::math::vec3 dir = to * (1.0 / d);
+                    f32 facing = std::math::dot(n, dir);
+                    if (facing <= 0.0) { continue; }
+                    mut f32 cone = 1.0;
+                    if (l.kind == GLT::render::light_kind::spot) {
+                        f32 c = std::math::dot(dir * -1.0, l.direction);
+                        if (c <= l.cos_outer) { continue; }
+                        cone = ((c - l.cos_outer) / (l.cos_inner - l.cos_outer).max(1.0e-4)).clamp(0.0, 1.0);
+                    }
+                    record(GLT::procmesh::segment_box(start, l.position, 0.25));
+                    std::option<GLT::procmesh::ray_found> blocked = GLT::procmesh::ray_world(*v, mut collider_triangles, start, dir, d - 0.05);
+                    if (blocked.is_some()) { continue; }
+                    f32 fade = (1.0 - d / l.range) * (1.0 - d / l.range);
+                    color = color + l.color * (l.intensity * fade * facing * cone / (d * d).max(1.0));
+                }
+            }
+            // the sky over the hemisphere around the normal
+            mut f32 open = 0.0;
+            std::darray<std::math::vec3> rays = GLT::procmesh::hemisphere(n, GLT::procmesh::sky_rays);
+            for (std::math::vec3 d : rays) {
+                if (GLT::procmesh::ray_world(*v, mut collider_triangles, start, d, GLT::procmesh::sky_reach).is_none()) { open += 1.0; }
+            }
+            record(GLT::procmesh::segment_box(p, p, GLT::procmesh::sky_reach));
+            f32 sky = open / cast::round<f32>(GLT::procmesh::sky_rays);
+            f32 up = n.y * 0.5 + 0.5;
+            color = color + ((*v).ambient_above * up + (*v).ambient_below * (1.0 - up)) * sky;
+            out.color = color;
+            out.brightness = color.x * 0.2126 + color.y * 0.7152 + color.z * 0.0722;
+            out.sun = if (suns > 0.0) { sun_seen / suns } else { 0.0 };
+            out.sky = sky;
+            trace(at, at + normal * (0.25 + out.brightness.min(4.0) * 0.25), 3);
+            return out;
+        }
+
+
+        std::darray<std::math::aabb<f32>> reads() {
+
+            if (read_boxes.length() <= GLT::procmesh::most_reads) { return read_boxes.clone(); }
+            mut std::math::aabb<f32> all = std::math::aabb<f32>::empty();
+            for (std::math::aabb<f32>& b : read_boxes) {
+                all.min = std::math::min(all.min, b.min);
+                all.max = std::math::max(all.max, b.max);
+            }
+            mut std::darray<std::math::aabb<f32>> out = default;
+            out.push(all);
+            return out;
+        }
+
+
+        u64 queries() { return count; }
+
+        std::span<GLT::procmesh::query_trace> traces() { return traced.as_span(); }
+
+    private:
+
+        std::option<std::shared_ptr<GLT::procmesh::world_view>> view = std::none;
+        bool                                        tracing = false;
+        std::darray<std::math::aabb<f32>>           read_boxes = default;
+        u64                                         count = 0;
+        std::darray<GLT::procmesh::query_trace>     traced = default;
+        // the triangles of the snapshot's colliders and things, in their own space, read the first time a query needs them
+        std::hash_map<usize, std::darray<std::math::vec3>> collider_triangles = default;
+        std::hash_map<usize, std::darray<std::math::vec3>> thing_triangles = default;
+
+
+        // Keeps the world box a query looked at (one that overlaps the last one kept grows it)
+        void record(std::math::aabb<f32> box) mut {
+
+            if (!read_boxes.is_empty()) {
+                usize last = read_boxes.length() - 1;
+                if (std::math::intersects(read_boxes[last], box)) {
+                    read_boxes[last].min = std::math::min(read_boxes[last].min, box.min);
+                    read_boxes[last].max = std::math::max(read_boxes[last].max, box.max);
+                    return;
+                }
+            }
+            read_boxes.push(box);
+        }
+
+
+        // Keeps what a query did, when tracing
+        void trace(std::math::vec3 from, std::math::vec3 to, u8 kind) mut {
+
+            if (tracing && traced.length() < 20000) { traced.push(GLT::procmesh::query_trace{ .from = from, .to = to, .kind = kind }); }
+        }
+
+
+        // The water over (x, z): its calm level, or its surface with the waves (`waves`)
+        std::option<f32> water(f32 x, f32 z, bool waves) mut {
+
+            std::shared_ptr<GLT::procmesh::world_view> v = match (view) {
+                std::some(s) => s.clone(),
+                std::none => return std::none,
+            };
+            count += 1;
+            std::math::vec3 at = std::math::transform_point((*v).placement, std::math::vec3::make(x, 0.0, z));
+            mut std::option<f32> out = std::none;
+            for (GLT::render::water_volume& w : (*v).water) {
+                f64 dx = cast<f64>(at.x) - w.center.x;
+                f64 dz = cast<f64>(at.z) - w.center.z;
+                f64 half = cast<f64>(w.half_size);
+                if (dx.abs() > half || dz.abs() > half) { continue; }
+                mut f64 y = w.center.y;
+                if (waves) { y += GLT::render::water_height(w, cast<f64>(at.x), cast<f64>(at.z)); }
+                std::math::vec3 surface = std::math::vec3::make(at.x, cast::round<f32>(y), at.z);
+                record(GLT::procmesh::segment_box(surface, surface, 1.0));
+                std::math::vec3 local = std::math::transform_point((*v).inverse, surface);
+                trace(std::math::vec3::make(x, local.y, z) - std::math::vec3::make(0.3, 0.0, 0.0),
+                    std::math::vec3::make(x, local.y, z) + std::math::vec3::make(0.3, 0.0, 0.0), 4);
+                out = std::some(local.y);
+            }
+            return out;
+        }
+    }
+
+}

@@ -81,6 +81,15 @@ namespace forward_plus {
     std::result<forward_plus::draw_counters, std::string> prepare_instances(vk::device<GLT::platform::vulkan>& g,
         mut forward_plus::render_state& s);
 
+    // The environment's background this frame: `wanted` (sky = material) drawn into s.background_cube, `size` texels a
+    // side, when the cube doesn't hold it yet (s.background_pending: the frame's passes draw it). A material that
+    // isn't a background one or doesn't compile is reported and leaves the sky black (s.background_active false), as
+    // does none
+    std::result<void, std::string> prepare_background(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx,
+        std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size);
+
     // Frees the textures no draw used for texture_idle_frames
     void drop_idle_textures(mut forward_plus::render_state& s, u64 frame);
 

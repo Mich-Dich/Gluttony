@@ -308,6 +308,16 @@ namespace path_tracer {
     }
 
 
+    // The push constants of the background's drawing into its cube (core's GLT::render::background_bake_main): the
+    // parameter block's address and the texels along a face's side. 16 bytes
+    struct background_constants {
+
+        u64                                         block = 0;
+        u32                                         size = 0;
+        u32                                         pad = 0;
+    }
+
+
     // The deformation's push constants (shader/deform.comp)
     struct deform_constants {
 
@@ -643,6 +653,19 @@ namespace path_tracer {
         vk::shader<GLT::platform::vulkan>           line_fragment;
         std::darray<vk::pipeline<GLT::platform::vulkan>> lines = default;      // per target format, as finishes
         vk::gpu_image<GLT::platform::vulkan>        sky_cube;
+        // the environment's background material, drawn into a cube when it changes (sky = material): the cube's set (a
+        // storage image), the layout of the drawing (the table, that set, background_constants), a pipeline per
+        // material variant, the cube, the parameter block it was drawn with and what it holds
+        std::option<vk::set_layout<GLT::platform::vulkan>> background_set = std::none;
+        std::option<vk::pipeline_layout<GLT::platform::vulkan>> background_layout = std::none;
+        std::hash_map<u64, path_tracer::variant_state> background_variant_of = std::hash_map<u64, path_tracer::variant_state>::with_capacity(4);
+        std::darray<vk::pipeline<GLT::platform::vulkan>> background_pipelines = default;
+        std::option<vk::gpu_image<GLT::platform::vulkan>> background_cube = std::none;
+        std::option<vk::buffer<GLT::platform::vulkan>> background_block = std::none;
+        u64                                         background_key = 0;         // what the cube holds (0: nothing yet)
+        usize                                       background_pipeline = 0;    // the pipeline that draws it
+        bool                                        background_pending = false; // to be drawn before the next trace
+        bool                                        background_active = false;  // the cube is the sky this frame
         std::darray<path_tracer::frame_slot>        slots = default;
         vk::pipeline_layout<GLT::platform::vulkan>  deform_layout;      // the bindless textures, deform_constants
         vk::pipeline_layout<GLT::platform::vulkan>  emission_layout;    // the bindless textures, emission_constants

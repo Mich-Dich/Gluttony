@@ -1,0 +1,75 @@
+import std;
+import procmesh::geometry;
+import procmesh::recipe;
+import procmesh::graph;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Graph recipes written as Edax recipes: a generator whose fields are the graph's parameters and whose build makes, node
+// by node, what the graph makes. The code is meant to be read and changed from then on (it isn't kept in step with
+// the graph):
+//
+// - one statement per step node in the order the white line runs them (data nodes written just before what reads
+//   them), its variable named after the node (its label, else its kind and id), the node's struct with its settings and
+//   inputs: `GLT::procmesh::run_node(GLT::procmesh::extrude_node{ .source = move lots, .distance = 0.2 }, mut ctx)`; a
+//   code node through `run_code`;
+// - expressions as Edax arithmetic in f64 (parameters as `this.height`, a loop's $index and $count as locals), turned
+//   into the setting's type the way the graph's runtime turns them, so the result is the same to the byte;
+// - for_each and while as loops (`loop_pieces`), local variables as locals declared before the first step
+//   (set_variable an assignment or `append_to_variable`, get_variable a read), branch as an if, the output node as the
+//   return.
+//
+// What doesn't convert says so: a node read after the loop or branch arm it ran in, an include node, a detail read
+// without an input, texts joined with vectors.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A graph written as an Edax recipe: the generator's name, its module's header and body, the same struct with its
+    // build inline (one text: a test's, a snippet), and the .gpmesh that names it
+    struct edax_recipe {
+
+        std::string                                 name = default;
+        std::string                                 header = default;
+        std::string                                 body = default;
+        std::string                                 inline_text = default;
+        std::string                                 recipe_text = default;
+    }
+
+
+    // How a conversion names modules: `engine` before the engine's ("engine::" in game code, "" in core's own), the
+    // modules the game's nodes are in (the body imports them), and where the graph is (for the comments)
+    struct convert_settings {
+
+        std::string                                 engine = std::string::from("engine::");
+        std::darray<std::string>                    imports = default;
+        std::string                                 source = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `asset` as the generator `name` (made a name Edax takes), with the node tables of `registry`
+    std::result<GLT::procmesh::edax_recipe, std::string> graph_to_edax(GLT::procmesh::graph_asset& asset,
+        GLT::procmesh::generator_registry& registry, std::str name, GLT::procmesh::convert_settings& settings);
+
+    // The files of `converted` written: code/src/mesh/<name>.edh/.ed under `project` and <name>.gpmesh in the graph's
+    // folder (`graph_file`, absolute); the new .gpmesh's path, or why not (a file of the name is there already)
+    std::result<std::string, std::string> write_edax_recipe(GLT::procmesh::edax_recipe& converted, std::str project, std::str graph_file);
+
+    // A name Edax takes for a struct or a variable: small letters, digits and _, not a digit first ("" gives "mesh")
+    std::string edax_name(std::str text);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

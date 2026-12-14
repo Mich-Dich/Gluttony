@@ -1,0 +1,303 @@
+
+import std;
+import render::scene;
+import render::mesh;
+import render::mesh_processing;
+import physics::body;
+import procmesh::geometry;
+import procmesh::recipe;
+import procmesh::output;
+import procmesh::world;
+import procmesh::graph;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Procedural meshes on entities. An entity with a `procedural_mesh` shows what its recipe (a .gpmesh of the content)
+// makes with the recipe's values and the entity's own overrides:
+//
+//   - its mesh: a resident mesh asset "procmesh:<key>" made on a worker thread (with levels of detail by the
+//     services' mesh processor when asked), the entity's GLT::render::mesh pointing at it; until it is ready the
+//     entity keeps what it showed;
+//   - its collider, when asked: a box around it, its convex hull or its triangles (GLT::physics::collider);
+//   - its sockets: children with a `mesh_socket` hang at the socket of that name (their follow_parent is set to it);
+//   - its materials: a material slot named like a material (with a ':', as code adds them to the material library,
+//     or a .gmat or .gminst file) is drawn with it: the entity's GLT::render::material gets those slots (the others
+//     as they were). A recipe names them with set_material (the primitive text "material").
+//
+// The key is the hash of the generator, the seed, every value set and the switches that change the mesh: entities
+// whose recipe and values come out the same share one mesh (the variant cache). A variant is built again when the game
+// code changes (the registry's generation) or the recipe file does.
+//
+// `when` says where the mesh comes from: *baked* takes the .gmesh that bake_variants wrote next to the recipe for its
+// key (<recipe>_<key>.gmesh, its sockets beside it in a .sockets file), and builds like *on load* while there is none;
+// *on load* builds when the entity appears and when it is changed outside a running game; *live* builds again whenever
+// it changes, also while the game runs (the boat's upgrades).
+//
+// A generator that looks around (`.looks_around = true`, procmesh::world) gets the world around its entity: its
+// variant is the entity's own (the key adds the session, the entity, its place and a count of world changes), and its
+// builds in a session run one after the other, the lower `build_order` (then the entity) first, each seeing the
+// meshes and colliders the ones before made. Every query records the world box it looked at; when something changes
+// in one (a collider, a mesh, a light or a height field moves, comes, goes or changes), the entity builds again: once
+// its result is the same as before, the changes stop. When recipes keep changing each other's results, an entity gives
+// up after `settle_passes` rebuilds in a row caused by other procedural meshes and says so. A baked one says it needs
+// baking again instead.
+//
+// update_procedural_meshes() runs every pass of every session (core's application, after the scripts, before the
+// hierarchy is placed); its cache is the services' (`mesh_variants`), shared by every session.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // Resident meshes made by recipes are named "procmesh:<key in hex>"
+    compile_time std::static_str variant_prefix = "procmesh:";
+
+    // How many rebuilds in a row other procedural meshes may cause before an entity stops following them
+    compile_time u32 settle_passes = 8;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Where an entity's procedural mesh comes from (see the top of this file)
+    enum build_when : u8 {
+
+        baked = 0,
+        on_load,
+        live,
+    }
+
+
+    // What collider a procedural mesh gives its entity
+    enum collision_kind : u8 {
+
+        none = 0,                                   // it leaves the entity's collider alone
+        box,                                        // a box around the mesh
+        convex_hull,                                // around the mesh's points
+        mesh,                                       // its triangles (still bodies only)
+    }
+
+
+    // A mesh a recipe made for a key, shared by the entities that ask for it
+    struct variant {
+
+        std::string                                 path = default;         // the resident mesh ("procmesh:<key>")
+        std::string                                 recipe = default;       // the .gpmesh it came from
+        bool                                        ready = false;          // its mesh is there (a newer build may run)
+        u64                                         generation = 0;         // the generators' generation it was built with
+        u64                                         recipe_version = 0;     // the recipe file's version it was built with
+        u64                                         version = 0;            // counts its builds (entities follow it)
+        std::darray<GLT::procmesh::socket>          sockets = default;
+        GLT::render::mesh_bounds                    bounds = default;
+        std::darray<std::string>                    slots = default;        // its mesh's material slots, by name
+        std::string                                 problem = default;      // why the last build failed ("" when it didn't)
+        bool                                        looks = false;          // its recipe looked around
+        std::darray<std::math::aabb<f32>>           reads = default;        // the world boxes it looked at
+        u64                                         content = 0;            // a hash of its mesh's bytes
+        bool                                        unchanged = false;      // the last build made the same mesh as the one before
+    }
+
+
+    // A finished build of a variant on its worker
+    struct variant_result {
+
+        u64                                         key = 0;
+        u64                                         generation = 0;
+        u64                                         recipe_version = 0;
+        std::result<GLT::render::mesh_asset, std::string> made;
+        std::darray<GLT::procmesh::socket>          sockets = default;
+        std::darray<std::math::aabb<f32>>           reads = default;
+        u64                                         content = 0;
+    }
+
+
+    // A build of a variant running on one of the cache's worker threads
+    struct variant_build {
+
+        u64                                         key = 0;
+        u64                                         session = 0;
+        bool                                        looks = false;          // a world-reading build (one at a time per session)
+        std::option<std::channel<GLT::procmesh::variant_result>> channel = std::none;
+        std::option<std::channel_receiver<GLT::procmesh::variant_result>> results = std::none;
+        std::option<std::thread_pool::task<void>>   task = std::none;
+    }
+
+
+    // A recipe file as the cache read it: its text parsed, when it was changed, a version bumped when it changes
+    struct recipe_file {
+
+        std::option<GLT::procmesh::recipe_asset>    recipe = std::none;
+        // a graph recipe's graph (its recipe's generator is "graph:" and the graph's key, so a change makes a new key)
+        std::option<std::shared_ptr<GLT::procmesh::graph_asset>> graph = std::none;
+        std::string                                 problem = default;      // why it can't be read
+        i64                                         modified = 0;
+        u64                                         version = 1;
+    }
+
+
+    // The variants made so far, the builds running and the recipe files read (GLT::game::services.mesh_variants)
+    struct variant_cache {
+
+        std::hash_map<u64, GLT::procmesh::variant>  variants = default;
+        std::darray<GLT::procmesh::variant_build>   builds = default;
+        std::hash_map<std::string, GLT::procmesh::recipe_file> recipes = default;
+        std::filesystem::path                       content_root = default;  // where recipes were last read from (include nodes read there too)
+        u64                                         builds_started = 0;     // every build ever started (tests count them)
+        u64                                         versions = 0;           // where the variants' versions come from
+        std::hash_map<std::string, u64>             contents = default;     // the content hash last provided per resident path
+        f64                                         clock = 0.0;            // seconds of passes seen
+        f64                                         recipes_checked = -10.0;
+        // the threads the builds run on (and graph recipes their nodes), made by the first build
+        std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        // the budget of a pass on the session's thread: seconds for taking finished builds and showing them on entities
+        // (at least one of each per pass; 0: no limit), and how many builds run at once (0: as many as the workers);
+        // what the budget put off to a later pass (counted for tests and the profiler)
+        f64                                         pass_budget = 0.002;
+        u32                                         max_running = 0;
+        u64                                         deferred = 0;
+        std::time::instant                          pass_started = std::time::instant::now();
+        u32                                         pass_work = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code
+    void register_components(mut std::ecs::world& world);
+
+
+    // One pass of the session `session` (any number that tells the sessions apart): finished builds taken (their meshes provided to `assets`), the recipe files looked at again now and
+    // then, the entities' keys worked out where something changed, builds started for the variants missing or out of
+    // date, and every entity whose variant is ready given its mesh, collider and sockets. `seconds`: the pass's real
+    // time; `simulating`: the session runs its game (on_load entities don't build again then)
+    void update_procedural_meshes(mut std::ecs::world& world, mut GLT::procmesh::generator_registry& generators,
+        mut std::asset::registry& assets, std::option<std::shared_ptr<GLT::render::mesh_processor>> processor,
+        mut GLT::procmesh::variant_cache& cache, u64 session, f32 seconds, bool simulating);
+
+
+    // How many builds run or wait to be taken, and how many entities wait for their first mesh (a loading screen waits
+    // for both to be 0)
+    usize pending_builds(GLT::procmesh::variant_cache& cache);
+    usize waiting_meshes(mut std::ecs::world& world);
+
+
+    // The key of `recipe` with the entity's settings `p`: what decides the mesh (the generator, the seed, the values
+    // set, the levels switch)
+    u64 variant_key(GLT::procmesh::recipe_asset& recipe, GLT::procmesh::procedural_mesh& p);
+
+
+    // The values `recipe` sets with `overrides` in place of its own (by name)
+    std::darray<GLT::procmesh::recipe_value> merged_values(GLT::procmesh::recipe_asset& recipe,
+        std::span<GLT::procmesh::recipe_value> overrides);
+
+
+    // Where the baked mesh of the recipe at `recipe_path` for `key` goes: next to the recipe, <name>_<key>.gmesh
+    std::string baked_path(std::str recipe_path, u64 key);
+
+
+    // Writes `mesh` as the content's .gmesh at `path` (replacing what is there) and `sockets` beside it
+    // (<path>.sockets); the mesh's id
+    std::result<std::uuid, std::string> write_baked(mut std::asset::registry& assets, std::str path,
+        GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets);
+
+
+    // Bakes every ready variant of the recipe at `recipe_path` (the ones the entities use); how many
+    std::result<usize, std::string> bake_variants(mut std::asset::registry& assets, mut GLT::procmesh::variant_cache& cache,
+        std::str recipe_path);
+
+
+    // Whether a material slot's name names a material: one with a ':' (added by code) or a .gmat or .gminst file
+    bool names_material(std::str slot);
+
+
+    // The sockets written beside a baked mesh at `path`; none when there is no such file
+    std::darray<GLT::procmesh::socket> read_sockets(std::asset::registry& assets, std::str path);
+
+
+    // The world's changes since the last pass in boxes, kept track of in its world_watch (the first call takes stock
+    // and reports nothing)
+    std::darray<GLT::procmesh::world_change> world_changes(mut std::ecs::world& world);
+
+
+    // Stops waiting for the running builds (they are joined); the game code is about to go or the engine stops
+    void finish_variant_builds(mut GLT::procmesh::variant_cache& cache);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // A mesh made by a recipe (see the top of this file)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.procedural_mesh" }
+    struct procedural_mesh {
+
+        @std::ui::label{ .text = "Recipe (.gpmesh)" }
+        std::string                                 recipe = default;       // content-relative
+        @std::ui::label{ .text = "Builds" }
+        GLT::procmesh::build_when                   when = GLT::procmesh::build_when::baked;
+        // parameters set on this entity in place of the recipe's (their texts as in the .gpmesh)
+        std::darray<GLT::procmesh::recipe_value>    overrides = default;
+        @std::ui::label{ .text = "Seed (0: the recipe's)" }
+        u64                                         seed = 0;
+        @std::ui::label{ .text = "Levels of detail" }
+        bool                                        levels = false;
+        GLT::procmesh::collision_kind               collision = GLT::procmesh::collision_kind::none;
+        // recipes that look around build in this order (lower first, then by entity): later ones see earlier results
+        i32                                         build_order = 0;
+    }
+
+
+    // On a child of an entity with a procedural_mesh: it hangs at the socket `name` of that mesh
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.mesh_socket" }
+    struct mesh_socket {
+
+        @std::ui::label{ .text = "Socket" }
+        std::string                                 name = default;
+    }
+
+
+    // What update_procedural_meshes knows of an entity: the settings and recipe version its key was worked out from,
+    // the key, and the variant version it was given
+    @std::ecs::transient
+    struct procedural_mesh_state {
+
+        GLT::procmesh::procedural_mesh              seen = default;
+        u64                                         recipe_version = 0;
+        u64                                         generation = 0xffffffffffffffff;
+        u64                                         key = 0;
+        bool                                        baked = false;          // shows the baked file
+        u64                                         applied = 0;            // the variant's version it was given (0: none)
+        std::string                                 problem = default;      // why it shows nothing new
+        u64                                         base_key = 0;           // the key of its recipe and values alone
+        bool                                        looks = false;          // its generator looks around
+        u64                                         world_epoch = 0;        // world changes it followed
+        u32                                         settle = 0;             // rebuilds in a row other procedural meshes caused
+    }
+
+
+    // What the world looked like for the change tracking of recipes that look around (one per world): the boxes of the
+    // things watched (world space), their meshes' own bounds, the height fields' samples
+    @std::ecs::resource
+    struct world_watch {
+
+        bool                                        started = false;
+        std::hash_map<u64, std::math::aabb<f32>>    boxes = default;
+        std::hash_map<u64, std::math::aabb<f32>>    mesh_bounds = default;
+        std::hash_map<u64, std::darray<f32>>        fields = default;
+    }
+
+
+    // A change of the world in a box, and whose (a procedural mesh's changes are told apart)
+    struct world_change {
+
+        std::math::aabb<f32>                        box = default;
+        u64                                         entity = 0;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

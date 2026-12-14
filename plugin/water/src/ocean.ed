@@ -1,0 +1,535 @@
+
+import std;
+import engine::render::material;
+import engine::render::water;
+
+
+
+namespace water {
+
+    // TYPES ===========================================================================================================
+
+    // SplitMix64: the waves' random numbers, the same on every machine for a seed
+    private struct random {
+
+        u64                                         state = 0;
+
+        f64 next() mut {
+
+            state = state +% 0x9e3779b97f4a7c15;
+            mut u64 z = state;
+            z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+            z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+            z = z ^ (z >> 31);
+            return cast::round<f64>(z >> 11) / 9007199254740992.0;
+        }
+
+
+        // A number of the normal distribution (mean 0, deviation 1), Box-Muller
+        f64 normal() mut {
+
+            f64 u = next().max(1.0e-12);
+            f64 v = next();
+            return std::math::sqrt(-2.0 * std::math::log(u)) * std::math::cos(std::math::rad_f64(std::math::tau_f64 * v));
+        }
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private f64 tanh(f64 x) {
+
+        f64 e = std::math::exp(2.0 * x.clamp(-20.0, 20.0));
+        return (e - 1.0) / (e + 1.0);
+    }
+
+
+    // `count` waves in fixed bands of length from `longest` down to `shortest` meters (the same bands for every wind, so
+    // the wind changes how high each band's wave is, never how long), spread around the wind (wider for the shorter
+    // ones), with the spectrum's heights
+    private std::darray<water::wave> waves_between(mut water::random& rng, u32 count, f64 longest, f64 shortest, f64 speed,
+        f64 fetch, f64 depth, f64 wind) {
+
+        mut std::darray<water::wave> out = default;
+        f64 k_low = std::math::tau_f64 / longest;
+        f64 ratio = std::math::pow(longest / shortest, 1.0 / cast::round<f64>(count));
+        f64 per_tile = water::tile / std::math::tau_f64;
+        for (u32 i : 0..count) {
+            f64 from = k_low * std::math::pow(ratio, cast::round<f64>(i));
+            f64 to = from * ratio;
+            f64 k = from + (to - from) * (0.3 + 0.4 * rng.next());
+            f64 omega_from = water::frequency(from, depth);
+            f64 omega_to = water::frequency(to, depth);
+            f64 omega = water::frequency(k, depth);
+            f64 amplitude = std::math::sqrt(2.0 * water::spectrum(omega, speed, fetch) * (omega_to - omega_from));
+            // longer waves follow the wind closely, short ones go every way
+            f64 spread = (0.45 * std::math::pow(k * 30.0 / std::math::tau_f64, 0.25)).clamp(0.25, 1.3);
+            f64 heading = wind + rng.normal() * spread;
+            mut std::math::vec2 n = std::math::vec2::make(
+                cast::round<f32>(std::math::round(k * std::math::cos(std::math::rad_f64(heading)) * per_tile)),
+                cast::round<f32>(std::math::round(k * std::math::sin(std::math::rad_f64(heading)) * per_tile)));
+            if (n.x == 0.0 && n.y == 0.0) { n.x = 1.0; }
+            // the wave number moved onto the tile's grid turns a little faster or slower
+            mut water::wave made = water::wave{ .n = n, .amplitude = cast::round<f32>(amplitude) };
+            made.omega = cast::round<f32>(water::frequency(water::wave_number(made), depth));
+            made.start = cast::round<f32>(rng.next() * std::math::tau_f64);
+            out.push(made);
+        }
+        return out;
+    }
+
+
+    // `count` material values `<name>_<i>` for `list` after `seconds` (missing ones stay flat)
+    private void add_waves(mut std::darray<GLT::render::parameter_override>& out, std::str name, std::span<water::wave> list, u32 count,
+        f64 seconds) {
+
+        for (usize i : 0..cast<usize>(count)) {
+            std::math::vec4 v = if (i < list.length()) {
+                std::math::vec4::make(list[i].n.x, list[i].n.y, list[i].amplitude, water::phase_at(list[i], seconds))
+            } else {
+                std::math::vec4::zero()
+            };
+            out.push(GLT::render::parameter_override{ .name = std::format(f"{name}_{i}"), .value = GLT::render::parameter_value::vector(v) });
+        }
+    }
+
+
+    // The waves' sideways moves at (x, z), relative to where they started
+    private std::math::vec2<f64> sideways(water::sea& s, f64 x, f64 z, f64 seconds) {
+
+        mut std::math::vec2<f64> moved = default;
+        // the breakers' crests lean (as core's water_height has them)
+        for (water::breaker& b : s.breakers) {
+            water::wave& w = s.waves[cast<usize>(b.wave)];
+            std::math::vec4 carrier = std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds));
+            f64 count = std::math::sqrt(cast<f64>(w.n.x) * cast<f64>(w.n.x) + cast<f64>(w.n.y) * cast<f64>(w.n.y));
+            f64 lean = GLT::render::breaker_lean(water::breaker_now(s, b, seconds), carrier, x, z);
+            moved.x += cast<f64>(w.n.x) / count * lean;
+            moved.y += cast<f64>(w.n.y) / count * lean;
+        }
+        for (water::wave& w : s.waves) {
+            f64 k = water::wave_number(w);
+            f64 kx = cast<f64>(w.n.x) * std::math::tau_f64 / water::tile;
+            f64 kz = cast<f64>(w.n.y) * std::math::tau_f64 / water::tile;
+            f64 theta = kx * x + kz * z - (cast<f64>(w.omega) * seconds + cast<f64>(w.start));
+            f64 q = cast<f64>(s.chop) * cast<f64>(w.amplitude) * std::math::sin(std::math::rad_f64(theta));
+            moved.x -= kx / k * q;
+            moved.y -= kz / k * q;
+        }
+        return moved;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    water::sea sea_of(water::ocean& o) {
+
+        f64 speed = cast<f64>(o.wind_speed).max(0.5);
+        f64 fetch = (cast<f64>(o.fetch) * 1000.0).max(100.0);
+        f64 depth = cast<f64>(o.depth).max(0.5);
+        f64 wind = std::math::pi_f64 / 180.0 * cast<f64>(o.wind_direction);
+        f64 peak = 22.0 * std::math::pow(water::gravity * water::gravity / (speed * fetch), 1.0 / 3.0);
+
+        // the surface's waves in fixed bands from 200 m down to 1.2 m (shorter ones are too small for the mesh), the
+        // ripples from there down to 5 cm: the spectrum only says how high each is
+        mut water::random rng = water::random{ .state = cast<u64>(o.seed) *% 0x2545f4914f6cdd1d +% 1 };
+        bool swell = o.swell_height > 0.0;
+        u32 wind_waves = if (swell) { water::wind_count } else { water::wind_count_alone };
+        mut water::sea s = water::sea{
+            .waves = water::waves_between(mut rng, wind_waves, water::longest_wave, water::shortest_wave, speed, fetch, depth, wind),
+            .ripples = water::waves_between(mut rng, water::ripple_count, water::shortest_wave, water::shortest_ripple, speed, fetch,
+                depth, wind),
+            .peak_length = cast::round<f32>(std::math::tau_f64 / water::wave_number_of(peak, depth))
+        };
+
+        // the swell: a long wave and two neighbours (longer and shorter, a little turned), first
+        if (swell) {
+            std::array<(f64, f64, f64), 3> parts = [(1.0, 1.0, 0.0), (1.3, 0.55, 9.0), (0.75, 0.4, -12.0)];
+            mut std::darray<water::wave> rolling = default;
+            for ((f64 longer, f64 share, f64 turned) : parts) {
+                f64 length = (cast<f64>(o.swell_length) * longer).max(2.0);
+                f64 heading = std::math::pi_f64 / 180.0 * (cast<f64>(o.swell_direction) + turned);
+                f64 per_tile = water::tile / length;
+                mut water::wave w = water::wave{
+                    .n = std::math::vec2::make(cast::round<f32>(std::math::round(std::math::cos(std::math::rad_f64(heading)) * per_tile)),
+                        cast::round<f32>(std::math::round(std::math::sin(std::math::rad_f64(heading)) * per_tile))),
+                    .amplitude = cast::round<f32>(cast<f64>(o.swell_height) * 0.5 * share)
+                };
+                if (w.n.x == 0.0 && w.n.y == 0.0) { w.n.x = 1.0; }
+                w.omega = cast::round<f32>(water::frequency(water::wave_number(w), depth));
+                w.start = cast::round<f32>(rng.next() * std::math::tau_f64);
+                rolling.push(w);
+            }
+            for (water::wave& w : s.waves) { rolling.push(w); }
+            s.waves = move rolling;
+        }
+
+        // the breakers: two trains along the wind (the second smaller and turned), each a wave and two side waves that
+        // make it travel in groups; after the swell, before the wind's waves
+        if (o.breaking > 0.0 && o.breaker_height > 0.0) {
+            mut water::random picks = water::random{ .state = cast<u64>(o.seed) *% 0x9e3779b97f4a7c15 +% 77 };
+            usize first = if (swell) { cast<usize>(water::swell_count) } else { 0 };
+            mut std::darray<water::wave> all = default;
+            for (usize i : 0..first) { all.push(s.waves[i]); }
+            std::array<(f64, f64), 2> trains = [(1.0, -9.0), (0.7, 14.0)];
+            f64 gain = cast<f64>(GLT::render::water_breaker{}.gain);
+            for ((f64 size, f64 turned) : trains) {
+                f64 height = cast<f64>(o.breaker_height) * size;
+                f64 length = (height * 9.0).clamp(8.0, 60.0);
+                f64 heading = wind + std::math::pi_f64 / 180.0 * turned;
+                f64 per_tile = water::tile / length;
+                mut water::wave carrier = water::wave{
+                    .n = std::math::vec2::make(cast::round<f32>(std::math::round(std::math::cos(std::math::rad_f64(heading)) * per_tile)),
+                        cast::round<f32>(std::math::round(std::math::sin(std::math::rad_f64(heading)) * per_tile))),
+                    .amplitude = cast::round<f32>(height / (2.0 * (1.0 + gain)))
+                };
+                if (carrier.n.x == 0.0 && carrier.n.y == 0.0) { carrier.n.x = 1.0; }
+                f64 k = water::wave_number(carrier);
+                f64 omega = water::frequency(k, depth);
+                carrier.omega = cast::round<f32>(omega);
+                carrier.start = cast::round<f32>(picks.next() * std::math::tau_f64);
+                f64 count = std::math::sqrt(cast<f64>(carrier.n.x) * cast<f64>(carrier.n.x) + cast<f64>(carrier.n.y) * cast<f64>(carrier.n.y));
+                f64 dx = cast<f64>(carrier.n.x) / count;
+                f64 dz = cast<f64>(carrier.n.y) / count;
+                // a group is five waves long and moves at the waves' group speed; a lobe is four waves along the crest,
+                // a little askew, and drifts slowly
+                mut std::math::vec2 group = std::math::vec2::make(cast::round<f32>(std::math::round(cast<f64>(carrier.n.x) / 5.0)),
+                    cast::round<f32>(std::math::round(cast<f64>(carrier.n.y) / 5.0)));
+                if (group.x == 0.0 && group.y == 0.0) {
+                    group = std::math::vec2::make(cast::round<f32>(std::math::round(dx)), cast::round<f32>(std::math::round(dz)));
+                }
+                f64 unit = std::math::tau_f64 / water::tile;
+                f64 group_speed = (water::frequency(k * 1.01, depth) - water::frequency(k * 0.99, depth)) / (k * 0.02);
+                f64 group_omega = group_speed * (cast<f64>(group.x) * dx + cast<f64>(group.y) * dz) * unit;
+                mut std::math::vec2 across = std::math::vec2::make(cast::round<f32>(std::math::round(-dz * count / 4.0 + dx * count / 40.0)),
+                    cast::round<f32>(std::math::round(dx * count / 4.0 + dz * count / 40.0)));
+                if (across.x == 0.0 && across.y == 0.0) { across = std::math::vec2::make(cast::round<f32>(-dz), cast::round<f32>(dx)); }
+                f64 across_omega = 0.3 * std::math::sqrt(cast<f64>(across.x) * cast<f64>(across.x) + cast<f64>(across.y) * cast<f64>(across.y)) * unit;
+                f64 group_start = picks.next() * std::math::tau_f64;
+                s.breakers.push(water::breaker{
+                    .wave = cast::truncate<u32>(all.length()),
+                    .group = group,
+                    .group_omega = cast::round<f32>(group_omega),
+                    .group_start = cast::round<f32>(group_start),
+                    .across = across,
+                    .across_omega = cast::round<f32>(across_omega),
+                    .across_start = cast::round<f32>(picks.next() * std::math::tau_f64),
+                    .seed = (o.seed *% 31 +% cast::truncate<u32>(s.breakers.length()) +% 1) % 65536
+                });
+                all.push(carrier);
+                // the side waves: one group vector more and less, turning that much faster and slower
+                all.push(water::wave{ .n = carrier.n + group, .amplitude = cast::round<f32>(cast<f64>(carrier.amplitude) * gain * 0.5),
+                    .omega = cast::round<f32>(omega + group_omega), .start = cast::round<f32>(cast<f64>(carrier.start) + group_start) });
+                all.push(water::wave{ .n = carrier.n - group, .amplitude = cast::round<f32>(cast<f64>(carrier.amplitude) * gain * 0.5),
+                    .omega = cast::round<f32>(omega - group_omega), .start = cast::round<f32>(cast<f64>(carrier.start) - group_start) });
+            }
+            for (usize i : first..s.waves.length()) { all.push(s.waves[i]); }
+            s.waves = move all;
+            s.breaking = o.breaking.clamp(0.0, 1.0);
+        }
+
+        // the crests lean until the steepest point would fold over (times the choppiness)
+        mut f64 steepness = 0.0;
+        mut f64 heights = 0.0;
+        for (water::wave& w : s.waves) {
+            steepness += water::wave_number(w) * cast<f64>(w.amplitude);
+            heights += cast<f64>(w.amplitude);
+        }
+        s.chop = cast::round<f32>(cast<f64>(o.choppiness.clamp(0.0, 1.0)) / steepness.max(1.0e-6));
+        s.heights = cast::round<f32>(heights);
+        return s;
+    }
+
+
+    bool same_waves(water::ocean& a, water::ocean& b) {
+
+        return a.wind_speed == b.wind_speed && a.wind_direction == b.wind_direction && a.fetch == b.fetch &&
+            a.depth == b.depth && a.choppiness == b.choppiness && a.seed == b.seed && a.swell_height == b.swell_height &&
+            a.swell_length == b.swell_length && a.swell_direction == b.swell_direction && a.breaking == b.breaking &&
+            a.breaker_height == b.breaker_height;
+    }
+
+
+    water::ocean with_preset(water::ocean o, water::preset p) {
+
+        mut water::ocean out = o;
+        out.preset = p;
+        // wind (m/s), fetch (km), depth (m), choppiness, swell height (m), swell length (m)
+        // water colour, absorption, glow colour, glow, sky at the horizon and overhead, roughness, foam, foam start
+        match (p) {
+            water::preset::custom => return o,
+            water::preset::open_ocean => {
+                out.wind_speed = 9.0; out.fetch = 30.0; out.depth = 40.0; out.choppiness = 0.85;
+                out.swell_height = 0.8; out.swell_length = 70.0;
+                out.breaking = 0.4; out.breaker_height = 1.6;
+                out.water_color = std::math::vec3::make(0.0, 0.055, 0.10);
+                out.absorption = std::math::vec3::make(0.40, 0.075, 0.055);
+                out.glow_color = std::math::vec3::make(0.0, 0.30, 0.24); out.glow = 0.35;
+                out.sky_horizon = std::math::vec3::make(0.36, 0.52, 0.78); out.sky_zenith = std::math::vec3::make(0.16, 0.34, 0.72);
+                out.roughness = 0.08; out.foam = 0.6; out.foam_start = 0.45; out.foam_size = 4.0;
+            },
+            water::preset::tropical => {
+                out.wind_speed = 6.0; out.fetch = 10.0; out.depth = 12.0; out.choppiness = 0.75;
+                out.swell_height = 0.5; out.swell_length = 50.0;
+                out.breaking = 0.3; out.breaker_height = 1.0;
+                out.water_color = std::math::vec3::make(0.0, 0.11, 0.15);
+                out.absorption = std::math::vec3::make(0.36, 0.055, 0.07);
+                out.glow_color = std::math::vec3::make(0.0, 0.42, 0.33); out.glow = 0.45;
+                out.sky_horizon = std::math::vec3::make(0.42, 0.60, 0.82); out.sky_zenith = std::math::vec3::make(0.18, 0.40, 0.76);
+                out.roughness = 0.07; out.foam = 0.5; out.foam_start = 0.5; out.foam_size = 3.0;
+            },
+            water::preset::calm_lagoon => {
+                out.wind_speed = 3.0; out.fetch = 2.0; out.depth = 6.0; out.choppiness = 0.5;
+                out.swell_height = 0.12; out.swell_length = 35.0;
+                out.breaking = 0.0; out.breaker_height = 0.5;
+                out.water_color = std::math::vec3::make(0.0, 0.16, 0.18);
+                out.absorption = std::math::vec3::make(0.32, 0.045, 0.06);
+                out.glow_color = std::math::vec3::make(0.02, 0.45, 0.38); out.glow = 0.3;
+                out.sky_horizon = std::math::vec3::make(0.45, 0.62, 0.82); out.sky_zenith = std::math::vec3::make(0.20, 0.42, 0.78);
+                out.roughness = 0.05; out.foam = 0.2; out.foam_start = 0.6; out.foam_size = 2.0;
+            },
+            water::preset::choppy_bay => {
+                out.wind_speed = 13.0; out.fetch = 8.0; out.depth = 20.0; out.choppiness = 0.9;
+                out.swell_height = 0.3; out.swell_length = 40.0;
+                out.breaking = 0.6; out.breaker_height = 1.2;
+                out.water_color = std::math::vec3::make(0.01, 0.065, 0.085);
+                out.absorption = std::math::vec3::make(0.42, 0.10, 0.08);
+                out.glow_color = std::math::vec3::make(0.02, 0.26, 0.22); out.glow = 0.3;
+                out.sky_horizon = std::math::vec3::make(0.40, 0.52, 0.68); out.sky_zenith = std::math::vec3::make(0.20, 0.34, 0.60);
+                out.roughness = 0.12; out.foam = 0.85; out.foam_start = 0.35; out.foam_size = 5.0;
+            },
+            water::preset::storm => {
+                out.wind_speed = 20.0; out.fetch = 200.0; out.depth = 60.0; out.choppiness = 0.95;
+                out.swell_height = 3.0; out.swell_length = 160.0;
+                out.breaking = 0.7; out.breaker_height = 3.5;
+                out.water_color = std::math::vec3::make(0.015, 0.04, 0.05);
+                out.absorption = std::math::vec3::make(0.45, 0.14, 0.12);
+                out.glow_color = std::math::vec3::make(0.03, 0.20, 0.18); out.glow = 0.2;
+                out.sky_horizon = std::math::vec3::make(0.40, 0.44, 0.48); out.sky_zenith = std::math::vec3::make(0.22, 0.26, 0.30);
+                out.roughness = 0.18; out.foam = 1.0; out.foam_start = 0.3; out.foam_size = 8.0;
+            },
+        }
+        return out;
+    }
+
+
+    water::ocean with_material_look(water::ocean o, std::span<GLT::render::parameter_override> values,
+        std::span<GLT::render::parameter_override> written) {
+
+        mut water::ocean out = o;
+        for (GLT::render::parameter_override& now : values) {
+            std::math::vec4 v = match (now.value) {
+                GLT::render::parameter_value::vector(x) => x,
+                _ => continue,
+            };
+            mut bool edited = false;
+            for (GLT::render::parameter_override& before : written) {
+                if (before.name.as_str() != now.name.as_str()) { continue; }
+                edited = match (before.value) {
+                    GLT::render::parameter_value::vector(x) => x != v,
+                    _ => false,
+                };
+            }
+            if (!edited) { continue; }
+            std::str name = now.name.as_str();
+            std::math::vec3 rgb = std::math::vec3::make(v.x.max(0.0), v.y.max(0.0), v.z.max(0.0));
+            if (name == "water_color") { out.water_color = rgb; }
+            else if (name == "glow_color") { out.glow_color = rgb; }
+            else if (name == "sky_horizon") { out.sky_horizon = rgb; }
+            else if (name == "sky_zenith") { out.sky_zenith = rgb; }
+            else if (name == "absorption") { out.absorption = rgb; }
+            else if (name == "look") {
+                out.glow = v.x.clamp(0.0, 2.0);
+                out.roughness = v.y.clamp(0.02, 1.0);
+                out.foam = v.z.clamp(0.0, 1.0);
+            }
+        }
+        return out;
+    }
+
+
+    f64 wave_number(water::wave& w) {
+
+        f64 nx = cast<f64>(w.n.x);
+        f64 nz = cast<f64>(w.n.y);
+        return std::math::sqrt(nx * nx + nz * nz) * std::math::tau_f64 / water::tile;
+    }
+
+
+    f64 frequency(f64 k, f64 depth) {
+
+        return std::math::sqrt(water::gravity * k * water::tanh(k * depth));
+    }
+
+
+    f64 wave_number_of(f64 omega, f64 depth) {
+
+        // Newton's method from the deep water answer (it converges in a few steps for any depth)
+        mut f64 k = (omega * omega / water::gravity).max(1.0e-9);
+        for (u32 i : 0..12) {
+            f64 t = water::tanh(k * depth);
+            f64 f = water::gravity * k * t - omega * omega;
+            f64 slope = water::gravity * (t + k * depth * (1.0 - t * t));
+            k = (k - f / slope).max(1.0e-9);
+        }
+        return k;
+    }
+
+
+    f64 spectrum(f64 omega, f64 speed, f64 fetch) {
+
+        f64 g = water::gravity;
+        f64 peak = 22.0 * std::math::pow(g * g / (speed * fetch), 1.0 / 3.0);
+        f64 alpha = 0.076 * std::math::pow(speed * speed / (fetch * g), 0.22);
+        f64 sigma = if (omega <= peak) { 0.07 } else { 0.09 };
+        f64 r = std::math::exp(-(omega - peak) * (omega - peak) / (2.0 * sigma * sigma * peak * peak));
+        f64 ratio = peak / omega;
+        return alpha * g * g / std::math::pow(omega, 5.0) * std::math::exp(-1.25 * ratio * ratio * ratio * ratio) *
+            std::math::pow(3.3, r);
+    }
+
+
+    water::surface_point sample(water::sea& s, f64 x, f64 z, f64 seconds) {
+
+        // the point the waves move over (x, z): x0 + sideways(x0) = x, found by a few fixed point steps
+        mut f64 x0 = x;
+        mut f64 z0 = z;
+        u32 steps = if (s.breakers.is_empty()) { 5 } else { 10 };
+        f64 step = if (s.breakers.is_empty()) { 1.0 } else { 0.6 };
+        for (u32 i : 0..steps) {
+            std::math::vec2<f64> moved = water::sideways(s, x0, z0, seconds);
+            x0 += (x - moved.x - x0) * step;
+            z0 += (z - moved.y - z0) * step;
+        }
+
+        mut f64 height = 0.0;
+        mut std::math::vec3<f64> along_x = std::math::vec3<f64>::make(1.0, 0.0, 0.0);
+        mut std::math::vec3<f64> along_z = std::math::vec3<f64>::make(0.0, 0.0, 1.0);
+        mut std::math::vec3<f64> velocity = default;
+        for (water::wave& w : s.waves) {
+            f64 k = water::wave_number(w);
+            f64 kx = cast<f64>(w.n.x) * std::math::tau_f64 / water::tile;
+            f64 kz = cast<f64>(w.n.y) * std::math::tau_f64 / water::tile;
+            f64 dx = kx / k;
+            f64 dz = kz / k;
+            f64 a = cast<f64>(w.amplitude);
+            f64 q = cast<f64>(s.chop) * a;
+            f64 omega = cast<f64>(w.omega);
+            f64 theta = kx * x0 + kz * z0 - (omega * seconds + cast<f64>(w.start));
+            f64 c = std::math::cos(std::math::rad_f64(theta));
+            f64 sn = std::math::sin(std::math::rad_f64(theta));
+            height += a * c;
+            along_x += std::math::vec3<f64>::make(-q * k * dx * dx * c, -a * k * dx * sn, -q * k * dx * dz * c);
+            along_z += std::math::vec3<f64>::make(-q * k * dx * dz * c, -a * k * dz * sn, -q * k * dz * dz * c);
+            velocity += std::math::vec3<f64>::make(dx * q * omega * c, a * omega * sn, dz * q * omega * c);
+        }
+        return water::surface_point{
+            .height = height,
+            .normal = std::math::normalize(std::math::cross(along_z, along_x)).to<f32>(),
+            .velocity = velocity.to<f32>()
+        };
+    }
+
+
+    f32 phase_at(water::wave& w, f64 seconds) {
+
+        f64 turned = cast<f64>(w.omega) * seconds + cast<f64>(w.start);
+        return cast::round<f32>(turned - std::math::floor(turned / std::math::tau_f64) * std::math::tau_f64);
+    }
+
+
+    std::darray<GLT::render::parameter_override> material_values(water::ocean& o, water::sea& s, std::math::vec3<f64> center,
+        u32 cells, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight) {
+
+        mut std::darray<GLT::render::parameter_override> out = default;
+        std::math::vec3<f64> in_tiles = std::math::vec3<f64>::make(std::math::floor(center.x / water::tile),
+            std::math::floor(center.y / water::tile), std::math::floor(center.z / water::tile));
+        std::math::vec3<f64> inside = center - in_tiles * water::tile;
+        f32 strength = std::math::length(sunlight);
+        std::math::vec3 sun_rgb = if (strength > 0.0) { sunlight / strength } else { std::math::vec3::zero() };
+        f32 wind = std::math::pi / 180.0 * o.wind_direction;
+        std::array<(std::static_str, std::math::vec4), 12> vectors = [
+            ("area", std::math::vec4::make(cast::round<f32>(inside.x), cast::round<f32>(inside.z), o.size.max(1.0) * 0.5,
+                cast::round<f32>(inside.y))),
+            ("area_tile", std::math::vec4::make(cast::round<f32>(in_tiles.x), cast::round<f32>(in_tiles.z), cast::round<f32>(in_tiles.y), 0.0)),
+            ("shape", std::math::vec4::make(cast::round<f32>(cells), s.heights.max(0.001), s.chop, o.foam_start)),
+            ("sun", std::math::vec4::make(to_sun.x, to_sun.y, to_sun.z, strength)),
+            ("sun_color", std::math::vec4::make(sun_rgb.x, sun_rgb.y, sun_rgb.z, 1.0)),
+            ("water_color", std::math::vec4::make(o.water_color.x, o.water_color.y, o.water_color.z, 1.0)),
+            ("glow_color", std::math::vec4::make(o.glow_color.x, o.glow_color.y, o.glow_color.z, 1.0)),
+            ("sky_horizon", std::math::vec4::make(o.sky_horizon.x, o.sky_horizon.y, o.sky_horizon.z, 1.0)),
+            ("sky_zenith", std::math::vec4::make(o.sky_zenith.x, o.sky_zenith.y, o.sky_zenith.z, 1.0)),
+            ("absorption", std::math::vec4::make(o.absorption.x, o.absorption.y, o.absorption.z, 0.0)),
+            ("look", std::math::vec4::make(o.glow, o.roughness, o.foam, 0.0)),
+            ("foam_shape", std::math::vec4::make(std::math::cos(std::math::rad(wind)), std::math::sin(std::math::rad(wind)),
+                o.foam_size.max(0.5), o.choppiness.clamp(0.0, 1.0))),
+        ];
+        for ((std::static_str name, std::math::vec4 v) : vectors) {
+            out.push(GLT::render::parameter_override{ .name = std::string::from(name), .value = GLT::render::parameter_value::vector(v) });
+        }
+
+        // the breakers where their groups are now (none: flat)
+        for (usize i : 0..cast<usize>(water::breaker_count)) {
+            mut std::math::vec4 a = std::math::vec4::make(-1.0, 0.0, 0.0, 0.0);
+            mut std::math::vec4 b = std::math::vec4::zero();
+            mut std::math::vec4 c = std::math::vec4::zero();
+            if (i < s.breakers.length()) {
+                GLT::render::water_breaker now = water::breaker_now(s, s.breakers[i], seconds);
+                water::wave& carrier = s.waves[cast<usize>(now.wave)];
+                a = std::math::vec4::make(cast::round<f32>(now.wave), now.group.x, now.group.y, now.group_phase);
+                b = std::math::vec4::make(now.across.x, now.across.y, now.across_phase, now.share);
+                c = std::math::vec4::make(now.group_turns, now.across_turns, s.breakers[i].group_omega / carrier.omega.max(1.0e-3),
+                    cast::round<f32>(now.seed % 65536));
+            }
+            out.push(GLT::render::parameter_override{ .name = std::format(f"breaker_{i}"), .value = GLT::render::parameter_value::vector(a) });
+            out.push(GLT::render::parameter_override{ .name = std::format(f"breaker_{i}_b"), .value = GLT::render::parameter_value::vector(b) });
+            out.push(GLT::render::parameter_override{ .name = std::format(f"breaker_{i}_c"), .value = GLT::render::parameter_value::vector(c) });
+        }
+        mut std::math::vec4 times = std::math::vec4::make(1.0, 1.0, GLT::render::water_breaker{}.gain, 0.0);
+        if (s.breakers.length() > 0) { times.x = s.waves[cast<usize>(s.breakers[0].wave)].omega; }
+        if (s.breakers.length() > 1) { times.y = s.waves[cast<usize>(s.breakers[1].wave)].omega; }
+        out.push(GLT::render::parameter_override{ .name = std::string::from("breaker_times"), .value = GLT::render::parameter_value::vector(times) });
+        out.push(GLT::render::parameter_override{ .name = std::string::from("breaker_shape"), .value = GLT::render::parameter_value::vector(
+            std::math::vec4::make(cast::round<f32>(GLT::render::breaker_sharpness), cast::round<f32>(GLT::render::breaker_shear),
+                cast::round<f32>(GLT::render::breaker_lip), cast::round<f32>(GLT::render::breaker_curl))) });
+        // the waves where they are now
+        water::add_waves(mut out, "wave", s.waves.as_span(), water::wave_count, seconds);
+        water::add_waves(mut out, "ripple", s.ripples.as_span(), water::ripple_count, seconds);
+        return out;
+    }
+
+
+    GLT::render::water_volume volume_of(water::ocean& o, water::sea& s, std::math::vec3<f64> center, f64 seconds) {
+
+        mut GLT::render::water_volume v = GLT::render::water_volume{
+            .center = center,
+            .half_size = o.size.max(1.0) * 0.5,
+            .absorption = o.absorption,
+            .scatter = o.water_color,
+            .caustics = o.caustics,
+            .chop = s.chop
+        };
+        for (water::wave& w : s.waves) { v.waves.push(std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds))); }
+        for (water::breaker& b : s.breakers) { v.breakers.push(water::breaker_now(s, b, seconds)); }
+        return v;
+    }
+
+
+    GLT::render::water_breaker breaker_now(water::sea& s, water::breaker& b, f64 seconds) {
+
+        f64 group = (cast<f64>(b.group_omega) * seconds + cast<f64>(b.group_start)) / std::math::tau_f64;
+        f64 across = (cast<f64>(b.across_omega) * seconds + cast<f64>(b.across_start)) / std::math::tau_f64;
+        f64 group_whole = std::math::floor(group);
+        f64 across_whole = std::math::floor(across);
+        return GLT::render::water_breaker{
+            .wave = b.wave,
+            .group = b.group,
+            .group_phase = cast::round<f32>((group - group_whole) * std::math::tau_f64),
+            .group_turns = cast::round<f32>(group_whole - std::math::floor(group_whole / 4096.0) * 4096.0),
+            .across = b.across,
+            .across_phase = cast::round<f32>((across - across_whole) * std::math::tau_f64),
+            .across_turns = cast::round<f32>(across_whole - std::math::floor(across_whole / 4096.0) * 4096.0),
+            .share = s.breaking,
+            .seed = b.seed
+        };
+    }
+
+}

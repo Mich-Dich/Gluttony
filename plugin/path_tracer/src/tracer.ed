@@ -378,10 +378,18 @@ namespace path_tracer {
 
             mut std::option<GLT::render::environment> surroundings = std::none;
             ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
-                if (surroundings.is_none()) { surroundings = std::some(env); }
+                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
             });
-            environment = surroundings;
-            // the sky a plugin provides: taken again when it is a new one
+            // the background (sky = material), resolved now; drawn into its cube in record
+            background_material = match (surroundings) {
+                std::some(env) => if (env.sky == GLT::render::sky_kind::material) {
+                    background_size = env.background_resolution;
+                    std::some(ctx.services.materials.find(env.background.as_str()))
+                } else { std::none },
+                std::none => std::none,
+            };
+            environment = surroundings.clone();
+            // the sky code provides: taken again when it is a new one
             if (ctx.world.has_resource<GLT::render::sky_cubemap>()) {
                 GLT::render::sky_cubemap& provided = ctx.world.resource<GLT::render::sky_cubemap>();
                 if (provided.version != sky_taken) {
@@ -514,6 +522,9 @@ namespace path_tracer {
         std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload
         u64                                                     sky_taken = 0;                  // the version of the last one taken
         bool                                                    sky_provided = false;
+        // the environment's background material this frame (sky = material) and its cube's size
+        std::option<std::shared_ptr<GLT::render::material_instance>> background_material = std::none;
+        u32                                                     background_size = 1024;
         GLT::render::camera                                     view_camera = default;
         std::math::mat4x3                                       camera_world = default;
         GLT::render::post_process                               camera_post = default;          // the active camera's post_process (or the defaults)
@@ -1310,6 +1321,8 @@ namespace path_tracer {
                             .frame = frames_drawn,
                         };
                         mut std::result<void, std::string> done = path_tracer::prepare_instances(g, mut s, mut ictx, placements.as_span());
+                        if (done.is_ok()) { done = path_tracer::prepare_background(g, mut s, mut ictx, background_material.clone(), background_size); }
+                        if (s.background_pending) { restart = true; }   // a new background: the image starts again
                         match (s.preview.clone()) {
                             std::some(job) => {
                                 if (done.is_ok()) {
@@ -1502,8 +1515,9 @@ namespace path_tracer {
             mut std::math::mat4x3 rotation = camera_world;
             rotation.c3 = std::math::vec3::make(0.0, 0.0, 0.0);
 
-            GLT::render::environment env = environment.value_or(GLT::render::environment{});
-            bool cube_sky = env.sky == GLT::render::sky_kind::provided && sky_provided;
+            GLT::render::environment env = environment.clone().value_or(GLT::render::environment{});
+            bool cube_sky = (env.sky == GLT::render::sky_kind::provided && sky_provided)
+                || (env.sky == GLT::render::sky_kind::material && s.background_active && environment.is_some());
             std::math::vec3 above = if (environment.is_some()) { env.ambient_above * env.ambient_intensity }
                 else { std::math::vec3::make(0.03, 0.035, 0.045) };
             std::math::vec3 below = if (environment.is_some()) { env.ambient_below * env.ambient_intensity }

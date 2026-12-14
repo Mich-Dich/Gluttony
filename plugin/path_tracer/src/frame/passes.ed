@@ -142,6 +142,8 @@ namespace path_tracer {
             };
             if (scene == 0) { return; }
             u64 frame = if (preview) { st.slots[at].preview_globals.address() } else { st.slots[at].globals.address() };
+            if (st.pipeline.is_none()) { return; }
+            path_tracer::record_background(mut st, ctx.vk(), ctx.commands());
             match (st.pipeline) {
                 std::some(p) => p.bind(ctx.commands()),
                 std::none => return,
@@ -151,7 +153,7 @@ namespace path_tracer {
             st.slots[at].sets.write_structure(set, 0, scene);
             path_tracer::write_storage(mut st, mut ctx, set, 1, used_noisy);
             path_tracer::write_storage(mut st, mut ctx, set, 2, used_first);
-            st.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.sky_cube.view(),
+            st.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, path_tracer::sky_view_of(st),
                 st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             path_tracer::write_storage(mut st, mut ctx, set, 4, used_geometry);
             path_tracer::write_storage(mut st, mut ctx, set, 5, used_albedo);
@@ -378,6 +380,68 @@ namespace path_tracer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    void record_background(mut path_tracer::render_state& st, vk::functions<GLT::platform::vulkan>& f, u64 commands) {
+
+        if (!st.background_pending) { return; }
+        st.background_pending = false;
+        u64 layout = match (st.background_layout) {
+            std::some(l) => l.handle(),
+            std::none => return,
+        };
+        u64 set_layout = match (st.background_set) {
+            std::some(l) => l.handle(),
+            std::none => return,
+        };
+        u64 block = match (st.background_block) {
+            std::some(b) => b.address(),
+            std::none => return,
+        };
+        if (st.background_pipeline >= st.background_pipelines.length()) { return; }
+        mut u64 image = 0;
+        mut u64 view = 0;
+        mut u32 size = 0;
+        match (st.background_cube) {
+            std::some(cube) => {
+                image = cube.handle();
+                view = cube.view();
+                size = cube.desc().width;
+            },
+            std::none => return,
+        }
+        vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 6 };
+        vk::image_barrier(f, commands, image, all, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_GENERAL,
+            vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        st.background_pipelines[st.background_pipeline].bind(commands);
+        st.table.bind(commands, vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0);
+        usize at = cast<usize>(st.slot);
+        u64 set = st.slots[at].sets.allocate(set_layout);
+        st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, view, 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+        unsafe { f.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr); }
+        path_tracer::background_constants c = path_tracer::background_constants{ .block = block, .size = size };
+        match (st.background_layout) {
+            std::some(l) => l.push(commands, c),
+            std::none => {},
+        }
+        unsafe { f.vkCmdDispatch(commands, (size + 7) / 8, (size + 7) / 8, 6); }
+        vk::image_barrier(f, commands, image, all, vk::VK_IMAGE_LAYOUT_GENERAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+
+
+    // The sky's cube this frame: the background material's when it is the sky, else the world's sky_cubemap
+    private u64 sky_view_of(path_tracer::render_state& st) {
+
+        if (st.background_active) {
+            match (st.background_cube) {
+                std::some(cube) => return cube.view(),
+                std::none => {},
+            }
+        }
+        return st.sky_cube.view();
+    }
+
+
     std::result<void, std::string> record_hosted_lighting(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
         u64 commands, u64 buffer, u32 width, u32 height) {
 
@@ -399,6 +463,7 @@ namespace path_tracer {
         unsafe { g.vk().vkCmdPipelineBarrier2(commands, &before); }
         bool ready = scene != 0 && s.pipeline.is_some() && s.table_of_groups.is_some();
         if (ready) {
+            path_tracer::record_background(mut s, g.vk(), commands);
             match (s.pipeline) {
                 std::some(p) => p.bind(commands),
                 std::none => {},
@@ -406,7 +471,7 @@ namespace path_tracer {
             s.table.bind(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 0);
             u64 set = s.slots[at].sets.allocate(s.trace_set.handle());
             s.slots[at].sets.write_structure(set, 0, scene);
-            s.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, s.sky_cube.view(),
+            s.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, path_tracer::sky_view_of(s),
                 s.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             unsafe {
                 g.vk().vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 1, 1, &set,

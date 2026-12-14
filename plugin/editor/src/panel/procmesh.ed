@@ -1,0 +1,3395 @@
+import std;
+import engine::render::scene;
+import engine::render::mesh;
+import engine::render::material;
+import engine::game::services;
+import engine::script::script;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::output;
+import engine::procmesh::component;
+import engine::procmesh::world;
+import engine::procmesh::graph;
+import engine::procmesh::nodes;
+import engine::procmesh::convert;
+import engine::graph::runtime;
+import engine::graph::expression;
+import engine::graph::look;
+import engine::settings::registry;
+import app::state;
+import ui::skin;
+import ui::widgets;
+import panel::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // A build that runs longer than this (seconds) is stopped by a newer change; a shorter one is let finish, so a
+    // dragged slider still shows results
+    private compile_time f64 procmesh_patience = 0.25;
+
+    private compile_time f64 procmesh_code_poll = 1.0;             // seconds between looks at the module's files
+
+    private compile_time f32 sheet_row = 22.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A corner of the edges' lines
+    private struct wire_vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec4                             color = default;
+    }
+
+
+    // What a column of the Spreadsheet shows: the element's index, a fixed value of the geometry, a component of an
+    // attribute, or the groups the element is in
+    private enum column_kind : u8 {
+
+        index = 0,
+        position,                                   // component `component` of the point's position
+        point,                                      // the vertex's point
+        size,                                       // the primitive's vertex count
+        closed,                                     // the primitive is a polygon (else an open polyline)
+        attribute,
+        groups,
+    }
+
+
+    // A pin of a node's row in the Graph: its number, label and look (pin 0: none on that side)
+    private struct pin_row {
+
+        u64                                         pin = 0;
+        std::string                                 label = default;
+        std::ui::nodes::pin_style                   style = default;
+    }
+
+
+    private struct sheet_column {
+
+        std::string                                 title = default;
+        GLT::editor::column_kind                    kind = GLT::editor::column_kind::index;
+        u32                                         attribute = 0;
+        u32                                         component = 0;
+        f32                                         width = 80.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // DOCUMENTS -------------------------------------------------------------------------------------------------------
+
+    // The recipe at the content-relative `path` read and opened, its module found; told in the status bar when it
+    // can't be read
+    private void load_procmesh(mut GLT::editor::state& st, std::str path) {
+
+        std::filesystem::path file = st.content_root / path;
+        std::string text = match (std::filesystem::read_text(file)) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                GLT::editor::notify(mut st, std::format(f"{path} can't be read").as_str(), true);
+                return;
+            },
+        };
+        if (path.ends_with(".gpgraph")) {
+            GLT::procmesh::graph_asset graph = match (GLT::procmesh::parse_graph(text.as_str())) {
+                std::ok(g) => g.clone(),
+                std::error(p) => {
+                    GLT::editor::notify(mut st, std::format(f"{path}: line {p.line}: {p.message.as_str()}").as_str(), true);
+                    return;
+                },
+            };
+            mut GLT::editor::procmesh_document gd = GLT::editor::procmesh_document{
+                .path = std::string::from(path),
+                .content_root = st.content_root / "",
+                .sheet = st.procmesh.first_sheet,
+                .saved = GLT::procmesh::write_graph(graph),
+                .recipe = GLT::procmesh::recipe_asset{ .generator = GLT::procmesh::graph_generator(graph), .seed = graph.seed },
+                .is_graph = true,
+                .picked = graph.display,
+                .graph = move graph,
+            };
+            if (st.procmesh.first_pick != 0) {
+                if (gd.graph.index_of(st.procmesh.first_pick).is_some()) { gd.picked = st.procmesh.first_pick; }
+            }
+            gd.graph_view.selected.push(gd.picked);
+            gd.convert_request = std::take(mut st.procmesh.first_convert);
+            gd.menu_first = std::take(mut st.procmesh.first_menu);
+            st.procmesh.open.push(move gd);
+            st.procmesh.active = st.procmesh.open.length() - 1;
+            return;
+        }
+        GLT::procmesh::recipe_asset recipe = match (GLT::procmesh::parse_recipe(text.as_str())) {
+            std::ok(r) => move r,
+            std::error(p) => {
+                GLT::editor::notify(mut st, std::format(f"{path}: line {p.line}: {p.message.as_str()}").as_str(), true);
+                return;
+            },
+        };
+        mut GLT::editor::procmesh_document d = GLT::editor::procmesh_document{
+            .path = std::string::from(path),
+            .sheet = st.procmesh.first_sheet,
+            .test_scene = st.procmesh.first_scene,
+            .saved = GLT::procmesh::write_recipe(recipe),
+            .recipe = move recipe,
+        };
+        GLT::editor::find_module(mut d, st.project_root);
+        st.procmesh.open.push(move d);
+        st.procmesh.active = st.procmesh.open.length() - 1;
+    }
+
+
+    // The files of the recipe's module: code/src/mesh/<generator>.edh/.ed, else the .ed of code/src that names the
+    // generator (and the .edh beside it)
+    private void find_module(mut GLT::editor::procmesh_document& d, std::filesystem::path& project) {
+
+        std::filesystem::path code = project / "code";
+        std::string name = d.recipe.generator.clone();
+        mut std::string body_rel = std::format(f"src/mesh/{name.as_str()}.ed");
+        if (!std::filesystem::exists(code / body_rel.as_str())) {
+            std::string named = std::format(f"\"{name.as_str()}\"");
+            match (std::filesystem::walk_all(code / "src", std::filesystem::walk_options{ .include_directories = false })) {
+                std::ok(entries) => {
+                    for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                        std::str p = e.path.as_str();
+                        if (!p.ends_with(".ed") && !p.ends_with(".edh")) { continue; }
+                        match (std::filesystem::read_text(e.path)) {
+                            std::ok(text) => {
+                                if (text.as_str().contains(named.as_str()) && text.as_str().contains("procmesh::generator")) {
+                                    std::str whole = p.slice(code.as_str().length() + 1, p.length());
+                                    body_rel = if (whole.ends_with(".edh")) {
+                                        std::string::from(whole.slice(0, whole.length() - 1))
+                                    } else { std::string::from(whole) };
+                                }
+                            },
+                            std::error(_) => {},
+                        }
+                    }
+                },
+                std::error(_) => {},
+            }
+        }
+        d.body_rel = body_rel.clone();
+        d.header_rel = std::format(f"{body_rel.as_str()}h");
+        d.body_file = std::string::from((code / d.body_rel.as_str()).as_str());
+        d.header_file = std::string::from((code / d.header_rel.as_str()).as_str());
+        d.header_time = 0;
+        d.body_time = 0;
+        d.code_checked = -10.0;
+    }
+
+
+    // The generator looked up again when the registry changed: its parameters, and their values from the recipe (the
+    // defaults for the others); a build is wanted then
+    private void refresh_generator(mut GLT::editor::procmesh_document& d, GLT::procmesh::generator_registry& generators) {
+
+        u64 generation = generators.generation();
+        if (d.generation == generation) { return; }
+        d.generation = generation;
+        match (generators.find(d.recipe.generator.as_str())) {
+            std::some(table) => {
+                d.found = true;
+                d.looks = table.looks_around;
+                d.parameters = table.parameters.clone();
+                d.description = table.description.clone();
+                d.problems.clear();
+                d.values = GLT::editor::values_for(table, d.recipe, mut d.problems);
+                d.build_wanted = true;
+            },
+            std::none => {
+                d.found = false;
+                d.parameters.clear();
+                d.values.clear();
+                d.problems.clear();
+            },
+        }
+    }
+
+
+    // Every parameter's value: the recipe's where it sets one, else the generator's default
+    private std::darray<GLT::script::field_value> values_for(GLT::procmesh::generator_table& table,
+        GLT::procmesh::recipe_asset& recipe, mut std::darray<std::string>& problems) {
+
+        std::darray<GLT::script::field_value> given = GLT::procmesh::values_of(table, recipe, mut problems);
+        mut std::darray<GLT::script::field_value> out = (table.defaults)();
+        {
+            for (mut GLT::script::field_value& v : out.as_mut_span()) {
+                for (GLT::script::field_value& g : given) {
+                    if (g.name.as_str() == v.name.as_str()) { v = g.clone(); }
+                }
+            }
+        }
+        return out;
+    }
+
+
+    // The value of the parameter `name` changed to `v`: written to the recipe (its text), a build wanted
+    private void set_value(mut GLT::editor::procmesh_document& d, usize k, GLT::script::field_value v) {
+
+        std::string text = GLT::procmesh::text_of(v).value_or(std::string{});
+        std::string name = v.name.clone();
+        d.values[k] = move v;
+        mut bool known = false;
+        {
+            for (mut GLT::procmesh::recipe_value& r : d.recipe.values.as_mut_span()) {
+                if (r.name.as_str() == name.as_str()) {
+                    r.text = text.clone();
+                    known = true;
+                }
+            }
+        }
+        if (!known) { d.recipe.values.push(GLT::procmesh::recipe_value{ .name = move name, .text = move text }); }
+        d.build_wanted = true;
+    }
+
+
+
+    // GRAPHS ----------------------------------------------------------------------------------------------------------
+
+    // The graph's text before an edit, kept as an undo step; edits of the same thing in a row (`typing`: a setting, a
+    // drag; "" for none) are one step
+    private void graph_step(mut GLT::editor::procmesh_document& d, std::str typing) {
+
+        if (!typing.is_empty() && d.typing.as_str() == typing) { return; }
+        d.undo_steps.push(GLT::procmesh::write_graph(d.graph));
+        if (d.undo_steps.length() > 200) { _ = d.undo_steps.remove(0); }
+        d.redo_steps.clear();
+        d.typing = std::string::from(typing);
+    }
+
+
+    // Typed text without its spaces at the start and with one space at most at its end (the space before the next word
+    // stays while it is typed)
+    private std::string typed_trim(std::str text) {
+
+        std::str inner = text.trim();
+        if (inner.is_empty()) { return std::string{}; }
+        bool spaced = text.ends_with(" ");
+        return if (spaced) { std::format(f"{inner} ") } else { std::string::from(inner) };
+    }
+
+
+    // Whether byte `b` can be in a $name
+    private bool name_byte(u8 b) {
+
+        return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+    }
+
+
+    // The $names a setting of the graph can read: its parameters, then the loop's
+    private std::darray<GLT::editor::known_name> known_names(GLT::procmesh::graph_asset& g) {
+
+        mut std::darray<GLT::editor::known_name> out = default;
+        for (GLT::procmesh::graph_parameter& p : g.parameters) {
+            out.push(GLT::editor::known_name{ .name = p.name.clone(), .about = std::format(f"parameter · {GLT::procmesh::formula_kind_name(p.kind)}") });
+        }
+        for (GLT::procmesh::graph_variable& v : g.variables) {
+            if (GLT::procmesh::holds_geometry(v.kind)) { continue; }
+            out.push(GLT::editor::known_name{ .name = v.name.clone(), .about = std::format(f"local variable · {GLT::procmesh::value_kind_name(v.kind)}") });
+        }
+        out.push(GLT::editor::known_name{ .name = std::string::from("index"), .about = std::string::from("loop · the pass, from 0") });
+        out.push(GLT::editor::known_name{ .name = std::string::from("count"), .about = std::string::from("loop · how many passes") });
+        out.push(GLT::editor::known_name{ .name = std::string::from("piece"), .about = std::string::from("loop · the piece's name") });
+        out.push(GLT::editor::known_name{ .name = std::string::from("iteration"), .about = std::string::from("loop · the same as $index") });
+        return out;
+    }
+
+
+    // A setting's text field: the $names it doesn't know in red; while a $name is typed, a list of the names that
+    // start so under it (closed by a space or when none fits), a click or Enter puts one in; true when the text
+    // changed
+    private bool expression_field(mut std::ui::immediate::scope& row, mut GLT::editor::procmesh_document& d, f32 width,
+        mut std::string& text, std::str key) {
+
+        std::darray<GLT::editor::known_name> names = GLT::editor::known_names(d.graph);
+        // the unknown names in red
+        mut std::darray<std::ui::immediate::text_mark> marks = default;
+        mut usize i = 0;
+        while (i < text.length()) {
+            if (text.as_str().byte(i) != 36) {
+                i = i + 1;
+                continue;
+            }
+            mut usize end = i + 1;
+            end = GLT::graph::name_end(text.as_str(), end);
+            std::str name = text.as_str().slice(i + 1, end);
+            mut bool known = false;
+            for (GLT::editor::known_name& n : names) { if (n.name.as_str() == name) { known = true; } }
+            if (!known && end > i + 1) {
+                marks.push(std::ui::immediate::text_mark{ .from = i, .to = end, .color = std::ui::color::hex(0xff5c5c) });
+            }
+            i = end;
+        }
+        if (!marks.is_empty()) { row.mark_next_field(marks.as_span()); }
+        if (d.refocus_field.as_str() == key) {
+            row.edit_next_field_at(d.refocus_caret);
+            d.refocus_field = std::string{};
+        }
+        mut bool changed = row.width(std::ui::px(width)).input_text("", mut text);
+        bool editing = row.text_editing();
+        bool done = row.text_done();
+        usize caret = row.text_caret().min(text.length());
+        std::ui::rect field = row.text_box();
+        // the $name the caret is in: from its $ to the caret, the caret at its end
+        mut std::option<usize> start = std::none;
+        if (editing || done) {
+            mut usize b = caret;
+            while (b > 0 && GLT::editor::name_byte(text.as_str().byte(b - 1))) { b = b - 1; }
+            bool at_end = caret == text.length() || !GLT::editor::name_byte(text.as_str().byte(caret));
+            if (b > 0 && text.as_str().byte(b - 1) == 36 && at_end) { start = std::some(b - 1); }
+        }
+        mut std::darray<usize> fits = default;
+        match (start) {
+            std::some(s) => {
+                std::string typed = std::ui::lower(text.as_str().slice(s + 1, caret));
+                for (usize n : 0..names.length()) {
+                    std::string low = std::ui::lower(names[n].name.as_str());
+                    if (low.as_str().starts_with(typed.as_str())) { fits.push(n); }
+                }
+            },
+            std::none => {},
+        }
+        u64 popup_id = std::hash_combine(std::hash("procmesh names"), std::hash(key));
+        bool want = !fits.is_empty() && (editing || done);
+        bool shown = row.ctx.open_popup != 0 && d.names_popup == popup_id;
+        mut std::option<usize> chosen = std::none;
+        // Enter takes the first name
+        if (done && !fits.is_empty()) { chosen = std::some(fits[0]); }
+        if (want || shown) {
+            std::string name_key = std::format(f"procmesh names {key}");
+            mut std::ui::immediate::scope pop = row.popup_at(name_key.as_str(), field, width.max(300.0), want != shown);
+            d.names_popup = if (want) { popup_id } else { 0 };
+            for (usize n : fits) {
+                std::string label = std::format(f"${names[n].name.as_str()}");
+                if (pop.menu_item_columns(label.as_str(), names[n].about.as_str(), 100.0, std::ui::color::hex(0x5fa8ff))) { chosen = std::some(n); }
+            }
+        }
+        match (chosen) {
+            std::some(n) => {
+                match (start) {
+                    std::some(s) => {
+                        std::string put = std::format(f"${names[n].name.as_str()}");
+                        std::string after = std::format(f"{text.as_str().slice(0, s)}{put.as_str()}{text.as_str().slice(caret, text.length())}");
+                        d.refocus_field = std::string::from(key);
+                        d.refocus_caret = s + put.length();
+                        text = move after;
+                        changed = true;
+                        row.ctx.open_popup = 0;
+                        d.names_popup = 0;
+                    },
+                    std::none => {},
+                }
+            },
+            std::none => {},
+        }
+        return changed;
+    }
+
+
+    // A point of the screen on the graph's canvas
+    private std::ui::vec2 canvas_point(std::ui::nodes::view_state& view, std::ui::vec2 screen) {
+
+        return (screen - view.area.origin() - view.pan) * (1.0 / view.zoom);
+    }
+
+
+    // Adds a comment around the picked nodes (none picked: at `cursor` on the screen) in `color`; its id
+    private u64 comment_around(mut GLT::editor::procmesh_document& d, std::ui::vec2 cursor, std::math::color color) {
+
+        mut bool any = false;
+        mut f32 left = 0.0;
+        mut f32 top = 0.0;
+        mut f32 right = 0.0;
+        mut f32 bottom = 0.0;
+        for (u64 id : d.graph_view.selected) {
+            match (d.graph.index_of(id)) {
+                std::some(i) => {
+                    std::math::vec2 at = d.graph.nodes[i].at;
+                    f32 height = d.graph_view.heights.get(id).value_or(80.0);
+                    // data nodes are drawn 150 wide, the others 200
+                    f32 width = match (GLT::editor::node_table_of(d, id)) {
+                        std::some(x) => if (GLT::procmesh::shape_of(d.graph.nodes[i].kind.as_str(), x).steps) { 200.0 } else { 150.0 },
+                        std::none => 200.0,
+                    };
+                    if (!any || at.x < left) { left = at.x; }
+                    if (!any || at.y < top) { top = at.y; }
+                    if (!any || at.x + width > right) { right = at.x + width; }
+                    if (!any || at.y + height > bottom) { bottom = at.y + height; }
+                    any = true;
+                },
+                std::none => {},
+            }
+        }
+        if (!any) {
+            std::ui::vec2 p = if (d.graph_view.area.contains(cursor)) { GLT::editor::canvas_point(d.graph_view, cursor) }
+                else { GLT::editor::canvas_point(d.graph_view, d.graph_view.area.center()) };
+            return d.graph.add_comment(std::math::vec2::make(p.x, p.y), std::math::vec2::make(300.0, 200.0), "", color);
+        }
+        // room around the nodes, and above them for the title bar
+        f32 pad = 24.0;
+        return d.graph.add_comment(std::math::vec2::make(left - pad, top - pad - 30.0),
+            std::math::vec2::make(right - left + 2.0 * pad, bottom - top + 2.0 * pad + 30.0), "", color);
+    }
+
+
+    // The picked nodes as a graph's text: the nodes, the links and steps between them (start isn't copied)
+    private std::string copy_nodes(GLT::editor::procmesh_document& d) {
+
+        mut GLT::procmesh::graph_asset part = GLT::procmesh::graph_asset{};
+        mut std::darray<u64> taken = default;
+        for (u64 id : d.graph_view.selected) {
+            match (d.graph.index_of(id)) {
+                std::some(i) => {
+                    if (d.graph.nodes[i].kind.as_str() == GLT::procmesh::start_node) { continue; }
+                    part.nodes.push(d.graph.nodes[i].clone());
+                    taken.push(id);
+                    if (id >= part.next_id) { part.next_id = id + 1; }
+                },
+                std::none => {},
+            }
+        }
+        for (GLT::procmesh::graph_link& l : d.graph.links) {
+            if (taken.contains(l.from) && taken.contains(l.to)) { part.links.push(l.clone()); }
+        }
+        for (GLT::procmesh::graph_step& s : d.graph.steps) {
+            if (taken.contains(s.from) && taken.contains(s.to)) { part.steps.push(s.clone()); }
+        }
+        return GLT::procmesh::write_graph(part);
+    }
+
+
+    // Adds the nodes of a copied graph's text with new ids, their top left at `at` (canvas units), and picks them;
+    // how many
+    private std::result<usize, std::string> paste_nodes(mut GLT::editor::procmesh_document& d, std::str text, std::ui::vec2 at) {
+
+        GLT::procmesh::graph_asset part = match (GLT::procmesh::parse_graph(text)) {
+            std::ok(g) => g.clone(),
+            std::error(_) => { return std::error(std::string::from("the copied nodes couldn't be read")); },
+        };
+        if (part.nodes.is_empty()) { return std::error(std::string::from("nothing to paste")); }
+        mut f32 left = part.nodes[0].at.x;
+        mut f32 top = part.nodes[0].at.y;
+        for (GLT::procmesh::graph_node& n : part.nodes) {
+            left = left.min(n.at.x);
+            top = top.min(n.at.y);
+        }
+        mut std::hash_map<u64, u64> copies = default;
+        for (GLT::procmesh::graph_node& n : part.nodes) {
+            u64 made = d.graph.add_node(n.kind.as_str(), std::math::vec2::make(n.at.x - left + at.x, n.at.y - top + at.y));
+            usize mi = d.graph.index_of(made).expect("added");
+            d.graph.nodes[mi].settings = n.settings.clone();
+            d.graph.nodes[mi].label = n.label.clone();
+            _ = copies.insert(n.id, made);
+        }
+        for (GLT::procmesh::graph_link& l : part.links) {
+            if (copies.contains(l.from) && copies.contains(l.to)) {
+                d.graph.links.push(GLT::procmesh::graph_link{ .from = copies[l.from], .output = l.output, .to = copies[l.to], .input = l.input,
+                    .setting = l.setting.clone() });
+            }
+        }
+        for (GLT::procmesh::graph_step& s : part.steps) {
+            if (copies.contains(s.from) && copies.contains(s.to)) {
+                d.graph.steps.push(GLT::procmesh::graph_step{ .from = copies[s.from], .out = s.out, .to = copies[s.to] });
+            }
+        }
+        d.graph_view.selected.clear();
+        for (std::map_entry<u64, u64> e : copies.entries()) { d.graph_view.selected.push(e.value); }
+        return std::ok(part.nodes.length());
+    }
+
+
+    // The graph changed: its parameters and nodes looked at again, a build wanted
+    private void graph_changed(mut GLT::editor::procmesh_document& d) {
+
+        d.generation = 0xffffffffffffffff;
+        d.recipe.seed = d.graph.seed;
+        d.build_wanted = true;
+    }
+
+
+    // The graph as it was before the last step (`undo`), or after the last step undone
+    private void graph_undo(mut GLT::editor::procmesh_document& d, bool undo) {
+
+        std::option<std::string> text = if (undo) { d.undo_steps.pop() } else { d.redo_steps.pop() };
+        match (text) {
+            std::some(t) => {
+                std::string now = GLT::procmesh::write_graph(d.graph);
+                if (undo) { d.redo_steps.push(move now); } else { d.undo_steps.push(move now); }
+                match (GLT::procmesh::parse_graph(t.as_str())) {
+                    std::ok(g) => { d.graph = g.clone(); },
+                    std::error(_) => {},
+                }
+                d.typing = std::string{};
+                GLT::editor::graph_changed(mut d);
+            },
+            std::none => {},
+        }
+    }
+
+
+    // The graph's parameters and nodes looked at again when the registry or the graph changed: its parameters' values
+    // (their defaults), the node kinds there are, whether every node of the graph is there
+    private void refresh_graph(mut GLT::editor::procmesh_document& d, GLT::procmesh::generator_registry& generators) {
+
+        u64 generation = generators.generation();
+        if (d.generation == generation) { return; }
+        d.generation = generation;
+        d.node_kinds = std::darray<GLT::procmesh::node_table>{};
+        for (GLT::procmesh::node_table& t : generators.nodes()) { d.node_kinds.push(t.clone()); }
+        d.description = std::string::from("A graph recipe: its nodes are in the Graph panel");
+        d.problems.clear();
+        match (GLT::procmesh::program_in(d.graph, d.path.as_str(), generators, std::none, d.content_root.clone())) {
+            std::ok(p) => {
+                d.included = p.included.clone();
+                d.found = true;
+                d.parameters = p.parameters.clone();
+                d.values = p.defaults();
+            },
+            std::error(why) => {
+                d.found = false;
+                d.problems.push(why.clone());
+            },
+        }
+        d.looks = false;
+        d.build_wanted = true;
+    }
+
+
+    // The node table of `kind` among the document's
+    private std::option<GLT::procmesh::node_table> kind_table(GLT::editor::procmesh_document& d, std::str kind) {
+
+        for (GLT::procmesh::node_table& t : d.node_kinds) { if (t.name.as_str() == kind) { return std::some(t.clone()); } }
+        return std::none;
+    }
+
+
+    // The node table of node `id`: its kind's, and for an include node the parameters of the asset it includes as more
+    // settings
+    private std::option<GLT::procmesh::node_table> node_table_of(GLT::editor::procmesh_document& d, u64 id) {
+
+        std::string kind = match (d.graph.index_of(id)) {
+            std::some(i) => d.graph.nodes[i].kind.clone(),
+            std::none => return std::none,
+        };
+        mut GLT::procmesh::node_table table = match (GLT::editor::kind_table(d, kind.as_str())) {
+            std::some(t) => t.clone(),
+            std::none => return std::none,
+        };
+        if (kind.as_str() == GLT::procmesh::include_node) {
+            for (GLT::procmesh::included_recipe& r : d.included) {
+                if (r.node != id) { continue; }
+                for (GLT::script::field_info& p : r.parameters) { table.parameters.push(p.clone()); }
+            }
+        }
+        // a variable node: its variable is picked in Parameters (no pin); set_variable takes geometry or a value as its
+        // variable holds
+        if (kind.as_str() == GLT::procmesh::set_variable_node || kind.as_str() == GLT::procmesh::get_variable_node) {
+            table.parameters.retain([](GLT::script::field_info& p) { return p.name.as_str() != "variable"; });
+            match (d.graph.variable_of(id)) {
+                std::some(v) => {
+                    if (GLT::procmesh::holds_geometry(v.kind)) {
+                        table.parameters.retain([](GLT::script::field_info& p) { return p.name.as_str() != "value"; });
+                    } else {
+                        table.inputs.clear();
+                        for (mut GLT::script::field_info& p : table.parameters.as_mut_span()) {
+                            if (p.name.as_str() == "value") { p.kind = GLT::procmesh::setting_field_kind(v.kind); }
+                        }
+                    }
+                },
+                std::none => {},
+            }
+        }
+        // a math node: its formula, then each name the formula reads as a setting of its kind (`types` isn't shown)
+        if (kind.as_str() == GLT::procmesh::math_node_kind) {
+            table.parameters.retain([](GLT::script::field_info& p) { return p.name.as_str() != "types"; });
+            (std::string formula, std::string types) = GLT::editor::formula_of(d, id);
+            for (GLT::procmesh::formula_name& f : GLT::procmesh::formula_names(formula.as_str(), types.as_str())) {
+                table.parameters.push(GLT::script::field_info{ .name = f.name.clone(), .kind = f.kind, .editable = true });
+            }
+        }
+        return std::some(move table);
+    }
+
+
+    // The kinds a local variable can be, as the Parameters list names them: geometry, then the kinds a formula name can be too
+    private compile_time std::array<GLT::procmesh::value_kind, 6> variable_kinds = [GLT::procmesh::value_kind::geometry, GLT::procmesh::value_kind::number,
+        GLT::procmesh::value_kind::integer, GLT::procmesh::value_kind::truth, GLT::procmesh::value_kind::vector, GLT::procmesh::value_kind::text];
+
+
+    // The graph's local variables in Parameters: each with its kind and a value variable's start value, a bin, and a row
+    // that adds one (variables hold what set_variable puts in; settings read a value variable as $name)
+    private void graph_variables(mut std::ui::immediate::scope& w, mut GLT::editor::procmesh_document& d, GLT::editor::form_columns columns, f32 dense) {
+
+        std::ui::styled::gap(mut w, 8.0);
+        w.muted(f"Local variables");
+        mut std::darray<std::str> kinds = default;
+        for (GLT::procmesh::value_kind k : GLT::editor::variable_kinds) { kinds.push(GLT::procmesh::value_kind_name(k)); }
+        mut std::option<usize> remove = std::none;
+        for (usize k : 0..d.graph.variables.length()) {
+            GLT::procmesh::graph_variable v = d.graph.variables[k].clone();
+            mut std::ui::immediate::scope item = w.id(5000 + k);
+            mut std::ui::immediate::scope row = item.row();
+            GLT::editor::form_label(mut row, columns, v.name.as_str());
+            f32 kind_width = (columns.field * 0.38).round();
+            mut usize picked = 0;
+            for (usize q : 0..GLT::editor::variable_kinds.length()) { if (GLT::editor::variable_kinds[q] == v.kind) { picked = q; } }
+            usize before = picked;
+            _ = row.width(std::ui::px(kind_width)).combo("", mut picked, kinds.as_span());
+            if (picked != before) {
+                GLT::editor::graph_step(mut d, "");
+                d.graph.variables[k].kind = GLT::editor::variable_kinds[picked];
+                d.graph.variables[k].text = std::string{};
+                GLT::editor::graph_changed(mut d);
+            }
+            if (!GLT::procmesh::holds_geometry(v.kind)) {
+                mut std::string text = v.text.clone();
+                row.placeholder(if (v.kind == GLT::procmesh::value_kind::vector) { "(0, 0, 0)" } else if (v.kind == GLT::procmesh::value_kind::text) { "\"\"" } else { "0" });
+                if (row.width(std::ui::px((columns.field - kind_width - 6.0 * dense).max(30.0))).input_text("", mut text)) {
+                    GLT::editor::graph_step(mut d, std::format(f"variable {v.name.as_str()}").as_str());
+                    d.graph.variables[k].text = GLT::graph::decimal_commas(text.as_str().trim());
+                    d.build_wanted = true;
+                }
+                row.tooltip("Its start value: every run starts from it");
+            }
+            if (row.icon_button(std::ui::icon::trash, "Remove this variable (its set and get nodes stop working)")) { remove = std::some(k); }
+        }
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.placeholder("new variable");
+            _ = row.width(std::ui::px(columns.label)).input_text("", mut d.new_variable);
+            _ = row.width(std::ui::px((columns.field * 0.5).round())).combo("", mut d.new_variable_kind, kinds.as_span());
+            if (row.width(std::ui::px((columns.field * 0.5 - 6.0).round())).button("Add")) {
+                std::string name = GLT::editor::free_parameter_name(d.graph, GLT::editor::word_name(d.new_variable.as_str(), "variable").as_str());
+                GLT::editor::graph_step(mut d, "");
+                d.graph.variables.push(GLT::procmesh::graph_variable{ .name = move name, .kind = GLT::editor::variable_kinds[d.new_variable_kind.min(5)] });
+                d.new_variable = std::string{};
+                GLT::editor::graph_changed(mut d);
+            }
+            row.tooltip("Adds a local variable: set_variable puts geometry or a value in (append adds to it), get_variable reads it; it starts again on every run");
+        }
+        match (remove) {
+            std::some(k) => {
+                GLT::editor::graph_step(mut d, "");
+                _ = d.graph.variables.remove(k);
+                GLT::editor::graph_changed(mut d);
+            },
+            std::none => {},
+        }
+    }
+
+
+    // `typed` as one word for a $name: small letters, spaces as _ (`otherwise` when nothing is left)
+    private std::string word_name(std::str typed, std::str otherwise) {
+
+        std::string small = std::ui::lower(typed.trim());
+        mut std::string out = default;
+        for (std::str part : small.as_str().split(' ')) {
+            if (part.is_empty()) { continue; }
+            if (!out.is_empty()) { out.push_str("_"); }
+            out.push_str(part);
+        }
+        return if (out.is_empty()) { std::string::from(otherwise) } else { move out };
+    }
+
+
+    // Math node `id`'s formula and types, as texts
+    private (std::string, std::string) formula_of(GLT::editor::procmesh_document& d, u64 id) {
+
+        std::string formula = GLT::procmesh::text_of_setting(d.graph.setting(id, "formula").value_or(std::string::from("\"a + b\"")).as_str());
+        std::string types = GLT::procmesh::text_of_setting(d.graph.setting(id, "types").value_or(std::string{}).as_str());
+        return (move formula, move types);
+    }
+
+
+    // The settings and links of math node `id` for names `formula` no longer reads taken away
+    private void forget_old_names(mut GLT::editor::procmesh_document& d, u64 id, std::str formula) {
+
+        std::darray<GLT::procmesh::formula_name> names = GLT::procmesh::formula_names(formula, "");
+        mut std::darray<std::string> kept = default;
+        kept.push(std::string::from("formula"));
+        kept.push(std::string::from("types"));
+        for (GLT::procmesh::formula_name& f : names) { kept.push(f.name.clone()); }
+        match (d.graph.index_of(id)) {
+            std::some(i) => { d.graph.nodes[i].settings.retain([&kept](GLT::procmesh::graph_setting& s) { return kept.contains(s.name); }); },
+            std::none => {},
+        }
+        d.graph.links.retain([id, &kept](GLT::procmesh::graph_link& l) { return l.to != id || l.setting.is_empty() || kept.contains(l.setting); });
+    }
+
+
+    // The defaults an include node's settings fall back to: what the asset's .gpmesh sets, else the asset's own
+    private std::darray<GLT::procmesh::recipe_value> included_defaults(GLT::editor::procmesh_document& d, u64 id) {
+
+        mut std::darray<GLT::procmesh::recipe_value> out = default;
+        for (GLT::procmesh::included_recipe& r : d.included) {
+            if (r.node != id) { continue; }
+            match (r.table) {
+                std::some(t) => {
+                    for (GLT::script::field_value& v : GLT::procmesh::defaults_of(t)) {
+                        match (GLT::procmesh::text_of(v)) {
+                            std::some(text) => out.push(GLT::procmesh::recipe_value{ .name = v.name.clone(), .text = text.clone() }),
+                            std::none => {},
+                        }
+                    }
+                },
+                std::none => {},
+            }
+            for (GLT::procmesh::recipe_value& v : r.values) {
+                mut bool known = false;
+                {
+                    for (mut GLT::procmesh::recipe_value& o : out.as_mut_span()) {
+                        if (o.name.as_str() == v.name.as_str()) { o.text = v.text.clone(); known = true; }
+                    }
+                }
+                if (!known) { out.push(v.clone()); }
+            }
+        }
+        return out;
+    }
+
+
+    // The procedural mesh assets of the content folder (content-relative, sorted), the graph's own left out
+    private std::darray<std::string> recipe_files_of(GLT::editor::procmesh_document& d) {
+
+        mut std::darray<std::string> out = default;
+        std::str root = d.content_root.as_str();
+        match (std::filesystem::walk_all(d.content_root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str p = e.path.as_str();
+                    if (!p.ends_with(".gpgraph") && !p.ends_with(".gpmesh")) { continue; }
+                    mut usize from = root.length();
+                    while (from < p.length() && p.byte(from) == 47) { from += 1; }
+                    std::string relative = std::string::from(p.slice(from, p.length()));
+                    if (relative.as_str() != d.path.as_str()) { out.push(move relative); }
+                }
+            },
+            std::error(_) => {},
+        }
+        out.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+        return out;
+    }
+
+
+    // A build of the graph for its display node (and its ghost node) on a thread of its own, with the results kept
+    private void start_graph_build(mut GLT::editor::procmesh_document& d, mut GLT::procmesh::generator_registry& generators, f64 clock) {
+
+        d.build_wanted = false;
+        if (d.workers.is_none()) {
+            usize threads = std::thread::available_parallelism().clamp(1, 8);
+            d.workers = std::some(std::shared_ptr<std::thread_pool>::make(std::thread_pool::make(std::thread_pool::options{
+                .threads = threads, .name = "procmesh graph" })));
+        }
+        GLT::procmesh::graph_program program = match (GLT::procmesh::program_in(d.graph, d.path.as_str(), generators, d.workers.clone(),
+            d.content_root.clone())) {
+            std::ok(p) => p.clone(),
+            std::error(why) => {
+                d.error = why.clone();
+                return;
+            },
+        };
+        mut GLT::procmesh::graph_cache cache = match (std::take(mut d.graph_cache)) {
+            std::some(c) => move c,
+            std::none => GLT::procmesh::graph_cache{},
+        };
+        if (cache.generation != generators.generation()) { cache = GLT::procmesh::graph_cache{ .generation = generators.generation() }; }
+        d.included = program.included.clone();
+        d.started += 1;
+        u64 number = d.started;
+        u64 seed = d.graph.seed;
+        u64 display = d.graph.display;
+        u64 ghost = d.graph.ghost;
+        std::darray<GLT::script::field_value> values = d.values.clone();
+        std::shared_ptr<std::atomic<bool>> cancel = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(false));
+        std::shared_ptr<std::atomic<bool>> flag = cancel.clone();
+        std::shared_ptr<GLT::procmesh::build_watch> watch = generators.begin_build();
+        std::channel<GLT::editor::procmesh_build_result> channel = std::channel<GLT::editor::procmesh_build_result>::unbounded();
+        std::channel_sender<GLT::editor::procmesh_build_result> sender = channel.sender();
+        std::channel_receiver<GLT::editor::procmesh_build_result> receiver = channel.receiver();
+        std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "procedural graph build" },
+            [move program, move values, mut move cache, seed, display, ghost, number, move flag, move watch, move sender]() {
+            std::time::instant began = std::time::instant::now();
+            mut GLT::procmesh::graph_cache kept = std::take(mut cache);
+            mut GLT::procmesh::context ctx = GLT::procmesh::context::make(seed);
+            ctx.cancel = std::some(flag.clone());
+            ctx.watch = std::some(watch.clone());
+            mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, values.as_span(), display, mut kept, mut ctx);
+            mut std::option<std::shared_ptr<GLT::render::geometry_data>> ghost_lines = std::none;
+            if (ghost != 0 && ghost != display) {
+                mut GLT::procmesh::context ghost_ctx = GLT::procmesh::context::make(seed);
+                ghost_ctx.cancel = std::some(flag.clone());
+                ghost_ctx.watch = std::some(watch.clone());
+                GLT::procmesh::graph_result faint = GLT::procmesh::evaluate_graph(program, values.as_span(), ghost, mut kept, mut ghost_ctx);
+                match (faint.made) {
+                    std::some(g) => {
+                        f32 radius = std::math::length(g.bounds().extents()).max(0.001);
+                        ghost_lines = std::some(GLT::editor::procmesh_edges(g, radius * 0.0015));
+                    },
+                    std::none => {},
+                }
+            }
+            GLT::procmesh::end_build(watch);
+            mut GLT::editor::procmesh_build_result out = GLT::editor::procmesh_build_result{
+                .number = number,
+                .made = std::error(r.problem.clone()),
+                .cancelled = ctx.stopped == GLT::procmesh::stop_reason::cancelled,
+                .steps = ctx.steps,
+                .reports = r.reports.clone(),
+                .failed_node = r.failed_node,
+                .node_runs = r.node_runs,
+                .ghost = move ghost_lines,
+            };
+            match (std::take(mut r.made)) {
+                std::some(g) => {
+                    match (GLT::procmesh::to_mesh(g)) {
+                        std::ok(m) => { out.mesh = std::some(move m); },
+                        std::error(why) => { out.mesh_problem = why.clone(); },
+                    }
+                    f32 radius = std::math::length(g.bounds().extents()).max(0.001);
+                    out.edges = std::some(GLT::editor::procmesh_edges(g, radius * 0.0015));
+                    out.made = std::ok(move g);
+                },
+                std::none => {},
+            }
+            out.cache = std::some(move kept);
+            out.seconds = began.elapsed().as_seconds_f64();
+            _ = sender.send(move out);
+        });
+        d.builds.push(GLT::editor::procmesh_build{
+            .number = number,
+            .began = clock,
+            .cancel = std::some(move cancel),
+            .channel = std::some(move channel),
+            .results = std::some(move receiver),
+            .thread = std::some(move thread)
+        });
+    }
+
+
+
+
+    // The modules of the game code (code/src, as `a::b`) that hold the structs of the graph's nodes that aren't the
+    // engine's: found by a file that has `struct <name>` and a node annotation
+    private std::darray<std::string> node_modules(GLT::editor::procmesh_document& d, std::filesystem::path& project) {
+
+        mut std::darray<std::string> wanted = default;
+        for (GLT::procmesh::graph_node& n : d.graph.nodes) {
+            match (GLT::editor::kind_table(d, n.kind.as_str())) {
+                std::some(t) => {
+                    if (t.type_name.as_str().starts_with("GLT::")) { continue; }
+                    mut usize from = 0;
+                    for (usize i : 0..t.type_name.length()) { if (t.type_name.as_str().byte(i) == 58) { from = i + 1; } }
+                    std::string bare = std::string::from(t.type_name.as_str().slice(from, t.type_name.length()));
+                    if (!wanted.contains(bare)) { wanted.push(bare.clone()); }
+                },
+                std::none => {},
+            }
+        }
+        mut std::darray<std::string> out = default;
+        if (wanted.is_empty()) { return out; }
+        std::filesystem::path src = project / "code" / "src";
+        match (std::filesystem::walk_all(src, std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str p = e.path.as_str();
+                    if (!p.ends_with(".edh")) { continue; }
+                    match (std::filesystem::read_text(e.path)) {
+                        std::ok(text) => {
+                            for (std::string& name : wanted) {
+                                std::string declared = std::format(f"struct {name.as_str()} ");
+                                if (!text.as_str().contains(declared.as_str()) || !text.as_str().contains("procmesh::")) { continue; }
+                                std::str rel = p.slice(src.as_str().length() + 1, p.length() - 4);
+                                mut std::string module = default;
+                                for (usize i : 0..rel.length()) {
+                                    if (rel.byte(i) == 47) { module.push_str("::"); } else { module.push_str(rel.slice(i, i + 1)); }
+                                }
+                                if (!out.contains(module)) { out.push(module.clone()); }
+                            }
+                        },
+                        std::error(_) => {},
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    // The graph `at` written as an Edax recipe (graph_to_edax) into the project, and the new recipe opened
+    private void convert_procmesh(mut GLT::editor::state& st, mut GLT::game::services& services, usize at) {
+
+        std::string path = st.procmesh.open[at].path.clone();
+        std::string name = GLT::procmesh::edax_name(GLT::editor::procmesh_title(path.as_str()).as_str());
+        mut GLT::procmesh::convert_settings settings = GLT::procmesh::convert_settings{ .source = path.clone() };
+        settings.imports = GLT::editor::node_modules(st.procmesh.open[at], st.project_root);
+        GLT::procmesh::edax_recipe converted = match (GLT::procmesh::graph_to_edax(st.procmesh.open[at].graph, services.generators, name.as_str(), settings)) {
+            std::ok(c) => c.clone(),
+            std::error(why) => {
+                GLT::editor::notify(mut st, std::format(f"Not converted: {why.as_str()}").as_str(), true);
+                return;
+            },
+        };
+        std::filesystem::path file = st.content_root / path.as_str();
+        match (GLT::procmesh::write_edax_recipe(converted, st.project_root.as_str(), file.as_str())) {
+            std::ok(_) => {
+                std::filesystem::path folder = std::filesystem::path::from(path.as_str()).parent();
+                std::string recipe = if (folder.as_str().is_empty()) { std::format(f"{converted.name.as_str()}.gpmesh") }
+                    else { std::format(f"{folder.as_str()}/{converted.name.as_str()}.gpmesh") };
+                GLT::editor::notify(mut st, std::format(f"Written code/src/mesh/{converted.name.as_str()}.ed and {recipe.as_str()}: it builds with the game code").as_str(), false);
+                GLT::editor::open_procmesh(mut st, recipe.as_str());
+            },
+            std::error(why) => { GLT::editor::notify(mut st, std::format(f"Not converted: {why.as_str()}").as_str(), true); },
+        }
+    }
+
+
+    // Pins of a node: its inputs from 0, its settings from setting_pin_first (at most setting_pin_count), its white step
+    // input step_in_pin, its step outputs from step_out_first, its data outputs from output_first
+    private compile_time u64 setting_pin_first = 16;
+    private compile_time usize setting_pin_count = 30;
+    private compile_time u64 step_in_pin = 46;
+    private compile_time u64 step_out_first = 47;
+    private compile_time u64 output_first = 56;
+    // The ids of the editor's links: data links from 1, step links from step_link_first
+    private compile_time u64 step_link_first = 1000000;
+
+
+    // A white step pin: a triangle pointing right, as the links between step pins are white
+    private std::ui::nodes::pin_style step_pin() {
+
+        return std::ui::nodes::pin_style{ .color = std::ui::color::hex(0xf2f2f2), .shape = std::ui::nodes::pin_shape::triangle };
+    }
+
+
+    // Whether pin `pin` (its number on its node) is a white step pin
+    private bool is_step_pin(u64 pin) { return pin >= GLT::editor::step_in_pin && pin < GLT::editor::output_first; }
+
+
+    // How node `id` takes part in a run (none when its kind isn't known)
+    private std::option<GLT::procmesh::node_shape> shape_of_node(GLT::editor::procmesh_document& d, u64 id) {
+
+        return match (GLT::editor::node_table_of(d, id)) {
+            std::some(t) => {
+                mut GLT::procmesh::node_shape shape = GLT::procmesh::shape_of(t.name.as_str(), t);
+                // a math node gives what its formula gives, get_variable what its variable holds
+                if (t.name.as_str() == GLT::procmesh::math_node_kind && !shape.outputs.is_empty()) {
+                    (std::string formula, std::string types) = GLT::editor::formula_of(d, id);
+                    shape.outputs[0].kind = GLT::procmesh::check_formula(formula.as_str(), types.as_str()).gives;
+                }
+                if (t.name.as_str() == GLT::procmesh::get_variable_node && !shape.outputs.is_empty()) {
+                    match (d.graph.variable_of(id)) {
+                        std::some(v) => {
+                            shape.outputs[0].kind = v.kind;
+                            shape.outputs[0].name = std::string::from(GLT::procmesh::value_kind_name(v.kind));
+                        },
+                        std::none => {},
+                    }
+                }
+                std::some(move shape)
+            },
+            std::none => std::none,
+        };
+    }
+
+
+    // The pin of a value kind: its type's colour; a square for an input that takes any number, a diamond for values
+    private std::ui::nodes::pin_style kind_pin(GLT::procmesh::value_kind kind, bool many) {
+
+        std::ui::nodes::pin_shape shape = if (many) { std::ui::nodes::pin_shape::square }
+            else if (GLT::procmesh::is_value_kind(kind)) { std::ui::nodes::pin_shape::diamond } else { std::ui::nodes::pin_shape::circle };
+        return std::ui::nodes::pin_style{ .color = GLT::graph::type_color(GLT::procmesh::value_kind_name(kind)), .shape = shape };
+    }
+
+
+    // `text` cut to about `most` bytes, at a character's start (an ellipsis at the end)
+    private std::string shortened(std::str text, usize most) {
+
+        if (text.length() <= most) { return std::string::from(text); }
+        // back to the start of a character
+        mut usize cut = most;
+        while (cut > 0 && (text.byte(cut) & 0xc0) == 0x80) { cut -= 1; }
+        return std::format(f"{text.slice(0, cut)}…");
+    }
+
+
+    // What the output pin `pin` (a whole pin: node id * 64 + its number) gives (geometry when it isn't known)
+    private GLT::procmesh::value_kind gives_of(GLT::editor::procmesh_document& d, u64 pin) {
+
+        u64 k = pin % 64;
+        usize output = if (k >= GLT::editor::output_first) { cast::truncate<usize>(k - GLT::editor::output_first) } else { 0 };
+        return match (GLT::editor::shape_of_node(d, pin / 64)) {
+            std::some(shape) => if (output < shape.outputs.length()) { shape.outputs[output].kind } else { GLT::procmesh::value_kind::geometry },
+            std::none => GLT::procmesh::value_kind::geometry,
+        };
+    }
+
+
+    // The setting at pin `pin` (the pin's number on its node) of node `id`, none for a geometry input
+    private std::option<std::string> setting_at_pin(GLT::editor::procmesh_document& d, u64 id, u32 pin) {
+
+        if (cast<u64>(pin) < GLT::editor::setting_pin_first || cast<u64>(pin) >= GLT::editor::step_in_pin) { return std::none; }
+        usize k = cast::truncate<usize>(cast<u64>(pin) - GLT::editor::setting_pin_first);
+        return match (GLT::editor::node_table_of(d, id)) {
+            std::some(t) => if (k < t.parameters.length()) { std::some(t.parameters[k].name.clone()) } else { std::none },
+            std::none => std::none,
+        };
+    }
+
+
+    // The pin of setting `name` of node `id`
+    private std::option<u64> setting_pin_of(GLT::editor::procmesh_document& d, u64 id, std::str name) {
+
+        return match (GLT::editor::node_table_of(d, id)) {
+            std::some(t) => {
+                mut std::option<u64> out = std::none;
+                for (usize k : 0..t.parameters.length().min(GLT::editor::setting_pin_count)) {
+                    if (t.parameters[k].name.as_str() == name) { out = std::some(id * 64 + GLT::editor::setting_pin_first + cast<u64>(k)); }
+                }
+                out
+            },
+            std::none => std::none,
+        };
+    }
+
+
+
+
+    // Whether a setting of `kind` takes a value of `value` (as the runtime turns values into settings: numbers into
+    // integers and truths and spread over vectors)
+    private bool setting_takes(GLT::script::field_kind kind, GLT::procmesh::value_kind value) {
+
+        bool numeric = value == GLT::procmesh::value_kind::number || value == GLT::procmesh::value_kind::integer || value == GLT::procmesh::value_kind::truth;
+        return match (GLT::procmesh::setting_value_kind(kind)) {
+            std::some(GLT::procmesh::value_kind::vector) => value == GLT::procmesh::value_kind::vector || numeric,
+            std::some(GLT::procmesh::value_kind::text) => value == GLT::procmesh::value_kind::text,
+            std::some(_) => numeric,
+            std::none => false,
+        };
+    }
+
+
+    // The setting of `table` a value of `value` links to: the first of its own kind, else the first that takes it
+    private std::option<std::string> setting_for(GLT::procmesh::node_table& table, GLT::procmesh::value_kind value) {
+
+        for (GLT::script::field_info& p : table.parameters) {
+            match (GLT::procmesh::setting_value_kind(p.kind)) {
+                std::some(own) => { if (own == value) { return std::some(p.name.clone()); } },
+                std::none => {},
+            }
+        }
+        for (GLT::script::field_info& p : table.parameters) {
+            if (GLT::editor::setting_takes(p.kind, value)) { return std::some(p.name.clone()); }
+        }
+        return std::none;
+    }
+
+
+    // Whether a node of `table` can link to the link let go on the canvas: from an output, a node that takes it (a
+    // geometry input, or a setting that takes the value); from an input or a setting, a node whose result goes there
+    private bool node_fits_drop(GLT::editor::procmesh_document& d, GLT::procmesh::node_table& table, std::ui::nodes::canvas_drop drop) {
+
+        u64 other = drop.from / 64;
+        GLT::procmesh::node_shape shape = GLT::procmesh::shape_of(table.name.as_str(), table);
+        // a white step pin: nodes that step
+        if (GLT::editor::is_step_pin(drop.from % 64)) {
+            return if (drop.from_output) { shape.step_in } else { !shape.step_outs.is_empty() };
+        }
+        if (drop.from_output) {
+            GLT::procmesh::value_kind source = GLT::editor::gives_of(d, drop.from);
+            if (GLT::procmesh::is_value_kind(source)) { return GLT::editor::setting_for(table, source).is_some(); }
+            return !table.inputs.is_empty();
+        }
+        if (shape.outputs.is_empty()) { return false; }
+        u32 pin = cast::truncate<u32>(drop.from % 64);
+        return match (GLT::editor::setting_at_pin(d, other, pin)) {
+            std::some(name) => {
+                mut bool takes = false;
+                match (GLT::editor::node_table_of(d, other)) {
+                    std::some(t) => {
+                        for (GLT::script::field_info& p : t.parameters) {
+                            if (p.name == name) { takes = GLT::procmesh::is_value_kind(shape.outputs[0].kind) && GLT::editor::setting_takes(p.kind, shape.outputs[0].kind); }
+                        }
+                    },
+                    std::none => {},
+                }
+                takes
+            },
+            std::none => !GLT::procmesh::is_value_kind(shape.outputs[0].kind),
+        };
+    }
+
+
+    // What the link let go on the canvas needs, in words ("a vector", "geometry", "the size setting")
+    private std::string drop_needs(GLT::editor::procmesh_document& d, std::ui::nodes::canvas_drop drop) {
+
+        if (GLT::editor::is_step_pin(drop.from % 64)) { return std::string::from("the white step line (nodes that step)"); }
+        u64 other = drop.from / 64;
+        if (drop.from_output) {
+            GLT::procmesh::value_kind source = GLT::editor::gives_of(d, drop.from);
+            return if (GLT::procmesh::is_value_kind(source)) { std::format(f"a {GLT::procmesh::value_kind_name(source)} (a setting that takes it)") }
+                else { std::format(f"{GLT::procmesh::value_kind_name(source)} (an input)") };
+        }
+        u32 pin = cast::truncate<u32>(drop.from % 64);
+        return match (GLT::editor::setting_at_pin(d, other, pin)) {
+            std::some(name) => std::format(f"the {name.as_str()} setting (nodes that give a value)"),
+            std::none => std::string::from("this input (nodes that give geometry)"),
+        };
+    }
+
+
+    // The kind of node `id` ("" when it isn't there)
+    private std::string kind_of_node(GLT::editor::procmesh_document& d, u64 id) {
+
+        return match (d.graph.index_of(id)) {
+            std::some(i) => d.graph.nodes[i].kind.clone(),
+            std::none => std::string{},
+        };
+    }
+
+
+    // The add menu's groups in the order they are listed; groups of the game code and plugins follow, by name
+    private compile_time std::array<std::static_str, 13> known_categories = ["Make", "Curves", "Points", "Values", "Change", "Join", "Solids",
+        "Copy", "Attributes", "Groups", "Out", "Flow", "Code"];
+
+
+    // A header colour per add-menu group (the game's and the plugins' groups share one)
+    private u32 category_color(std::str category) {
+
+        if (category == "Make") { return 0x4f8f5f; }
+        if (category == "Curves") { return 0x5f7fbf; }
+        if (category == "Points") { return 0x8a5fb8; }
+        if (category == "Values") { return 0x5f9a4a; }
+        if (category == "Change") { return 0x8a6fbf; }
+        if (category == "Join") { return 0xb88a4f; }
+        if (category == "Solids") { return 0x9a7a5a; }
+        if (category == "Copy") { return 0x4fa5a5; }
+        if (category == "Attributes") { return 0xa85f7f; }
+        if (category == "Groups") { return 0x80804f; }
+        if (category == "Out") { return 0xb86060; }
+        if (category == "Flow") { return 0x6f7a8a; }
+        return 0xb89a40;
+    }
+
+
+    // A name for a new parameter from `wanted` that no parameter of the graph has
+    private std::string free_parameter_name(GLT::procmesh::graph_asset& graph, std::str wanted) {
+
+        mut std::string name = std::string::from(wanted);
+        mut u32 n = 2;
+        while (true) {
+            mut bool taken = false;
+            // parameters and local variables share the $names
+            for (GLT::procmesh::graph_parameter& p : graph.parameters) { if (p.name.as_str() == name.as_str()) { taken = true; } }
+            if (graph.variable(name.as_str()).is_some()) { taken = true; }
+            if (!taken) { return name; }
+            name = std::format(f"{wanted}_{n}");
+            n += 1;
+        }
+        return name;
+    }
+
+
+    // The Parameters panel of a graph recipe: its seed and parameters, then the picked node's settings
+    private void graph_parameters(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, usize at, bool dirty) {
+
+        mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        std::string path = d.path.clone();
+        w.heading(GLT::editor::procmesh_title(path.as_str()).as_str());
+        if (dirty) { w.muted(f"{path.as_str()} · changed"); } else { w.muted(f"{path.as_str()}"); }
+        std::darray<std::string> problems = d.problems.clone();
+        for (std::string& p : problems) { w.text(f"{p.as_str()}"); }
+        std::ui::styled::gap(mut w, 8.0);
+        GLT::editor::form_columns columns = GLT::editor::form_columns_of(mut w, st.tokens);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            GLT::editor::form_label(mut row, columns, "Seed");
+            mut i64 seed = cast::saturate<i64>(d.graph.seed);
+            if (row.width(std::ui::px(columns.field)).drag("", mut seed, 1.0)) {
+                GLT::editor::graph_step(mut d, "seed");
+                d.graph.seed = cast::saturate<u64>(seed.max(0));
+                GLT::editor::graph_changed(mut d);
+            }
+            row.tooltip("The graph's random numbers come from it: the same seed, the same mesh");
+            GLT::editor::form_slot(mut row, columns);
+        }
+        // the graph's parameters: their values here are their defaults (entities override them)
+        mut std::option<usize> remove = std::none;
+        for (usize k : 0..d.parameters.length().min(d.values.length())) {
+            GLT::script::field_info f = d.parameters[k].clone();
+            mut GLT::script::field_value v = d.values[k].clone();
+            mut std::ui::immediate::scope item = w.id(k);
+            {
+                mut std::ui::immediate::scope row = item.row();
+                std::string label = std::format(f"${f.name.as_str()}");
+                GLT::editor::form_label(mut row, columns, label.as_str());
+                if (GLT::editor::parameter_field(mut row, f, columns.field, mut v)) {
+                    GLT::editor::graph_step(mut d, std::format(f"parameter {f.name.as_str()}").as_str());
+                    std::string text = GLT::procmesh::text_of(v).value_or(std::string{});
+                    for (usize q : 0..d.graph.parameters.length()) {
+                        if (d.graph.parameters[q].name.as_str() == f.name.as_str()) { d.graph.parameters[q].text = text.clone(); }
+                    }
+                    d.values[k] = move v;
+                    d.build_wanted = true;
+                }
+                if (row.icon_button(std::ui::icon::trash, "Remove this parameter (settings that use it stop working)")) { remove = std::some(k); }
+            }
+        }
+        // a new parameter: a name and a kind ($name in any setting reads it; entities can set it)
+        {
+            mut std::ui::immediate::scope row = w.row();
+            std::array<std::str, 5> kinds = ["Number", "Integer", "Truth", "Vector", "Text"];
+            row.placeholder("new parameter");
+            _ = row.width(std::ui::px(columns.label)).input_text("", mut d.new_parameter);
+            _ = row.width(std::ui::px((columns.field * 0.5).round())).combo("", mut d.new_parameter_kind, kinds.as_span());
+            if (row.width(std::ui::px((columns.field * 0.5 - 6.0).round())).button("Add")) {
+                // letters, digits and _ only: $name must read as one word
+                std::string name = GLT::editor::free_parameter_name(d.graph, GLT::editor::word_name(d.new_parameter.as_str(), "value").as_str());
+                GLT::script::field_kind kind = if (d.new_parameter_kind == 1) { GLT::script::field_kind::integer }
+                    else if (d.new_parameter_kind == 2) { GLT::script::field_kind::boolean }
+                    else if (d.new_parameter_kind == 3) { GLT::script::field_kind::vec3 }
+                    else if (d.new_parameter_kind == 4) { GLT::script::field_kind::text } else { GLT::script::field_kind::number };
+                std::str start = if (d.new_parameter_kind == 1) { "1" } else if (d.new_parameter_kind == 2) { "true" }
+                    else if (d.new_parameter_kind == 3) { "(0, 0, 0)" } else if (d.new_parameter_kind == 4) { "\"\"" } else { "1" };
+                GLT::editor::graph_step(mut d, "");
+                d.graph.parameters.push(GLT::procmesh::graph_parameter{ .name = move name, .kind = kind, .text = std::string::from(start) });
+                d.new_parameter = std::string{};
+                GLT::editor::graph_changed(mut d);
+            }
+            row.tooltip("Adds a parameter of the graph: $name in a setting reads it, entities can give it their own value");
+        }
+        match (remove) {
+            std::some(k) => {
+                GLT::editor::graph_step(mut d, "");
+                std::string name = d.parameters[k].name.clone();
+                d.graph.parameters.retain([&name](GLT::procmesh::graph_parameter& p) { return p.name.as_str() != name.as_str(); });
+                GLT::editor::graph_changed(mut d);
+            },
+            std::none => {},
+        }
+        GLT::editor::graph_variables(mut w, mut d, columns, st.tokens.density);
+
+        // the comment or the node picked in the Graph panel
+        std::ui::styled::gap(mut w, 10.0);
+        w.separator();
+        match (d.graph.comment_index(d.picked_comment)) {
+            std::some(ci) => {
+                w.heading("Comment");
+                mut std::string text = d.graph.comments[ci].text.clone();
+                if (w.width(std::ui::fill(1.0)).input_text("Text", mut text)) {
+                    GLT::editor::graph_step(mut d, "comment text");
+                    d.graph.comments[ci].text = move text;
+                }
+                {
+                    mut std::ui::immediate::scope row = w.row();
+                    row.text(f"Colour");
+                    f32 side = (26.0 * st.tokens.density).round();
+                    std::ui::rect swatch = row.allocate(std::ui::vec2{ .x = side * 1.6, .y = side });
+                    mut std::ui::color c = d.graph.comments[ci].color;
+                    if (row.color_picker("procmesh comment colour", swatch, mut c, true, false)) {
+                        GLT::editor::graph_step(mut d, "comment colour");
+                        d.graph.comments[ci].color = c;
+                    }
+                    row.tooltip("New comments take Settings › Graphs › Comment colour");
+                }
+                w.muted(f"Double-click its title to type in place; drag the title to move it with the nodes inside, its corner to resize it.");
+                return;
+            },
+            std::none => {},
+        }
+        u64 id = d.picked;
+        usize index = match (d.graph.index_of(id)) {
+            std::some(i) => i,
+            std::none => {
+                w.muted(f"Click a node in the Graph panel to see its settings.");
+                return;
+            },
+        };
+        std::string kind = d.graph.nodes[index].kind.clone();
+        std::string title = d.graph.title_of(id);
+        w.heading(title.as_str());
+        GLT::procmesh::node_table table = match (GLT::editor::node_table_of(d, id)) {
+            std::some(t) => t.clone(),
+            std::none => {
+                w.text(f"There is no node {kind.as_str()} (its game code isn't loaded).");
+                return;
+            },
+        };
+        bool including = kind.as_str() == GLT::procmesh::include_node;
+        std::darray<GLT::procmesh::recipe_value> included_defaults = if (including) { GLT::editor::included_defaults(d, id) }
+            else { std::darray<GLT::procmesh::recipe_value>{} };
+        if (including && d.recipe_files_for != id) {
+            d.recipe_files = GLT::editor::recipe_files_of(d);
+            d.recipe_files_for = id;
+        }
+        w.muted(f"{kind.as_str()} · {table.description.as_str()}");
+        {
+            mut std::string label = d.graph.nodes[index].label.clone();
+            mut std::ui::immediate::scope row = w.row();
+            GLT::editor::form_label(mut row, columns, "Label");
+            row.placeholder(kind.as_str());
+            if (row.width(std::ui::px(columns.field)).input_text("", mut label)) {
+                GLT::editor::graph_step(mut d, std::format(f"label {id}").as_str());
+                d.graph.nodes[index].label = move label;
+            }
+            GLT::editor::form_slot(mut row, columns);
+        }
+        // a variable node: its variable, picked from the graph's
+        if (kind.as_str() == GLT::procmesh::set_variable_node || kind.as_str() == GLT::procmesh::get_variable_node) {
+            mut std::ui::immediate::scope row = w.row();
+            GLT::editor::form_label(mut row, columns, "variable");
+            std::string now = match (d.graph.variable_of(id)) {
+                std::some(v) => v.name.clone(),
+                std::none => std::string{},
+            };
+            mut usize chosen = 0;
+            mut std::darray<std::string> listed = default;
+            listed.push(std::string::from("(none)"));
+            for (usize k : 0..d.graph.variables.length()) {
+                listed.push(d.graph.variables[k].name.clone());
+                if (d.graph.variables[k].name.as_str() == now.as_str()) { chosen = k + 1; }
+            }
+            usize before = chosen;
+            {
+                mut std::darray<std::str> names = default;
+                for (std::string& n : listed) { names.push(n.as_str()); }
+                _ = row.width(std::ui::px(columns.field)).combo("", mut chosen, names.as_span());
+            }
+            row.tooltip("The local variable it puts into or reads (Local variables, above, adds one)");
+            if (chosen != before) {
+                GLT::editor::graph_step(mut d, "");
+                std::string picked = if (chosen == 0) { std::string{} } else { GLT::procmesh::quoted_text(listed[chosen].as_str()) };
+                d.graph.set_setting(id, "variable", picked.as_str());
+                // links that no longer fit what the variable holds go
+                d.graph.links.retain([id](GLT::procmesh::graph_link& l) { return l.to != id && l.from != id; });
+                GLT::editor::graph_changed(mut d);
+            }
+            GLT::editor::form_slot(mut row, columns);
+        }
+        std::darray<GLT::script::field_value> defaults = (table.defaults)();
+        mut std::option<usize> promote = std::none;
+        bool math = kind.as_str() == GLT::procmesh::math_node_kind;
+        (std::string formula, std::string types) = if (math) { GLT::editor::formula_of(d, id) } else { (std::string{}, std::string{}) };
+        GLT::procmesh::formula_check check = if (math) { GLT::procmesh::check_formula(formula.as_str(), types.as_str()) } else { GLT::procmesh::formula_check{} };
+        for (usize k : 0..table.parameters.length()) {
+            GLT::script::field_info p = table.parameters[k].clone();
+            // a math node: its formula typed without quotes; each name with its type and its value
+            if (math) {
+                mut std::ui::immediate::scope item = w.id(1000 + k);
+                {
+                    mut std::ui::immediate::scope row = item.row();
+                    GLT::editor::form_label(mut row, columns, p.name.as_str());
+                    if (p.name.as_str() == "formula") {
+                        mut std::string typed = formula.clone();
+                        row.placeholder("a + b");
+                        if (row.width(std::ui::px(columns.field)).input_text("", mut typed)) {
+                            GLT::editor::graph_step(mut d, std::format(f"setting {id} formula").as_str());
+                            d.graph.set_setting(id, "formula", GLT::procmesh::quoted_text(typed.as_str()).as_str());
+                            GLT::editor::forget_old_names(mut d, id, typed.as_str());
+                            d.build_wanted = true;
+                        }
+                        row.tooltip("Names in it become settings below (x, size, …); $parameters, @details and functions such as max(a, b), sqrt(x), length(v), if(c, a, b) work too; 0,5 is 0.5");
+                        GLT::editor::form_slot(mut row, columns);
+                        continue;
+                    }
+                    f32 kind_width = (columns.field * 0.34).round();
+                    f32 gap = 6.0 * st.tokens.density;
+                    mut std::darray<std::str> kinds = default;
+                    for (usize q : 1..GLT::editor::variable_kinds.length()) { kinds.push(GLT::procmesh::value_kind_name(GLT::editor::variable_kinds[q])); }
+                    GLT::procmesh::value_kind held = GLT::procmesh::setting_value_kind(p.kind).value_or(GLT::procmesh::value_kind::number);
+                    mut usize picked = 0;
+                    for (usize q : 1..GLT::editor::variable_kinds.length()) { if (GLT::editor::variable_kinds[q] == held) { picked = q - 1; } }
+                    usize before = picked;
+                    _ = row.width(std::ui::px(kind_width)).combo("", mut picked, kinds.as_span());
+                    row.tooltip("What this name holds: the formula reads it as this kind");
+                    if (picked != before) {
+                        GLT::editor::graph_step(mut d, "");
+                        GLT::script::field_kind chosen = GLT::procmesh::setting_field_kind(GLT::editor::variable_kinds[picked + 1]);
+                        std::string now = GLT::procmesh::formula_types_with(types.as_str(), p.name.as_str(), chosen);
+                        if (now.is_empty()) { d.graph.set_setting(id, "types", ""); } else { d.graph.set_setting(id, "types", GLT::procmesh::quoted_text(now.as_str()).as_str()); }
+                        d.build_wanted = true;
+                    }
+                    f32 value_width = (columns.field - kind_width - gap).max(40.0);
+                    match (d.graph.setting_source(id, p.name.as_str())) {
+                        std::some(from) => {
+                            std::string source = d.graph.title_of(from);
+                            row.width(std::ui::px(value_width)).muted(f"← {source.as_str()}");
+                        },
+                        std::none => {
+                            mut std::string text = d.graph.setting(id, p.name.as_str()).value_or(std::string{});
+                            row.placeholder(if (p.kind == GLT::script::field_kind::vec3) { "(0, 0, 0)" } else if (p.kind == GLT::script::field_kind::text) { "\"\"" } else { "0" });
+                            std::string field_key = std::format(f"{id} {p.name.as_str()}");
+                            if (GLT::editor::expression_field(mut row, mut d, value_width, mut text, field_key.as_str())) {
+                                GLT::editor::graph_step(mut d, std::format(f"setting {id} {p.name.as_str()}").as_str());
+                                std::string pointed = GLT::graph::decimal_commas(GLT::editor::typed_trim(text.as_str()).as_str());
+                                d.graph.set_setting(id, p.name.as_str(), pointed.as_str());
+                                d.build_wanted = true;
+                            }
+                        },
+                    }
+                    GLT::editor::form_slot(mut row, columns);
+                }
+                if (check.culprit.as_str() == p.name.as_str()) {
+                    mut std::ui::immediate::scope note = item.row();
+                    GLT::editor::form_label(mut note, columns, "");
+                    note.badge(std::ui::icon::warning, "change this type", std::ui::color::hex(0xff5c5c));
+                }
+                continue;
+            }
+            mut std::string fallback = if (k < defaults.length()) { GLT::procmesh::text_of(defaults[k]).value_or(std::string{}) } else { std::string{} };
+            for (GLT::procmesh::recipe_value& v : included_defaults) { if (v.name.as_str() == p.name.as_str()) { fallback = v.text.clone(); } }
+            mut std::string text = d.graph.setting(id, p.name.as_str()).value_or(std::string{});
+            mut std::ui::immediate::scope item = w.id(1000 + k);
+            mut std::ui::immediate::scope row = item.row();
+            GLT::editor::form_label(mut row, columns, p.name.as_str());
+            // an include node's asset: picked from the content's procedural meshes
+            if (including && p.name.as_str() == "recipe") {
+                std::string now = GLT::procmesh::included_path(d.graph, id);
+                mut std::darray<std::string> choices = default;
+                choices.push(std::string::from("(none)"));
+                mut usize chosen = 0;
+                for (usize f : 0..d.recipe_files.length()) {
+                    if (d.recipe_files[f].as_str() == now.as_str()) { chosen = f + 1; }
+                    choices.push(d.recipe_files[f].clone());
+                }
+                usize before = chosen;
+                mut std::darray<std::str> shown = default;
+                for (std::string& c : choices) { shown.push(c.as_str()); }
+                _ = row.width(std::ui::px(columns.field)).combo("", mut chosen, shown.as_span());
+                if (chosen != before) {
+                    GLT::editor::graph_step(mut d, "");
+                    std::string picked = if (chosen == 0) { std::string{} } else { std::format(f"\"{d.recipe_files[chosen - 1].as_str()}\"") };
+                    d.graph.set_setting(id, "recipe", picked.as_str());
+                    // named after the asset while it has no label of its own
+                    if (chosen > 0 && d.graph.nodes[index].label.is_empty()) {
+                        std::str file = d.recipe_files[chosen - 1].as_str();
+                        mut usize from = 0;
+                        mut usize to = file.length();
+                        for (usize c : 0..file.length()) {
+                            if (file.byte(c) == 47) { from = c + 1; }
+                            if (file.byte(c) == 46) { to = c; }
+                        }
+                        if (to > from) { d.graph.nodes[index].label = std::string::from(file.slice(from, to)); }
+                    }
+                    d.build_wanted = true;
+                }
+                if (row.icon_button(std::ui::icon::refresh, "Look for procedural meshes in the content again")) {
+                    d.recipe_files = GLT::editor::recipe_files_of(d);
+                }
+                continue;
+            }
+            match (d.graph.setting_source(id, p.name.as_str())) {
+                std::some(from) => {
+                    std::string source = d.graph.title_of(from);
+                    row.width(std::ui::px(columns.field)).muted(f"← {source.as_str()} (linked)");
+                    GLT::editor::form_slot(mut row, columns);
+                    continue;
+                },
+                std::none => {},
+            }
+            row.placeholder(fallback.as_str());
+            std::string field_key = std::format(f"{id} {p.name.as_str()}");
+            if (GLT::editor::expression_field(mut row, mut d, columns.field, mut text, field_key.as_str())) {
+                GLT::editor::graph_step(mut d, std::format(f"setting {id} {p.name.as_str()}").as_str());
+                // a comma before a digit is a decimal point (",5" is .5); one space at the end stays while it is typed
+                std::string pointed = GLT::graph::decimal_commas(GLT::editor::typed_trim(text.as_str()).as_str());
+                d.graph.set_setting(id, p.name.as_str(), pointed.as_str());
+                d.build_wanted = true;
+            } else if (!row.text_editing() && text.as_str().ends_with(" ")) {
+                // the space left at the end when typing stopped
+                d.graph.set_setting(id, p.name.as_str(), text.as_str().trim());
+            }
+            if (!p.tooltip.is_empty()) { row.tooltip(p.tooltip.as_str()); }
+            if (row.icon_button(std::ui::icon::pin, "Make this setting a parameter of the graph")) { promote = std::some(k); }
+        }
+        if (math && !check.conflict.is_empty()) {
+            mut std::ui::immediate::scope row = w.row();
+            row.badge(std::ui::icon::warning, "Conflict", std::ui::color::hex(0xff5c5c));
+            row.text(f"{check.conflict.as_str()}");
+        }
+        match (promote) {
+            std::some(k) => {
+                GLT::script::field_info p = table.parameters[k].clone();
+                std::string written = d.graph.setting(id, p.name.as_str()).value_or(std::string{});
+                mut std::string fallback = if (k < defaults.length()) { GLT::procmesh::text_of(defaults[k]).value_or(std::string::from("0")) } else { std::string::from("0") };
+                for (GLT::procmesh::recipe_value& v : included_defaults) { if (v.name.as_str() == p.name.as_str()) { fallback = v.text.clone(); } }
+                std::string value = if (written.is_empty() || GLT::graph::is_expression(written.as_str())) { fallback.clone() } else { written.clone() };
+                GLT::editor::graph_step(mut d, "");
+                std::string name = GLT::editor::free_parameter_name(d.graph, p.name.as_str());
+                d.graph.parameters.push(GLT::procmesh::graph_parameter{ .name = name.clone(), .kind = p.kind, .text = move value,
+                    .min = p.min, .max = p.max, .step = p.step, .tooltip = p.tooltip.clone() });
+                d.graph.set_setting(id, p.name.as_str(), std::format(f"${name.as_str()}").as_str());
+                GLT::editor::graph_changed(mut d);
+            },
+            std::none => {},
+        }
+        for (GLT::graph::node_report& r : d.reports) {
+            if (r.node != id) { continue; }
+            if (!r.problem.is_empty()) { w.text(f"Problem: {r.problem.as_str()}"); }
+            f64 ms = r.seconds * 1000.0;
+            if (r.cached) { w.muted(f"From the last build (nothing it reads changed)"); } else { w.muted(f"{ms:.2} ms · {r.runs} runs"); }
+        }
+
+        // what the last build did
+        std::ui::styled::gap(mut w, 10.0);
+        w.separator();
+        if (!d.builds.is_empty()) { w.muted(f"Building…"); }
+        if (d.result.is_some()) {
+            f64 ms = d.seconds * 1000.0;
+            w.muted(f"Built in {ms:.1} ms · {d.node_runs} node runs · {d.steps} steps");
+        }
+        std::string error = d.error.clone();
+        if (!error.is_empty()) { w.text(f"Not built: {error.as_str()}"); }
+    }
+
+    // BUILDS ----------------------------------------------------------------------------------------------------------
+
+    // A build started when one is wanted and none runs; a running one that took long is stopped first (the next
+    // starts when it ended)
+    private void start_build(mut GLT::editor::procmesh_document& d, mut GLT::procmesh::generator_registry& generators,
+        f64 clock) {
+
+        if (!d.build_wanted || !d.found) { return; }
+        if (!d.builds.is_empty()) {
+            for (GLT::editor::procmesh_build& b : d.builds) {
+                if (clock - b.began > GLT::editor::procmesh_patience) {
+                    match (b.cancel) {
+                        std::some(flag) => (*flag).store(true, std::memory_order::relaxed),
+                        std::none => {},
+                    }
+                }
+            }
+            return;
+        }
+        if (d.is_graph) {
+            GLT::editor::start_graph_build(mut d, mut generators, clock);
+            return;
+        }
+        GLT::procmesh::generator_table table = match (generators.find(d.recipe.generator.as_str())) {
+            std::some(t) => t.clone(),
+            std::none => return,
+        };
+        d.build_wanted = false;
+        d.started += 1;
+        u64 number = d.started;
+        u64 seed = d.recipe.seed;
+        std::darray<GLT::script::field_value> values = d.values.clone();
+        std::shared_ptr<std::atomic<bool>> cancel = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(false));
+        std::shared_ptr<std::atomic<bool>> flag = cancel.clone();
+        std::shared_ptr<GLT::procmesh::build_watch> watch = generators.begin_build();
+        // a recipe that looks around builds in the test world picked
+        std::option<std::shared_ptr<GLT::procmesh::world_view>> view = if (d.looks) { std::some(GLT::procmesh::test_scene(d.test_scene)) }
+            else { std::none };
+        std::channel<GLT::editor::procmesh_build_result> channel = std::channel<GLT::editor::procmesh_build_result>::unbounded();
+        std::channel_sender<GLT::editor::procmesh_build_result> sender = channel.sender();
+        std::channel_receiver<GLT::editor::procmesh_build_result> receiver = channel.receiver();
+        std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "procedural mesh build" },
+            [move table, move values, seed, number, move flag, move watch, move sender, move view]() {
+            std::time::instant began = std::time::instant::now();
+            mut GLT::procmesh::context ctx = GLT::procmesh::context::make(seed);
+            ctx.cancel = std::some(flag.clone());
+            ctx.watch = std::some(watch.clone());
+            match (view) {
+                std::some(v) => { ctx.world = GLT::procmesh::world_access::make(v.clone(), true); },
+                std::none => {},
+            }
+            std::result<GLT::procmesh::geometry, std::string> made = GLT::procmesh::run(table, values.as_span(), mut ctx);
+            GLT::procmesh::end_build(watch);
+            mut GLT::editor::procmesh_build_result out = GLT::editor::procmesh_build_result{
+                .number = number,
+                .made = std::error(std::string{}),
+                .cancelled = ctx.stopped == GLT::procmesh::stop_reason::cancelled,
+                .steps = ctx.steps,
+                .marks = ctx.marks.clone(),
+                .query_count = ctx.world.queries(),
+            };
+            if (!ctx.world.traces().is_empty()) { out.queries = std::some(GLT::editor::query_lines(ctx.world.traces())); }
+            match (made) {
+                std::ok(g) => {
+                    match (GLT::procmesh::to_mesh(g)) {
+                        std::ok(m) => { out.mesh = std::some(move m); },
+                        std::error(why) => { out.mesh_problem = why.clone(); },
+                    }
+                    f32 radius = std::math::length(g.bounds().extents()).max(0.001);
+                    out.edges = std::some(GLT::editor::procmesh_edges(g, radius * 0.0015));
+                },
+                std::error(_) => {},
+            }
+            out.made = move made;
+            out.seconds = began.elapsed().as_seconds_f64();
+            _ = sender.send(move out);
+        });
+        d.builds.push(GLT::editor::procmesh_build{
+            .number = number,
+            .began = clock,
+            .cancel = std::some(move cancel),
+            .channel = std::some(move channel),
+            .results = std::some(move receiver),
+            .thread = std::some(move thread)
+        });
+    }
+
+
+    // Finished builds taken: the newest result that wasn't stopped is shown, a failure says why (the last result
+    // that worked stays in the preview)
+    private void finish_builds(mut GLT::editor::procmesh_document& d) {
+
+        mut usize i = 0;
+        while (i < d.builds.length()) {
+            mut std::option<GLT::editor::procmesh_build_result> done = std::none;
+            match (mut d.builds[i].results) {
+                std::some(r) => {
+                    match (r.try_receive()) {
+                        std::ok(value) => { done = std::some(move value); },
+                        std::error(_) => {},
+                    }
+                },
+                std::none => {},
+            }
+            if (done.is_none()) {
+                i += 1;
+                continue;
+            }
+            mut GLT::editor::procmesh_build b = d.builds.remove(i);
+            match (std::take(mut b.thread)) {
+                std::some(t) => (move t).join(),
+                std::none => {},
+            }
+            mut GLT::editor::procmesh_build_result r = (move done).expect("a result");
+            match (std::take(mut r.cache)) {
+                std::some(c) => { d.graph_cache = std::some(move c); },
+                std::none => {},
+            }
+            if (r.cancelled || r.number < d.shown) { continue; }
+            d.shown = r.number;
+            if (d.is_graph) {
+                d.reports = std::take(mut r.reports);
+                d.failed_node = r.failed_node;
+                d.node_runs = r.node_runs;
+                d.ghost_edges = std::take(mut r.ghost);
+                d.result_number += 1;
+            }
+            match (std::replace(mut r.made, std::error(std::string{}))) {
+                std::ok(g) => {
+                    d.seconds = r.seconds;
+                    d.steps = r.steps;
+                    d.marks = std::take(mut r.marks);
+                    mut u64 triangles = 0;
+                    for (u32 p : 0..g.primitive_count()) {
+                        u32 n = g.size_of(p);
+                        if (g.is_closed(p) && n >= 3) { triangles += cast<u64>(n - 2); }
+                    }
+                    d.triangles = triangles;
+                    d.result = std::some(move g);
+                    d.mesh = std::take(mut r.mesh);
+                    d.edges = std::take(mut r.edges);
+                    d.queries = std::take(mut r.queries);
+                    d.query_count = r.query_count;
+                    d.error = std::take(mut r.mesh_problem);
+                    d.result_number += 1;
+                },
+                std::error(why) => { d.error = move why; },
+            }
+        }
+    }
+
+
+    // The module's files read again when they changed (looked at every procmesh_code_poll seconds), and the problems
+    // of a newer build of the game code found in them
+    private void refresh_code(mut GLT::editor::procmesh_document& d, f64 clock, std::str output, u64 builds) {
+
+        if (clock - d.code_checked >= GLT::editor::procmesh_code_poll) {
+            d.code_checked = clock;
+            i64 header_time = GLT::editor::modified_of(d.header_file.as_str());
+            if (header_time != d.header_time) {
+                d.header_time = header_time;
+                d.header_text = std::filesystem::read_text(std::filesystem::path::from(d.header_file.as_str()))
+                    .value_or(std::string{});
+            }
+            i64 body_time = GLT::editor::modified_of(d.body_file.as_str());
+            if (body_time != d.body_time) {
+                d.body_time = body_time;
+                d.body_text = std::filesystem::read_text(std::filesystem::path::from(d.body_file.as_str()))
+                    .value_or(std::string{});
+            }
+        }
+        if (d.code_output_seen != builds) {
+            d.code_output_seen = builds;
+            d.code_problems = GLT::editor::code_problems_in(output, d.header_rel.as_str(), d.body_rel.as_str());
+        }
+    }
+
+
+    // When the file at `path` was changed last (unix nanoseconds; 0 when it isn't there)
+    private i64 modified_of(std::str path) {
+
+        return match (std::filesystem::info(std::filesystem::path::from(path))) {
+            std::ok(i) => i.modified.unix_nanoseconds(),
+            std::error(_) => 0,
+        };
+    }
+
+
+    // The recipe written to its file
+    private void save_procmesh(mut GLT::editor::state& st, usize at) {
+
+        if (st.procmesh.open[at].is_graph) {
+            st.procmesh.open[at].recipe = GLT::procmesh::recipe_asset{ .generator = GLT::procmesh::graph_generator(st.procmesh.open[at].graph),
+                .seed = st.procmesh.open[at].graph.seed };
+        }
+        std::string text = if (st.procmesh.open[at].is_graph) { GLT::procmesh::write_graph(st.procmesh.open[at].graph) }
+            else { GLT::procmesh::write_recipe(st.procmesh.open[at].recipe) };
+        std::filesystem::path file = st.content_root / st.procmesh.open[at].path.as_str();
+        match (std::filesystem::write_text(file, text.as_str())) {
+            std::ok(_) => {
+                st.procmesh.open[at].saved = move text;
+                // graphs open beside it that include it build again with what was saved
+                std::string saved_path = st.procmesh.open[at].path.clone();
+                for (usize k : 0..st.procmesh.open.length()) {
+                    if (k == at || !st.procmesh.open[k].is_graph) { continue; }
+                    mut bool uses = false;
+                    for (GLT::procmesh::graph_node& n : st.procmesh.open[k].graph.nodes) {
+                        if (n.kind.as_str() == GLT::procmesh::include_node
+                            && GLT::procmesh::included_path(st.procmesh.open[k].graph, n.id).as_str() == saved_path.as_str()) { uses = true; }
+                    }
+                    if (uses) { st.procmesh.open[k].build_wanted = true; }
+                }
+                std::string said = std::format(f"{st.procmesh.open[at].path.as_str()} saved");
+                GLT::editor::notify(mut st, said.as_str(), false);
+            },
+            std::error(_) => {
+                std::string said = std::format(f"{st.procmesh.open[at].path.as_str()} can't be written");
+                GLT::editor::notify(mut st, said.as_str(), true);
+            },
+        }
+    }
+
+
+    // The recipe's own mesh (its values as saved) and the variants the entities use written as baked .gmesh files
+    private void bake_procmesh(mut GLT::editor::state& st, mut GLT::game::services& services, usize at) {
+
+        if (GLT::editor::procmesh_dirty(st.procmesh.open[at])) {
+            GLT::editor::notify(mut st, "Save the recipe first: entities bake what its file says", true);
+            return;
+        }
+        mut usize baked = 0;
+        mut std::string problem = default;
+        std::string recipe_path = st.procmesh.open[at].path.clone();
+        mut std::string own = default;
+        match (st.procmesh.open[at].mesh) {
+            std::some(m) => {
+                GLT::procmesh::procedural_mesh plain = GLT::procmesh::procedural_mesh{ .recipe = recipe_path.clone() };
+                u64 key = GLT::procmesh::variant_key(st.procmesh.open[at].recipe, plain);
+                own = GLT::procmesh::baked_path(recipe_path.as_str(), key);
+                std::darray<GLT::procmesh::socket> sockets = match (st.procmesh.open[at].result) {
+                    std::some(g) => GLT::procmesh::sockets_of(g),
+                    std::none => std::darray<GLT::procmesh::socket>{},
+                };
+                match (GLT::procmesh::write_baked(mut services.assets, own.as_str(), m.clone(), sockets.as_span())) {
+                    std::ok(_) => { baked += 1; },
+                    std::error(why) => { problem = move why; },
+                }
+            },
+            std::none => {},
+        }
+        match (GLT::procmesh::bake_variants(mut services.assets, mut services.mesh_variants, recipe_path.as_str())) {
+            std::ok(n) => { baked += n; },
+            std::error(why) => { problem = move why; },
+        }
+        if (!problem.is_empty()) {
+            GLT::editor::notify(mut st, std::format(f"Not baked: {problem.as_str()}").as_str(), true);
+        } else if (baked == 0) {
+            GLT::editor::notify(mut st, "Nothing to bake yet: the recipe hasn't built", true);
+        } else {
+            GLT::editor::notify(mut st, std::format(f"Baked {baked} meshes next to {recipe_path.as_str()} ({own.as_str()} is the recipe's own)").as_str(), false);
+        }
+    }
+
+
+    // PANELS ----------------------------------------------------------------------------------------------------------
+
+    // The note a panel shows when no recipe is open
+    private bool none_open(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (st.procmesh.open.is_empty()) {
+            w.muted(f"Double-click a procedural mesh (.gpmesh) in Content to open it.");
+            return true;
+        }
+        if (st.procmesh.active >= st.procmesh.open.length()) { st.procmesh.active = 0; }
+        return false;
+    }
+
+
+    // The editor of one parameter by its kind; true when `v` changed
+    // The Parameters panel's columns: the labels as wide on every row, then the controls, then room for one icon, so
+    // every control starts and ends at the same place
+    private struct form_columns {
+
+        f32                                         label = 0.0;
+        f32                                         field = 0.0;
+        f32                                         slot = 0.0;
+        f32                                         height = 0.0;
+    }
+
+
+    // The columns for the panel `w` is in
+    private GLT::editor::form_columns form_columns_of(mut std::ui::immediate::scope& w, std::ui::styled::tokens t) {
+
+        f32 room = w.available_width();
+        f32 gap = (6.0 * t.density).round();
+        f32 slot = (24.0 * t.density).round();
+        f32 label = (room * 0.32).clamp(70.0 * t.density, 150.0 * t.density).round();
+        return GLT::editor::form_columns{ .label = label, .field = (room - label - slot - 2.0 * gap).max(40.0).round(), .slot = slot,
+            .height = (24.0 * t.density).round() };
+    }
+
+
+    // A row's label in its column, cut with an ellipsis when it is longer
+    private void form_label(mut std::ui::immediate::scope& row, GLT::editor::form_columns c, std::str label) {
+
+        mut usize keep = label.length();
+        mut std::string shown = std::string::from(label);
+        {
+            mut std::ui::painter p = row.painter();
+            std::ui::text_style style = p.tokens.style(std::ui::text_role::body, p.tokens.colors.text);
+            mut f32 wide = p.measure(label, style).x;
+            while (keep > 1 && wide > c.label - 4.0) {
+                keep -= 1;
+                while (keep > 0 && (label.byte(keep) & 0xc0) == 0x80) { keep -= 1; }
+                std::string cut = std::format(f"{label.slice(0, keep)}…");
+                wide = p.measure(cut.as_str(), style).x;
+                shown = cut.clone();
+            }
+        }
+        // as tall as a control, the text in its middle
+        std::ui::theme look = row.painter().tokens;
+        f32 height = (look.controls.row_height * look.density).round();
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = c.label, .y = height });
+        mut std::ui::painter p = row.painter();
+        std::ui::text_style style = p.tokens.style(std::ui::text_role::body, p.tokens.colors.text);
+        f32 line = p.faces.line_height(style);
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (height - line) * 0.5).round() }, shown.as_str(), style);
+    }
+
+
+    // The empty icon room at a row's end (rows without an icon)
+    private void form_slot(mut std::ui::immediate::scope& row, GLT::editor::form_columns c) {
+
+        std::ui::theme look = row.painter().tokens;
+        _ = row.allocate(std::ui::vec2{ .x = c.slot, .y = (look.controls.row_height * look.density).round() });
+    }
+
+
+    // A control for a parameter of `f`'s kind, `width` wide, without a label (form_label draws it); whether it changed
+    // `v`. Vectors are a field per part.
+    private bool parameter_field(mut std::ui::immediate::scope& w, GLT::script::field_info& f, f32 width,
+        mut GLT::script::field_value& v) {
+
+        std::str name = f.name.as_str();
+        f64 speed = if (f.step > 0.0) { cast<f64>(f.step) } else { 0.05 };
+        mut bool changed = false;
+        f32 gap = 4.0;
+        match (f.kind) {
+            GLT::script::field_kind::number => {
+                mut f64 x = 0.0;
+                GLT::script::decode<f64>(v, mut x);
+                changed = if (f.min < f.max) { w.width(std::ui::px(width)).number("", mut x, cast<f64>(f.min), cast<f64>(f.max)) }
+                    else { w.width(std::ui::px(width)).drag("", mut x, speed) };
+                if (changed) { v = GLT::script::encode<f64>(name, x); }
+            },
+            GLT::script::field_kind::integer => {
+                mut i64 x = 0;
+                GLT::script::decode<i64>(v, mut x);
+                changed = if (f.min < f.max) { w.width(std::ui::px(width)).number("", mut x, cast::saturate<i64>(f.min), cast::saturate<i64>(f.max)) }
+                    else { w.width(std::ui::px(width)).drag("", mut x, if (f.step > 0.0) { cast<f64>(f.step) } else { 0.25 }) };
+                if (changed) { v = GLT::script::encode<i64>(name, x); }
+            },
+            GLT::script::field_kind::boolean => {
+                mut bool x = false;
+                GLT::script::decode<bool>(v, mut x);
+                changed = w.width(std::ui::px(width)).boolean("", mut x);
+                if (changed) { v = GLT::script::encode<bool>(name, x); }
+            },
+            GLT::script::field_kind::vec2 => {
+                mut std::math::vec2 x = default;
+                GLT::script::decode<std::math::vec2>(v, mut x);
+                f32 part = ((width - gap) / 2.0).floor();
+                changed = w.width(std::ui::px(part)).drag("", mut x.x, speed);
+                changed = w.width(std::ui::px(part)).drag("", mut x.y, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec2>(name, x); }
+            },
+            GLT::script::field_kind::vec3 => {
+                mut std::math::vec3 x = default;
+                GLT::script::decode<std::math::vec3>(v, mut x);
+                f32 part = ((width - 2.0 * gap) / 3.0).floor();
+                changed = w.width(std::ui::px(part)).drag("", mut x.x, speed);
+                changed = w.width(std::ui::px(part)).drag("", mut x.y, speed) || changed;
+                changed = w.width(std::ui::px(part)).drag("", mut x.z, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec3>(name, x); }
+            },
+            GLT::script::field_kind::vec4 => {
+                mut std::math::vec4 x = default;
+                GLT::script::decode<std::math::vec4>(v, mut x);
+                f32 part = ((width - 3.0 * gap) / 4.0).floor();
+                changed = w.width(std::ui::px(part)).drag("", mut x.x, speed);
+                changed = w.width(std::ui::px(part)).drag("", mut x.y, speed) || changed;
+                changed = w.width(std::ui::px(part)).drag("", mut x.z, speed) || changed;
+                changed = w.width(std::ui::px(part)).drag("", mut x.w, speed) || changed;
+                if (changed) { v = GLT::script::encode<std::math::vec4>(name, x); }
+            },
+            GLT::script::field_kind::text => {
+                mut std::string x = default;
+                GLT::script::decode<std::string>(v, mut x);
+                changed = w.width(std::ui::px(width)).input_text("", mut x);
+                if (changed) { v = GLT::script::encode<std::string>(name, x); }
+            },
+            _ => {
+                std::string shown = GLT::script::text_of(v);
+                w.width(std::ui::px(width)).muted(f"{shown.as_str()} (set in code)");
+            },
+        }
+        if (!f.tooltip.is_empty()) { w.tooltip(f.tooltip.as_str()); }
+        return changed;
+    }
+
+
+    // The columns of the Spreadsheet for `sheet` of `g`: the index, the fixed values, the attributes (a column per
+    // component) and the groups
+    private std::darray<GLT::editor::sheet_column> sheet_columns(GLT::procmesh::geometry& g, GLT::procmesh::owner o) {
+
+        mut std::darray<GLT::editor::sheet_column> out = default;
+        out.push(GLT::editor::sheet_column{ .title = std::string::from("#"), .kind = GLT::editor::column_kind::index, .width = 64.0 });
+        if (o == GLT::procmesh::owner::point) {
+            std::array<std::str, 3> axes = ["P.x", "P.y", "P.z"];
+            for (u32 c : 0..3) {
+                out.push(GLT::editor::sheet_column{ .title = std::string::from(axes[cast<usize>(c)]),
+                    .kind = GLT::editor::column_kind::position, .component = c });
+            }
+        } else if (o == GLT::procmesh::owner::vertex) {
+            out.push(GLT::editor::sheet_column{ .title = std::string::from("point"), .kind = GLT::editor::column_kind::point,
+                .width = 64.0 });
+        } else if (o == GLT::procmesh::owner::primitive) {
+            out.push(GLT::editor::sheet_column{ .title = std::string::from("vertices"), .kind = GLT::editor::column_kind::size,
+                .width = 72.0 });
+            out.push(GLT::editor::sheet_column{ .title = std::string::from("closed"), .kind = GLT::editor::column_kind::closed,
+                .width = 64.0 });
+        }
+        std::array<std::str, 4> parts = [".x", ".y", ".z", ".w"];
+        for (u32 a : 0..cast::truncate<u32>(g.attributes.length())) {
+            GLT::procmesh::attribute& at = g.attributes[cast<usize>(a)];
+            if (at.owner != o) { continue; }
+            if (at.kind == GLT::procmesh::attribute_kind::number && at.width > 1) {
+                for (u32 c : 0..at.width.min(4)) {
+                    out.push(GLT::editor::sheet_column{ .title = std::format(f"{at.name.as_str()}{parts[cast<usize>(c)]}"),
+                        .kind = GLT::editor::column_kind::attribute, .attribute = a, .component = c });
+                }
+            } else {
+                f32 wide = if (at.kind == GLT::procmesh::attribute_kind::text) { 120.0 } else { 80.0 };
+                out.push(GLT::editor::sheet_column{ .title = at.name.clone(), .kind = GLT::editor::column_kind::attribute,
+                    .attribute = a, .width = wide });
+            }
+        }
+        mut bool grouped = false;
+        for (GLT::procmesh::group& gr : g.groups) { if (gr.owner == o) { grouped = true; } }
+        if (grouped) {
+            out.push(GLT::editor::sheet_column{ .title = std::string::from("groups"), .kind = GLT::editor::column_kind::groups,
+                .width = 160.0 });
+        }
+        return out;
+    }
+
+
+    // What column `c` shows for element `i` of `o`
+    private std::string cell_text(GLT::procmesh::geometry& g, GLT::procmesh::owner o, GLT::editor::sheet_column& c, u32 i) {
+
+        return match (c.kind) {
+            GLT::editor::column_kind::index => std::format(f"{i}"),
+            GLT::editor::column_kind::position => {
+                std::math::vec3 p = g.positions[cast<usize>(i)];
+                f32 x = if (c.component == 0) { p.x } else if (c.component == 1) { p.y } else { p.z };
+                std::format(f"{x:.3}")
+            },
+            GLT::editor::column_kind::point => std::format(f"{g.vertex_points[cast<usize>(i)]}"),
+            GLT::editor::column_kind::size => std::format(f"{g.size_of(i)}"),
+            GLT::editor::column_kind::closed => std::string::from(if (g.is_closed(i)) { "yes" } else { "no" }),
+            GLT::editor::column_kind::attribute => {
+                GLT::procmesh::attribute& at = g.attributes[cast<usize>(c.attribute)];
+                if (at.kind == GLT::procmesh::attribute_kind::number) {
+                    f32 x = at.numbers[cast<usize>(i * at.width + c.component)];
+                    std::format(f"{x:.3}")
+                } else if (at.kind == GLT::procmesh::attribute_kind::integer) {
+                    std::format(f"{at.integers[cast<usize>(i)]}")
+                } else {
+                    i32 k = at.integers[cast<usize>(i)];
+                    if (k >= 0 && cast::truncate<usize>(k) < at.texts.length()) { at.texts[cast::truncate<usize>(k)].clone() } else { std::string{} }
+                }
+            },
+            GLT::editor::column_kind::groups => {
+                mut std::string names = default;
+                for (u32 k : 0..cast::truncate<u32>(g.groups.length())) {
+                    if (g.groups[cast<usize>(k)].owner != o || !g.in_group(k, i)) { continue; }
+                    if (!names.is_empty()) { names.push_str(", "); }
+                    names.push_str(g.groups[cast<usize>(k)].name.as_str());
+                }
+                names
+            },
+        };
+    }
+
+
+    // The owner a sheet lists
+    private GLT::procmesh::owner owner_of(GLT::editor::procmesh_sheet sheet) {
+
+        return match (sheet) {
+            GLT::editor::procmesh_sheet::points => GLT::procmesh::owner::point,
+            GLT::editor::procmesh_sheet::vertices => GLT::procmesh::owner::vertex,
+            GLT::editor::procmesh_sheet::primitives => GLT::procmesh::owner::primitive,
+            GLT::editor::procmesh_sheet::detail => GLT::procmesh::owner::detail,
+        };
+    }
+
+
+    // Shows or hides `e` in a preview
+    private void show_in_preview(mut std::ecs::world& world, std::ecs::entity e, bool shown) {
+
+        if (!world.alive(e)) { return; }
+        bool hidden = world.has<GLT::render::hidden>(e);
+        if (shown && hidden) { world.remove<GLT::render::hidden>(e); }
+        if (!shown && !hidden) { world.add(e, GLT::render::hidden{}); }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_procmesh(mut GLT::editor::state& st, std::str path) {
+
+        st.procmesh.open_request = std::some(std::string::from(path));
+    }
+
+
+    void procmesh_requests(mut GLT::editor::state& st, mut GLT::game::services& services) {
+
+        // Settings › Graphs: read again when they changed
+        u64 version = services.settings.version<GLT::graph::graph_look>();
+        if (version != st.procmesh.look_version) {
+            st.procmesh.look = services.settings.get<GLT::graph::graph_look>();
+            st.procmesh.look_version = version;
+        }
+
+        match (std::take(mut st.procmesh.open_request)) {
+            std::some(path) => {
+                mut std::option<usize> found = std::none;
+                for (usize i : 0..st.procmesh.open.length()) {
+                    if (st.procmesh.open[i].path == path) { found = std::some(i); }
+                }
+                match (found) {
+                    std::some(i) => {
+                        st.procmesh.active = i;
+                        st.procmesh.open[i].show_request = true;
+                    },
+                    std::none => GLT::editor::load_procmesh(mut st, path.as_str()),
+                }
+            },
+            std::none => {},
+        }
+        f64 clock = st.clock;
+        u64 builds = st.code_builds;
+        std::string output = st.code_output.clone();
+        for (usize i : 0..st.procmesh.open.length()) {
+            {
+                mut GLT::editor::procmesh_document& d = st.procmesh.open[i];
+                if (d.is_graph) {
+                    if (std::take(mut d.undo_request)) { GLT::editor::graph_undo(mut d, true); }
+                    if (std::take(mut d.redo_request)) { GLT::editor::graph_undo(mut d, false); }
+                    GLT::editor::refresh_graph(mut d, services.generators);
+                } else { GLT::editor::refresh_generator(mut d, services.generators); }
+                GLT::editor::finish_builds(mut d);
+                GLT::editor::start_build(mut d, mut services.generators, clock);
+                if (!d.is_graph) { GLT::editor::refresh_code(mut d, clock, output.as_str(), builds); }
+            }
+            match (std::take(mut st.procmesh.open[i].copied)) {
+                std::some(text) => { st.procmesh.clipboard = move text; },
+                std::none => {},
+            }
+            if (std::take(mut st.procmesh.open[i].save_request)) { GLT::editor::save_procmesh(mut st, i); }
+            if (std::take(mut st.procmesh.open[i].bake_request)) { GLT::editor::bake_procmesh(mut st, mut services, i); }
+            if (std::take(mut st.procmesh.open[i].convert_request)) { GLT::editor::convert_procmesh(mut st, mut services, i); }
+        }
+    }
+
+
+    void procmesh_parameters(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (GLT::editor::none_open(mut w, mut st)) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.procmesh.active;
+        bool dirty = GLT::editor::procmesh_dirty(st.procmesh.open[at]);
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", dirty, std::hash("procmesh save"))) {
+                st.procmesh.open[at].save_request = true;
+            }
+            bar.tooltip("Writes the recipe: its seed and the parameters set");
+            if (!st.procmesh.open[at].is_graph && GLT::editor::button(mut bar, t, std::ui::icon::undo, "Defaults", false, std::hash("procmesh defaults"))) {
+                mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+                d.recipe.values.clear();
+                d.generation = 0xffffffffffffffff;
+            }
+            bar.tooltip("Every parameter back to the generator's default");
+            if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Bake", false, std::hash("procmesh bake"))) {
+                st.procmesh.open[at].bake_request = true;
+            }
+            bar.tooltip("Writes this mesh, and every variant the entities use, as .gmesh files next to the recipe (entities that build baked take them)");
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Close", false, std::hash("procmesh close"))) {
+                st.procmesh.open[at].close_request = true;
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        if (st.procmesh.open[at].is_graph) {
+            GLT::editor::graph_parameters(mut w, mut st, at, dirty);
+            return;
+        }
+        mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        // (the panel's widgets are given copies: they keep what they show while the document changes)
+        std::string generator = d.recipe.generator.clone();
+        std::string path = d.path.clone();
+        std::string body_rel = d.body_rel.clone();
+        std::string description = d.description.clone();
+        w.heading(generator.as_str());
+        if (dirty) { w.muted(f"{path.as_str()} · changed"); } else { w.muted(f"{path.as_str()}"); }
+        if (!d.found) {
+            std::ui::styled::gap(mut w, 6.0);
+            w.text(f"The game code has no generator \"{generator.as_str()}\" (yet).");
+            w.muted(f"Build the game code: {body_rel.as_str()} registers it. The Code panel shows what the build found.");
+            return;
+        }
+        if (!description.is_empty()) { w.muted(f"{description.as_str()}"); }
+        std::ui::styled::gap(mut w, 8.0);
+
+        // the seed: the recipe's random numbers come from it
+        GLT::editor::form_columns columns = GLT::editor::form_columns_of(mut w, t);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            GLT::editor::form_label(mut row, columns, "Seed");
+            mut i64 seed = cast::saturate<i64>(d.recipe.seed);
+            if (row.width(std::ui::px(columns.field)).drag("", mut seed, 1.0)) {
+                d.recipe.seed = cast::saturate<u64>(seed.max(0));
+                d.build_wanted = true;
+            }
+            row.tooltip("The recipe's random numbers come from it (ctx.random): the same seed, the same mesh");
+            if (row.icon_button(std::ui::icon::refresh, "Another seed")) {
+                d.recipe.seed = std::hash_combine(d.recipe.seed, d.started + 1) % 1000000;
+                d.build_wanted = true;
+            }
+        }
+        if (d.looks) {
+            mut usize scene = cast<usize>(cast<u8>(d.test_scene));
+            std::array<std::str, 4> scenes = ["No world", "Slope", "Shore", "Dark corner"];
+            mut std::ui::immediate::scope row = w.row();
+            GLT::editor::form_label(mut row, columns, "Test world");
+            bool picked_world = row.width(std::ui::px(columns.field)).combo("", mut scene, scenes.as_span());
+            GLT::editor::form_slot(mut row, columns);
+            if (picked_world) {
+                d.test_scene = if (scene == 1) { GLT::procmesh::test_scene_kind::slope } else if (scene == 2) { GLT::procmesh::test_scene_kind::shore }
+                    else if (scene == 3) { GLT::procmesh::test_scene_kind::dark_corner } else { GLT::procmesh::test_scene_kind::none };
+                d.build_wanted = true;
+            }
+            row.tooltip("The recipe looks around (ctx.world): here it stands in a small world of its own; on an entity it sees the world around it");
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        for (usize k : 0..d.parameters.length()) {
+            GLT::script::field_info f = d.parameters[k].clone();
+            if (!f.editable) { continue; }
+            mut bool set = false;
+            for (GLT::procmesh::recipe_value& r : d.recipe.values) { if (r.name.as_str() == f.name.as_str()) { set = true; } }
+            std::string label = if (set) { std::format(f"{f.name.as_str()} •") } else { f.name.clone() };
+            mut GLT::script::field_value v = d.values[k].clone();
+            mut std::ui::immediate::scope item = w.id(k);
+            mut std::ui::immediate::scope row = item.row();
+            GLT::editor::form_label(mut row, columns, label.as_str());
+            if (GLT::editor::parameter_field(mut row, f, columns.field, mut v)) { GLT::editor::set_value(mut d, k, move v); }
+            GLT::editor::form_slot(mut row, columns);
+        }
+        std::darray<std::string> problems = d.problems.clone();
+        if (!problems.is_empty()) {
+            std::ui::styled::gap(mut w, 6.0);
+            for (std::string& p : problems) { w.text(f"Not taken: {p.as_str()}"); }
+        }
+
+        // what the last build took
+        std::ui::styled::gap(mut w, 10.0);
+        w.separator();
+        if (!d.builds.is_empty()) { w.muted(f"Building…"); }
+        if (d.result.is_some()) {
+            f64 ms = d.seconds * 1000.0;
+            w.muted(f"Built in {ms:.1} ms · {d.steps} steps");
+            if (d.looks) { w.muted(f"{d.query_count} world queries"); }
+            std::darray<GLT::procmesh::timing_mark> marks = d.marks.clone();
+            for (GLT::procmesh::timing_mark& m : marks) {
+                f64 mark_ms = m.seconds * 1000.0;
+                w.muted(f"  {m.name.as_str()}: {mark_ms:.2} ms");
+            }
+        }
+        std::string error = d.error.clone();
+        if (!error.is_empty()) { w.text(f"Not built: {error.as_str()}"); }
+    }
+
+
+    void procmesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (GLT::editor::none_open(mut w, mut st)) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        usize at = st.procmesh.active;
+        f32 pixel_scale = st.scene.pixel_scale;
+        bool can_draw = !st.scene.renderer.is_empty() && st.scene.texture.is_some();
+        mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        d.preview.drawn = true;
+
+        // the renderer's views, the ground, the bounds and the edges, framing
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::darray<std::string> views = match (d.preview.target) {
+                std::some(target) => (*target).views(),
+                std::none => std::darray<std::string>{},
+            };
+            if (!views.is_empty()) {
+                mut std::darray<std::str> names = default;
+                for (std::string& v : views) { names.push(v.as_str()); }
+                mut usize chosen = d.preview.view_mode.min(names.length() - 1);
+                if (bar.width(std::ui::px((170.0 * k).round())).combo("", mut chosen, names.as_span())) {
+                    d.preview.view_mode = chosen;
+                }
+            }
+            f32 chip_height = (26.0 * k).round();
+            std::ui::rect ground = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+            if (GLT::editor::chip(mut bar, t, ground, "Ground", d.preview.show_ground, std::hash("procmesh ground"))) {
+                d.preview.show_ground = !d.preview.show_ground;
+            }
+            std::ui::rect bounds = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+            if (GLT::editor::chip(mut bar, t, bounds, "Bounds", d.preview.show_bounds, std::hash("procmesh bounds"))) {
+                d.preview.show_bounds = !d.preview.show_bounds;
+            }
+            std::ui::rect edges = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+            if (GLT::editor::chip(mut bar, t, edges, "Edges", d.show_wire, std::hash("procmesh edges"))) {
+                d.show_wire = !d.show_wire;
+            }
+            if (d.looks) {
+                std::ui::rect asked = bar.allocate(std::ui::vec2{ .x = (78.0 * k).round(), .y = chip_height });
+                if (GLT::editor::chip(mut bar, t, asked, "Queries", d.show_queries, std::hash("procmesh queries"))) {
+                    d.show_queries = !d.show_queries;
+                }
+            }
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::refresh, "Frame", false, std::hash("procmesh frame"))) {
+                d.preview.yaw = 0.6;
+                d.preview.pitch = 0.35;
+                d.preview.distance = 2.6;
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+
+        // the preview: drag to turn around the result, the wheel to come closer
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(120.0) });
+        d.preview.wanted = std::windowing::size{
+            .width = cast::truncate<u32>((r.width * pixel_scale).round().max(1.0)),
+            .height = cast::truncate<u32>((r.height * pixel_scale).round().max(1.0)) };
+        std::ui::immediate::response over = w.interact(std::hash_combine(std::hash("procmesh preview"), d.names.id), r);
+        mut GLT::editor::mesh_preview& view = d.preview;
+        if (over.state.pressed) {
+            if (view.dragging) {
+                view.yaw -= (over.cursor.x - view.drag_at.x) * 0.008;
+                view.pitch = (view.pitch + (over.cursor.y - view.drag_at.y) * 0.008).clamp(-1.5, 1.5);
+            }
+            view.dragging = true;
+            view.drag_at = over.cursor;
+        } else {
+            view.dragging = false;
+        }
+        if (over.state.hovered && w.ctx.in.scroll != 0.0) {
+            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.4, 400.0);
+        }
+        f32 radius = (6.0 * k).round();
+        mut std::ui::painter p = w.painter();
+        match (view.texture) {
+            std::some(texture) => p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 },
+                std::ui::color::white(), radius),
+            std::none => {
+                std::ui::styled::box(mut p, r, t.sunken, radius);
+                std::ui::styled::backdrop(mut p, r);
+                std::str note = if (!can_draw) { "The preview needs the renderer drawing the View" } else { "Starting the preview…" };
+                f32 nw = p.measure(note, GLT::editor::ui_text(13.0, t.muted)).x;
+                _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
+                    note, GLT::editor::ui_text(13.0, t.muted));
+            },
+        }
+        std::ui::color glass = t.base.with_alpha(0.55);
+        f32 pad = (8.0 * k).round();
+        std::string label = match (d.result) {
+            std::some(g) => std::format(f"{GLT::editor::procmesh_title(d.path.as_str()).as_str()} · {g.point_count()} points · {g.primitive_count()} primitives · {d.triangles} triangles"),
+            std::none => GLT::editor::procmesh_title(d.path.as_str()),
+        };
+        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(), t.text.with_alpha(0.9), glass);
+        mut f32 below = r.y + pad + 26.0;
+        if (!d.builds.is_empty()) {
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = below }, "Building…", t.accent, glass);
+            below += 26.0;
+        }
+        if (!d.found) {
+            std::string missing = std::format(f"No generator \"{d.recipe.generator.as_str()}\" in the game code");
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = below }, missing.as_str(), t.warn, glass);
+        } else if (!d.error.is_empty()) {
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = below }, d.error.as_str(), t.danger, glass);
+        }
+        if (d.result.is_some()) {
+            f64 ms = d.seconds * 1000.0;
+            std::string took = std::format(f"built in {ms:.1} ms");
+            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.bottom() - pad - 20.0 }, took.as_str(), t.muted, glass);
+        }
+        std::str hint = "Drag to turn · wheel to zoom";
+        f32 hw = GLT::editor::pill_width(mut p, hint);
+        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - hw, .y = r.bottom() - pad - 20.0 }, hint, t.muted, glass);
+    }
+
+
+    void procmesh_spreadsheet(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (GLT::editor::none_open(mut w, mut st)) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.procmesh.active;
+        _ = w.segmented("", mut st.procmesh.open[at].sheet);
+        std::ui::styled::gap(mut w, 4.0);
+        GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        GLT::procmesh::geometry& g = match (d.result) {
+            std::some(x) => x,
+            std::none => {
+                w.muted(f"Nothing built yet.");
+                return;
+            },
+        };
+        GLT::procmesh::owner o = GLT::editor::owner_of(d.sheet);
+        u32 rows = g.count_of(o);
+        std::darray<GLT::editor::sheet_column> columns = GLT::editor::sheet_columns(g, o);
+
+        // the head: the columns' titles
+        std::ui::rect head = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = GLT::editor::sheet_row });
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::box(mut p, head, t.text.with_alpha(0.05), 4.0);
+            p.list.push_clip(head);
+            mut f32 x = head.x + 6.0;
+            for (GLT::editor::sheet_column& c : columns) {
+                _ = p.text(std::ui::vec2{ .x = x, .y = head.y + 4.0 }, c.title.as_str(), GLT::editor::ui_strong(11.5, t.muted));
+                x += c.width;
+            }
+            p.list.pop_clip();
+        }
+
+        // the rows: only those in sight are drawn
+        mut std::ui::immediate::scope list = w.scroll(w.available_height().max(GLT::editor::sheet_row));
+        std::ui::rect all = list.allocate(std::ui::vec2{ .x = list.available_width(),
+            .y = GLT::editor::sheet_row * cast::round<f32>(rows) });
+        mut std::ui::painter p = list.painter();
+        std::ui::rect clip = p.list.current_clip();
+        f32 top = (clip.y - all.y).max(0.0);
+        u32 first = cast::truncate<u32>((top / GLT::editor::sheet_row).floor());
+        u32 last = (cast::truncate<u32>(((clip.bottom() - all.y).max(0.0) / GLT::editor::sheet_row).ceil()) + 1).min(rows);
+        mut u32 i = first;
+        while (i < last) {
+            std::ui::rect r = std::ui::rect{ .x = all.x, .y = all.y + cast::round<f32>(i) * GLT::editor::sheet_row,
+                .width = all.width, .height = GLT::editor::sheet_row };
+            if (i % 2 == 1) { std::ui::styled::box(mut p, r, t.text.with_alpha(0.025), 3.0); }
+            p.list.push_clip(r);
+            mut f32 x = r.x + 6.0;
+            for (GLT::editor::sheet_column& c : columns) {
+                std::string text = GLT::editor::cell_text(g, o, c, i);
+                std::ui::color tone = if (c.kind == GLT::editor::column_kind::index) { t.faint } else { t.text };
+                _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 4.0 }, text.as_str(), GLT::editor::ui_mono(11.5, tone));
+                x += c.width;
+            }
+            p.list.pop_clip();
+            i += 1;
+        }
+    }
+
+
+    void procmesh_code(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (GLT::editor::none_open(mut w, mut st)) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.procmesh.active;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            _ = bar.width(std::ui::px((190.0 * t.density).round())).segmented("", mut st.procmesh.open[at].code_file);
+            bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::code, "Build game code", false, std::hash("procmesh build code"))) {
+                st.code_wanted = true;
+            }
+            bar.tooltip("Builds the game code now; the editor loads it again and the recipe builds with the new code");
+            if (GLT::editor::button(mut bar, t, std::ui::icon::file, "Open", false, std::hash("procmesh open code"))) {
+                std::string file = if (st.procmesh.open[at].code_file == GLT::editor::procmesh_code_file::header) {
+                    st.procmesh.open[at].header_file.clone()
+                } else { st.procmesh.open[at].body_file.clone() };
+                std::string opener = std::env::variable("GLT_CODE_EDITOR").value_or(std::string::from("xdg-open"));
+                match (std::process::command::make(opener.as_str()).arg(file.as_str()).spawn()) {
+                    std::ok(_) => {},
+                    std::error(_) => {
+                        std::string said = std::format(f"{opener.as_str()} can't be started: set GLT_CODE_EDITOR to the editor to use");
+                        GLT::editor::notify(mut st, said.as_str(), true);
+                    },
+                }
+            }
+            bar.tooltip("Opens the file in the system's editor for it (GLT_CODE_EDITOR names another)");
+        }
+        GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        bool header = d.code_file == GLT::editor::procmesh_code_file::header;
+        std::str rel = if (header) { d.header_rel.as_str() } else { d.body_rel.as_str() };
+        std::str text = if (header) { d.header_text.as_str() } else { d.body_text.as_str() };
+        std::string status = if (st.code_status.is_empty()) { std::string::from("not built yet") } else { st.code_status.clone() };
+        w.muted(f"code/{rel} · game code {status.as_str()}");
+        // what the last build of the game code said about this file, the first few
+        mut usize listed = 0;
+        for (GLT::editor::code_problem& c : d.code_problems) {
+            if (c.in_header != header) { continue; }
+            listed += 1;
+            if (listed > 4) { continue; }
+            std::str kind = if (c.error) { "error" } else { "warning" };
+            w.text(f"Line {c.line} · {kind}: {c.message.as_str()}");
+        }
+        if (listed > 4) { w.muted(f"… and {listed - 4} more (the Console has the whole build)"); }
+        std::ui::styled::gap(mut w, 4.0);
+        if (text.is_empty()) {
+            w.muted(f"The file isn't there (or is empty): the recipe's generator lives in the game code.");
+            return;
+        }
+
+        // the lines, numbered; a line with a problem tinted and what the build said after it
+        mut std::darray<std::str> lines = default;
+        for (std::str line : text.split('\n')) { lines.push(line); }
+        f32 lh = 18.0;
+        mut std::ui::immediate::scope list = w.scroll(w.available_height().max(lh));
+        std::ui::rect all = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = lh * cast::round<f32>(lines.length()) + 8.0 });
+        mut std::ui::painter p = list.painter();
+        std::ui::styled::box(mut p, all, t.sunken, 6.0);
+        std::ui::rect clip = p.list.current_clip();
+        usize first = cast::truncate<usize>(((clip.y - all.y).max(0.0) / lh).floor());
+        usize last = (cast::truncate<usize>(((clip.bottom() - all.y).max(0.0) / lh).ceil()) + 1).min(lines.length());
+        mut usize i = first;
+        while (i < last) {
+            f32 y = all.y + 4.0 + cast::round<f32>(i) * lh;
+            std::ui::rect r = std::ui::rect{ .x = all.x, .y = y, .width = all.width, .height = lh };
+            mut std::option<GLT::editor::code_problem> problem = std::none;
+            for (GLT::editor::code_problem& c : d.code_problems) {
+                if (c.in_header == header && cast<usize>(c.line) == i + 1 && problem.is_none()) { problem = std::some(c.clone()); }
+            }
+            match (problem) {
+                std::some(c) => { p.list.fill(r, (if (c.error) { t.danger } else { t.warn }).with_alpha(0.16), 0.0); },
+                std::none => {},
+            }
+            p.list.push_clip(r);
+            std::string number = std::format(f"{i + 1}");
+            f32 nw = p.measure(number.as_str(), GLT::editor::ui_mono(11.5, t.faint)).x;
+            _ = p.text(std::ui::vec2{ .x = r.x + 40.0 - nw, .y = y + 2.0 }, number.as_str(), GLT::editor::ui_mono(11.5, t.faint));
+            f32 used = p.text(std::ui::vec2{ .x = r.x + 52.0, .y = y + 2.0 }, lines[i], GLT::editor::ui_mono(12.0, t.text));
+            match (problem) {
+                std::some(c) => {
+                    _ = p.text(std::ui::vec2{ .x = r.x + 52.0 + used + 18.0, .y = y + 2.0 }, c.message.as_str(),
+                        GLT::editor::ui_text(11.5, if (c.error) { t.danger } else { t.warn }));
+                },
+                std::none => {},
+            }
+            p.list.pop_clip();
+            i += 1;
+        }
+    }
+
+
+    void procmesh_graph(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        if (GLT::editor::none_open(mut w, mut st)) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        usize at = st.procmesh.active;
+        if (!st.procmesh.open[at].is_graph) {
+            w.muted(f"An Edax recipe has no graph: its code is in the Code panel.");
+            return;
+        }
+        bool left_down = st.input.left_down;
+        std::ui::vec2 cursor = st.input.cursor;
+        f32 dense = t.density;
+        mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        // what the line means, To Edax and undo
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            bar.muted(f"Steps run along the white line from start; data nodes are worked out when a step pulls them.");
+            bar.spacer();
+            std::string note = d.graph_note.clone();
+            if (!note.is_empty()) { bar.muted(f"{note.as_str()}"); }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::code, "To Edax", false, std::hash("procmesh graph to edax"))) { d.convert_request = true; }
+            bar.tooltip("Writes the graph as an Edax recipe: code/src/mesh/<name>.edh/.ed and <name>.gpmesh next to the graph, opened then (the graph stays as it is)");
+            if (bar.icon_button(std::ui::icon::undo, "Undo the last edit of the graph")) { d.undo_request = true; }
+            if (bar.icon_button(std::ui::icon::redo, "Redo")) { d.redo_request = true; }
+        }
+        if (d.look_version != st.procmesh.look_version || d.look_version == 0) {
+            d.graph_view.look = GLT::graph::node_style(st.procmesh.look);
+            d.look_version = st.procmesh.look_version.max(1);
+        }
+
+        bool all_settings = st.procmesh.look.setting_pins;
+        mut bool moved_any = false;
+        mut bool over_comment = false;
+        mut bool canvas_keys = false;
+        // a text field anywhere has the caret: Ctrl+C and Ctrl+V are its own
+        bool typing_text = w.ctx.editing != 0;
+        f64 clock = st.clock;
+        mut std::ui::nodes::edits edits = default;
+        {
+            mut std::ui::nodes::editor ed = w.node_editor("procmesh graph", mut d.graph_view, 0.0);
+            // the comments, under the nodes (a comment moves the nodes inside it, so it is declared first)
+            mut bool ending = false;
+            for (usize ci : 0..d.graph.comments.length()) {
+                GLT::procmesh::graph_comment c = d.graph.comments[ci].clone();
+                bool editing = match (d.comment_editing) {
+                    std::some(e) => e == c.id,
+                    std::none => false,
+                };
+                mut std::ui::rect box = std::ui::rect{ .x = c.at.x, .y = c.at.y, .width = c.size.x, .height = c.size.y };
+                std::string shown = if (editing) { std::string{} } else if (c.text.is_empty()) { std::string::from("Comment") } else { c.text.clone() };
+                // the picked one a little stronger
+                std::ui::color fill = if (d.picked_comment == c.id) { c.color.with_alpha((c.color.a + 0.12).min(1.0)) } else { c.color };
+                std::ui::nodes::frame_view fv = ed.note(c.id, mut box, shown.as_str(), fill);
+                if (fv.header.contains(cursor)) { over_comment = true; }
+                if (box.x != c.at.x || box.y != c.at.y || box.width != c.size.x || box.height != c.size.y) {
+                    if (!moved_any) { GLT::editor::graph_step(mut d, "move"); }
+                    moved_any = true;
+                    d.graph.comments[ci].at = std::math::vec2::make(box.x, box.y);
+                    d.graph.comments[ci].size = std::math::vec2::make(box.width, box.height);
+                }
+                if (fv.clicked) {
+                    // a second click soon after types its text in place
+                    if (d.comment_clicked == c.id && clock - d.comment_clicked_at < 0.4) {
+                        d.comment_editing = std::some(c.id);
+                        d.comment_focus = true;
+                    }
+                    d.comment_clicked = c.id;
+                    d.comment_clicked_at = clock;
+                    d.picked_comment = c.id;
+                    d.graph_view.selected.clear();
+                    ending = true;
+                }
+                if (editing) {
+                    f32 inset = 4.0 * d.graph_view.zoom;
+                    std::ui::rect field = std::ui::rect{ .x = fv.header.x + inset, .y = fv.header.y + 1.0, .width = (fv.header.width - 2.0 * inset - 16.0).max(40.0),
+                        .height = fv.header.height - 2.0 };
+                    mut std::ui::immediate::scope r = ed.parent.region_within(std::hash_combine(std::hash("procmesh comment"), c.id), field, ed.area, 0.0);
+                    bool first = std::take(mut d.comment_focus);
+                    if (first) { r.edit_next_field(); }
+                    mut std::string text = c.text.clone();
+                    r.placeholder("Comment");
+                    if (r.width(std::ui::fill(1.0)).input_text("", mut text)) {
+                        GLT::editor::graph_step(mut d, "comment text");
+                        d.graph.comments[ci].text = move text;
+                    }
+                    if (!first && (r.text_done() || !r.text_editing())) {
+                        d.comment_editing = std::none;
+                        d.typing = std::string{};
+                        ending = true;
+                    }
+                }
+            }
+            // a comment clicked or typed in gives the keys back to the canvas (Delete, C, Ctrl+C)
+            if (ending && ed.parent.ctx.editing == 0) { ed.parent.ctx.focused = ed.id; }
+            canvas_keys = ed.parent.ctx.focused == ed.id && ed.parent.ctx.editing == 0;
+            for (usize i : 0..d.graph.nodes.length()) {
+                u64 id = d.graph.nodes[i].id;
+                std::string kind = d.graph.nodes[i].kind.clone();
+                std::option<GLT::procmesh::node_table> table = GLT::editor::node_table_of(d, id);
+                mut std::string problem = default;
+                mut std::string timing = default;
+                for (GLT::graph::node_report& r : d.reports) {
+                    if (r.node != id) { continue; }
+                    problem = r.problem.clone();
+                    f64 ms = r.seconds * 1000.0;
+                    timing = if (r.cached) { std::string::from("cached") } else { std::format(f"{ms:.1} ms") };
+                }
+                // a math node whose names' types don't fit together says which to change (before what the run said)
+                if (kind.as_str() == GLT::procmesh::math_node_kind) {
+                    (std::string formula, std::string types) = GLT::editor::formula_of(d, id);
+                    GLT::procmesh::formula_check check = GLT::procmesh::check_formula(formula.as_str(), types.as_str());
+                    if (!check.conflict.is_empty()) { problem = check.conflict.clone(); }
+                }
+                bool failed = !problem.is_empty() || table.is_none();
+                GLT::procmesh::node_shape shape = GLT::editor::shape_of_node(d, id).value_or(GLT::procmesh::node_shape{});
+                // data nodes are small: no step pins
+                bool compact = !shape.steps;
+                u32 color = if (failed) { 0xc84a4a } else {
+                    match (table) {
+                        std::some(x) => if (x.color != 0) { x.color } else { GLT::editor::category_color(x.category.as_str()) },
+                        std::none => 0xc84a4a,
+                    }
+                };
+                std::ui::icon symbol = if (d.graph.display == id) { std::ui::icon::eye } else if (d.graph.ghost == id) { std::ui::icon::layers }
+                    else { std::ui::icon::none };
+                std::string title = d.graph.title_of(id);
+                std::string header = if (timing.is_empty() || compact) { title.clone() } else { std::format(f"{title.as_str()} · {timing.as_str()}") };
+                mut std::ui::vec2 place = std::ui::vec2{ .x = d.graph.nodes[i].at.x, .y = d.graph.nodes[i].at.y };
+                {
+                    mut std::ui::nodes::node_view nv = ed.node(id, mut place, header.as_str(), std::ui::nodes::node_look{ .color = std::ui::color::hex(color),
+                        .symbol = symbol, .width = if (compact) { 150.0 } else { 200.0 }, .compact = compact });
+                    // pins in rows, an input on the left and an output on the right of each: the white step in beside the
+                    // first step out, then the geometry inputs and the settings a value can link into beside the data
+                    // outputs, then the other step outs (a loop's "completed" after what its body reads)
+                    mut std::darray<GLT::editor::pin_row> left = default;
+                    mut std::darray<GLT::editor::pin_row> right = default;
+                    match (table) {
+                        std::some(x) => {
+                            for (usize k : 0..x.inputs.length()) {
+                                left.push(GLT::editor::pin_row{ .pin = id * 64 + cast<u64>(k), .label = GLT::procmesh::spaced(x.inputs[k].name.as_str()),
+                                    .style = GLT::editor::kind_pin(x.inputs[k].kind, x.inputs[k].many) });
+                            }
+                            for (usize k : 0..x.parameters.length().min(GLT::editor::setting_pin_count)) {
+                                std::str name = x.parameters[k].name.as_str();
+                                bool linked = d.graph.setting_source(id, name).is_some();
+                                if (!all_settings && !linked) { continue; }
+                                std::option<GLT::procmesh::value_kind> taken = GLT::procmesh::setting_value_kind(x.parameters[k].kind);
+                                if (taken.is_none()) { continue; }
+                                std::string written = d.graph.setting(id, name).value_or(std::string{});
+                                usize room = if (compact) { 9 } else { 16 };
+                                std::string shown = GLT::procmesh::spaced(name);
+                                // a math node's formula: shown as it is, without its name
+                                bool formula_row = kind.as_str() == GLT::procmesh::math_node_kind && name == "formula" && !linked;
+                                std::string label = if (formula_row) {
+                                    (std::string formula_text, _) = GLT::editor::formula_of(d, id);
+                                    GLT::editor::shortened(formula_text.as_str(), 12)
+                                } else if (linked || written.is_empty()) { shown.clone() }
+                                    else { std::format(f"{shown.as_str()}: {GLT::editor::shortened(written.as_str(), room).as_str()}") };
+                                left.push(GLT::editor::pin_row{ .pin = id * 64 + GLT::editor::setting_pin_first + cast<u64>(k), .label = move label,
+                                    .style = GLT::editor::kind_pin(taken.expect("checked"), false) });
+                            }
+                        },
+                        std::none => {},
+                    }
+                    for (usize k : 0..shape.outputs.length()) {
+                        right.push(GLT::editor::pin_row{ .pin = id * 64 + GLT::editor::output_first + cast<u64>(k), .label = GLT::procmesh::spaced(shape.outputs[k].name.as_str()),
+                            .style = GLT::editor::kind_pin(shape.outputs[k].kind, false) });
+                    }
+                    for (usize k : 1..shape.step_outs.length()) {
+                        right.push(GLT::editor::pin_row{ .pin = id * 64 + GLT::editor::step_out_first + cast<u64>(k), .label = shape.step_outs[k].clone(),
+                            .style = GLT::editor::step_pin() });
+                    }
+                    if (shape.step_in || !shape.step_outs.is_empty()) {
+                        u64 in_pin = if (shape.step_in) { id * 64 + GLT::editor::step_in_pin } else { 0 };
+                        u64 out_pin = if (!shape.step_outs.is_empty()) { id * 64 + GLT::editor::step_out_first } else { 0 };
+                        std::string out_label = if (shape.step_outs.is_empty()) { std::string{} } else { shape.step_outs[0].clone() };
+                        nv.pair(in_pin, "", GLT::editor::step_pin(), out_pin, out_label.as_str(), GLT::editor::step_pin());
+                    }
+                    for (usize r : 0..left.length().max(right.length())) {
+                        GLT::editor::pin_row l = if (r < left.length()) { left[r].clone() } else { GLT::editor::pin_row{} };
+                        GLT::editor::pin_row o = if (r < right.length()) { right[r].clone() } else { GLT::editor::pin_row{} };
+                        nv.pair(l.pin, l.label.as_str(), l.style, o.pin, o.label.as_str(), o.style);
+                    }
+                    if (!problem.is_empty() || table.is_none()) {
+                        mut std::ui::immediate::scope body = nv.body();
+                        if (!problem.is_empty()) { body.text(f"{problem.as_str()}"); }
+                        if (table.is_none()) { body.text(f"There is no node {kind.as_str()}"); }
+                    }
+                }
+                if (place.x != d.graph.nodes[i].at.x || place.y != d.graph.nodes[i].at.y) {
+                    if (!moved_any) { GLT::editor::graph_step(mut d, "move"); }
+                    moved_any = true;
+                    d.graph.nodes[i].at = std::math::vec2::make(place.x, place.y);
+                }
+            }
+            for (usize li : 0..d.graph.links.length()) {
+                GLT::procmesh::graph_link l = d.graph.links[li].clone();
+                u64 from_pin = l.from * 64 + GLT::editor::output_first + cast<u64>(l.output);
+                if (l.setting.is_empty()) {
+                    ed.link(cast<u64>(li) + 1, from_pin, l.to * 64 + cast<u64>(l.input));
+                } else {
+                    match (GLT::editor::setting_pin_of(d, l.to, l.setting.as_str())) {
+                        std::some(pin) => ed.link(cast<u64>(li) + 1, from_pin, pin),
+                        std::none => {},
+                    }
+                }
+            }
+            // the white step line
+            for (usize si : 0..d.graph.steps.length()) {
+                GLT::procmesh::graph_step st_link = d.graph.steps[si].clone();
+                ed.link(GLT::editor::step_link_first + cast<u64>(si), st_link.from * 64 + GLT::editor::step_out_first + cast<u64>(st_link.out),
+                    st_link.to * 64 + GLT::editor::step_in_pin);
+            }
+            edits = ed.finish();
+        }
+        // what the node menu asked for last frame, as if it were keys
+        if (std::take(mut d.duplicate_next)) { edits.duplicate = true; }
+        if (std::take(mut d.delete_next)) {
+            for (u64 id : d.graph_view.selected) { edits.deleted_nodes.push(id); }
+        }
+        match (edits.node_menu) {
+            std::some(click) => {
+                d.node_menu = click.node;
+                d.node_menu_screen = click.at;
+                d.node_menu_flip = true;
+            },
+            std::none => {},
+        }
+        if (!left_down && d.typing.as_str() == "move") { d.typing = std::string{}; }
+
+        // what the user did
+        mut bool changed = false;
+        for (std::ui::nodes::link_request& c : edits.created) {
+            u64 from = c.from / 64;
+            u64 to = c.to / 64;
+            u32 input = cast::truncate<u32>(c.to % 64);
+            // white step pins link only to white step pins
+            bool step_out = GLT::editor::is_step_pin(c.from % 64);
+            bool step_in = GLT::editor::is_step_pin(c.to % 64);
+            if (step_out || step_in) {
+                if (!(step_out && step_in)) {
+                    d.graph_note = std::string::from("a white step pin links only to another white step pin");
+                    continue;
+                }
+                std::string before = GLT::procmesh::write_graph(d.graph);
+                match (d.graph.connect_step(from, cast::truncate<u32>(c.from % 64 - GLT::editor::step_out_first), to)) {
+                    std::ok(_) => {
+                        d.undo_steps.push(move before);
+                        d.redo_steps.clear();
+                        d.typing = std::string{};
+                        d.graph_note = std::string{};
+                        changed = true;
+                    },
+                    std::error(why) => { d.graph_note = why.clone(); },
+                }
+                continue;
+            }
+            u32 output = if (c.from % 64 >= GLT::editor::output_first) { cast::truncate<u32>(c.from % 64 - GLT::editor::output_first) } else { 0 };
+            std::string kind = match (d.graph.index_of(to)) {
+                std::some(i) => d.graph.nodes[i].kind.clone(),
+                std::none => std::string{},
+            };
+            bool takes_many = match (GLT::editor::kind_table(d, kind.as_str())) {
+                std::some(x) => cast<usize>(input) < x.inputs.length() && x.inputs[cast<usize>(input)].many,
+                std::none => false,
+            };
+            // values go to settings, geometry to inputs
+            GLT::procmesh::value_kind gives = GLT::editor::gives_of(d, c.from);
+            std::option<std::string> setting = GLT::editor::setting_at_pin(d, to, input);
+            if (setting.is_some() != GLT::procmesh::is_value_kind(gives)) {
+                d.graph_note = if (setting.is_some()) {
+                    std::format(f"{GLT::procmesh::value_kind_name(gives)} can't go into a setting: link a value (a node of Values) there")
+                } else { std::format(f"a {GLT::procmesh::value_kind_name(gives)} value goes into a setting, not into a geometry input") };
+                continue;
+            }
+            std::string before = GLT::procmesh::write_graph(d.graph);
+            std::result<void, std::string> made = match (setting) {
+                std::some(name) => d.graph.connect_setting_output(from, output, to, name.as_str()),
+                std::none => d.graph.connect_output(from, output, to, input, takes_many),
+            };
+            match (made) {
+                std::ok(_) => {
+                    d.undo_steps.push(move before);
+                    d.redo_steps.clear();
+                    d.typing = std::string{};
+                    d.graph_note = std::string{};
+                    changed = true;
+                },
+                std::error(why) => { d.graph_note = why.clone(); },
+            }
+        }
+        if (!edits.deleted_links.is_empty()) {
+            GLT::editor::graph_step(mut d, "");
+            mut std::darray<usize> gone = default;
+            mut std::darray<usize> gone_steps = default;
+            for (u64 id : edits.deleted_links) {
+                if (id >= GLT::editor::step_link_first) {
+                    usize k = cast::truncate<usize>(id - GLT::editor::step_link_first);
+                    if (k < d.graph.steps.length()) { gone_steps.push(k); }
+                } else if (id >= 1 && cast::truncate<usize>(id - 1) < d.graph.links.length()) { gone.push(cast::truncate<usize>(id - 1)); }
+            }
+            gone.sort_by([](usize& a, usize& b) { return a > b; });
+            for (usize g : gone) { _ = d.graph.links.remove(g); }
+            gone_steps.sort_by([](usize& a, usize& b) { return a > b; });
+            for (usize g : gone_steps) { _ = d.graph.steps.remove(g); }
+            changed = true;
+        }
+        if (!edits.deleted_nodes.is_empty()) {
+            GLT::editor::graph_step(mut d, "");
+            for (u64 id : edits.deleted_nodes) { d.graph.remove_node(id); }
+            changed = true;
+        }
+        if (edits.duplicate && !d.graph_view.selected.is_empty()) {
+            GLT::editor::graph_step(mut d, "");
+            std::darray<u64> picked = d.graph_view.selected.clone();
+            mut std::hash_map<u64, u64> copies = default;
+            for (u64 id : picked) {
+                match (d.graph.index_of(id)) {
+                    std::some(i) => {
+                        GLT::procmesh::graph_node n = d.graph.nodes[i].clone();
+                        u64 made = d.graph.add_node(n.kind.as_str(), std::math::vec2::make(n.at.x + 40.0, n.at.y + 40.0));
+                        usize mi = d.graph.index_of(made).expect("added");
+                        d.graph.nodes[mi].settings = n.settings.clone();
+                        d.graph.nodes[mi].label = n.label.clone();
+                        _ = copies.insert(id, made);
+                    },
+                    std::none => {},
+                }
+            }
+            std::darray<GLT::procmesh::graph_link> links = d.graph.links.clone();
+            for (GLT::procmesh::graph_link& l : links) {
+                if (copies.contains(l.from) && copies.contains(l.to)) {
+                    d.graph.links.push(GLT::procmesh::graph_link{ .from = copies[l.from], .output = l.output, .to = copies[l.to], .input = l.input,
+                        .setting = l.setting.clone() });
+                }
+            }
+            std::darray<GLT::procmesh::graph_step> steps = d.graph.steps.clone();
+            for (GLT::procmesh::graph_step& st_link : steps) {
+                if (copies.contains(st_link.from) && copies.contains(st_link.to)) {
+                    d.graph.steps.push(GLT::procmesh::graph_step{ .from = copies[st_link.from], .out = st_link.out, .to = copies[st_link.to] });
+                }
+            }
+            d.graph_view.selected.clear();
+            for (std::map_entry<u64, u64> e : copies.entries()) { d.graph_view.selected.push(e.value); }
+            changed = true;
+        }
+        // a click on the canvas off the comments, or nodes picked, leaves the picked comment
+        if (!d.graph_view.selected.is_empty() || (st.input.left_pressed && !over_comment && d.graph_view.area.contains(cursor))) {
+            d.picked_comment = 0;
+        }
+        // copy, cut and paste (Ctrl+C, Ctrl+X, Ctrl+V with the window focused)
+        bool copy = std::take(mut d.copy_request);
+        bool cut = std::take(mut d.cut_request);
+        bool paste = std::take(mut d.paste_request);
+        if (!typing_text && (copy || cut)) {
+            if (d.graph_view.selected.is_empty()) {
+                d.graph_note = std::string::from("pick nodes to copy first");
+            } else {
+                d.copied = std::some(GLT::editor::copy_nodes(d));
+                usize n = d.graph_view.selected.length();
+                d.graph_note = if (n == 1) { std::string::from("copied 1 node") } else { std::format(f"copied {n} nodes") };
+                if (cut) {
+                    GLT::editor::graph_step(mut d, "");
+                    std::darray<u64> gone = std::take(mut d.graph_view.selected);
+                    for (u64 id : gone) {
+                        if (d.graph.index_of(id).is_some() && d.graph.nodes[d.graph.index_of(id).expect("there")].kind.as_str() != GLT::procmesh::start_node) {
+                            d.graph.remove_node(id);
+                        }
+                    }
+                    d.graph_note = if (n == 1) { std::string::from("cut 1 node") } else { std::format(f"cut {n} nodes") };
+                    changed = true;
+                }
+            }
+        }
+        if (!typing_text && paste) {
+            if (st.procmesh.clipboard.is_empty()) {
+                d.graph_note = std::string::from("nothing copied yet: pick nodes and press Ctrl+C");
+            } else {
+                std::ui::vec2 spot = if (d.graph_view.area.contains(cursor)) { GLT::editor::canvas_point(d.graph_view, cursor) }
+                    else { GLT::editor::canvas_point(d.graph_view, d.graph_view.area.center()) };
+                std::string text = st.procmesh.clipboard.clone();
+                std::string before = GLT::procmesh::write_graph(d.graph);
+                match (GLT::editor::paste_nodes(mut d, text.as_str(), spot)) {
+                    std::ok(n) => {
+                        d.undo_steps.push(move before);
+                        d.redo_steps.clear();
+                        d.typing = std::string{};
+                        d.graph_note = if (n == 1) { std::string::from("pasted 1 node") } else { std::format(f"pasted {n} nodes") };
+                        changed = true;
+                    },
+                    std::error(why) => { d.graph_note = why.clone(); },
+                }
+            }
+        }
+        // C: a comment around the picked nodes (or at the cursor), its text typed at once
+        // (not in the frame of a Ctrl shortcut: a quick Ctrl+C can end before the frame reads Ctrl)
+        if ((std::take(mut d.comment_next) || (canvas_keys && st.input.comment_key)) && d.comment_editing.is_none() && !copy && !cut && !paste) {
+            GLT::editor::graph_step(mut d, "");
+            u64 made = GLT::editor::comment_around(mut d, cursor, st.procmesh.look.comment_color);
+            d.comment_editing = std::some(made);
+            d.comment_focus = true;
+            d.picked_comment = made;
+            d.graph_view.selected.clear();
+        }
+        // Delete with a comment picked: the comment (the nodes in it stay)
+        if (canvas_keys && st.input.delete_key && d.picked_comment != 0) {
+            match (d.graph.comment_index(d.picked_comment)) {
+                std::some(ci) => {
+                    GLT::editor::graph_step(mut d, "");
+                    _ = d.graph.comments.remove(ci);
+                    d.picked_comment = 0;
+                },
+                std::none => {},
+            }
+        }
+        if (!d.graph_view.selected.is_empty()) { d.picked = d.graph_view.selected[d.graph_view.selected.length() - 1]; }
+        // the add menu asked for when the graph opened (pictures): at the canvas's top left
+        match (std::take(mut d.menu_first)) {
+            std::some(search) => {
+                if (d.graph_view.area.width > 0.0) {
+                    d.menu_at = std::some(std::ui::vec2{ .x = 40.0, .y = 40.0 });
+                    d.menu_drop = std::none;
+                    d.menu_screen = std::ui::vec2{ .x = d.graph_view.area.x + 40.0, .y = d.graph_view.area.y + 20.0 };
+                    d.menu_flip = true;
+                    d.menu_search = if (search.as_str() == "-") { std::string{} } else { search.clone() };
+                } else {
+                    d.menu_first = std::some(move search);
+                }
+            },
+            std::none => {},
+        }
+        // a node's menu: Display, Ghost and what its keys do
+        if (d.node_menu != 0) {
+            bool flip = std::take(mut d.node_menu_flip);
+            u64 id = d.node_menu;
+            f32 wide = (230.0 * dense).round();
+            std::ui::rect anchor = std::ui::rect{ .x = d.node_menu_screen.x, .y = d.node_menu_screen.y, .width = wide, .height = 1.0 };
+            mut std::ui::immediate::scope pop = w.popup_at("procmesh node menu", anchor, wide, flip);
+            if (!flip && !pop.open()) { d.node_menu = 0; }
+            if (d.graph.index_of(id).is_none()) { d.node_menu = 0; }
+            std::string title = d.graph.title_of(id);
+            pop.muted(f"{title.as_str()}");
+            bool shown = d.graph.display == id;
+            bool faint = d.graph.ghost == id;
+            if (pop.menu_item(if (shown) { std::ui::icon::checkmark } else { std::ui::icon::eye }, "Display", "")) {
+                GLT::editor::graph_step(mut d, "");
+                d.graph.display = id;
+                changed = true;
+                d.node_menu = 0;
+            }
+            if (pop.menu_item(if (faint) { std::ui::icon::checkmark } else { std::ui::icon::layers }, if (faint) { "Stop ghosting" } else { "Ghost" }, "")) {
+                GLT::editor::graph_step(mut d, "");
+                d.graph.ghost = if (faint) { 0 } else { id };
+                changed = true;
+                d.node_menu = 0;
+            }
+            pop.separator();
+            if (pop.menu_item(std::ui::icon::copy, "Duplicate", "Ctrl+D")) {
+                d.duplicate_next = true;
+                d.node_menu = 0;
+            }
+            if (pop.menu_item(std::ui::icon::copy, "Copy", "Ctrl+C")) {
+                d.copy_request = true;
+                d.node_menu = 0;
+            }
+            if (pop.menu_item(std::ui::icon::list, "Comment around it", "C")) {
+                d.comment_next = true;
+                d.node_menu = 0;
+            }
+            if (pop.menu_item(std::ui::icon::trash, "Delete", "Del")) {
+                d.delete_next = true;
+                d.node_menu = 0;
+            }
+            if (d.node_menu == 0) { pop.close_popup(); }
+        }
+        // the add menu: opened by a right click, Space, or a link dropped on the canvas
+        match (edits.menu_at) {
+            std::some(p) => {
+                d.menu_at = std::some(p);
+                d.menu_drop = std::none;
+                d.menu_screen = cursor;
+                d.menu_flip = true;
+                d.menu_search = std::string{};
+            },
+            std::none => {},
+        }
+        match (edits.dropped) {
+            std::some(drop) => {
+                d.menu_at = std::some(drop.at);
+                d.menu_drop = std::some(drop);
+                d.menu_screen = cursor;
+                d.menu_flip = true;
+                d.menu_search = std::string{};
+            },
+            std::none => {},
+        }
+        if (d.menu_at.is_some()) {
+            bool flip = std::take(mut d.menu_flip);
+            // the menu opens to the right of the cursor (its right edge at the anchor's)
+            f32 menu_wide = (500.0 * dense).round();
+            std::ui::rect anchor = std::ui::rect{ .x = d.menu_screen.x, .y = d.menu_screen.y, .width = menu_wide, .height = 1.0 };
+            mut std::ui::immediate::scope pop = w.popup_at("procmesh add node", anchor, menu_wide, flip);
+            if (!flip && !pop.open()) {
+                // closed by a click elsewhere or Escape: no node, no link
+                d.menu_at = std::none;
+                d.menu_drop = std::none;
+            }
+            pop.placeholder("Search nodes…");
+            if (flip) { pop.edit_next_field(); }
+            _ = pop.input_text("", mut d.menu_search);
+            bool typed_enter = pop.text_done();
+            std::string wanted = std::ui::lower(d.menu_search.as_str().trim());
+            // a link let go on the canvas: only the nodes it can link to
+            std::option<std::ui::nodes::canvas_drop> dropped = d.menu_drop;
+            match (dropped) {
+                std::some(drop) => {
+                    std::string what = GLT::editor::drop_needs(d, drop);
+                    pop.muted(f"Nodes that link to {what.as_str()}");
+                },
+                std::none => {},
+            }
+            mut std::darray<bool> fits = default;
+            for (GLT::procmesh::node_table& kind_table : d.node_kinds) {
+                fits.push(match (dropped) {
+                    std::some(drop) => GLT::editor::node_fits_drop(d, kind_table, drop),
+                    std::none => true,
+                });
+            }
+            // the groups: the known ones in their order, then the game's and the plugins' by name
+            mut std::darray<std::string> groups = default;
+            for (std::static_str g : GLT::editor::known_categories) {
+                for (usize i : 0..d.node_kinds.length()) {
+                    if (fits[i] && d.node_kinds[i].category.as_str() == g) {
+                        groups.push(std::string::from(g));
+                        break;
+                    }
+                }
+            }
+            mut std::darray<std::string> others = default;
+            for (usize i : 0..d.node_kinds.length()) {
+                if (!fits[i]) { continue; }
+                GLT::procmesh::node_table& kind_table = d.node_kinds[i];
+                mut bool known = false;
+                for (std::static_str g : GLT::editor::known_categories) { if (kind_table.category.as_str() == g) { known = true; } }
+                for (std::string& o : others) { if (o.as_str() == kind_table.category.as_str()) { known = true; } }
+                if (!known) { others.push(kind_table.category.clone()); }
+            }
+            others.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+            for (std::string& o : others) { groups.push(o.clone()); }
+            // the name column's width: the same on every row
+            f32 name_column = (150.0 * dense).round();
+            mut std::option<std::string> chosen = std::none;
+            {
+                // a fixed height that scrolls: every group folds, a search lists what matches across them
+                mut std::ui::immediate::scope list = pop.scroll((460.0 * dense).round());
+                if (wanted.is_empty()) {
+                    for (std::string& g : groups) {
+                        mut std::ui::immediate::scope part = list.section(g.as_str(), dropped.is_some());
+                        if (!part.open()) { continue; }
+                        std::ui::color mark = std::ui::color::hex(GLT::editor::category_color(g.as_str()));
+                        for (usize i : 0..d.node_kinds.length()) {
+                            GLT::procmesh::node_table& kind_table = d.node_kinds[i];
+                            if (!fits[i] || kind_table.category.as_str() != g.as_str()) { continue; }
+                            std::ui::color own = if (kind_table.color != 0) { std::ui::color::hex(kind_table.color) } else { mark };
+                            std::string shown = GLT::procmesh::spaced(kind_table.name.as_str());
+                            if (part.menu_item_columns(shown.as_str(), kind_table.description.as_str(), name_column, own)) { chosen = std::some(kind_table.name.clone()); }
+                        }
+                    }
+                } else {
+                    mut std::option<std::string> first = std::none;
+                    mut usize listed = 0;
+                    for (std::string& g : groups) {
+                        std::ui::color mark = std::ui::color::hex(GLT::editor::category_color(g.as_str()));
+                        for (usize i : 0..d.node_kinds.length()) {
+                            GLT::procmesh::node_table& kind_table = d.node_kinds[i];
+                            if (!fits[i] || kind_table.category.as_str() != g.as_str()) { continue; }
+                            std::string shown = GLT::procmesh::spaced(kind_table.name.as_str());
+                            bool hit = kind_table.name.as_str().contains(wanted.as_str()) || shown.as_str().contains(wanted.as_str())
+                                || std::ui::lower(kind_table.category.as_str()).as_str().contains(wanted.as_str())
+                                || std::ui::lower(kind_table.description.as_str()).as_str().contains(wanted.as_str());
+                            if (!hit) { continue; }
+                            if (first.is_none()) { first = std::some(kind_table.name.clone()); }
+                            listed += 1;
+                            std::ui::color own = if (kind_table.color != 0) { std::ui::color::hex(kind_table.color) } else { mark };
+                            if (list.menu_item_columns(shown.as_str(), kind_table.description.as_str(), name_column, own)) { chosen = std::some(kind_table.name.clone()); }
+                        }
+                    }
+                    if (listed == 0) { list.muted(f"No node matches."); }
+                    if (typed_enter && chosen.is_none()) { chosen = move first; }
+                }
+            }
+            match (chosen) {
+                std::some(kind) => {
+                    std::ui::vec2 p = d.menu_at.expect("open");
+                    GLT::editor::graph_step(mut d, "");
+                    u64 made = d.graph.add_node(kind.as_str(), std::math::vec2::make(p.x, p.y));
+                    match (d.menu_drop) {
+                        std::some(drop) => {
+                            u64 other = drop.from / 64;
+                            if (GLT::editor::is_step_pin(drop.from % 64)) {
+                                // the white line: on from the pin let go, or into it
+                                if (drop.from_output) { _ = d.graph.connect_step(other, cast::truncate<u32>(drop.from % 64 - GLT::editor::step_out_first), made); }
+                                else { _ = d.graph.connect_step(made, 0, other); }
+                            } else if (drop.from_output) {
+                                u32 output = if (drop.from % 64 >= GLT::editor::output_first) { cast::truncate<u32>(drop.from % 64 - GLT::editor::output_first) } else { 0 };
+                                // a value goes to the new node's setting that takes it best, geometry to the input of its kind
+                                GLT::procmesh::value_kind source = GLT::editor::gives_of(d, drop.from);
+                                match (GLT::editor::node_table_of(d, made)) {
+                                    std::some(made_table) => {
+                                        if (GLT::procmesh::is_value_kind(source)) {
+                                            match (GLT::editor::setting_for(made_table, source)) {
+                                                std::some(name) => { _ = d.graph.connect_setting_output(other, output, made, name.as_str()); },
+                                                std::none => {},
+                                            }
+                                        } else if (!made_table.inputs.is_empty()) {
+                                            mut u32 input = 0;
+                                            for (usize i : 0..made_table.inputs.length()) {
+                                                if (made_table.inputs[i].kind == source) {
+                                                    input = cast::truncate<u32>(i);
+                                                    break;
+                                                }
+                                            }
+                                            _ = d.graph.connect_output(other, output, made, input, made_table.inputs[cast<usize>(input)].many);
+                                            // geometry from a step whose line ends there: the new step follows it on the line too
+                                            bool both_step = GLT::procmesh::shape_of(kind.as_str(), made_table).step_in && match (GLT::editor::shape_of_node(d, other)) {
+                                                std::some(sh) => sh.steps && !sh.step_outs.is_empty(),
+                                                std::none => false,
+                                            };
+                                            if (both_step && output == 0 && d.graph.step_from(other, 0).is_none()) { _ = d.graph.connect_step(other, 0, made); }
+                                        }
+                                    },
+                                    std::none => {},
+                                }
+                            } else {
+                                u32 pin = cast::truncate<u32>(drop.from % 64);
+                                match (GLT::editor::setting_at_pin(d, other, pin)) {
+                                    std::some(name) => { _ = d.graph.connect_setting(made, other, name.as_str()); },
+                                    std::none => { _ = d.graph.connect(made, other, pin, false); },
+                                }
+                            }
+                        },
+                        std::none => {},
+                    }
+                    if (d.graph.display == 0) { d.graph.display = made; }
+                    d.picked = made;
+                    d.graph_view.selected.clear();
+                    d.graph_view.selected.push(made);
+                    d.menu_at = std::none;
+                    d.menu_drop = std::none;
+                    pop.close_popup();
+                    changed = true;
+                },
+                std::none => {},
+            }
+        }
+        if (changed) { GLT::editor::graph_changed(mut d); }
+    }
+
+
+    void update_procmesh_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at) {
+
+        if (at >= st.procmesh.open.length()) { return; }
+        mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        if (!world.alive(d.preview.camera)) {
+            GLT::editor::make_preview_world(mut world, mut d.preview);
+            d.wire = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+            d.scene = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+            d.asked = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+            d.ghost = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+            d.preview_result = 0;
+            d.scene_shown = GLT::procmesh::test_scene_kind::none;
+        }
+        // the test world as lines (made again when another one is picked)
+        GLT::procmesh::test_scene_kind wanted = if (d.looks) { d.test_scene } else { GLT::procmesh::test_scene_kind::none };
+        if (wanted != d.scene_shown) {
+            d.scene_shown = wanted;
+            if (wanted != GLT::procmesh::test_scene_kind::none) {
+                std::darray<std::math::vec3> lines = GLT::procmesh::scene_lines(*GLT::procmesh::test_scene(wanted));
+                world.add(d.scene, GLT::render::geometry{ .data = GLT::editor::colored_lines(lines.as_span(),
+                    std::math::vec4::make(0.55, 0.6, 0.65, 1.0)) });
+            }
+        }
+        GLT::editor::show_in_preview(mut world, d.scene, d.scene_shown != GLT::procmesh::test_scene_kind::none);
+        if (d.preview_result != d.result_number) {
+            d.preview_result = d.result_number;
+            match (d.mesh) {
+                std::some(m) => {
+                    world.add(d.preview.mesh, GLT::render::geometry{ .data = m.data.clone() });
+                    // slots named like materials drawn with them, as on an entity
+                    mut GLT::render::material look = GLT::render::material{};
+                    for (GLT::render::material_slot& slot : m.slots) {
+                        look.slots.push(if (GLT::procmesh::names_material(slot.name.as_str())) { slot.name.clone() } else { std::string{} });
+                    }
+                    world.add(d.preview.mesh, move look);
+                },
+                std::none => {},
+            }
+            match (d.edges) {
+                std::some(e) => { world.add(d.wire, GLT::render::geometry{ .data = e.clone() }); },
+                std::none => {},
+            }
+            match (d.queries) {
+                std::some(q) => { world.add(d.asked, GLT::render::geometry{ .data = q.clone() }); },
+                std::none => {},
+            }
+            match (d.ghost_edges) {
+                std::some(e) => { world.add(d.ghost, GLT::render::geometry{ .data = e.clone() }); },
+                std::none => {},
+            }
+        }
+        GLT::editor::show_in_preview(mut world, d.ghost, d.is_graph && d.graph.ghost != 0 && d.ghost_edges.is_some());
+        GLT::editor::show_in_preview(mut world, d.asked, d.looks && d.show_queries && d.queries.is_some());
+        // the preview's ground would cut through a test world's
+        if (d.scene_shown != GLT::procmesh::test_scene_kind::none) { d.preview.show_ground = false; }
+        GLT::editor::show_in_preview(mut world, d.preview.mesh, d.mesh.is_some());
+        GLT::editor::show_in_preview(mut world, d.wire, d.show_wire && d.edges.is_some());
+        mut GLT::render::mesh_bounds bounds = match (d.mesh) {
+            std::some(m) => m.bounds,
+            std::none => GLT::render::mesh_bounds{ .sphere = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.5, 0.0), 1.0),
+                .box = std::math::aabb<f32>::from_center_extents(std::math::vec3::make(0.0, 0.5, 0.0), std::math::vec3::make(0.5, 0.5, 0.5)) },
+        };
+        // in a test world the camera keeps some of the world around it in sight
+        if (d.scene_shown != GLT::procmesh::test_scene_kind::none) { bounds.sphere.radius = bounds.sphere.radius.max(6.0); }
+        GLT::editor::place_preview(mut world, mut d.preview, bounds);
+    }
+
+
+    std::string procmesh_title(std::str path) {
+
+        mut usize start = path.length();
+        while (start > 0 && path.byte(start - 1) != 47) { start -= 1; }
+        std::str file = path.slice(start, path.length());
+        mut usize end = file.length();
+        while (end > 0 && file.byte(end - 1) != 46) { end -= 1; }
+        return std::string::from(if (end > 1) { file.slice(0, end - 1) } else { file });
+    }
+
+
+    bool procmesh_dirty(GLT::editor::procmesh_document& d) {
+
+        std::string now = if (d.is_graph) { GLT::procmesh::write_graph(d.graph) } else { GLT::procmesh::write_recipe(d.recipe) };
+        return !(now == d.saved);
+    }
+
+
+    void stop_procmesh_builds(mut GLT::editor::procmesh_document& d) {
+
+        for (GLT::editor::procmesh_build& b : d.builds) {
+            match (b.cancel) {
+                std::some(flag) => (*flag).store(true, std::memory_order::relaxed),
+                std::none => {},
+            }
+        }
+        while (!d.builds.is_empty()) {
+            mut GLT::editor::procmesh_build b = d.builds.remove(d.builds.length() - 1);
+            match (std::take(mut b.thread)) {
+                std::some(t) => (move t).join(),
+                std::none => {},
+            }
+        }
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> procmesh_edges(GLT::procmesh::geometry& g, f32 lift) {
+
+        // the points' normals: their primitives' summed (area weighted by Newell's method)
+        mut std::darray<std::math::vec3> normals = default;
+        normals.resize(g.positions.length(), std::math::vec3::make(0.0, 0.0, 0.0));
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            std::math::vec3 n = g.primitive_normal(p) * g.primitive_area(p).max(0.000001);
+            for (u32 k : 0..g.size_of(p)) {
+                usize at = cast<usize>(g.point_of(p, k));
+                normals[at] = normals[at] + n;
+            }
+        }
+        std::math::vec4 tone = std::math::vec4::make(0.28, 0.78, 0.9, 1.0);
+        mut std::darray<GLT::editor::wire_vertex> corners = default;
+        for (usize i : 0..g.positions.length()) {
+            std::math::vec3 n = std::math::normalize_or_zero(normals[i]);
+            corners.push(GLT::editor::wire_vertex{ .position = g.positions[i] + n * lift, .color = tone });
+        }
+        mut std::darray<u32> lines = default;
+        mut std::hash_map<u64, bool> seen = default;
+        for (u32 p : 0..g.primitive_count()) {
+            u32 n = g.size_of(p);
+            u32 segments = if (g.is_closed(p)) { n } else { n.max(1) - 1 };
+            for (u32 k : 0..segments) {
+                u32 a = g.point_of(p, k);
+                u32 b = g.point_of(p, (k + 1) % n);
+                if (a == b) { continue; }
+                u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
+                if (seen.insert(key, true).is_none()) {
+                    lines.push(a);
+                    lines.push(b);
+                }
+            }
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::lines, corners.as_span(), lines.as_span());
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> colored_lines(std::span<std::math::vec3> points, std::math::vec4 color) {
+
+        mut std::darray<GLT::editor::wire_vertex> corners = default;
+        for (std::math::vec3 p : points) { corners.push(GLT::editor::wire_vertex{ .position = p, .color = color }); }
+        if (corners.is_empty()) {
+            corners.push(GLT::editor::wire_vertex{ .color = color });
+            corners.push(GLT::editor::wire_vertex{ .color = color });
+        }
+        return GLT::render::geometry_data::make(GLT::render::topology::lines, corners.as_span());
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> query_lines(std::span<GLT::procmesh::query_trace> traces) {
+
+        std::array<std::math::vec4, 5> tones = [std::math::vec4::make(0.35, 0.9, 0.4, 1.0), std::math::vec4::make(1.0, 0.6, 0.15, 1.0),
+            std::math::vec4::make(0.4, 0.7, 1.0, 1.0), std::math::vec4::make(1.0, 0.95, 0.4, 1.0), std::math::vec4::make(0.3, 0.6, 1.0, 1.0)];
+        mut std::darray<GLT::editor::wire_vertex> corners = default;
+        for (GLT::procmesh::query_trace& q : traces) {
+            std::math::vec4 tone = tones[cast<usize>(q.kind).min(4)];
+            corners.push(GLT::editor::wire_vertex{ .position = q.from, .color = tone });
+            corners.push(GLT::editor::wire_vertex{ .position = q.to, .color = tone });
+        }
+        return GLT::render::geometry_data::make(GLT::render::topology::lines, corners.as_span());
+    }
+
+
+    std::darray<GLT::editor::code_problem> code_problems_in(std::str output, std::str header_rel, std::str body_rel) {
+
+        mut std::darray<GLT::editor::code_problem> out = default;
+        mut std::string message = default;
+        mut bool error = true;
+        std::string header_at = std::format(f"{header_rel}:");
+        std::string body_at = std::format(f"{body_rel}:");
+        for (std::str raw : output.split('\n')) {
+            std::str line = raw.trim();
+            if (line.starts_with("error") || line.starts_with("warning")) {
+                error = line.starts_with("error");
+                message = match (line.find(": ")) {
+                    std::some(i) => std::string::from(line.slice(i + 2, line.length())),
+                    std::none => std::string::from(line),
+                };
+                continue;
+            }
+            if (!line.starts_with("--> ")) { continue; }
+            std::str place = line.slice(4, line.length()).trim();
+            bool in_header = place.starts_with(header_at.as_str());
+            bool in_body = place.starts_with(body_at.as_str());
+            if (!in_header && !in_body) { continue; }
+            std::str rest = place.slice(if (in_header) { header_at.length() } else { body_at.length() }, place.length());
+            std::str number = match (rest.find(":")) {
+                std::some(i) => rest.slice(0, i),
+                std::none => rest,
+            };
+            match (number.parse<u32>()) {
+                std::some(n) => out.push(GLT::editor::code_problem{ .line = n, .in_header = in_header, .error = error,
+                    .message = message.clone() }),
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

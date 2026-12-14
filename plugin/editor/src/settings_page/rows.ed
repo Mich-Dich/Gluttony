@@ -29,6 +29,7 @@ namespace GLT::editor {
         backdrop,
         density,
         glow,
+        caret,
         colours,
         reset,
         key,
@@ -686,6 +687,12 @@ namespace GLT::editor {
                 .symbol = std::ui::icon::bolt
             });
             rows.push(GLT::editor::setting_entry{
+                .kind = GLT::editor::setting_kind::caret,
+                .title = std::string::from("Text cursor"),
+                .note = std::string::from("Every text field's cursor: blinking, fading in and out, or steady"),
+                .symbol = std::ui::icon::cursor
+            });
+            rows.push(GLT::editor::setting_entry{
                 .kind = GLT::editor::setting_kind::colours,
                 .title = std::string::from("Theme colours"),
                 .note = std::string::from("Base, panels, lines, text and states"),
@@ -872,6 +879,17 @@ namespace GLT::editor {
             },
             GLT::editor::setting_kind::density => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.density, 0.7, 1.4); },
             GLT::editor::setting_kind::glow => { _ = inner.width(std::ui::px(360.0)).slider("", mut look.glow, 0.0, 1.0); },
+            GLT::editor::setting_kind::caret => {
+                std::array<std::str, 3> carets = ["Blink", "Fade", "Steady"];
+                mut usize caret = match (look.caret) {
+                    std::ui::caret_style::blink => 0,
+                    std::ui::caret_style::fade => 1,
+                    std::ui::caret_style::steady => 2,
+                };
+                if (GLT::editor::segmented(mut inner, t, carets.as_span(), mut caret, id)) {
+                    look.caret = if (caret == 1) { std::ui::caret_style::fade } else if (caret == 2) { std::ui::caret_style::steady } else { std::ui::caret_style::blink };
+                }
+            },
             GLT::editor::setting_kind::colours => {
                 mut bool typed = false;
                 std::array<std::str, 11> names = ["base", "chrome", "panel", "sunken", "line", "line strong", "text",

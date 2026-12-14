@@ -5,6 +5,10 @@
 // A material's code defines
 //     void surface(surface_input i, inout surface_output o)      the surface at a point: always
 //     void vertex(inout vertex_data v)                           moves vertices (wind, waves): optional
+// A background material (`domain = background;` in its material block) defines only
+//     void background(background_input i, inout background_output o)   the colour seen in a direction
+// The renderers draw it into a cube when it changes (not every frame), so it can't animate, and they add the sun's
+// disc and the fog on top of it.
 // and reads its parameters through `params` (params.roughness, params.base_color_map), its switches as constants
 // (`if (use_detail)` is decided when the shader is compiled). The path tracer defines PATH_TRACED, for materials that
 // fake in their own code what it does by itself (reflections, light through water): `#ifdef PATH_TRACED`.
@@ -56,6 +60,21 @@ struct surface_output {
                                 // blue, milk, smoke): the path tracer's light inside lit by the sun through the surface
     float translucency;         // 0; how much of its diffuse light a thin surface (a leaf, paper, a curtain) sends out of
                                 // its other side instead, tinted by its colour: lit from behind it glows (path tracer)
+};
+
+// What background() knows: the direction it is asked about (world space, normalized: +y is up), the angle a texel of
+// the cube it is drawn into covers (radians: what is smaller blinks and aliases; a star a texel wide is that size) and
+// where the camera is, as in surface_input
+struct background_input {
+    vec3  direction;
+    float texel_angle;
+    vec3  camera_world;
+    vec3  camera_tile;
+};
+
+// What background() decides: linear HDR light, may be over 1 (it blooms); black before it is called
+struct background_output {
+    vec3  color;
 };
 
 // What vertex() may change before the vertex is projected, in world space

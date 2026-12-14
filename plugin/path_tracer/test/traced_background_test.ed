@@ -1,0 +1,197 @@
+import std;
+import tracer;
+import engine::plugin_system::i_renderer;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::shapes;
+import engine::game::services;
+import engine::settings::registry;
+
+
+
+// The path tracer with the environment's background material, offscreen on a real device without a window (lavapipe
+// in CI): the engine's
+// sky gradient (blue above the horizon, the ground's grey below), then a background of the test's own that is red
+// looking +x and green looking -x, drawn again when its colour changes, then a surface material named as the
+// background (reported, the sky black). Without ray tracing on the machine's GPU it reports itself skipped (exit 77).
+// GLT_PATH_TRACER_BACKGROUND_PNG=<prefix> saves the images
+
+namespace vk = std::graphics::vulkan;
+
+// red towards +x, green towards -x, its parameter `tint` times everything
+compile_time std::str sides =
+    "material {\n    domain = background;\n}\n\nparameters {\n    color tint = (1, 1, 1, 1);\n}\n\n"
+    "void background(background_input i, inout background_output o) {\n"
+    "    o.color = (i.direction.x > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)) * params.tint.rgb;\n}\n";
+
+compile_time u32 width = 96;
+compile_time u32 height = 64;
+
+
+// A transform at `eye` looking at `at` (-z towards it, y up)
+GLT::render::transform looking(std::math::vec3 eye, std::math::vec3 at) {
+
+    std::math::vec3 z = std::math::normalize(eye - at);
+    std::math::vec3 x = std::math::normalize(std::math::cross(std::math::vec3::make(0.0, 1.0, 0.0), z));
+    std::math::vec3 y = std::math::cross(z, x);
+    return GLT::render::transform{ .world = std::math::mat4x3::from_columns(x, y, z, eye) };
+}
+
+
+// The offscreen target's newest image read back as RGBA8
+std::image::rgba8 read_back(vk::device<GLT::platform::vulkan>& gpu, GLT::api::offscreen_image shown) {
+
+    vk::buffer<GLT::platform::vulkan> readback = vk::buffer<GLT::platform::vulkan>::make(gpu, vk::buffer_desc{
+        .size = cast<u64>(shown.width) * cast<u64>(shown.height) * 4,
+        .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memory = vk::memory_usage::readback,
+        .name = "test read back"
+    }).expect("read back buffer");
+    mut vk::frames<GLT::platform::vulkan> frames = vk::frames<GLT::platform::vulkan>::make(gpu, 1).expect("frames");
+    vk::frame f = frames.begin();
+    vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+    vk::image_barrier(gpu.vk(), f.commands, shown.image, all, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+        .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+        .imageExtent = vk::VkExtent3D{ .width = shown.width, .height = shown.height, .depth = 1 },
+    };
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, shown.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, &region); }
+    vk::image_barrier(gpu.vk(), f.commands, shown.image, all, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
+    _ = frames.end(f).expect("submit");
+    frames.wait_all();
+    return std::image::rgba8{
+        .width = shown.width,
+        .height = shown.height,
+        .pixels = readback.read<u8>(0, cast<usize>(shown.width) * cast<usize>(shown.height) * 4),
+    };
+}
+
+
+// Red, green, blue (0 to 255) of the pixel at (x, y)
+std::math::vec3 rgb(std::image::rgba8& image, u32 x, u32 y) {
+
+    u32 p = image.pixel(x, y);
+    return std::math::vec3::make(cast<f32>(cast::truncate<u8>(p)), cast<f32>(cast::truncate<u8>(p >> 8)), cast<f32>(cast::truncate<u8>(p >> 16)));
+}
+
+
+// `count` frames, the last image read back (and saved as <prefix>.<name>.png)
+std::image::rgba8 frames_of(vk::device<GLT::platform::vulkan>& gpu, mut path_tracer::tracer& renderer,
+    mut std::ecs::world& world, mut GLT::game::services& services, std::shared_ptr<GLT::api::offscreen_target>& target,
+    mut u64& frame, u32 count, std::str name) {
+
+    for (u32 i : 0..count) {
+        mut GLT::api::extract_context ectx = GLT::api::extract_context{
+            .world = world,
+            .services = services,
+            .frame = frame,
+            .delta_time = 1.0 / 60.0,
+            .framebuffer = std::windowing::size{ .width = width, .height = height },
+            .first = frame == 0,
+        };
+        renderer.extract(mut ectx);
+        mut GLT::api::render_context rctx = GLT::api::render_context{ .frame = frame };
+        renderer.render(mut rctx);
+        world.update();
+        frame += 1;
+    }
+    gpu.wait_idle();
+    std::image::rgba8 seen = read_back(gpu, (*target).latest().expect("an image"));
+    match (std::env::variable("GLT_PATH_TRACER_BACKGROUND_PNG")) {
+        std::some(prefix) => {
+            _ = std::filesystem::write_bytes(std::filesystem::path::from(std::format(f"{prefix.as_str()}.{name}.png").as_str()),
+                std::image::encode_png(seen).as_span());
+        },
+        std::none => {},
+    }
+    return seen;
+}
+
+
+std::exit_code main() {
+
+    vk::device<GLT::platform::vulkan> gpu = vk::device<GLT::platform::vulkan>::make(vk::device_options{
+        .application = "path tracer background test",
+        .validation = true,
+        .prefer = vk::gpu_preference::software
+    }).expect("a Vulkan device");
+    if (!gpu.info().ray_tracing) {
+        std::println(f"{gpu.info().name.as_str()} has no ray tracing");
+        return std::exit_code::unsupported;
+    }
+
+    std::filesystem::path content = std::filesystem::path::from("/tmp/path_tracer_background_test_content");
+    _ = std::filesystem::create_directories(content);
+    mut GLT::game::services services = GLT::game::services::make(move content);
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    // nothing but the sky: a camera looking along +x at the horizon
+    std::ecs::entity eye = world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) },
+        looking(std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(10.0, 1.0, 0.0)),
+        GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
+            .bloom = 0.0, .ambient_occlusion = 0.0, .tonemapper = GLT::render::tonemapper::neutral });
+    std::ecs::entity root = world.spawn(GLT::render::environment{ .ambient_intensity = 1.0 });
+
+    std::shared_ptr<GLT::api::offscreen_target> target = GLT::api::offscreen_target::make(gpu.clone(),
+        std::windowing::size{ .width = width, .height = height });
+    mut path_tracer::tracer renderer = path_tracer::tracer::make();
+    GLT::api::attach_context actx = GLT::api::attach_context{
+        .window = std::windowing::native_handle{},
+        .framebuffer = std::windowing::size{ .width = width, .height = height },
+        .offscreen = std::some(target.clone()),
+    };
+    match (renderer.attach(actx)) {
+        std::ok(_) => {},
+        std::error(e) => {
+            std::println(f"attach failed: {e.as_str()}");
+            return std::exit_code::failure;
+        },
+    }
+    mut u64 frame = 0;
+
+    // the default: engine:sky, blue above the horizon and the ground's grey below
+    std::image::rgba8 sky = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "sky");
+    std::math::vec3 above = rgb(sky, width / 2, 2);
+    std::math::vec3 below = rgb(sky, width / 2, height - 3);
+    std::println(f"engine sky: above {above.x} {above.y} {above.z}, below {below.x} {below.y} {below.z}");
+    run_time check (above.z > above.x + 20.0) else "engine:sky is blue above the horizon";
+    run_time check (below.x + below.y + below.z < above.x + above.y + above.z) else "engine:sky's ground is darker than its sky";
+
+    // the test's own: red looking +x, green looking -x once the camera turns round
+    services.materials.add_material("test:sides", GLT::render::parse_material(sides).expect("the background reads"));
+    world.get_mut<GLT::render::environment>(root).background = std::string::from("test:sides");
+    std::image::rgba8 east = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "east");
+    std::math::vec3 e = rgb(east, width / 2, height / 2);
+    std::println(f"sides, looking +x: {e.x} {e.y} {e.z}");
+    run_time check (e.x > 150.0 && e.y < 40.0) else "the background is red looking +x";
+    world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(-10.0, 1.0, 0.0));
+    std::image::rgba8 west = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "west");
+    std::math::vec3 w = rgb(west, width / 2, height / 2);
+    std::println(f"sides, looking -x: {w.x} {w.y} {w.z}");
+    run_time check (w.y > 150.0 && w.x < 40.0) else "the background is green looking -x";
+
+    // a parameter changes: drawn again (half as bright)
+    mut GLT::render::instance_source dim = default;
+    dim.parent = std::string::from("test:sides");
+    dim.overrides.push(GLT::render::parameter_override{ .name = std::string::from("tint"),
+        .value = GLT::render::parameter_value::vector(std::math::vec4::make(0.25, 0.25, 0.25, 1.0)) });
+    services.materials.add_instance("test:dim_sides", move dim);
+    world.get_mut<GLT::render::environment>(root).background = std::string::from("test:dim_sides");
+    std::image::rgba8 dimmed = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "dim");
+    std::math::vec3 d = rgb(dimmed, width / 2, height / 2);
+    std::println(f"dim sides, looking -x: {d.x} {d.y} {d.z}");
+    run_time check (d.y > 20.0 && d.y < w.y - 40.0) else "a changed parameter draws the background again";
+
+    // a surface material isn't a background: reported, the sky black
+    world.get_mut<GLT::render::environment>(root).background = std::string::from("engine:standard");
+    std::image::rgba8 wrong = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "wrong");
+    std::math::vec3 b = rgb(wrong, width / 2, height / 2);
+    std::println(f"a surface material: {b.x} {b.y} {b.z}");
+    run_time check (b.x + b.y + b.z < 10.0) else "a surface material named as the background leaves the sky black";
+    run_time check (!services.materials.problems("engine:standard").is_empty()) else "and is reported";
+    std::println("background: ok");
+    return std::exit_code::success;
+}

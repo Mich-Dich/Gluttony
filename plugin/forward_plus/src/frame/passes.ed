@@ -396,7 +396,11 @@ namespace forward_plus {
             st.shadow_sampler.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(inputs.occlusion),
             st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.sky_cube.view(),
+        u64 sky = match (inputs.background) {
+            std::some(cube) => ctx.view(cube),
+            std::none => st.sky_cube.view(),
+        };
+        st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sky,
             st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         unsafe {
             ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, &set, 0, nullptr);
@@ -695,6 +699,42 @@ namespace forward_plus {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    void background_pass(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture cube, u32 size) {
+
+        mut auto pass = graph.compute_pass("background");
+        pass.use_texture(cube.all(), rg::access_kind::storage_write);
+        pass.run([cube, size](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+            u64 layout = match (st.background_layout) {
+                std::some(l) => l.handle(),
+                std::none => return,
+            };
+            u64 set_layout = match (st.background_set) {
+                std::some(l) => l.handle(),
+                std::none => return,
+            };
+            u64 block = match (st.background_block) {
+                std::some(b) => b.address(),
+                std::none => return,
+            };
+            if (st.background_pipeline >= st.background_pipelines.length()) { return; }
+            st.background_pipelines[st.background_pipeline].bind(ctx.commands());
+            st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0);
+            usize at = cast<usize>(st.slot);
+            u64 set = st.slots[at].sets.allocate(set_layout);
+            st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(cube), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr);
+            }
+            forward_plus::background_constants c = forward_plus::background_constants{ .block = block, .size = size };
+            match (st.background_layout) {
+                std::some(l) => l.push(ctx.commands(), c),
+                std::none => {},
+            }
+            unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (size + 7) / 8, (size + 7) / 8, 6); }
+        });
+    }
+
+
     forward_plus::lighting_inputs add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
         usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep) {
@@ -811,7 +851,18 @@ namespace forward_plus {
         rg::texture raw_occlusion = graph.create_texture(rg::texture_desc{ .name = "ambient occlusion", .format = rg::pixel_format::r32_float, .width = ao_w, .height = ao_h });
         rg::texture ambient = graph.create_texture(rg::texture_desc{ .name = "ambient occlusion, blurred", .format = rg::pixel_format::r32_float, .width = ao_w, .height = ao_h });
         forward_plus::occlusion_passes(mut graph, depth, raw_occlusion, ambient, if (occluding) { width } else { 2 }, if (occluding) { height } else { 2 });
-        forward_plus::lighting_inputs inputs = forward_plus::lighting_inputs{ .atlas = atlas, .occlusion = ambient };
+        // the background material's cube: drawn first when it changed
+        std::option<rg::texture> background = match (s.background_cube) {
+            std::some(cube) => if (s.background_active) {
+                rg::texture imported = graph.import_image(cube,
+                    if (s.background_pending) { rg::image_state::undefined } else { rg::image_state::shader_read_only },
+                    rg::image_state::shader_read_only);
+                if (s.background_pending) { forward_plus::background_pass(mut graph, imported, cube.desc().width); }
+                std::some(imported)
+            } else { std::none },
+            std::none => std::none,
+        };
+        forward_plus::lighting_inputs inputs = forward_plus::lighting_inputs{ .atlas = atlas, .occlusion = ambient, .background = background };
         {
             mut auto pass = graph.compute_pass("light culling");
             pass.use_buffer(clusters, rg::access_kind::storage_write);
@@ -833,6 +884,7 @@ namespace forward_plus {
             pass.use_buffer(clusters, rg::access_kind::storage_read);
             pass.use_texture(atlas.all(), rg::access_kind::sampled);
             pass.use_texture(ambient.all(), rg::access_kind::sampled);
+            if (background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
             if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
@@ -966,6 +1018,7 @@ namespace forward_plus {
             pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
             pass.use_texture(inputs.atlas.all(), rg::access_kind::sampled);
             pass.use_texture(inputs.occlusion.all(), rg::access_kind::sampled);
+            if (inputs.background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
             pass.run([inputs](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 ctx.begin_rendering();
                 forward_plus::bind_lighting(mut st, mut ctx, inputs);

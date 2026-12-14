@@ -56,6 +56,12 @@ namespace GLT::editor {
     // shows its target's newest image as a texture of the main window's presenter `g`
     void sync_mesh_preview(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
 
+    // The same for each open procedural mesh's preview (its own, no detail forced)
+    void sync_procmesh_previews(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
+
+    // A preview's target asked for its size and view and `detail`, its newest image shown as its texture
+    void sync_preview(mut GLT::editor::gpu_parts& g, mut GLT::editor::mesh_preview& v, GLT::api::detail_controls detail);
+
 
     // Before a window of its own draws: the renderer's newest images as textures of its presenter `g` (on the main
     // window's device; nothing for one of its own, OpenGL), in `images`. None once the target is gone

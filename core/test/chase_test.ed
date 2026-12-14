@@ -1,0 +1,112 @@
+import std;
+import input::action;
+import game::session;
+import game::session_manager;
+import game::chase;
+import render::scene;
+import render::follow;
+
+
+
+// The chase camera without a window: a possessed boat with a user-orbited boom gets the chase actions, the mouse turns
+// the boom around the boat and the wheel zooms it within its limits, and it swings back behind the boat after its
+// return delay. `edaxc test` in core runs it
+
+// Input with the mouse moved by (dx, dy) and the wheel turned by `wheel`
+GLT::input::frame_input mouse_of(f32 dx, f32 dy, f32 wheel) {
+
+    mut GLT::input::frame_input out = default;
+    out.mouse_delta = std::math::vec2::make(dx, dy);
+    out.wheel = wheel;
+    return out;
+}
+
+
+// One pass: the input fed, the actions written, the booms turned and placed `seconds` later
+void pass(mut std::ecs::world& world, mut GLT::input::action_registry& actions, GLT::input::frame_input input, f32 seconds) {
+
+    world.resource_mut<GLT::input::players>().clear_input();
+    world.resource_mut<GLT::input::players>().feed(0, input);
+    actions.evaluate(mut world);
+    GLT::game::steer_booms(mut world);
+    GLT::render::update_hierarchy(mut world, seconds, false);
+}
+
+
+// The camera's heading around the boat (radians; 0 behind it on +z)
+f32 heading_around(std::ecs::world& world, std::ecs::entity camera) {
+
+    std::math::vec3 at = world.get<GLT::render::transform>(camera).world.c3;
+    return cast<f32>(std::math::atan2(at.x, at.z));
+}
+
+
+i32 main() {
+
+    mut GLT::input::action_registry actions = GLT::input::action_registry::make();
+    GLT::input::register_actions<GLT::game::chase_actions>(mut actions);
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    std::ecs::entity boat = world.spawn(GLT::render::transform{}, GLT::input::possessed{ .player = 0 });
+    std::ecs::entity camera = world.spawn(GLT::render::transform{}, GLT::render::camera_boom{
+        .pivot = std::math::vec3::zero(),
+        .length = 10.0,
+        .pitch = std::math::deg(0.0),
+        .lag_position = false,
+        .lag_rotation = false,
+        .user_orbit = true,
+        .min_length = 5.0,
+        .max_length = 12.0,
+        .return_delay = 1.0,
+        .return_lag = 20.0,
+    });
+    world.set_parent(camera, boat);
+
+    // the first pass gives the boat the actions
+    pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.016);
+    run_time check (world.has<GLT::game::chase_actions>(boat)) else "the boat gets the chase actions";
+    run_time check (heading_around(world, camera).abs() < 0.001) else "it starts behind the boat";
+
+    // the mouse to the right turns the view right: the camera goes round to the boat's left (-x)
+    pass(mut world, mut actions, mouse_of(200.0, 0.0, 0.0), 0.016);
+    f32 turned = heading_around(world, camera);
+    run_time check (turned < -0.5) else f"turned round to the left ({turned})";
+    std::math::vec3 at = world.get<GLT::render::transform>(camera).world.c3;
+    run_time check ((std::math::length(at) - 10.0).abs() < 0.01) else "still at the boom's length";
+
+    // the mouse down looks further down: the camera rises
+    pass(mut world, mut actions, mouse_of(0.0, 100.0, 0.0), 0.016);
+    run_time check (world.get<GLT::render::transform>(camera).world.c3.y > 1.0) else "the camera rises";
+    // never past the highest pitch
+    pass(mut world, mut actions, mouse_of(0.0, 100000.0, 0.0), 0.016);
+    std::math::vec3 high = world.get<GLT::render::transform>(camera).world.c3;
+    f32 pitch = cast<f32>(std::math::asin(high.y / std::math::length(high)));
+    run_time check ((pitch - cast<f32>(std::math::deg(70.0))).abs() < 0.01) else f"held at 70 degrees ({pitch})";
+
+    // the wheel zooms in, never closer than min_length; out, never past max_length
+    for (u32 i : 0..20) { pass(mut world, mut actions, mouse_of(0.0, 0.0, 1.0), 0.016); }
+    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 5.0).abs() < 0.01)
+        else "zoomed in to min_length";
+    for (u32 i : 0..20) { pass(mut world, mut actions, mouse_of(0.0, 0.0, -1.0), 0.016); }
+    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 12.0).abs() < 0.01)
+        else "zoomed out to max_length";
+
+    // left alone, it stays turned until the delay, then swings back behind the boat
+    pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.5);
+    run_time check (heading_around(world, camera) < -0.5) else "still turned before the delay";
+    for (u32 i : 0..60) { pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.05); }
+    run_time check (heading_around(world, camera).abs() < 0.01) else "back behind the boat";
+    run_time check (world.get<GLT::render::transform>(camera).world.c3.y.abs() < 0.05) else "and level again";
+    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 12.0).abs() < 0.01)
+        else "the zoom is kept";
+
+    // a boom without user_orbit ignores the mouse
+    world.get_mut<GLT::render::camera_boom>(camera).user_orbit = false;
+    pass(mut world, mut actions, mouse_of(300.0, 0.0, 0.0), 0.016);
+    run_time check (heading_around(world, camera).abs() < 0.001) else "no orbit without user_orbit";
+    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 10.0).abs() < 0.01)
+        else "and its own length";
+
+    std::println("chase_test: passed");
+    return 0;
+}

@@ -42,6 +42,10 @@ namespace path_tracer {
     // `width` x `height` pixels (into the lighting texels the frame's data points at, the host's buffer `buffer`)
     // recorded into `commands`, the caustics map emptied first; a barrier after it for the host's fragment and compute
     // shaders. Without a scene the buffer is emptied (no surface anywhere)
+    // The background material drawn into render_state.background_cube when it is pending (with its layout changes:
+    // the cube ends up ready for the shaders), into `commands` outside any rendering
+    void record_background(mut path_tracer::render_state& st, vk::functions<GLT::platform::vulkan>& f, u64 commands);
+
     std::result<void, std::string> record_hosted_lighting(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,
         u64 commands, u64 buffer, u32 width, u32 height);
 

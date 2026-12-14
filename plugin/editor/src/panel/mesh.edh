@@ -3,6 +3,7 @@ import std;
 import app::state;
 import engine::game::services;
 import engine::render::scene;
+import engine::render::mesh;
 
 
 
@@ -25,6 +26,16 @@ namespace GLT::editor {
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
+
+    // The preview's world made: a camera, a key, a fill and a rim light, the ground, the bounds and the mesh's entity
+    // (the Mesh editor's and the Procedural mesh editor's previews)
+    void make_preview_world(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview);
+
+
+    // The ground, the bounds' lines and the camera on its orbit placed for `bounds` (the ground and bounds shown as
+    // the preview's switches say)
+    void place_preview(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview, GLT::render::mesh_bounds bounds);
+
 
     // Asks the Mesh editor to open the content-relative `path` (or to show it when it is open) and to be shown
     void open_mesh(mut GLT::editor::state& st, std::str path);

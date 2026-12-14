@@ -1,0 +1,82 @@
+
+import std;
+import engine::render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The water's mesh: rings of cells around the camera, each ring's cells twice the size of the one inside it (a geometry
+// clipmap). It is made once and never moved: the material places it. Every vertex carries its ring (cell size, half
+// the ring's side, half the finer ring's side) and which corner of its cell it is, so the vertex shader puts each ring
+// on its own grid at the camera, collapses the cells under the finer ring and outside the square, and slides the
+// vertices near a ring's edge onto the next ring's grid, so neighbouring rings meet without cracks. One draw for the
+// whole surface; the detail follows every camera that looks at it, with nothing to do on the CPU per frame.
+//
+// A ring is a full grid of `cells` x `cells` cells (a quarter of them under the finer ring, collapsed), each cell four
+// vertices of its own: simple and gap free whatever the finer ring's offset, for a few more vertices
+
+namespace water::clipmap {
+
+    // CONSTANTS =======================================================================================================
+
+    // At most this many rings
+    compile_time u32 most_levels = 16;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A vertex of the mesh: position (x, 0, z from the ring's center: only the bounds read it), an up normal and a +x
+    // tangent, color (cell size, half the ring's side, half the finer ring's side, the corner: bit 0 +x, bit 1 +z) and
+    // uv (the vertex from the ring's center)
+    struct vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4                             tangent = std::math::vec4::make(1.0, 0.0, 0.0, 1.0);
+        std::math::vec4                             color = default;
+        std::math::vec2                             uv = default;
+    }
+
+
+    // How the rings are laid out
+    struct layout {
+
+        f32                                         finest = 0.25;          // m, the cells of the innermost ring
+        u32                                         cells = 64;             // across a ring
+        u32                                         levels = 1;
+
+        bool operator==(water::clipmap::layout& other) = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The rings for a square of side `size`: cells of `detail` meters at the camera (rounded to a power of 2 between
+    // 1/64 and 64 m), `resolution` cells across (a multiple of 4 between 16 and 256), as many rings as it takes for the
+    // outermost to reach twice the square's side from the camera
+    water::clipmap::layout layout_for(f32 size, f32 detail, u32 resolution);
+
+    // The cell size of ring `level`
+    f32 cell_of(water::clipmap::layout l, u32 level);
+
+    // Half the side of ring `level`
+    f32 reach_of(water::clipmap::layout l, u32 level);
+
+    // The mesh of `l`
+    std::shared_ptr<GLT::render::geometry_data> build(water::clipmap::layout l);
+
+    // The vertices and triangles build makes
+    usize vertex_count(water::clipmap::layout l);
+
+    usize index_count(water::clipmap::layout l);
+
+    // The rings that draw a cell over `point`, as the vertex shader decides (before the edges slide): the camera at
+    // `camera` in its tile, `point` and the square's center relative to the camera, `half_side` half the square's side.
+    // A surface without gaps or overlaps has exactly one ring over every point of the square
+    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, std::math::vec2<f64> point, std::math::vec2<f64> square,
+        f64 half_side);
+
+}

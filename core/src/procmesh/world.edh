@@ -1,0 +1,272 @@
+
+import std;
+import render::scene;
+import render::mesh;
+import render::water;
+import physics::body;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What a recipe sees of the world around it. A generator that says it looks around
+// (`@GLT::procmesh::generator{ .looks_around = true }`) gets `ctx.world` when it builds for an entity: queries about
+// the world as it was when the build started (a snapshot taken on the main thread, read on the worker while the game
+// goes on), in the entity's own space (the recipe's geometry is too):
+//
+//     std::option<f32> floor = ctx.world.terrain_height(x, z);              // the ground under (x, z)
+//     std::option<GLT::procmesh::world_hit> h = ctx.world.cast_ray(at, std::math::vec3::make(1.0, 0.0, 0.0), 10.0);
+//     std::darray<GLT::procmesh::world_thing> around = ctx.world.near(at, 5.0, GLT::procmesh::near_filter::colliders);
+//     GLT::procmesh::light_sample l = ctx.world.light_at(at, up);           // how lit it is, the same every run
+//
+// - Terrain: the height fields of the world (GLT::physics::height_field with a height_field collider, as the terrain
+//   plugin makes them): height and normal; batched heights for a grid.
+// - Water: the bodies of water (GLT::render::water_volumes): the calm level, and the surface with its waves as they
+//   were when the snapshot was taken (that one moves with time).
+// - Rays: against the colliders (boxes, spheres, capsules and cylinders, convex hulls and meshes by their triangles)
+//   and the height fields; the first hit with its point, normal and entity.
+// - Nearby things: entities with a mesh, a procedural mesh, a light or a collider within a radius.
+// - Meshes near: the nearest point of their triangles.
+// - Light: the directional lights through a shadow ray each, the sky over a hemisphere of rays (the environment's
+//   ambient colours) and the point and spot lights by distance and range with a shadow ray: one colour and its
+//   brightness, computed on the CPU.
+//
+// The entity itself and its children aren't in its snapshot (a recipe doesn't see what it made). Every query records
+// the world box it looked at (`reads`): the system builds the recipe again when something changes there. Without a
+// view (a recipe opened from Content without a test world, or one that doesn't look around) the queries find nothing.
+// test_scene makes small worlds to try a recipe alone: a slope, a shore, a dark corner.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // What a thing is (world_thing.kinds, bits)
+    compile_time u8 thing_mesh = 1;
+    compile_time u8 thing_procedural = 2;
+    compile_time u8 thing_light = 4;
+    compile_time u8 thing_collider = 8;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Which things near() finds
+    enum near_filter : u8 {
+
+        any = 0,
+        meshes,
+        procedural,
+        lights,
+        colliders,
+    }
+
+
+    // The small worlds a recipe can be tried in without a place
+    enum test_scene_kind : u8 {
+
+        none = 0,
+        slope,                                      // ground rising along +x
+        shore,                                      // ground going down into water along +x
+        dark_corner,                                // two walls, a weak lamp, no sun
+    }
+
+
+    // A height field as the snapshot has it: its place (the entity's with the collider's offset) and samples
+    struct view_terrain {
+
+        u64                                         entity = 0;
+        std::math::mat4x3                           place = std::math::mat4x3::identity();
+        std::math::mat4x3                           inverse = std::math::mat4x3::identity();
+        u32                                         side = 0;
+        f32                                         spacing = 1.0;
+        std::darray<f32>                            heights = default;
+        std::math::aabb<f32>                        box = default;          // world space
+    }
+
+
+    // A collider as the snapshot has it (height fields are terrains)
+    struct view_collider {
+
+        u64                                         entity = 0;
+        GLT::physics::shape_kind                    shape = GLT::physics::shape_kind::box;
+        std::math::mat4x3                           place = std::math::mat4x3::identity();
+        std::math::mat4x3                           inverse = std::math::mat4x3::identity();
+        std::math::vec3                             half_extent = default;
+        f32                                         radius = 0.0;
+        f32                                         half_height = 0.0;
+        std::math::vec3                             offset = default;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> data = std::none;  // convex hulls and meshes
+        std::math::aabb<f32>                        box = default;          // world space
+    }
+
+
+    // An entity as near() and nearest_surface() see it
+    struct view_thing {
+
+        u64                                         entity = 0;
+        std::string                                 name = default;
+        u8                                          kinds = 0;
+        std::math::mat4x3                           place = std::math::mat4x3::identity();
+        std::math::aabb<f32>                        box = default;          // world space
+        std::option<std::shared_ptr<GLT::render::geometry_data>> data = std::none;
+    }
+
+
+    // A light as light_at() sees it: where it is, where it points (a directional one: towards it)
+    struct view_light {
+
+        GLT::render::light_kind                     kind = GLT::render::light_kind::point;
+        std::math::vec3                             position = default;
+        std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec3                             color = std::math::vec3::make(1.0, 1.0, 1.0);
+        f32                                         intensity = 1.0;
+        f32                                         range = 10.0;
+        f32                                         cos_inner = 1.0;
+        f32                                         cos_outer = 0.0;
+    }
+
+
+    // The world around an entity when its build started (world space), and where the entity is
+    struct world_view : unsafe std::sendable, unsafe std::shareable {
+
+        std::math::mat4x3                           placement = std::math::mat4x3::identity();
+        std::math::mat4x3                           inverse = std::math::mat4x3::identity();
+        std::darray<GLT::procmesh::view_terrain>    terrains = default;
+        std::darray<GLT::procmesh::view_collider>   colliders = default;
+        std::darray<GLT::procmesh::view_thing>      things = default;
+        std::darray<GLT::procmesh::view_light>      lights = default;
+        std::darray<GLT::render::water_volume>      water = default;
+        std::math::vec3                             ambient_above = std::math::vec3::make(0.05, 0.06, 0.08);
+        std::math::vec3                             ambient_below = std::math::vec3::make(0.02, 0.018, 0.016);
+    }
+
+
+    // The first thing a ray hit (entity's space)
+    struct world_hit {
+
+        f32                                         distance = 0.0;
+        std::math::vec3                             point = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        u64                                         entity = 0;             // its entity's id (index << 32 | generation)
+        bool                                        terrain = false;
+    }
+
+
+    // An entity near a point (entity's space)
+    struct world_thing {
+
+        u64                                         entity = 0;
+        std::string                                 name = default;
+        u8                                          kinds = 0;              // thing_mesh, thing_procedural, ...
+        std::math::vec3                             center = default;       // its bounds' centre
+        f32                                         distance = 0.0;         // from the point to its bounds
+    }
+
+
+    // The nearest point of a mesh's surface (entity's space)
+    struct surface_point {
+
+        f32                                         distance = 0.0;
+        std::math::vec3                             point = default;
+        u64                                         entity = 0;
+    }
+
+
+    // How lit a point is: the light's colour (relative: the lights' intensities times their colours), its brightness
+    // (the colour's luminance), the share of the sun that reaches it and of the sky it sees (0 to 1)
+    struct light_sample {
+
+        std::math::vec3                             color = default;
+        f32                                         brightness = 0.0;
+        f32                                         sun = 0.0;
+        f32                                         sky = 0.0;
+    }
+
+
+    // What a query did, for the editor to draw (entity's space): a line, and what asked
+    struct query_trace {
+
+        std::math::vec3                             from = default;
+        std::math::vec3                             to = default;
+        u8                                          kind = 0;               // 0 terrain, 1 ray, 2 near, 3 light, 4 water
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The world around `e` in `world` now, without `e` and its children; `procedural`: the entities with a procedural
+    // mesh (they are things of that kind)
+    std::shared_ptr<GLT::procmesh::world_view> take_snapshot(mut std::ecs::world& world, std::ecs::entity e,
+        std::span<std::ecs::entity> procedural);
+
+
+    // A small world to try a recipe in (`none`: an empty one); the recipe stands at the origin
+    std::shared_ptr<GLT::procmesh::world_view> test_scene(GLT::procmesh::test_scene_kind kind);
+
+
+    // What a view holds as lines (pairs of points, world space): the height fields as a grid, the water's squares,
+    // the colliders' boxes; for the editor's preview
+    std::darray<std::math::vec3> scene_lines(GLT::procmesh::world_view& view);
+
+
+    // Whether any of `a` overlaps any of `b`
+    bool any_overlap(std::span<std::math::aabb<f32>> a, std::span<std::math::aabb<f32>> b);
+
+
+    // An entity as the id the queries give (index << 32 | generation), and back
+    u64 entity_id(std::ecs::entity e);
+    std::ecs::entity entity_of(u64 id);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // ctx.world: the queries of a recipe that looks around (see the top of this file). Points and directions are in
+    // the entity's own space
+    class world_access {
+    public:
+
+        // An access to `view`; `tracing` keeps what each query did (query_trace) for the editor
+        static GLT::procmesh::world_access make(std::shared_ptr<GLT::procmesh::world_view> view, bool tracing);
+
+        // Whether there is a world to look at
+        bool available();
+
+        // Where the entity is in the world
+        std::math::mat4x3 placement();
+
+        // The ground under (x, z): its height (y), its normal; none where there is no height field
+        std::option<f32> terrain_height(f32 x, f32 z) mut;
+        std::option<std::math::vec3> terrain_normal(f32 x, f32 z) mut;
+
+        // The ground under each of `points` (x, z), `missing` where there is none
+        std::darray<f32> terrain_heights(std::span<std::math::vec2> points, f32 missing) mut;
+
+        // The calm level of the water over (x, z), and its surface with the waves as they were; none without water
+        std::option<f32> water_level(f32 x, f32 z) mut;
+        std::option<f32> water_surface(f32 x, f32 z) mut;
+
+        // The first collider or height field along the ray from `origin` in `direction` (made unit) within `reach`
+        std::option<GLT::procmesh::world_hit> cast_ray(std::math::vec3 origin, std::math::vec3 direction, f32 reach) mut;
+
+        // The same for many rays (`origins[i]` along `directions[i]`)
+        std::darray<std::option<GLT::procmesh::world_hit>> cast_rays(std::span<std::math::vec3> origins,
+            std::span<std::math::vec3> directions, f32 reach) mut;
+
+        // The things whose bounds come within `radius` of `at`, nearest first
+        std::darray<GLT::procmesh::world_thing> near(std::math::vec3 at, f32 radius, GLT::procmesh::near_filter filter) mut;
+
+        // The nearest point of the meshes within `radius` of `at`
+        std::option<GLT::procmesh::surface_point> nearest_surface(std::math::vec3 at, f32 radius) mut;
+
+        // How lit `at` is on a surface facing `normal`
+        GLT::procmesh::light_sample light_at(std::math::vec3 at, std::math::vec3 normal) mut;
+
+        // The world boxes the queries looked at (merged when there are many), the queries made, what they did
+        std::darray<std::math::aabb<f32>> reads();
+        u64 queries();
+        std::span<GLT::procmesh::query_trace> traces();
+    }
+
+}

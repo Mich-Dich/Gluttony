@@ -17,7 +17,9 @@ import std;
 //     render_settings now = ctx.services.settings.get<render_settings>();     // any time; version<T>() says if it changed
 //
 // The values are kept in the project's content/config/settings.cfg, a line per field (`<type>.<field> = <value>`): bool,
-// numbers, enums without payloads and strings are kept, other fields keep their defaults. Lines of types nobody
+// numbers, enums without payloads, strings and std::math::color (`#RRGGBBAA`) are kept, other fields keep their defaults.
+// Each kept field is described in `settings_entry.fields` (label, tooltip, group, how it is edited) and read and set
+// as its text (field_text, set_field_text), so a tool can draw them as its own rows. Lines of types nobody
 // registered (a plugin that isn't running) stay in the file. A plugin's entries go when it is unloaded
 
 namespace GLT::settings {
@@ -44,6 +46,34 @@ namespace GLT::settings {
     }
 
 
+    // How a kept field is edited
+    enum field_control : u8 {
+        toggle,                                     // bool
+        slider,                                     // a number with a @std::ui::range
+        number,                                     // a number without one
+        choice,                                     // an enum
+        text,                                       // a string
+        color,                                      // a std::math::color
+    }
+
+
+    // A kept field as a settings window shows it: its name in the file, its label (@std::ui::label or from the name), its
+    // tooltip and group, how it is edited, its range (sliders), whether it is a whole number and an enum's alternatives
+    // (their names in the file)
+    struct field_about {
+
+        std::string                                 name = default;
+        std::string                                 label = default;
+        std::string                                 tooltip = default;
+        std::string                                 group = default;
+        GLT::settings::field_control                control = GLT::settings::field_control::text;
+        f64                                         min = 0.0;
+        f64                                         max = 0.0;
+        bool                                        whole = false;
+        std::darray<std::string>                    choices = default;
+    }
+
+
     // A registered settings struct, its value kept as std::archive bytes
     struct settings_entry {
 
@@ -56,6 +86,8 @@ namespace GLT::settings {
         u64                                         version = 1;            // grows with every change
         // draws the value (the std::ui::immediate::scope and the entry by address) and writes it back when edited
         std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> draw;
+        // the kept fields, in order
+        std::darray<GLT::settings::field_about>     fields = default;
         // the value's lines for the file
         std::fn_ptr<std::string(std::raw_ptr<u8>)> to_text;
         // reads the file's lines (a std::hash_map<std::string, std::string> of key and value, by address) into the value
@@ -65,6 +97,10 @@ namespace GLT::settings {
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
+
+    // A colour as the file keeps it, `#RRGGBBAA`, and back (`#RRGGBB` is opaque; the # may be left out)
+    std::string color_text(std::math::color c);
+    std::option<std::math::color> color_of_text(std::str text);
 
     // CLASS DECLARATION ===============================================================================================
 
@@ -96,6 +132,11 @@ namespace GLT::settings {
 
         // Draws entry `i` into `s` (a settings window); an edit is kept and saved at once
         std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut;
+        // The value of kept field `field` of entry `i` as the file writes it ("" when there is none)
+        std::string field_text(usize i, usize field);
+        // Sets kept field `field` of entry `i` from `text` (as the file writes it; left as it is when it doesn't read) and
+        // saves
+        void set_field_text(usize i, usize field, std::str text) mut;
 
         // For add: puts `entry` in (replacing one of its type), its value from the file's lines when they are there
         void insert(GLT::settings::settings_entry entry) mut;

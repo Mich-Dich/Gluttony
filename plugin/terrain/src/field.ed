@@ -1,0 +1,134 @@
+
+import std;
+import engine::render::scene;
+
+
+
+namespace terrain {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Noise of about -1 to 1 at `p`
+    private f32 layered(std::math::vec2 p, u32 octaves, f32 gain, u32 seed) {
+
+        return (std::math::noise::fbm(p, octaves, 2.0, gain, seed) * 2.0).clamp(-1.0, 1.0);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    f32 height_at(terrain::field& f, f32 x, f32 z) {
+
+        std::math::vec2 p = std::math::vec2::make(x, z) / f.feature_size.max(1.0);
+        u32 octaves = f.octaves.clamp(1, 10);
+        f32 gain = f.roughness.clamp(0.2, 0.8);
+
+        // rolling hills, sharp ridges (the noise folded at its zero line), then the low ground flattened into plains
+        f32 hills = terrain::layered(p, octaves, gain, f.seed);
+        f32 folded = 1.0 - terrain::layered(p * 1.7 + std::math::vec2::make(31.7, -12.3), octaves, gain, f.seed +% 101).abs();
+        f32 ridged = folded * folded * 2.0 - 1.0;
+        mut f32 shape = hills + (ridged - hills) * f.ridges.clamp(0.0, 1.0);
+        if (shape < 0.0) { shape *= 1.0 - 0.75 * f.plains.clamp(0.0, 1.0); }
+        f32 ground = f.height + f.relief * shape;
+
+        // towards the edge the ground slopes down, so the square ends in deep water and not at a cliff
+        f32 width = f.edge_width.clamp(0.0, 0.5);
+        if (width <= 0.0) { return ground; }
+        f32 out = (x.abs().max(z.abs()) / (f.size.max(1.0) * 0.5)).clamp(0.0, 1.0);
+        f32 fall = std::math::smoothstep(1.0 - width, 1.0, out);
+        return ground + (f.edge_height.min(ground) - ground) * fall;
+    }
+
+
+    u32 side_of(terrain::field& f) { return (f.resolution.clamp(16, 2048) / 8) * 8; }
+
+
+    terrain::heights heights_of(terrain::field& f) {
+
+        u32 side = terrain::side_of(f);
+        f32 spacing = f.size.max(1.0) / cast::round<f32>(side - 1);
+        f32 start = -f.size.max(1.0) * 0.5;
+        mut terrain::heights h = terrain::heights{ .side = side, .spacing = spacing };
+        h.values.reserve(cast<usize>(side) * cast<usize>(side));
+        for (u32 z : 0..side) {
+            for (u32 x : 0..side) {
+                h.values.push(terrain::height_at(f, start + spacing * cast::round<f32>(x), start + spacing * cast::round<f32>(z)));
+            }
+        }
+        return h;
+    }
+
+
+    std::darray<terrain::vertex> vertices_of(terrain::field& f, terrain::heights& h) {
+
+        usize side = cast<usize>(h.side);
+        f32 start = -f.size.max(1.0) * 0.5;
+        mut std::darray<terrain::vertex> vertices = default;
+        vertices.reserve(side * side);
+        for (usize z : 0..side) {
+            for (usize x : 0..side) {
+                f32 y = h.values[z * side + x];
+                // the normal from the neighbours' heights (one sided at the edges)
+                f32 left = h.values[z * side + x.max(1) - 1];
+                f32 right = h.values[z * side + (x + 1).min(side - 1)];
+                f32 back = h.values[(z.max(1) - 1) * side + x];
+                f32 front = h.values[(z + 1).min(side - 1) * side + x];
+                f32 across = h.spacing * cast::round<f32>((x + 1).min(side - 1) - (x.max(1) - 1));
+                f32 along = h.spacing * cast::round<f32>((z + 1).min(side - 1) - (z.max(1) - 1));
+                std::math::vec3 normal = std::math::normalize(std::math::vec3::make(-(right - left) / across, 1.0, -(front - back) / along));
+                f32 px = start + h.spacing * cast::round<f32>(x);
+                f32 pz = start + h.spacing * cast::round<f32>(z);
+
+                // sand, rock where it is steep, weed in patches on the sand; the low ground a little darker
+                f32 steep = 1.0 - normal.y;
+                f32 rock = std::math::smoothstep(f.rock_slope * 0.25, f.rock_slope * 0.25 + 0.08, steep);
+                f32 patches = std::math::noise::fbm(std::math::vec2::make(px, pz) * 0.04, 3, 2.0, 0.5, f.seed +% 7) * 2.0;
+                f32 weedy = std::math::smoothstep(1.0 - f.weed * 1.6, 1.15 - f.weed * 1.6, patches * 0.5 + 0.5) * (1.0 - rock);
+                f32 low = ((y - f.height) / f.relief.max(0.01)).clamp(-1.0, 1.0) * 0.12;
+                std::math::vec3 ground = std::math::lerp(std::math::lerp(f.sand_color, f.weed_color, weedy), f.rock_color, rock) * (1.0 + low);
+                vertices.push(terrain::vertex{
+                    .position = std::math::vec3::make(px, y, pz),
+                    .normal = normal,
+                    .color = std::math::vec4::make(ground.x, ground.y, ground.z, 1.0),
+                    .uv = std::math::vec2::make(px, pz) * 0.25
+                });
+            }
+        }
+        return vertices;
+    }
+
+
+    std::darray<u32> indices_of(u32 side) {
+
+        usize n = cast<usize>(side);
+        mut std::darray<u32> indices = default;
+        indices.reserve((n - 1) * (n - 1) * 6);
+        for (usize z : 0..(n - 1)) {
+            for (usize x : 0..(n - 1)) {
+                u32 a = cast::truncate<u32>(z * n + x);
+                u32 b = cast::truncate<u32>((z + 1) * n + x);
+                u32 c = a + 1;
+                u32 d = b + 1;
+                indices.push(a); indices.push(b); indices.push(c);
+                indices.push(c); indices.push(b); indices.push(d);
+            }
+        }
+        return indices;
+    }
+
+
+    std::shared_ptr<GLT::render::geometry_data> mesh_of(terrain::field& f, terrain::heights& h) {
+
+        std::darray<terrain::vertex> vertices = terrain::vertices_of(f, h);
+        std::darray<u32> indices = terrain::indices_of(h.side);
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    }
+
+
+    bool same_shape(terrain::field& a, terrain::field& b) {
+
+        return a.size == b.size && a.resolution == b.resolution && a.height == b.height && a.relief == b.relief &&
+            a.feature_size == b.feature_size && a.octaves == b.octaves && a.roughness == b.roughness && a.ridges == b.ridges &&
+            a.plains == b.plains && a.seed == b.seed && a.edge_height == b.edge_height && a.edge_width == b.edge_width;
+    }
+
+}

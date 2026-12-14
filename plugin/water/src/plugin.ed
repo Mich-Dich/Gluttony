@@ -1,0 +1,479 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::shapes;
+import engine::render::water;
+import engine::world::space;
+import engine::inspect::registry;
+import engine::physics::body;
+import engine::script::script;
+import ocean;
+import clipmap;
+import wake;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The water plugin, an extension: squares of water with wind waves. An entity with a water::ocean ("Ocean" in the
+// Inspector) and a transform gets the plugin's mesh (water::clipmap: rings of detail around the camera) and its
+// material (water:surface, shader/water.material) with the ocean's waves where they are now. The waves run on the
+// plugin's clock (every pass, also in the editor), so water::sample on the CPU gives the surface that is drawn.
+//
+// It doesn't care where it lives: built in the engine's plugin folder (with the other plugins) or in a project's
+// plugin/ folder (into <project>/build/plugin, where the engine finds the project's own plugins); see README.md.
+//
+// GLT_WATER_DEMO=1 gives a session whose world has no camera a camera, a sun, a sea floor and an ocean to look at
+// (GLT_WATER_DEMO_VIEW=0..7 picks where the camera is: 4 and 5 under water, 6 at the buoys, 7 at a boat's height).
+// GLT_WATER_DEMO_BUOYS=n adds n buoys (bodies with the game code's "buoy" script), GLT_WATER_DEMO_PRESET=<name> gives
+// the ocean a preset; with GLT_TERRAIN_DEMO=1 the terrain plugin makes the floor instead of the demo's.
+// GLT_WATER_DEMO_EYE="x y z" and GLT_WATER_DEMO_TARGET="x y z" put the camera somewhere else, GLT_WATER_DEMO_CLOCK=<s>
+// stops the waves at that second, GLT_WATER_DEMO_BREAKING="share height" sets the ocean's breakers and
+// GLT_WATER_DEMO_WAKE="speed wash" lets a boat's wake run past the origin along -z: test hooks
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "water",
+        .display_name = "Water",
+        .description = "Squares of water with wind waves, detailed around the camera",
+        .category = "rendering",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+        .target = "",
+    };
+
+    // TYPES ===========================================================================================================
+
+    // An ocean as the plugin drew it: what its mesh and its waves were made from
+    private struct drawn {
+
+        water::ocean                                made = default;
+        water::clipmap::layout                      layout = default;
+        water::sea                                  sea = default;
+        std::darray<GLT::render::parameter_override> written = default;    // the material's values the plugin gave it last
+    }
+
+
+    // A session's oceans as drawn
+    @std::ecs::resource
+    private struct drawn_oceans {
+
+        std::hash_map<std::ecs::entity, water::drawn> oceans = default;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The numbers of the environment variable `name` ("1.5 2 -3"), none when it isn't set
+    private std::darray<f32> numbers_of(std::str name) {
+
+        mut std::darray<f32> out = default;
+        match (std::env::variable(name)) {
+            std::some(text) => {
+                for (std::str part : text.as_str().split(' ')) {
+                    match (part.parse<f32>()) {
+                        std::some(v) => out.push(v),
+                        std::none => {},
+                    }
+                }
+            },
+            std::none => {},
+        }
+        return out;
+    }
+
+
+    // Where the demo's camera is for `view`
+    private std::math::mat4x3 demo_view_of(u32 view) {
+
+        // GLT_WATER_DEMO_EYE and GLT_WATER_DEMO_TARGET: anywhere else
+        std::darray<f32> eye_at = water::numbers_of("GLT_WATER_DEMO_EYE");
+        std::darray<f32> looks_at = water::numbers_of("GLT_WATER_DEMO_TARGET");
+        if (eye_at.length() == 3 && looks_at.length() == 3) {
+            return std::math::mat4x3::from_mat4(std::math::affine_inverse(std::math::look_at(std::math::vec3::make(eye_at[0], eye_at[1], eye_at[2]),
+                std::math::vec3::make(looks_at[0], looks_at[1], looks_at[2]), std::math::vec3::unit_y())));
+        }
+
+        std::array<(std::math::vec3, std::math::vec3), 8> places = [
+            (std::math::vec3::make(0.0, 4.0, 0.0), std::math::vec3::make(60.0, 0.0, -80.0)),            // low, along the waves
+            (std::math::vec3::make(0.0, 30.0, 0.0), std::math::vec3::make(140.0, 0.0, -180.0)),         // high, to the horizon
+            (std::math::vec3::make(0.0, 3.0, 0.0), std::math::vec3::make(-60.0, 2.0, -25.0)),           // towards the sun
+            (std::math::vec3::make(10.0, 14.0, -30.0), std::math::vec3::make(28.0, -4.0, -52.0)),       // down at the sandbank
+            (std::math::vec3::make(0.0, -5.0, 0.0), std::math::vec3::make(30.0, -6.0, -40.0)),          // under water, along the floor
+            (std::math::vec3::make(0.0, -6.0, 0.0), std::math::vec3::make(-8.0, 0.0, -6.0)),            // under water, up at the surface
+            (std::math::vec3::make(-3.0, 2.2, 4.0), std::math::vec3::make(6.0, -0.3, -12.0)),           // at the buoys
+            (std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(80.0, 0.6, -60.0)),            // a boat's height, along the waves
+        ];
+        (std::math::vec3 eye, std::math::vec3 target) = places[cast<usize>(view.min(7))];
+        return std::math::mat4x3::from_mat4(std::math::affine_inverse(std::math::look_at(eye, target, std::math::vec3::unit_y())));
+    }
+
+
+    // The standard material in `color`
+    private GLT::render::material tinted(std::math::vec4 color) {
+
+        mut GLT::render::material m = GLT::render::material{};
+        m.overrides.push(GLT::render::parameter_override{
+            .name = std::string::from("base_color"),
+            .value = GLT::render::parameter_value::vector(color)
+        });
+        return m;
+    }
+
+
+    // The demo's things, for a world without a camera (`floor`: its own sea floor, `buoys` floating buoys); its camera
+    private std::ecs::entity spawn_demo(mut std::ecs::world& world, u32 view, bool floor, u32 buoys) {
+
+        std::ecs::entity camera = world.spawn(
+            GLT::render::transform{ .world = water::demo_view_of(view) },
+            GLT::render::camera{ .far = 6000.0, .clear_color = std::math::vec4::make(0.22, 0.42, 0.78, 1.0) });
+        _ = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::from_quat(std::math::quat::rotation_y(std::math::deg(-130.0)) *
+                std::math::quat::rotation_x(std::math::deg(-35.0))) },
+            GLT::render::light{
+                .kind = GLT::render::light_kind::directional,
+                .color = std::math::vec3::make(1.0, 0.95, 0.85),
+                .intensity = 4.0
+            });
+        _ = world.spawn(GLT::render::environment{
+            .sky = GLT::render::sky_kind::color,
+            .sun_size = 1.0,
+            .ambient_above = std::math::vec3::make(0.35, 0.45, 0.6),
+            .ambient_below = std::math::vec3::make(0.1, 0.12, 0.1),
+            .fog_color = std::math::vec3::make(0.6, 0.7, 0.82),
+            .fog_density = 0.00012,
+            .fog_height = 20.0
+        });
+        // a sandy floor 12 m down, a sandbank coming up to 1.5 m under the surface, rocks
+        if (floor) { water::spawn_floor(mut world); }
+        // buoys in a line away from the camera, dropped from a little over the water
+        for (u32 i : 0..buoys) {
+            f32 k = cast::round<f32>(i);
+            std::ecs::entity buoy = world.spawn(
+                GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(2.0 + 2.5 * k, 1.0 + 0.3 * k, -4.0 - 3.5 * k),
+                    std::math::quat::rotation_x(std::math::deg(10.0 * k)), std::math::vec3::make(0.5, 0.5, 0.5)) },
+                GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.0, 24, 12) },
+                water::tinted(if (i % 2 == 0) { std::math::vec4::make(0.9, 0.25, 0.08, 1.0) } else { std::math::vec4::make(0.95, 0.85, 0.2, 1.0) }),
+                GLT::physics::collider{ .shape = GLT::physics::shape_kind::cylinder, .radius = 1.0, .half_height = 1.0 },
+                GLT::physics::rigid_body{ .mass = 350.0, .center_of_mass_offset = std::math::vec3::make(0.0, -0.5, 0.0) });
+            mut GLT::script::scripts attached = GLT::script::scripts{};
+            attached.list.push(GLT::script::attached{ .name = std::string::from("buoy") });
+            world.add(buoy, move attached);
+        }
+        // GLT_WATER_DEMO_PRESET: a preset's name (storm, tropical, ...)
+        mut water::ocean sea = water::ocean{};
+        match (std::env::variable("GLT_WATER_DEMO_PRESET")) {
+            std::some(name) => {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<water::preset>()) {
+                    if (a.name == name.as_str()) { sea = water::with_preset(sea, a.make()); }
+                }
+            },
+            std::none => {},
+        }
+        std::darray<f32> breakers = water::numbers_of("GLT_WATER_DEMO_BREAKING");
+        if (breakers.length() == 2) {
+            sea.breaking = breakers[0];
+            sea.breaker_height = breakers[1];
+            sea.preset = water::preset::custom;
+        }
+        _ = world.spawn(GLT::render::transform{}, move sea);
+        // GLT_WATER_DEMO_WAKE: a boat's wake without the boat (on_session_update moves it)
+        if (water::numbers_of("GLT_WATER_DEMO_WAKE").length() == 2) {
+            _ = world.spawn(GLT::render::transform{}, water::wake{});
+        }
+        return camera;
+    }
+
+
+    // The demo's sea floor
+    private void spawn_floor(mut std::ecs::world& world) {
+
+        _ = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, -12.0, 0.0)) },
+            GLT::render::geometry{ .data = GLT::render::shapes::plane(1000.0, 400.0) },
+            water::tinted(std::math::vec4::make(0.76, 0.66, 0.46, 1.0)));
+        _ = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(30.0, -12.0, -55.0), std::math::quat::identity(),
+                std::math::vec3::make(1.0, 0.26, 1.0)) },
+            GLT::render::geometry{ .data = GLT::render::shapes::sphere(40.0, 64, 32) },
+            water::tinted(std::math::vec4::make(0.8, 0.72, 0.52, 1.0)));
+        for (u32 i : 0..8) {
+            std::math::radians a = std::math::rad(cast::round<f32>(i) * 0.8);
+            std::math::vec3 at = std::math::vec3::make(std::math::cos(a) * 18.0 - 4.0, -11.0, -14.0 - std::math::sin(a) * 14.0);
+            _ = world.spawn(
+                GLT::render::transform{ .world = std::math::mat4x3::translation(at) },
+                GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.5 + 0.6 * cast::round<f32>(i % 3), 24, 12) },
+                water::tinted(std::math::vec4::make(0.35, 0.33, 0.3, 1.0)));
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class water_entry : GLT::api::module {
+    public:
+
+        static water_entry make() { return water_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            GLT::inspect::register_component<water::ocean>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<water::wake>(mut ctx.services.inspectors);
+            match (GLT::render::parse_material(std::embed_text("../shader/water.material"))) {
+                std::ok(source) => ctx.services.materials.add_material(water::material_name, move source),
+                std::error(problem) => std::log::error(f"water: shader/water.material line {problem.line}: {problem.message.as_str()}"),
+            }
+            demo = match (std::env::variable("GLT_WATER_DEMO")) {
+                std::some(v) => v.as_str() == "1",
+                std::none => false,
+            };
+            demo_view = match (std::env::variable("GLT_WATER_DEMO_VIEW")) {
+                std::some(v) => v.as_str().parse<u32>().value_or(0),
+                std::none => 0,
+            };
+            demo_buoys = match (std::env::variable("GLT_WATER_DEMO_BUOYS")) {
+                std::some(v) => v.as_str().parse<u32>().value_or(0),
+                std::none => 0,
+            };
+            demo_floor = match (std::env::variable("GLT_TERRAIN_DEMO")) {
+                std::some(v) => v.as_str() != "1",
+                std::none => true,
+            };
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            ctx.world.register_component<water::ocean>();
+            ctx.world.register_component<water::wake>();
+            ctx.world.register_component<water::wake_trail>();
+            ctx.world.set_resource(water::clock{});
+            ctx.world.set_resource(water::drawn_oceans{});
+            if (demo && ctx.copy_of.is_none()) {
+                mut bool has_camera = false;
+                ctx.world.each([mut &has_camera](std::ecs::entity e, GLT::render::camera& c) { has_camera = true; });
+                if (!has_camera) { demo_camera = std::some(water::spawn_demo(mut ctx.world, demo_view, demo_floor, demo_buoys)); }
+            }
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            if (!ctx.world.has_resource<water::clock>() || !ctx.world.has_resource<water::drawn_oceans>()) { return; }
+            ctx.world.resource_mut<water::clock>().seconds += cast<f64>(ctx.delta_time);
+            if (demo && demo_camera.is_some()) {
+                // GLT_WATER_DEMO_CLOCK: the waves stand still at that second
+                std::darray<f32> stopped = water::numbers_of("GLT_WATER_DEMO_CLOCK");
+                if (stopped.length() == 1) { ctx.world.resource_mut<water::clock>().seconds = cast<f64>(stopped[0]); }
+                // GLT_WATER_DEMO_WAKE: the demo's wake has gone along -z at `speed` for six seconds, its propeller at `wash`
+                std::darray<f32> run = water::numbers_of("GLT_WATER_DEMO_WAKE");
+                if (run.length() == 2) {
+                    mut std::darray<std::ecs::entity> boats = default;
+                    ctx.world.each([mut &boats](std::ecs::entity e, water::wake& w) { boats.push(e); });
+                    for (std::ecs::entity e : boats) {
+                        mut water::wake w = ctx.world.get<water::wake>(e);
+                        w.wash = run[1];
+                        mut water::wake_trail trail = water::wake_trail{};
+                        for (u32 i : 0..360) {
+                            f64 z = 20.0 - cast::round<f64>(i) / 60.0 * cast<f64>(run[0]);
+                            water::advance(mut trail, w, std::math::vec2<f64>::make(0.0, z - 2.0), std::math::vec2<f64>::make(0.0, z + 2.0),
+                                std::math::vec2::make(0.0, -1.0), 1.0 / 60.0);
+                        }
+                        f32 z_now = 20.0 - 6.0 * run[0];
+                        ctx.world.get_mut<water::wake>(e) = w;
+                        ctx.world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, z_now));
+                        if (ctx.world.has<water::wake_trail>(e)) { ctx.world.get_mut_unmarked<water::wake_trail>(e) = move trail; }
+                        else { ctx.world.add(e, move trail); }
+                    }
+                }
+            }
+            f64 seconds = ctx.world.resource<water::clock>().seconds;
+            mut water::drawn_oceans state = ctx.world.take_resource<water::drawn_oceans>().expect("the oceans");
+
+            mut std::darray<std::ecs::entity> found = default;
+            ctx.world.each([mut &found](std::ecs::entity e, water::ocean& o, GLT::render::transform& t) { found.push(e); });
+
+            // oceans gone (or no longer oceans): their mesh and material go too
+            mut std::darray<std::ecs::entity> gone = default;
+            for (std::map_entry<std::ecs::entity, water::drawn> entry : state.oceans.entries()) {
+                if (!ctx.world.alive(entry.key) || !ctx.world.has<water::ocean>(entry.key)) { gone.push(entry.key); }
+            }
+            for (std::ecs::entity e : gone) {
+                _ = state.oceans.remove(e);
+                if (ctx.world.alive(e)) {
+                    ctx.world.remove<GLT::render::geometry>(e);
+                    ctx.world.remove<GLT::render::material>(e);
+                }
+            }
+
+            // the sun: the first directional light (it shines along its -z)
+            mut std::math::vec3 to_sun = std::math::normalize(std::math::vec3::make(0.3, 0.6, 0.7));
+            mut std::math::vec3 sunlight = std::math::vec3::zero();
+            mut std::option<std::ecs::entity> sun_entity = std::none;
+            ctx.world.each([mut &sun_entity](std::ecs::entity e, GLT::render::light& l, GLT::render::transform& t) {
+                if (sun_entity.is_none() && l.kind == GLT::render::light_kind::directional) { sun_entity = std::some(e); }
+            });
+            match (sun_entity) {
+                std::some(lamp) => {
+                    GLT::render::light& l = ctx.world.get<GLT::render::light>(lamp);
+                    std::math::vec3 back = ctx.world.get<GLT::render::transform>(lamp).world.c2;
+                    to_sun = std::math::normalize(GLT::world::frame_of(ctx.world, lamp).direction_to_world(back).to<f32>());
+                    sunlight = l.color * l.intensity;
+                },
+                std::none => {},
+            }
+
+            // the wakes: every boat's trail moves on; the one nearest the active camera is drawn
+            mut std::darray<std::ecs::entity> boats = default;
+            ctx.world.each([mut &boats](std::ecs::entity e, water::wake& w, GLT::render::transform& t) { boats.push(e); });
+            mut std::option<std::math::vec3<f64>> eye = std::none;
+            ctx.world.each([mut &eye, &ctx](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+                if (c.active && eye.is_none()) { eye = std::some(GLT::world::frame_of(ctx.world, e).to_world(t.world.c3).at); }
+            });
+            mut std::option<std::ecs::entity> drawn_wake = std::none;
+            mut f64 nearest_wake = f64::max;
+            for (std::ecs::entity e : boats) {
+                water::wake w = ctx.world.get<water::wake>(e);
+                std::math::mat4x3 place = ctx.world.get<GLT::render::transform>(e).world;
+                GLT::world::frame frame = GLT::world::frame_of(ctx.world, e);
+                std::math::vec3<f64> bow = frame.to_world(std::math::transform_point(place, w.bow)).at;
+                std::math::vec3<f64> propeller = frame.to_world(std::math::transform_point(place, w.propeller)).at;
+                std::math::vec3 ahead = frame.direction_to_world(std::math::transform_vector(place, w.forward)).to<f32>();
+                mut std::math::vec2 heading = std::math::vec2::make(ahead.x, ahead.z);
+                f32 flat = std::math::length(heading);
+                heading = if (flat > 1.0e-4) { heading / flat } else { std::math::vec2::make(0.0, -1.0) };
+                mut water::wake_trail trail = match (ctx.world.find<water::wake_trail>(e)) {
+                    std::some(kept) => kept.clone(),
+                    std::none => water::wake_trail{},
+                };
+                water::advance(mut trail, w, std::math::vec2<f64>::make(bow.x, bow.z), std::math::vec2<f64>::make(propeller.x, propeller.z),
+                    heading, ctx.delta_time);
+                if (ctx.world.has<water::wake_trail>(e)) { ctx.world.get_mut_unmarked<water::wake_trail>(e) = move trail; }
+                else { ctx.world.add(e, move trail); }
+                f64 away = match (eye) {
+                    std::some(at) => std::math::length(bow - at),
+                    std::none => 0.0,
+                };
+                if (drawn_wake.is_none() || away < nearest_wake) {
+                    drawn_wake = std::some(e);
+                    nearest_wake = away;
+                }
+            }
+
+            mut GLT::render::water_volumes bodies = GLT::render::water_volumes{};
+            for (std::ecs::entity e : found) {
+                mut water::ocean o = ctx.world.get<water::ocean>(e);
+
+                // a colour or amount changed on the ocean's material is the ocean's; a preset picked sets its values;
+                // values changed away from the preset make it custom
+                mut bool edited = false;
+                match (state.oceans.get(e)) {
+                    std::some(d) => {
+                        if (ctx.world.has<GLT::render::material>(e)) {
+                            water::ocean looked = water::with_material_look(o, ctx.world.get<GLT::render::material>(e).overrides.as_span(),
+                                d.written.as_span());
+                            if (looked != o) {
+                                o = looked;
+                                edited = true;
+                            }
+                        }
+                        if (o.preset != d.made.preset && o.preset != water::preset::custom) {
+                            o = water::with_preset(o, o.preset);
+                            edited = true;
+                        }
+                    },
+                    std::none => {},
+                }
+                if (o.preset != water::preset::custom && water::with_preset(o, o.preset) != o) {
+                    o.preset = water::preset::custom;
+                    edited = true;
+                }
+                if (edited) { ctx.world.get_mut<water::ocean>(e) = o; }
+
+                water::clipmap::layout wanted = water::clipmap::layout_for(o.size, o.detail, o.resolution);
+                bool new_mesh = match (state.oceans.get(e)) {
+                    std::some(d) => d.layout != wanted || !ctx.world.has<GLT::render::geometry>(e),
+                    std::none => true,
+                };
+                bool new_waves = match (state.oceans.get(e)) {
+                    std::some(d) => !water::same_waves(d.made, o),
+                    std::none => true,
+                };
+                if (new_mesh) { ctx.world.add(e, GLT::render::geometry{ .data = water::clipmap::build(wanted) }); }
+                if (new_waves || new_mesh) {
+                    water::sea waves = match (state.oceans.get(e)) {
+                        std::some(d) => if (new_waves) { water::sea_of(o) } else { d.sea.clone() },
+                        std::none => water::sea_of(o),
+                    };
+                    _ = state.oceans.insert(e, water::drawn{ .made = o, .layout = wanted, .sea = move waves });
+                } else {
+                    state.oceans.get_mut(e).expect("drawn").made = o;
+                }
+
+                // the waves where they are now, on the square around the entity
+                mut water::drawn& d = state.oceans.get_mut(e).expect("drawn");
+                std::math::vec3 local = ctx.world.get<GLT::render::transform>(e).world.c3;
+                std::math::vec3<f64> center = GLT::world::frame_of(ctx.world, e).to_world(local).at;
+                f64 waves_at = seconds * cast<f64>(o.speed);
+                mut std::darray<GLT::render::parameter_override> values = water::material_values(o, d.sea, center, wanted.cells, waves_at,
+                    to_sun, sunlight);
+                match (drawn_wake) {
+                    std::some(boat) => {
+                        for (GLT::render::parameter_override& v : water::wake_values(ctx.world.get<water::wake>(boat),
+                            ctx.world.get<water::wake_trail>(boat), std::math::vec2<f64>::make(center.x, center.z))) {
+                            values.push(v.clone());
+                        }
+                    },
+                    std::none => {},
+                }
+                d.written = values.clone();
+                bodies.volumes.push(water::volume_of(o, d.sea, center, waves_at));
+                ctx.world.add(e, GLT::render::material{ .asset = std::string::from(water::material_name), .overrides = move values });
+            }
+            ctx.world.set_resource(move state);
+            // for the renderer: what is under the water, and whether a camera is
+            if (bodies.volumes.is_empty()) { _ = ctx.world.take_resource<GLT::render::water_volumes>(); }
+            else { ctx.world.set_resource(move bodies); }
+
+            // the demo's camera stays where it was put (the session's spectator would turn it with the mouse)
+            match (demo_camera) {
+                std::some(camera) => {
+                    if (ctx.copy_of.is_none() && ctx.world.alive(camera)) {
+                        ctx.world.get_mut<GLT::render::transform>(camera).world = water::demo_view_of(demo_view);
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override {
+
+            _ = ctx.world.take_resource<water::clock>();
+            _ = ctx.world.take_resource<water::drawn_oceans>();
+            _ = ctx.world.take_resource<GLT::render::water_volumes>();
+        }
+
+    private:
+        bool                                                            demo = false;           // GLT_WATER_DEMO=1
+        u32                                                             demo_view = 0;          // GLT_WATER_DEMO_VIEW
+        u32                                                             demo_buoys = 0;         // GLT_WATER_DEMO_BUOYS
+        bool                                                            demo_floor = true;      // not GLT_TERRAIN_DEMO=1
+        std::option<std::ecs::entity>                                   demo_camera = std::none;
+    }
+
+}

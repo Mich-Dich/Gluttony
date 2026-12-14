@@ -1,0 +1,49 @@
+import std;
+import procmesh::geometry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Booleans of closed meshes: the union, the difference or the intersection of two shapes, exact (planar cuts, no
+// voxels). Each polygon of one shape is cut by the planes of the other through a BSP tree, the pieces inside (or
+// outside) are kept: the algorithm of csg.js by Evan Wallace (MIT, licenses/LICENSE-csg-js.txt), written anew in Edax.
+//
+// The shapes should be closed (every edge shared by two faces) and face outwards; open ones give holes where they
+// don't close. Kept are the positions, the texture coordinates (uv, vertex or point) and each primitive's material and
+// colour (Cd); a face the other shape only passes by comes out whole, the pieces of a cut one are convex polygons, points
+// in the same place are fused. Cuts leave T-junctions (a point of
+// one face lying on an edge of another): the mesh is closed in volume but not edge by edge. Normals come after
+// (procmesh::ops normals).
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Which boolean
+    enum boolean_op : u8 {
+
+        union_of = 0,                               // what is inside either
+        difference,                                 // what is inside the first and not the second
+        intersection,                               // what is inside both
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `a` op `b`
+    GLT::procmesh::geometry boolean(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b, GLT::procmesh::boolean_op op);
+
+    // The volume a closed mesh holds (negative when it faces inwards)
+    f64 volume_of(GLT::procmesh::geometry& g);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

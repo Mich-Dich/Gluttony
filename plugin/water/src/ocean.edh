@@ -1,0 +1,298 @@
+
+import std;
+import engine::render::material;
+import engine::render::water;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A body of water: the component that makes one (water::ocean), the waves it has and the surface they make. The waves
+// come from a wind sea spectrum (JONSWAP: the wind's speed and how far it has blown over the water) sampled into a few
+// Gerstner waves, slowed by the water's depth. Every wave repeats across a tile of the world (tile meters: the
+// materials' WORLD_TILE), so the GPU draws them precisely however far from the origin the camera is, and `sample` gives
+// the same surface on the CPU (what floats sits on what is drawn).
+//
+// Some waves break: two trains of waves along the wind travel in groups (a wave and two side waves each), and where a
+// group is at its highest the crest gets sharp, leans forward, throws a lip over and crashes into foam
+// (GLT::render::water_breaker; `breaking` says how many groups do, `breaker_height` how high they stand)
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    // Meters per tile of the world: every wave repeats across one (the material contract's WORLD_TILE)
+    compile_time f64 tile = 4096.0;
+
+    // Waves that move the surface (in the mesh: the swell's first, then the breakers', then the wind's), and smaller
+    // ripples only the normals show
+    compile_time u32 wave_count = 22;
+
+    // Of the waves, the swell's (when there is a swell)
+    compile_time u32 swell_count = 3;
+
+    // The trains of breaking waves (when the ocean has breakers): three waves each, a wave and its two side waves
+    compile_time u32 breaker_count = 2;
+
+    // The wind's waves: with a swell, without one
+    compile_time u32 wind_count = 13;
+    compile_time u32 wind_count_alone = 16;
+
+    compile_time u32 ripple_count = 16;
+
+    compile_time f64 gravity = 9.81;
+
+    // The bands the waves are made in (m): the same for every wind, so a wind changes how high the waves are, never how
+    // long. The waves from the longest down to `shortest_wave`, the ripples from there to `shortest_ripple`
+    compile_time f64 longest_wave = 200.0;
+    compile_time f64 shortest_wave = 1.2;
+    compile_time f64 shortest_ripple = 0.05;
+
+    // The plugin's material (shader/water.material)
+    compile_time std::static_str material_name = "water:surface";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Ready-made seas: picking one in the Inspector sets every wave and look value of the ocean (each can be changed
+    // afterwards; the ocean then says `custom`)
+    enum preset : u8 {
+
+        custom,
+        open_ocean,                                                 // deep blue, a steady wind and a long swell
+        tropical,                                                   // turquoise and clear, a light swell: Sea of Thieves' shallows
+        calm_lagoon,                                                // almost still, shallow and bright
+        choppy_bay,                                                 // a strong wind over a short fetch: short steep waves, whitecaps
+        storm,                                                      // a gale over a long fetch, a big swell, grey water
+    }
+
+
+    // A Gerstner wave: its whole wave numbers on x and z (`n * 2pi / tile` radians per meter), its height, how fast it
+    // turns (rad/s) and where it starts (rad)
+    struct wave {
+
+        std::math::vec2                             n = default;
+        f32                                         amplitude = 0.0;        // m
+        f32                                         omega = 0.0;            // rad/s
+        f32                                         start = 0.0;            // rad
+    }
+
+
+    // A train of breaking waves: `wave` of the sea's waves and the two after it. Its groups turn at `group_omega`
+    // along `group`, its lobes along the crests at `across_omega` along `across` (whole numbers per tile, as a wave's)
+    struct breaker {
+
+        u32                                         wave = 0;
+        std::math::vec2                             group = default;
+        f32                                         group_omega = 0.0;      // rad/s
+        f32                                         group_start = 0.0;      // rad
+        std::math::vec2                             across = default;
+        f32                                         across_omega = 0.0;     // rad/s
+        f32                                         across_start = 0.0;     // rad
+        u32                                         seed = 1;
+    }
+
+
+    // The waves of an ocean
+    struct sea {
+
+        std::darray<water::wave>                    waves = default;        // move the surface
+        std::darray<water::wave>                    ripples = default;      // only the normals
+        std::darray<water::breaker>                 breakers = default;     // the trains that break
+        f32                                         breaking = 0.0;         // the share of their groups that do
+        f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
+        f32                                         heights = 0.0;          // the waves' heights added up (the highest a crest can be)
+        f32                                         peak_length = 0.0;      // m, the wavelength with the most energy
+    }
+
+
+    // The surface above a point: its height over the water level, which way it faces and how fast the water moves there
+    struct surface_point {
+
+        f64                                         height = 0.0;           // m
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec3                             velocity = default;     // m/s
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // A square of water: centred on the entity's position (its height is the water level; its rotation and scale are
+    // left out), drawn by the water plugin with rings of detail around every camera that looks at it, and moved by
+    // wind waves
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "water.ocean" }
+    struct ocean {
+
+        @std::ui::tooltip{ .text = "Pick a ready-made sea: it sets the waves and the look (change anything afterwards)" }
+        water::preset                               preset = water::preset::open_ocean;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::step{ .value = 8.0 }
+        @std::ui::tooltip{ .text = "The side of the square" }
+        f32                                         size = 2048.0;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::step{ .value = 0.01 }
+        @std::ui::tooltip{ .text = "The smallest cells, at the camera (rounded to a power of 2); each ring outwards has cells twice as big" }
+        f32                                         detail = 0.25;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::tooltip{ .text = "Cells across a ring (a multiple of 4, 16 to 256): more is finer further out and costs more" }
+        u32                                         resolution = 64;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "m/s" }
+        @std::ui::tooltip{ .text = "The wind making the waves, 10 m above the water" }
+        f32                                         wind_speed = 9.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z" }
+        f32                                         wind_direction = 30.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "km" }
+        @std::ui::tooltip{ .text = "How far the wind has blown over open water: longer grows longer, higher waves" }
+        f32                                         fetch = 30.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How deep the water is for the waves: shallow water slows the long ones" }
+        f32                                         depth = 40.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How sharp the crests are (1: as sharp as they can get without folding over)" }
+        f32                                         choppiness = 0.85;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "Long rolling waves from a storm far away, crest to trough (0: none)" }
+        f32                                         swell_height = 0.8;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How long the swell's waves are" }
+        f32                                         swell_length = 70.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "Where the swell rolls to" }
+        f32                                         swell_direction = 70.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How many of the wave groups break: the crest rears up, throws a lip over and crashes into foam (0: none)" }
+        f32                                         breaking = 0.4;
+
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 0.0, .max = 12.0 }
+        @std::ui::tooltip{ .text = "How high the breaking waves stand at a group's top, crest to trough (they are about nine times as long)" }
+        f32                                         breaker_height = 1.6;
+
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::step{ .value = 0.01 }
+        @std::ui::tooltip{ .text = "How fast time runs for the waves" }
+        f32                                         speed = 1.0;
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::tooltip{ .text = "Another seed gives other waves from the same wind" }
+        u32                                         seed = 1;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::color_field
+        @std::ui::tooltip{ .text = "The colour of deep water: what the water looks like where the eye can't see through it" }
+        std::math::vec3                             water_color = std::math::vec3::make(0.0, 0.055, 0.10);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::tooltip{ .text = "How much light the water takes per meter, per channel (red goes first: shallow water looks turquoise)" }
+        std::math::vec3                             absorption = std::math::vec3::make(0.40, 0.075, 0.055);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::color_field
+        @std::ui::tooltip{ .text = "The light coming through thin water: the crests with the sun behind them" }
+        std::math::vec3                             glow_color = std::math::vec3::make(0.0, 0.30, 0.24);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        @std::ui::tooltip{ .text = "How bright the crests glow with the sun behind them" }
+        f32                                         glow = 0.35;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::color_field
+        @std::ui::tooltip{ .text = "What the water reflects towards the horizon" }
+        std::math::vec3                             sky_horizon = std::math::vec3::make(0.36, 0.52, 0.78);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::color_field
+        @std::ui::tooltip{ .text = "What the water reflects overhead" }
+        std::math::vec3                             sky_zenith = std::math::vec3::make(0.16, 0.34, 0.72);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.02, .max = 1.0 }
+        f32                                         roughness = 0.08;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much foam the crests get (whitecaps, and the streaks they leave)" }
+        f32                                         foam = 0.6;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How steep a crest gets before it breaks into foam: lower foams more" }
+        f32                                         foam_start = 0.45;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 0.5, .max = 20.0 }
+        @std::ui::tooltip{ .text = "How big the foam's patches and streaks are" }
+        f32                                         foam_size = 4.0;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::tooltip{ .text = "How bright the light the waves focus on what is under the water is" }
+        f32                                         caustics = 1.0;
+
+        bool operator==(water::ocean& other) = default;
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // A session's time for the waves: the water plugin adds every pass's seconds (also while the session doesn't run,
+    // so the editor's water moves). An ocean's waves are at `seconds * speed`
+    @std::ecs::resource
+    struct clock {
+
+        f64                                         seconds = 0.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The waves of `o`'s wind and water (the same ocean always gives the same waves)
+    water::sea sea_of(water::ocean& o);
+
+    // Whether `a` and `b` make the same waves (everything sea_of reads)
+    bool same_waves(water::ocean& a, water::ocean& b);
+
+    // `o` with every wave and look value of `p` (its area and seed stay); `custom` changes nothing
+    water::ocean with_preset(water::ocean o, water::preset p);
+
+    // `o` with the look values the material `values` (water:surface's) has where they differ from `written` (what the
+    // plugin gave the material last): the colours and amounts changed on the material are the ocean's
+    water::ocean with_material_look(water::ocean o, std::span<GLT::render::parameter_override> values,
+        std::span<GLT::render::parameter_override> written);
+
+    // A wave's wave number (rad/m)
+    f64 wave_number(water::wave& w);
+
+    // How fast a wave of wave number `k` turns in water `depth` meters deep (rad/s): w² = g k tanh(k depth)
+    f64 frequency(f64 k, f64 depth);
+
+    // The wave number of a wave turning at `omega` in water `depth` meters deep (the inverse of frequency)
+    f64 wave_number_of(f64 omega, f64 depth);
+
+    // The wind sea's energy at `omega` (JONSWAP, m²·s) for wind `speed` (m/s) over `fetch` meters
+    f64 spectrum(f64 omega, f64 speed, f64 fetch);
+
+    // The surface over the world point (x, z) after `seconds` of the waves' time (the plugin's clock times the ocean's
+    // speed), relative to the water level: the waves' points are found that end up over (x, z)
+    water::surface_point sample(water::sea& s, f64 x, f64 z, f64 seconds);
+
+    // Where a wave is after `seconds` (rad, 0 to 2pi): what the material's waves carry
+    f32 phase_at(water::wave& w, f64 seconds);
+
+    // The water material's values for `o` with waves `s` after `seconds`: the square centred on `center` (world
+    // space) with its level at center.y, rings of `cells` cells, lit by a sun towards `to_sun` (its light: colour
+    // times intensity)
+    std::darray<GLT::render::parameter_override> material_values(water::ocean& o, water::sea& s, std::math::vec3<f64> center,
+        u32 cells, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight);
+
+    // `o` as the renderers see it (GLT::render::water_volume), its waves where they are after `seconds`
+    GLT::render::water_volume volume_of(water::ocean& o, water::sea& s, std::math::vec3<f64> center, f64 seconds);
+
+    // `b` of `s` as the renderers see it after `seconds` (where its groups and lobes are now)
+    GLT::render::water_breaker breaker_now(water::sea& s, water::breaker& b, f64 seconds);
+
+}

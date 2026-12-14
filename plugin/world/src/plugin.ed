@@ -720,6 +720,8 @@ namespace world_plugin {
                 .label = std::string::from("World"),
                 .extension = std::string::from("world"),
                 .note = std::string::from("An empty world with a start region, to open and fill"),
+                .category = std::string::from("Worlds"),
+                .color = 0x4f9f5f,
                 .create = [](std::str file) -> std::result<void, std::string> { return world_plugin::create_world(file); },
             });
             verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {

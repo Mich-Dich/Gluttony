@@ -1,0 +1,102 @@
+
+import std;
+import app::state;
+import engine::game::services;
+import engine::render::scene;
+import engine::render::mesh;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::world;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The Procedural mesh editor: a window of the main dockspace per open recipe (.gpmesh or .gpgraph, opened from Content
+// by a double-click), with a dockspace of its own (window::layouts) holding four panels:
+//
+//   Parameters   the generator's parameters and the seed; a change is written to the recipe (Save writes the file)
+//                and builds again on a worker thread, stopping a build that runs long. A recipe that looks around
+//                (procmesh::world) builds in a test world picked here (a slope, a shore, a dark corner, none)
+//   View         the result lit in a preview of its own (drag to orbit, the wheel to zoom; ground, bounds, edges), with
+//                the test world as lines and what the recipe's queries did (rays, terrain samples, light samples)
+//   Spreadsheet  the points, vertices, primitives and detail of the result with their attributes and groups
+//   Code         the recipe's module of the game code (code/src/mesh/<name>.edh/.ed), the problems the last build of
+//                the game code found in it, and a button that opens it in the system's editor
+//   Graph        (a graph recipe's, in place of Code) its nodes on a canvas: a right click or Space (or a link dropped
+//                on the canvas) opens the add menu, links are drawn from a node's output to an input, Delete removes,
+//                Ctrl+D duplicates; each node's Display flag picks what the View shows, Ghost what it draws faintly
+//                over it, Open goes into a subgraph or loop (the path above goes back); a node shows its time, or its
+//                problem in red. Undo and Redo (the editor's keys while the window has the focus) step through edits.
+//                Parameters shows the graph's parameters and the settings of the node picked: plain values or
+//                expressions ($parameter, $iteration, @detail), and a button that makes a setting a parameter
+//
+// The generator comes from the game code: when it is built and loaded again, the registry's generation changes and
+// the recipe builds again with the new code
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Asks the Procedural mesh editor to open the content-relative `path` (or to show it when it is open)
+    void open_procmesh(mut GLT::editor::state& st, std::str path);
+
+
+    // Before a frame: a recipe asked for opened, and for each open one the generator looked up again when the game
+    // code changed, finished builds taken, a new build started when one is wanted, Save done, its module read again
+    // when its files changed
+    void procmesh_requests(mut GLT::editor::state& st, mut GLT::game::services& services);
+
+
+    // The panels of the open recipe st.procmesh.active (see the top of this file)
+    void procmesh_parameters(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void procmesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void procmesh_spreadsheet(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void procmesh_code(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void procmesh_graph(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+
+    // The preview's world of the open recipe `at` (session role preview): made the first time, then the last result
+    // and its edges shown, the ground, the bounds and the camera placed around it
+    void update_procmesh_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at);
+
+
+    // A recipe's name for its window: the file's name without its folder and extension
+    std::string procmesh_title(std::str path);
+
+
+    // Whether the recipe changed since it was read or saved
+    bool procmesh_dirty(GLT::editor::procmesh_document& d);
+
+
+    // Stops the recipe's builds and waits for them (it closes)
+    void stop_procmesh_builds(mut GLT::editor::procmesh_document& d);
+
+
+    // The edges of `g`'s primitives as lines (each once), lifted off the surface by `lift` along the points' normals
+    std::shared_ptr<GLT::render::geometry_data> procmesh_edges(GLT::procmesh::geometry& g, f32 lift);
+
+
+    // Lines through `points` (pairs) in one colour, and the lines of a recipe's world queries coloured by kind (terrain
+    // green, rays orange, near blue, light yellow, water light blue)
+    std::shared_ptr<GLT::render::geometry_data> colored_lines(std::span<std::math::vec3> points, std::math::vec4 color);
+    std::shared_ptr<GLT::render::geometry_data> query_lines(std::span<GLT::procmesh::query_trace> traces);
+
+
+    // The problems a build of the game code wrote (`output`) about the files `header_rel` and `body_rel` (as the build
+    // names them, relative to the game code's folder)
+    std::darray<GLT::editor::code_problem> code_problems_in(std::str output, std::str header_rel, std::str body_rel);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

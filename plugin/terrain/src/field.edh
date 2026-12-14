@@ -1,0 +1,139 @@
+
+import std;
+import engine::render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A procedural terrain: heights from layered noise (rolling hills, sharp ridges, fine detail), a mesh with normals and
+// colours (sand, rock on the steep parts, weed in patches) and the same heights for the physics (a height field
+// collider). The same field always makes the same terrain
+
+namespace terrain {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A vertex of the mesh (the standard material multiplies its colour by `color`)
+    struct vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4                             color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+        std::math::vec2                             uv = default;
+    }
+
+
+    // The heights of a field: `side` x `side` samples, row by row with x fastest, `spacing` meters apart, the first at
+    // (-size / 2, -size / 2) from the entity
+    struct heights {
+
+        u32                                         side = 0;
+        f32                                         spacing = 1.0;
+        std::darray<f32>                            values = default;       // m, relative to the entity
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // A square of procedural terrain centred on the entity (its rotation and scale are left out of the shape)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "terrain.field" }
+    struct field {
+
+        @std::ui::group{ .name = "Area" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::step{ .value = 8.0 }
+        @std::ui::tooltip{ .text = "The side of the square" }
+        f32                                         size = 512.0;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::tooltip{ .text = "Samples across (a multiple of 8, 16 to 2048): finer costs more to make and to draw" }
+        u32                                         resolution = 256;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The ground's middle height, from the entity" }
+        f32                                         height = -5.5;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far the hills rise and the valleys sink from the middle" }
+        f32                                         relief = 3.5;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "How wide the largest hills are" }
+        f32                                         feature_size = 160.0;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::tooltip{ .text = "Layers of noise, each half the size of the one before (1 to 10)" }
+        u32                                         octaves = 6;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::range{ .min = 0.2, .max = 0.8 }
+        @std::ui::tooltip{ .text = "How strong the smaller layers are: more is rougher" }
+        f32                                         roughness = 0.5;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the relief is sharp ridges instead of rolling hills" }
+        f32                                         ridges = 0.35;
+        @std::ui::group{ .name = "Shape" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much the valleys flatten into sandy plains" }
+        f32                                         plains = 0.4;
+        @std::ui::group{ .name = "Shape" }
+        u32                                         seed = 1;
+        @std::ui::group{ .name = "Edge" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The height the ground slopes down to at the square's edge, so it fades into deep water" }
+        f32                                         edge_height = -30.0;
+        @std::ui::group{ .name = "Edge" }
+        @std::ui::range{ .min = 0.0, .max = 0.5 }
+        @std::ui::tooltip{ .text = "How much of the square (from its edge inwards) slopes down to the edge height (0: none)" }
+        f32                                         edge_width = 0.2;
+        @std::ui::group{ .name = "Look" }
+        std::math::vec3                             sand_color = std::math::vec3::make(0.78, 0.68, 0.48);
+        @std::ui::group{ .name = "Look" }
+        std::math::vec3                             rock_color = std::math::vec3::make(0.36, 0.34, 0.31);
+        @std::ui::group{ .name = "Look" }
+        std::math::vec3                             weed_color = std::math::vec3::make(0.20, 0.32, 0.14);
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How steep the ground gets before it is rock" }
+        f32                                         rock_slope = 0.45;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the sand has weed on it" }
+        f32                                         weed = 0.3;
+        @std::ui::group{ .name = "Physics" }
+        @std::ui::tooltip{ .text = "A height field collider (still), so what moves can rest on it" }
+        bool                                        collide = true;
+
+        bool operator==(terrain::field& other) = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The height of `f`'s ground at (x, z) from the entity (m)
+    f32 height_at(terrain::field& f, f32 x, f32 z);
+
+    // The samples across `f` (its resolution as a multiple of 8 between 16 and 2048)
+    u32 side_of(terrain::field& f);
+
+    // Every height of `f`
+    terrain::heights heights_of(terrain::field& f);
+
+    // The vertices of `f`'s mesh from `h` (its heights): one per sample, with its normal and colour
+    std::darray<terrain::vertex> vertices_of(terrain::field& f, terrain::heights& h);
+
+    // The indices of a `side` x `side` grid: two triangles per cell, counter-clockwise seen from above
+    std::darray<u32> indices_of(u32 side);
+
+    // The mesh of `f` made from `h` (its heights)
+    std::shared_ptr<GLT::render::geometry_data> mesh_of(terrain::field& f, terrain::heights& h);
+
+    // Whether `a` and `b` make the same heights (everything heights_of reads)
+    bool same_shape(terrain::field& a, terrain::field& b);
+
+}

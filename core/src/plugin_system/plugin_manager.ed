@@ -9,6 +9,7 @@ import game::session;
 import game::session_manager;
 import game::services;
 import script::script;
+import procmesh::recipe;
 
 
 
@@ -249,6 +250,7 @@ namespace GLT::plugin_manager {
                 _ = ctx.services.settings.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                 _ = ctx.services.assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                 _ = ctx.services.scripts.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                _ = ctx.services.generators.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
             },
             std::none => {},
         }

@@ -1,0 +1,250 @@
+import std;
+import render::material;
+
+
+
+namespace GLT::asset {
+
+    // INTERNAL CONSTANTS ==============================================================================================
+
+    // How often update() looks at the files, in seconds
+    private compile_time f64 poll_seconds = 1.0;
+
+    // INTERNAL TYPES ==================================================================================================
+
+    // What a pack's file is, by its extension
+    private enum file_kind : u8 {
+
+        image,
+        material,
+        instance,
+        other,
+    }
+
+    // A file of a pack found by a scan
+    private struct pack_file {
+
+        std::string                                 pack = default;
+        std::string                                 relative = default;     // inside the pack, with '/'
+        std::filesystem::path                       absolute;
+        GLT::asset::file_kind                       kind = GLT::asset::file_kind::other;
+        i64                                         modified = 0;
+    }
+
+    // INTERNAL STATIC VARIABLES =======================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private GLT::asset::file_kind kind_of(std::str extension) {
+
+        if (extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "qoi") { return GLT::asset::file_kind::image; }
+        if (extension == "material") { return GLT::asset::file_kind::material; }
+        if (extension == "minst") { return GLT::asset::file_kind::instance; }
+        return GLT::asset::file_kind::other;
+    }
+
+
+    // Every file of every pack under `root` that the packs use
+    private std::darray<GLT::asset::pack_file> scan_files(std::filesystem::path& root) {
+
+        mut std::darray<GLT::asset::pack_file> out = default;
+        if (!std::filesystem::is_directory(root)) { return out; }
+        std::darray<std::filesystem::entry> packs = match (std::filesystem::list(root)) {
+            std::ok(entries) => move entries,
+            std::error(_) => return out,
+        };
+        for (std::filesystem::entry& pack : packs) {
+            if (!pack.is_directory() || pack.name.as_str().starts_with(".")) { continue; }
+            std::filesystem::path dir = root / pack.name.as_str();
+            std::darray<std::filesystem::walk_entry<std::filesystem::path>> files =
+                match (std::filesystem::walk_all(dir, std::filesystem::walk_options{ .include_directories = false })) {
+                    std::ok(all) => move all,
+                    std::error(_) => continue,
+                };
+            for (std::filesystem::walk_entry<std::filesystem::path>& f : files) {
+                if (!f.is_file()) { continue; }
+                GLT::asset::file_kind kind = GLT::asset::kind_of(f.path.extension());
+                if (kind == GLT::asset::file_kind::other) { continue; }
+                std::str whole = f.path.as_str();
+                usize skip = dir.as_str().length() + 1;
+                if (whole.length() <= skip) { continue; }
+                i64 modified = match (std::filesystem::info(f.path)) {
+                    std::ok(i) => i.modified.seconds * 1000000000 + cast<i64>(i.modified.nanos),
+                    std::error(_) => 0,
+                };
+                out.push(GLT::asset::pack_file{
+                    .pack = pack.name.clone(),
+                    .relative = std::string::from(whole.slice(skip, whole.length())),
+                    .absolute = f.path.clone(),
+                    .kind = kind,
+                    .modified = modified,
+                });
+            }
+        }
+        return out;
+    }
+
+
+    // `f` read into `materials`: none, or what was wrong
+    private std::option<std::string> read_file(GLT::asset::pack_file& f, mut GLT::render::material_library& materials) {
+
+        std::string name = GLT::asset::pack_asset_name(f.pack.as_str(), f.relative.as_str());
+        match (f.kind) {
+            GLT::asset::file_kind::image => {
+                std::darray<u8> bytes = match (std::filesystem::read_bytes(f.absolute)) {
+                    std::ok(b) => move b,
+                    std::error(e) => return std::some(std::format(f"can't be read ({e})")),
+                };
+                match (std::image::decode(bytes.as_span())) {
+                    std::ok(image) => { materials.add_texture(name.as_str(), move image); },
+                    std::error(_) => return std::some(std::string::from("isn't an image the engine reads (PNG, JPEG, QOI)")),
+                }
+            },
+            GLT::asset::file_kind::material => {
+                std::string text = match (std::filesystem::read_text(f.absolute)) {
+                    std::ok(t) => move t,
+                    std::error(e) => return std::some(std::format(f"can't be read ({e})")),
+                };
+                match (GLT::render::parse_material(text.as_str())) {
+                    std::ok(source) => { materials.add_material(name.as_str(), move source); },
+                    std::error(p) => return std::some(std::format(f"line {p.line}: {p.message.as_str()}")),
+                }
+            },
+            GLT::asset::file_kind::instance => {
+                std::string text = match (std::filesystem::read_text(f.absolute)) {
+                    std::ok(t) => move t,
+                    std::error(e) => return std::some(std::format(f"can't be read ({e})")),
+                };
+                match (GLT::render::parse_instance(text.as_str())) {
+                    std::ok(source) => { materials.add_instance(name.as_str(), move source); },
+                    std::error(p) => return std::some(std::format(f"line {p.line}: {p.message.as_str()}")),
+                }
+            },
+            GLT::asset::file_kind::other => {},
+        }
+        return std::none;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::string pack_asset_name(std::str pack, std::str relative_file) {
+
+        mut usize end = relative_file.length();
+        mut usize i = relative_file.length();
+        while (i > 0) {
+            i -= 1;
+            u8 c = relative_file.byte(i);
+            if (c == 47) { break; }             // '/': no extension in the last part
+            if (c == 46) {                      // '.'
+                end = i;
+                break;
+            }
+        }
+        return std::format(f"{pack}:{relative_file.slice(0, end)}");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class asset_packs {
+    public:
+
+        static GLT::asset::asset_packs make(std::filesystem::path root) {
+
+            return GLT::asset::asset_packs{ .folder = move root };
+        }
+
+
+        static GLT::asset::asset_packs beside_engine() {
+
+            return GLT::asset::asset_packs::make(std::filesystem::path::from((std::filesystem::executable_dir() / GLT::asset::pack_folder).as_str()));
+        }
+
+
+        std::filesystem::path& root() { return folder; }
+        std::span<GLT::asset::pack_info> packs() { return found.as_span(); }
+        std::span<GLT::asset::pack_problem> problems() { return troubles.as_span(); }
+
+
+        bool update(mut GLT::render::material_library& materials) mut {
+
+            match (checked) {
+                std::some(at) => { if (at.elapsed().as_seconds_f64() < GLT::asset::poll_seconds) { return false; } },
+                std::none => {},
+            }
+            checked = std::some(std::time::instant::now());
+            std::darray<GLT::asset::pack_file> files = GLT::asset::scan_files(folder);
+            // the packs and their names, as the files are now
+            mut std::darray<GLT::asset::pack_info> now = default;
+            for (GLT::asset::pack_file& f : files) {
+                mut std::option<usize> at = std::none;
+                for (usize i : 0..now.length()) {
+                    if (now[i].name.as_str() == f.pack.as_str()) { at = std::some(i); }
+                }
+                usize index = match (at) {
+                    std::some(i) => i,
+                    std::none => {
+                        now.push(GLT::asset::pack_info{ .name = f.pack.clone() });
+                        now.length() - 1
+                    },
+                };
+                std::string name = GLT::asset::pack_asset_name(f.pack.as_str(), f.relative.as_str());
+                if (f.kind == GLT::asset::file_kind::image) { now[index].textures.push(move name); }
+                else { now[index].materials.push(move name); }
+            }
+            found = move now;
+            // what is new or changed: images, then materials, then instances (their parents are known by then)
+            mut bool any = false;
+            mut std::darray<GLT::asset::pack_problem> still_wrong = default;
+            std::array<GLT::asset::file_kind, 3> order = [GLT::asset::file_kind::image, GLT::asset::file_kind::material,
+                GLT::asset::file_kind::instance];
+            for (GLT::asset::file_kind kind : order) {
+                for (GLT::asset::pack_file& f : files) {
+                    if (f.kind != kind) { continue; }
+                    std::string key = std::format(f"{f.pack.as_str()}/{f.relative.as_str()}");
+                    bool fresh = match (seen.get(key)) {
+                        std::some(m) => m != f.modified,
+                        std::none => true,
+                    };
+                    // a file that failed stays in `troubles` until it changes
+                    if (!fresh) {
+                        for (GLT::asset::pack_problem& p : troubles) {
+                            if (p.file.as_str() == key.as_str()) { still_wrong.push(p.clone()); }
+                        }
+                        continue;
+                    }
+                    _ = seen.insert(key.clone(), f.modified);
+                    match (GLT::asset::read_file(f, mut materials)) {
+                        std::some(why) => {
+                            std::log::warn(f"asset pack: {key.as_str()} {why.as_str()}");
+                            still_wrong.push(GLT::asset::pack_problem{ .file = move key, .message = move why });
+                        },
+                        std::none => { any = true; },
+                    }
+                }
+            }
+            troubles = move still_wrong;
+            return any;
+        }
+
+
+        void rescan(mut GLT::render::material_library& materials) mut {
+
+            seen = std::hash_map<std::string, i64>::with_capacity(16);
+            checked = std::none;
+            _ = update(mut materials);
+        }
+
+    private:
+        std::filesystem::path                                   folder;
+        std::darray<GLT::asset::pack_info>                      found = default;
+        std::darray<GLT::asset::pack_problem>                   troubles = default;
+        // file ("pack/relative") -> when it was last changed (nanoseconds), as read
+        std::hash_map<std::string, i64>                         seen = std::hash_map<std::string, i64>::with_capacity(16);
+        std::option<std::time::instant>                         checked = std::none;    // the last scan
+    }
+
+}

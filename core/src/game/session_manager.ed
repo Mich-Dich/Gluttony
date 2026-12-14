@@ -2,6 +2,7 @@
 import std;
 import game::session;
 import game::spectator;
+import game::chase;
 import input::action;
 import render::scene;
 import render::mesh;
@@ -15,6 +16,7 @@ import render::particles;
 import animation::animator;
 import animation::graph;
 import animation::ik;
+import procmesh::component;
 
 
 
@@ -51,6 +53,7 @@ namespace GLT::game {
         GLT::world::register_naming(mut world);
         GLT::prefab::register_components(mut world);
         GLT::render::register_follow(mut world);
+        GLT::procmesh::register_components(mut world);
         GLT::render::register_particles(mut world);
         GLT::animation::register_components(mut world);
         GLT::animation::register_graph_components(mut world);
@@ -60,6 +63,7 @@ namespace GLT::game {
         world.register_component<GLT::input::possessed>();
         world.register_component<GLT::game::spectator>();
         world.register_component<GLT::game::spectator_actions>();
+        world.register_component<GLT::game::chase_actions>();
         world.set_resource(GLT::world::world_map::make());             // empty until the world plugin opens a world
         world.set_resource(GLT::game::session_clock{
             .simulating = role != GLT::game::session_role::editor && role != GLT::game::session_role::preview });

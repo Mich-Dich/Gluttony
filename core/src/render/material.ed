@@ -886,6 +886,13 @@ namespace GLT::render {
         source.push_str("bool traced_reflection(surface_input i, out vec3 light) { light = vec3(0.0); return false; }\n");
         source.push_str(m.glsl().as_str());
         source.push_str("\n#line 1 \"engine:check\"\nlayout(push_constant) uniform check_constants { material_parameters block; } pc;\n");
+        if (m.settings().domain == GLT::render::material_domain::background) {
+            source.push_str("layout(location = 0) out vec4 out_color;\nvoid main() {\n    params = pc.block;\n");
+            source.push_str("    background_input i = background_input(vec3(0.0, 0.0, 1.0), 0.002, vec3(0.0), vec3(0.0));\n");
+            source.push_str("    background_output o = background_output(vec3(0.0));\n");
+            source.push_str("    background(i, o);\n    out_color = vec4(o.color, 1.0);\n}\n");
+            return source;
+        }
         if (vertex) {
             source.push_str(
                 "void main() {\n    params = pc.block;\n    vertex_data v = vertex_data(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), 0.0, vec3(0.0), vec3(0.0));\n");
@@ -982,17 +989,21 @@ namespace GLT::render {
             if (!saw_settings && GLT::render::block_start(mut s, "material")) {
                 saw_settings = true;
                 mut GLT::render::settings_override set = default;
+                mut GLT::render::material_domain domain = GLT::render::material_domain::surface;
                 while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-                    std::str key = GLT::render::expect_word(mut s, "a setting (blend, shading, two_sided, alpha_cutoff, depth_write) or '}'")?;
+                    std::str key = GLT::render::expect_word(mut s, "a setting (domain, blend, shading, two_sided, alpha_cutoff, depth_write) or '}'")?;
                     GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
-                    if (!GLT::render::setting(mut s, key, mut set)?) {
+                    if (key == "domain") {
+                        domain = GLT::render::enum_of<GLT::render::material_domain>(mut s, "a domain")?;
+                    } else if (!GLT::render::setting(mut s, key, mut set)?) {
                         return std::error(GLT::render::problem_at(s,
-                            std::format(f"\"{key}\" isn't a setting: blend, shading, two_sided, alpha_cutoff or depth_write")
+                            std::format(f"\"{key}\" isn't a setting: domain, blend, shading, two_sided, alpha_cutoff or depth_write")
                             .as_str()));
                     }
                     GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
                 }
                 out.settings = GLT::render::apply_settings(GLT::render::material_settings{}, set);
+                out.settings.domain = domain;
             } else if (!saw_parameters && GLT::render::block_start(mut s, "parameters")) {
                 saw_parameters = true;
                 GLT::render::material_parameters(mut s, mut out.parameters)?;
@@ -1010,7 +1021,14 @@ namespace GLT::render {
         }
         out.code = std::string::from(text.slice(code_from, text.length()));
         out.code_line = code_line;
-        if (!out.code.as_str().contains("surface(")) {
+        if (out.settings.domain == GLT::render::material_domain::background) {
+            if (!out.code.as_str().contains("background(")) {
+                return std::error(GLT::render::source_problem{
+                    .line = code_line,
+                    .message = std::string::from("a background material's code must define void background(background_input i, inout background_output o)")
+                });
+            }
+        } else if (!out.code.as_str().contains("surface(")) {
             return std::error(GLT::render::source_problem{
                 .line = code_line,
                 .message = std::string::from("the code must define void surface(surface_input i, inout surface_output o)")
@@ -1067,6 +1085,7 @@ namespace GLT::render {
         mut std::string out = source.header.clone();
         GLT::render::material_settings set = source.settings;
         out.push_str("material {\n");
+        if (set.domain == GLT::render::material_domain::background) { GLT::render::write_setting(mut out, "domain", "background"); }
         GLT::render::write_setting(mut out, "blend", GLT::render::word_of<GLT::render::blend_mode>(set.blend));
         GLT::render::write_setting(mut out, "shading", GLT::render::word_of<GLT::render::shading_model>(set.shading));
         GLT::render::write_setting(mut out, "two_sided", if (set.two_sided) { "true" } else { "false" });
@@ -1226,6 +1245,12 @@ namespace GLT::render {
         if (changes.alpha_cutoff is std::some(c)) { out.alpha_cutoff = c; }
         if (changes.depth_write is std::some(d)) { out.depth_write = d; }
         return out;
+    }
+
+
+    std::string background_bake_main() {
+
+        return std::string::from(std::embed_text("../../material/background_bake.glsl"));
     }
 
 
@@ -1609,6 +1634,7 @@ namespace GLT::render {
             if (decided.shading == GLT::render::shading_model::unlit) { out.push_str("#define MATERIAL_UNLIT 1\n"); }
             if (decided.two_sided) { out.push_str("#define MATERIAL_TWO_SIDED 1\n"); }
             if ((*asset).has_vertex()) { out.push_str("#define MATERIAL_HAS_VERTEX 1\n"); }
+            if (decided.domain == GLT::render::material_domain::background) { out.push_str("#define MATERIAL_DOMAIN_BACKGROUND 1\n"); }
             return out;
         }
 
@@ -1708,6 +1734,7 @@ namespace GLT::render {
             library.add_builtin(GLT::render::unlit_material, std::embed_text("../../material/unlit.material"));
             library.add_builtin(GLT::render::glass_material, std::embed_text("../../material/glass.material"));
             library.add_builtin(GLT::render::error_material, std::embed_text("../../material/error.material"));
+            library.add_builtin(GLT::render::sky_material, std::embed_text("../../material/sky.material"));
             return library;
         }
 

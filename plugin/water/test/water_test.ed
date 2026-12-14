@@ -1,0 +1,399 @@
+
+import std;
+import engine::render::material;
+import engine::render::scene;
+import engine::render::water;
+import ocean;
+import clipmap;
+import wake;
+
+
+
+// The water plugin without a window: the waves a wind makes (heights and lengths a sea of that wind has, the same for
+// the same seed), the depth's effect on them, the surface on the CPU (it repeats every tile, its points end up where
+// asked, it moves), the rings' cover of the square (one ring over every point, wherever the camera is) and the
+// material's values; the breakers (their trains of three waves, which groups break and where in its life a crest is,
+// the lean the CPU's surface has); a boat's wake (its trail and its wash as the material gets them); and the material's
+// code compiles. `edaxc test` in plugin/water runs it
+
+// The significant wave height of `s`: four times the deviation of the surface
+f64 significant_height(water::sea& s) {
+
+    mut f64 energy = 0.0;
+    for (water::wave& w : s.waves) { energy += 0.5 * cast<f64>(w.amplitude) * cast<f64>(w.amplitude); }
+    for (water::wave& w : s.ripples) { energy += 0.5 * cast<f64>(w.amplitude) * cast<f64>(w.amplitude); }
+    return 4.0 * std::math::sqrt(energy);
+}
+
+
+void waves() {
+
+    water::ocean calm = water::ocean{ .wind_speed = 6.0, .fetch = 5.0, .depth = 50.0, .choppiness = 0.7, .swell_height = 0.0,
+        .breaking = 0.0 };
+    water::sea s = water::sea_of(calm);
+    run_time check (s.waves.length() == 16 && s.ripples.length() == 16) else "16 waves and 16 ripples";
+    f64 hs = significant_height(s);
+    std::println(f"6 m/s over 5 km: Hs {hs} m, the peak {s.peak_length} m long, chop {s.chop}");
+    // JONSWAP's fetch limited sea: Hs = 0.0016 U sqrt(F / g) is 0.22 m, the peak turns at 22 (g² / (U F))^(1/3) =
+    // 3.2 rad/s, about 6 m long
+    run_time check (hs > 0.15 && hs < 0.35) else "a 6 m/s wind over 5 km makes waves about 0.2 m high";
+    run_time check (s.peak_length > 5.0 && s.peak_length < 7.0) else "the longest waves are about 6 m long";
+
+    mut f64 steepness = 0.0;
+    for (water::wave& w : s.waves) {
+        run_time check (w.amplitude >= 0.0 && w.n.x == std::math::round(w.n.x) && w.n.y == std::math::round(w.n.y)) else "whole wave numbers";
+        steepness += water::wave_number(w) * cast<f64>(w.amplitude);
+    }
+    run_time check ((cast<f64>(s.chop) * steepness - 0.7).abs() < 0.001) else "the crests lean as far as the choppiness says";
+
+    // the same ocean gives the same waves; another seed others
+    water::sea again = water::sea_of(calm);
+    run_time check (again.waves[3].n.x == s.waves[3].n.x && again.waves[3].start == s.waves[3].start) else "the same waves";
+    water::sea other = water::sea_of(water::ocean{ .wind_speed = 6.0, .fetch = 5.0, .depth = 50.0, .swell_height = 0.0, .breaking = 0.0,
+        .seed = 2 });
+    run_time check (other.waves[3].start != s.waves[3].start) else "another seed, other waves";
+
+    // more wind, more fetch: higher and longer
+    water::sea storm = water::sea_of(water::ocean{ .wind_speed = 15.0, .fetch = 50.0, .depth = 50.0, .swell_height = 0.0, .breaking = 0.0 });
+    std::println(f"15 m/s over 50 km: Hs {significant_height(storm)} m, the peak {storm.peak_length} m long");
+    run_time check (significant_height(storm) > hs * 4.0 && storm.peak_length > s.peak_length * 3.0) else "a storm's waves";
+
+    // the wind changes how high the waves are, not how long or where they go: the same bands for every wind
+    for (usize i : 0..s.waves.length()) {
+        run_time check (storm.waves[i].n == s.waves[i].n && storm.ripples[i].n == s.ripples[i].n) else "the same wave lengths for every wind";
+    }
+    run_time check (storm.waves[2].amplitude > s.waves[2].amplitude * 10.0) else "long waves grow with the wind";
+
+    // a swell: the first three waves, the first as long and as high as asked, rolling where asked
+    water::sea rolling = water::sea_of(water::ocean{ .swell_height = 1.2, .swell_length = 80.0, .swell_direction = 90.0, .breaking = 0.0 });
+    run_time check (rolling.waves.length() == 16) else "13 wind waves and 3 swell waves";
+    f64 swell_length = std::math::tau_f64 / water::wave_number(rolling.waves[0]);
+    run_time check ((swell_length - 80.0).abs() < 1.0 && (rolling.waves[0].amplitude - 0.6).abs() < 0.001) else "the swell's length and height";
+    run_time check (rolling.waves[0].n.x.abs() < 1.0 && rolling.waves[0].n.y > 0.0) else "the swell rolls towards +z";
+}
+
+
+void depth() {
+
+    // deep water: w² = g k; 2 m deep, a 30 m wave is a third slower
+    f64 k = std::math::tau_f64 / 30.0;
+    run_time check ((water::frequency(k, 1000.0) - std::math::sqrt(9.81 * k)).abs() < 1.0e-9) else "deep water";
+    run_time check (water::frequency(k, 2.0) < water::frequency(k, 1000.0) * 0.75) else "shallow water slows long waves";
+    f64 back = water::wave_number_of(water::frequency(k, 2.0), 2.0);
+    run_time check ((back - k).abs() < 1.0e-9) else "wave_number_of inverts frequency";
+}
+
+
+void surface() {
+
+    water::sea s = water::sea_of(water::ocean{ .wind_speed = 9.0, .fetch = 10.0, .choppiness = 0.9, .breaking = 0.0 });
+    water::surface_point a = water::sample(s, 103.25, -57.5, 12.0);
+    water::surface_point b = water::sample(s, 103.25 + water::tile, -57.5 - water::tile * 3.0, 12.0);
+    run_time check ((a.height - b.height).abs() < 1.0e-6) else "the surface repeats every tile";
+    run_time check (std::math::length(a.normal) > 0.999 && a.normal.y > 0.5) else "a normal facing up";
+
+    // a million meters out the waves are as fine as at the origin (f64 on the CPU, tiles on the GPU)
+    water::surface_point far = water::sample(s, 103.25 + water::tile * 250.0, -57.5, 12.0);
+    run_time check ((a.height - far.height).abs() < 1.0e-6) else "the same far away";
+
+    // the surface moves; its height stays within the waves' heights
+    mut f64 lowest = 0.0;
+    mut f64 highest = 0.0;
+    for (u32 i : 0..200) {
+        water::surface_point p = water::sample(s, 10.0, 20.0, cast::round<f64>(i) * 0.1);
+        lowest = lowest.min(p.height);
+        highest = highest.max(p.height);
+    }
+    std::println(f"over 20 s at one point: {lowest} to {highest} m");
+    run_time check (highest - lowest > 0.1 && highest <= cast<f64>(s.heights) + 1.0e-6) else "the water goes up and down";
+
+    // the vertical speed is the height's change
+    f64 dt = 0.001;
+    f64 rise = (water::sample(s, 10.0, 20.0, 5.0 + dt).height - water::sample(s, 10.0, 20.0, 5.0 - dt).height) / (2.0 * dt);
+    f64 told = cast<f64>(water::sample(s, 10.0, 20.0, 5.0).velocity.y);
+    std::println(f"rising {rise} m/s, the sample says {told}");
+    run_time check ((rise - told).abs() < 0.15) else "the velocity follows the surface";
+}
+
+
+void rings() {
+
+    water::clipmap::layout l = water::clipmap::layout_for(2048.0, 0.25, 64);
+    std::println(f"a 2 km square: {l.levels} rings of {l.cells}², cells {l.finest} m to {water::clipmap::cell_of(l, l.levels - 1)} m");
+    run_time check (l.finest == 0.25 && l.cells == 64 && water::clipmap::reach_of(l, l.levels - 1) >= 4096.0) else "rings to twice the side";
+    run_time check (water::clipmap::layout_for(100.0, 0.3, 50).finest == 0.25 && water::clipmap::layout_for(100.0, 0.3, 50).cells == 52)
+        else "powers of 2 and multiples of 4";
+    std::shared_ptr<GLT::render::geometry_data> mesh = water::clipmap::build(l);
+    run_time check ((*mesh).get_element_count() == water::clipmap::vertex_count(l)) else "every vertex";
+    run_time check ((*mesh).get_indices().length() == water::clipmap::index_count(l)) else "every triangle";
+
+    // wherever the camera is (inside the square, at its edge, outside it), every point of the square has one ring
+    std::math::vec2<f64> square_world = std::math::vec2<f64>::make(1000.0, 3000.0);
+    f64 half_side = 1024.0;
+    mut u32 seed = 7;
+    mut u32 checked = 0;
+    std::array<std::math::vec2<f64>, 5> cameras = [
+        std::math::vec2<f64>::make(1000.3, 3000.7),
+        std::math::vec2<f64>::make(1013.13, 2987.9),
+        std::math::vec2<f64>::make(1000.0 + 1023.9, 3000.0 - 1023.2),
+        std::math::vec2<f64>::make(1000.0 + 1500.0, 3000.0),
+        std::math::vec2<f64>::make(77.77, 2222.5),
+    ];
+    for (std::math::vec2<f64> camera_world : cameras) {
+        std::math::vec2<f64> camera = camera_world - std::math::floor(camera_world / water::tile) * water::tile;
+        std::math::vec2<f64> square = square_world - camera_world;
+        for (u32 i : 0..4000) {
+            seed = std::math::noise::hash(seed);
+            f64 u = cast::round<f64>(seed & 0xffff) / 65536.0;
+            seed = std::math::noise::hash(seed);
+            f64 v = cast::round<f64>(seed & 0xffff) / 65536.0;
+            // near the camera more often: the rings are small there
+            f64 spread = if (i % 2 == 0) { half_side } else { 20.0 };
+            std::math::vec2<f64> point = if (i % 2 == 0) {
+                square + std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread * 0.999, (v * 2.0 - 1.0) * spread * 0.999)
+            } else {
+                std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread, (v * 2.0 - 1.0) * spread)
+            };
+            bool in_square = std::math::abs(point.x - square.x) < half_side && std::math::abs(point.y - square.y) < half_side;
+            if (!in_square) { continue; }
+            u32 over = water::clipmap::rings_over(l, camera, point, square, half_side);
+            run_time check (over == 1) else f"{over} rings over a point of the square (camera {camera_world}, point {point})";
+            checked += 1;
+        }
+    }
+    std::println(f"{checked} points of the square, one ring over each");
+}
+
+
+void material_values() {
+
+    water::ocean o = water::ocean{ .size = 512.0 };
+    water::sea s = water::sea_of(o);
+    std::math::vec3<f64> center = std::math::vec3<f64>::make(1.0e6 + 10.5, -2.0, 4096.0 * 3.0 + 7.25);
+    std::darray<GLT::render::parameter_override> values = water::material_values(o, s, center, 64, 100.0,
+        std::math::vec3::unit_y(), std::math::vec3::make(4.0, 3.8, 3.4));
+    run_time check (values.length() == 12 + 8 + 22 + 16) else f"every parameter ({values.length()})";
+    run_time check (values[0].name.as_str() == "area") else "area first";
+    match (values[0].value) {
+        GLT::render::parameter_value::vector(area) => {
+            run_time check ((area.x - cast::round<f32>(1.0e6 + 10.5 - 244.0 * 4096.0)).abs() < 0.001 && area.y == 7.25 && area.z == 256.0 &&
+                area.w == 4094.0) else "the center in its tile, half the side, the level in its tile";
+        },
+        _ => { run_time check (false) else "area is a vector"; },
+    }
+    run_time check (values[12].name.as_str() == "breaker_0" && values[20].name.as_str() == "wave_0" && values[57].name.as_str() == "ripple_15")
+        else "the breakers' and the waves' names";
+    // the material reads with the values: every override names one of its parameters
+    GLT::render::material_source source = GLT::render::parse_material(std::embed_text("../shader/water.material")).expect("it reads");
+    for (GLT::render::parameter_override& v : values) {
+        mut bool known = false;
+        for (GLT::render::parameter& p : source.parameters) { if (p.name == v.name) { known = true; } }
+        run_time check (known) else f"{v.name.as_str()} is a parameter of the material";
+    }
+}
+
+
+void presets_and_look() {
+
+    // the default ocean is the open ocean preset; a preset sets its values, keeping the area and the seed
+    water::ocean o = water::ocean{};
+    run_time check (water::with_preset(o, water::preset::open_ocean) == o) else "the defaults are the open ocean";
+    water::ocean stormy = water::with_preset(water::ocean{ .size = 300.0, .seed = 7 }, water::preset::storm);
+    run_time check (stormy.wind_speed == 20.0 && stormy.size == 300.0 && stormy.seed == 7 && stormy.preset == water::preset::storm)
+        else "a preset's values, the area and seed kept";
+    run_time check (water::with_preset(stormy, water::preset::custom) == stormy) else "custom changes nothing";
+
+    // a colour edited on the material comes back into the ocean; values the plugin wrote don't
+    water::sea s = water::sea_of(o);
+    std::darray<GLT::render::parameter_override> written = water::material_values(o, s, std::math::vec3<f64>::zero(), 64, 1.0,
+        std::math::vec3::unit_y(), std::math::vec3::make(4.0, 4.0, 4.0));
+    mut std::darray<GLT::render::parameter_override> edited = written.clone();
+    for (mut GLT::render::parameter_override& v : edited) {
+        if (v.name.as_str() == "glow_color") { v.value = GLT::render::parameter_value::vector(std::math::vec4::make(0.5, 0.1, 0.0, 1.0)); }
+    }
+    water::ocean back = water::with_material_look(o, edited.as_span(), written.as_span());
+    run_time check (back.glow_color == std::math::vec3::make(0.5, 0.1, 0.0) && back.water_color == o.water_color)
+        else "the edited colour, the others as they were";
+    run_time check (water::with_material_look(o, written.as_span(), written.as_span()) == o) else "nothing edited, nothing changes";
+}
+
+
+void volumes() {
+
+    // the renderers' surface (GLT::render::water_height) is the plugin's (water::sample)
+    water::ocean o = water::ocean{ .size = 300.0 };
+    water::sea s = water::sea_of(o);
+    std::math::vec3<f64> center = std::math::vec3<f64>::make(50.0, 2.0, -20.0);
+    GLT::render::water_volume v = water::volume_of(o, s, center, 33.0);
+    run_time check (v.waves.length() == 22 && v.breakers.length() == 2 && v.half_size == 150.0) else "the volume's waves, breakers and square";
+    for (u32 i : 0..20) {
+        f64 x = 40.0 + cast::round<f64>(i) * 3.7;
+        f64 z = -25.0 + cast::round<f64>(i) * 1.3;
+        f64 renderer = GLT::render::water_height(v, x, z);
+        f64 plugin = water::sample(s, x, z, 33.0).height;
+        run_time check ((renderer - plugin).abs() < 0.002) else f"the renderer's surface {renderer} is the plugin's {plugin}";
+    }
+    run_time check (GLT::render::under_water(v, std::math::vec3<f64>::make(50.0, -3.0, -20.0))) else "under the surface";
+    run_time check (!GLT::render::under_water(v, std::math::vec3<f64>::make(50.0, 8.0, -20.0))) else "above it";
+    run_time check (!GLT::render::under_water(v, std::math::vec3<f64>::make(500.0, -3.0, -20.0))) else "beside the square";
+}
+
+
+void breakers() {
+
+    // two trains after the swell: a wave and two side waves each, as high together as asked, nine times as long
+    water::ocean o = water::ocean{ .wind_direction = 90.0, .breaking = 1.0, .breaker_height = 2.0 };
+    water::sea s = water::sea_of(o);
+    run_time check (s.waves.length() == 22 && s.breakers.length() == 2 && s.breakers[0].wave == 3 && s.breakers[1].wave == 6)
+        else "3 swell waves, 2 trains of 3, 13 wind waves";
+    water::wave& carrier = s.waves[3];
+    f64 top = 2.0 * cast<f64>(carrier.amplitude + s.waves[4].amplitude + s.waves[5].amplitude);
+    f64 long = std::math::tau_f64 / water::wave_number(carrier);
+    std::println(f"a 2 m breaker: {long} m long, {top} m at a group's top, a group every {water::tile / cast<f64>(std::math::length(s.breakers[0].group))} m");
+    run_time check ((top - 2.0).abs() < 0.001 && (long - 18.0).abs() < 0.5) else "its height and its length";
+    run_time check (s.waves[4].n == carrier.n + s.breakers[0].group && s.waves[5].n == carrier.n - s.breakers[0].group)
+        else "the side waves are a group's wave numbers beside it";
+    run_time check (carrier.n.y > 0.0 && carrier.n.x.abs() < carrier.n.y * 0.3) else "it runs with the wind";
+    // the group moves at half the wave's speed (deep water)
+    f64 k = water::wave_number(carrier);
+    f64 unit = std::math::tau_f64 / water::tile;
+    f64 along = (cast<f64>(s.breakers[0].group.x) * cast<f64>(carrier.n.x) + cast<f64>(s.breakers[0].group.y) * cast<f64>(carrier.n.y))
+        / cast<f64>(std::math::length(carrier.n)) * unit;
+    f64 group_speed = cast<f64>(s.breakers[0].group_omega) / along;
+    run_time check ((group_speed - 0.5 * cast<f64>(carrier.omega) / k).abs() < 0.05) else f"the group's speed ({group_speed} m/s)";
+    // without breaking, or without a height, no trains
+    run_time check (water::sea_of(water::ocean{ .breaking = 0.0 }).breakers.is_empty() &&
+        water::sea_of(water::ocean{ .breaker_height = 0.0 }).waves.length() == 16) else "no breakers";
+
+    // which lobes break: the same numbers as the material's code (GLSL) makes
+    run_time check ((GLT::render::breaker_pick(0, 0, 1) - 0.6647033).abs() < 1.0e-6 && (GLT::render::breaker_pick(3, -2, 7) - 0.1331294).abs() < 1.0e-6
+        && (GLT::render::breaker_pick(-41, 17, 65535) - 0.8882223).abs() < 1.0e-6) else "the pick of a lobe";
+
+    // over a stretch of sea: with every lobe breaking more of it leans than with four in ten, and none without
+    GLT::render::water_volume all = water::volume_of(o, s, std::math::vec3<f64>::zero(), 20.0);
+    water::ocean fewer_ocean = water::ocean{ .wind_direction = 90.0, .breaking = 0.4, .breaker_height = 2.0 };
+    water::sea fewer_sea = water::sea_of(fewer_ocean);
+    GLT::render::water_volume fewer = water::volume_of(fewer_ocean, fewer_sea, std::math::vec3<f64>::zero(), 20.0);
+    mut u32 leaning_all = 0;
+    mut u32 leaning_fewer = 0;
+    mut u32 lips = 0;
+    mut f64 farthest = 0.0;
+    for (u32 i : 0..120) {
+        for (u32 j : 0..120) {
+            f64 x = cast::round<f64>(i) * 3.1;
+            f64 z = cast::round<f64>(j) * 2.3;
+            GLT::render::breaker_state at = GLT::render::breaker_at(all.breakers[0], all.waves[3], x, z);
+            run_time check (at.life >= -0.5 && at.life <= 0.5 && at.strength >= 0.0 && at.strength <= 1.0 && at.steep >= 0.0 && at.steep <= 1.0)
+                else "a life between a group's ends";
+            if (at.strength * at.steep > 0.05) { leaning_all += 1; }
+            if (at.strength * at.steep > 0.5 && at.curl > 0.5 && at.crash < 0.5) { lips += 1; }
+            farthest = farthest.max(GLT::render::breaker_lean(all.breakers[0], all.waves[3], x, z));
+            GLT::render::breaker_state less = GLT::render::breaker_at(fewer.breakers[0], fewer.waves[3], x, z);
+            if (less.strength * less.steep > 0.05) { leaning_fewer += 1; }
+        }
+    }
+    std::println(f"of 14400 points {leaning_all} lean with every lobe breaking, {leaning_fewer} with four in ten; {lips} under a lip; a crest leans up to {farthest} m");
+    run_time check (leaning_all > 1000 && leaning_fewer > leaning_all / 5 && leaning_fewer < leaning_all * 4 / 5) else "the share that breaks";
+    run_time check (lips > 20 && farthest > 1.5 && farthest < 12.0) else "lips go over, crests lean a few meters";
+
+    // the plugin's surface and the renderers' are the same with breakers leaning
+    for (u32 i : 0..40) {
+        f64 x = 15.0 + cast::round<f64>(i) * 7.3;
+        f64 z = -40.0 + cast::round<f64>(i) * 5.1;
+        f64 renderer = GLT::render::water_height(all, x, z);
+        f64 plugin = water::sample(s, x, z, 20.0).height;
+        run_time check ((renderer - plugin).abs() < 0.005) else f"the renderer's surface {renderer} is the plugin's {plugin} with breakers";
+    }
+}
+
+
+void wakes() {
+
+    // a boat going 6 m/s along -z for 8 s: a trail of places a second apart, the oldest under 10 s old
+    water::wake boat = water::wake{};
+    mut water::wake_trail trail = water::wake_trail{};
+    std::math::vec2 heading = std::math::vec2::make(0.0, -1.0);
+    for (u32 i : 0..480) {
+        f64 z = -cast::round<f64>(i) * 0.1;
+        water::advance(mut trail, boat, std::math::vec2<f64>::make(5.0, z - 2.0), std::math::vec2<f64>::make(5.0, z + 2.0), heading, 1.0 / 60.0);
+    }
+    run_time check ((trail.speed - 6.0).abs() < 0.05) else f"its speed ({trail.speed})";
+    run_time check (trail.points.length() >= 7 && trail.points.length() <= water::trail_points - 1) else f"its trail ({trail.points.length()} places)";
+    for (usize i : 1..trail.points.length()) {
+        run_time check (trail.points[i].age > trail.points[i - 1].age && trail.points[i].at.y > trail.points[i - 1].at.y) else "newest first, each further back";
+    }
+    run_time check (trail.points[0].age < 1.1 && trail.points[trail.points.length() - 1].age < water::trail_seconds) else "their ages";
+    run_time check (trail.wash.is_empty()) else "no wash without the propeller working";
+    std::darray<GLT::render::parameter_override> values = water::wake_values(boat, trail, std::math::vec2<f64>::make(1.0, 2.0));
+    GLT::render::material_source source = GLT::render::parse_material(std::embed_text("../shader/water.material")).expect("it reads");
+    mut std::math::vec4 look = default;
+    mut std::math::vec4 first = default;
+    mut std::math::vec4 bounds = default;
+    for (GLT::render::parameter_override& v : values) {
+        mut bool known = false;
+        for (GLT::render::parameter& p : source.parameters) { if (p.name == v.name) { known = true; } }
+        run_time check (known) else f"{v.name.as_str()} is a parameter of the material";
+        match (v.value) {
+            GLT::render::parameter_value::vector(x) => {
+                if (v.name.as_str() == "wake_look") { look = x; }
+                if (v.name.as_str() == "wake_trail_0") { first = x; }
+                if (v.name.as_str() == "wake_bounds") { bounds = x; }
+            },
+            _ => {},
+        }
+    }
+    run_time check (look.x == cast::round<f32>(trail.points.length() + 1) && look.y == 0.0) else "the bow and its trail, no wash";
+    run_time check ((first.x - 4.0).abs() < 0.001 && (first.y - (-47.9 - 2.0 - 2.0)).abs() < 0.01 && first.z == 0.0) else "the bow now, from the ocean's center";
+    f64 oldest = std::math::length(trail.points[trail.points.length() - 1].at - trail.bow);
+    run_time check (cast<f64>(bounds.z) > oldest * 1.3 && bounds.w == 1.0) else "a circle around the V";
+
+    // standing still with the propeller working: the wash is thrown back (along +z), slows down, and goes when it stops
+    mut water::wake pulling = water::wake{ .wash = 1.0 };
+    mut water::wake_trail still = water::wake_trail{};
+    for (u32 i : 0..240) {
+        water::advance(mut still, pulling, std::math::vec2<f64>::make(0.0, -2.0), std::math::vec2<f64>::make(0.0, 2.0), heading, 1.0 / 60.0);
+    }
+    run_time check (still.points.is_empty() && still.speed < 0.01) else "no trail standing still";
+    run_time check (still.wash.length() >= 8 && still.wash.length() <= water::wash_patches - 1) else f"patches of wash ({still.wash.length()})";
+    mut f64 back = 0.0;
+    for (water::wash_patch& p : still.wash) {
+        run_time check (p.at.y >= 2.0 && p.at.x.abs() < 0.001 && p.age < water::wash_seconds) else "thrown back from the propeller";
+        back = back.max(p.at.y - 2.0);
+    }
+    run_time check (back > 3.0 && back < 6.0) else f"it reaches a few meters ({back})";
+    pulling.wash = 0.0;
+    for (u32 i : 0..300) {
+        water::advance(mut still, pulling, std::math::vec2<f64>::make(0.0, -2.0), std::math::vec2<f64>::make(0.0, 2.0), heading, 1.0 / 60.0);
+    }
+    run_time check (still.wash.is_empty()) else "the wash is gone";
+}
+
+
+void code() {
+
+    // the material's code compiles (when libshaderc is there), and nothing is wrong with it
+    mut GLT::render::material_library library = GLT::render::material_library::make();
+    library.add_material(water::material_name, GLT::render::parse_material(std::embed_text("../shader/water.material")).expect("it reads"));
+    bool broken = (*library.find(water::material_name)).broken();
+    for (GLT::render::source_problem& p : library.problems(water::material_name)) {
+        std::println(f"{p.file.as_str()}:{p.line}: {p.message.as_str()}");
+    }
+    run_time check (!broken) else "the water material compiles";
+}
+
+
+i32 main() {
+
+    waves();
+    depth();
+    surface();
+    rings();
+    material_values();
+    presets_and_look();
+    volumes();
+    breakers();
+    wakes();
+    code();
+    std::println("water: all passed");
+    return 0;
+}

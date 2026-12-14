@@ -9,6 +9,7 @@ import ui::skin;
 import ui::widgets;
 import panel::material_editor;
 import panel::mesh;
+import panel::procmesh;
 import engine::render::scene;
 import panel::import_window;
 
@@ -530,9 +531,121 @@ namespace GLT::editor {
 
         if (extension == "world" || extension == "region") { return std::ui::icon::globe; }
         if (extension == "gmesh") { return std::ui::icon::cube; }
+        if (extension == "gpmesh") { return std::ui::icon::bolt; }
+        if (extension == "gpgraph") { return std::ui::icon::layout; }
         if (extension == "gprefab") { return std::ui::icon::layers; }
         if (extension == "gmat" || extension == "gminst") { return std::ui::icon::layers; }
         return std::ui::icon::file;
+    }
+
+
+    // What the New asset menu was asked for: a template (by its label), a material, an instance of the selected material,
+    // or a script of the game code
+    private struct new_asset_pick {
+
+        std::string                                 template_label = default;
+        bool                                        material = false;
+        bool                                        instance = false;
+        std::option<GLT::editor::script_language>   script = std::none;
+    }
+
+
+    // A kind of asset in the New asset menu
+    private struct new_asset_entry {
+
+        std::string                                 label = default;
+        std::string                                 note = default;
+        std::string                                 category = default;
+        u32                                         color = 0;
+        std::ui::icon                               symbol = std::ui::icon::file;
+        u8                                          what = 0;               // 0 a template, 1 a material, 2 an instance
+    }
+
+
+    // The New asset menu's items into `menu` (a submenu): a search, then every kind of asset by category (a heading
+    // each, by name), each with a bar of its colour; scripts of the game code with a name field. What was chosen
+    private std::option<GLT::editor::new_asset_pick> new_asset_items(mut std::ui::immediate::scope& menu, mut GLT::editor::state& st,
+        GLT::asset::template_registry& templates) {
+
+        menu.placeholder("Search asset kinds…");
+        _ = menu.input_text("", mut st.content.new_search);
+        std::string wanted = GLT::editor::lower(st.content.new_search.as_str().trim());
+        mut std::darray<GLT::editor::new_asset_entry> entries = default;
+        for (GLT::asset::asset_template& made : templates.entries()) {
+            entries.push(GLT::editor::new_asset_entry{ .label = made.label.clone(), .note = made.note.clone(), .category = made.category.clone(),
+                .color = made.color, .symbol = GLT::editor::template_icon(made.extension.as_str()) });
+        }
+        entries.push(GLT::editor::new_asset_entry{ .label = std::string::from("Material"), .note = std::string::from("A material of its own: shading, textures and values"),
+            .category = std::string::from("Materials"), .color = 0xa85f7f, .symbol = std::ui::icon::layers, .what = 1 });
+        std::str chosen_file = st.content.selected.as_str();
+        if (chosen_file.ends_with(".gmat") || chosen_file.ends_with(".gminst")) {
+            std::string label = std::format(f"Instance of {GLT::editor::content_file_name(chosen_file)}");
+            entries.push(GLT::editor::new_asset_entry{ .label = move label, .note = std::string::from("The selected material's values, some changed"),
+                .category = std::string::from("Materials"), .color = 0xc07fa0, .symbol = std::ui::icon::plus, .what = 2 });
+        }
+        mut std::darray<GLT::editor::new_asset_entry> shown = default;
+        for (GLT::editor::new_asset_entry& e : entries) {
+            bool hit = wanted.is_empty() || GLT::editor::lower(e.label.as_str()).as_str().contains(wanted.as_str())
+                || GLT::editor::lower(e.category.as_str()).as_str().contains(wanted.as_str());
+            if (hit) { shown.push(e.clone()); }
+        }
+        shown.sort_by([](GLT::editor::new_asset_entry& a, GLT::editor::new_asset_entry& b) {
+            return if (a.category == b.category) { a.label.as_str() < b.label.as_str() } else { a.category.as_str() < b.category.as_str() };
+        });
+        std::str script_words = "code script edax c++";
+        bool scripts = wanted.is_empty() || script_words.contains(wanted.as_str());
+        mut std::option<GLT::editor::new_asset_pick> out = std::none;
+        {
+            // a fixed height that scrolls: there may be many kinds
+            mut std::ui::immediate::scope list = menu.scroll(320.0);
+            mut std::string heading = default;
+            for (GLT::editor::new_asset_entry& e : shown) {
+                if (e.category != heading) {
+                    heading = e.category.clone();
+                    std::ui::styled::gap(mut list, 4.0);
+                    list.muted(f"{heading.as_str()}");
+                }
+                if (list.menu_item_marked(e.symbol, e.label.as_str(), "", std::ui::color::hex(e.color))) {
+                    out = std::some(if (e.what == 1) { GLT::editor::new_asset_pick{ .material = true } }
+                        else if (e.what == 2) { GLT::editor::new_asset_pick{ .instance = true } }
+                        else { GLT::editor::new_asset_pick{ .template_label = e.label.clone() } });
+                }
+                if (!e.note.is_empty()) { list.tooltip(e.note.as_str()); }
+            }
+            // a script: in the project's game code (<project>/code), not in the content
+            if (scripts) {
+                std::ui::styled::gap(mut list, 4.0);
+                list.muted(f"Code");
+                list.placeholder("Script name");
+                _ = list.width(std::ui::px(list.available_width())).input_text("", mut st.script_name);
+                mut std::ui::immediate::scope buttons = list.row();
+                if (buttons.button("Edax")) { out = std::some(GLT::editor::new_asset_pick{ .script = std::some(GLT::editor::script_language::edax) }); }
+                if (buttons.button("C")) { out = std::some(GLT::editor::new_asset_pick{ .script = std::some(GLT::editor::script_language::c) }); }
+                if (buttons.button("C++")) { out = std::some(GLT::editor::new_asset_pick{ .script = std::some(GLT::editor::script_language::cpp) }); }
+            }
+            if (shown.is_empty() && !scripts) { list.muted(f"No kind of asset matches."); }
+        }
+        return out;
+    }
+
+
+    // Makes what the New asset menu was asked for in `folder` (absolute; opened first when it isn't the open one)
+    private void make_new_asset(mut GLT::editor::state& st, GLT::asset::template_registry& templates, GLT::editor::new_asset_pick& pick,
+        std::str folder) {
+
+        if (folder != st.content.current.as_str()) { st.content.open(std::filesystem::path::from(folder)); }
+        std::string relative = st.content.relative(folder);
+        if (!pick.template_label.is_empty()) { GLT::editor::create_from_template(mut st, templates, pick.template_label.as_str(), folder); }
+        if (pick.material) { st.material.create = std::some(GLT::editor::material_create{ .instance = false, .folder = relative.clone() }); }
+        if (pick.instance) {
+            std::string parent = st.content.relative(st.content.selected.as_str());
+            st.material.create = std::some(GLT::editor::material_create{ .instance = true, .folder = relative.clone(), .parent = move parent });
+        }
+        match (pick.script) {
+            std::some(language) => { st.script_request = std::some(language); },
+            std::none => {},
+        }
+        st.content.new_search = std::string{};
     }
 
 
@@ -713,7 +826,7 @@ namespace GLT::editor {
             st.mesh.report_request = true;
         }
         mut std::option<std::string> importing = std::none;
-        mut std::option<std::string> from_template = std::none;
+        mut std::option<GLT::editor::new_asset_pick> new_pick = std::none;
         mut bool new_folder = false;
         bool create_clicked = GLT::editor::nav_button(mut files, st, create, std::hash("content new"), std::ui::icon::plus, true, "New");
         {
@@ -728,53 +841,19 @@ namespace GLT::editor {
                 new_folder = true;
                 menu.close_popup();
             }
-            // what the engine and the plugins make (a world, ...)
-            for (GLT::asset::asset_template& made : templates.entries()) {
-                if (menu.menu_item(GLT::editor::template_icon(made.extension.as_str()), made.label.as_str(), "")) {
-                    from_template = std::some(made.label.clone());
-                    menu.close_popup();
-                }
-            }
-            // a script: in the project's game code (<project>/code), not in the content
+            // every kind of asset: one submenu beside, by category
             {
-                std::ui::styled::gap(mut menu, 4.0);
-                menu.muted(f"Script (game code)");
-                menu.placeholder("Name");
-                _ = menu.width(std::ui::px(menu.available_width())).input_text("", mut st.script_name);
-                {
-                    mut std::ui::immediate::scope buttons = menu.row();
-                    if (buttons.button("Edax")) { st.script_request = std::some(GLT::editor::script_language::edax); }
-                    if (buttons.button("C")) { st.script_request = std::some(GLT::editor::script_language::c); }
-                    if (buttons.button("C++")) { st.script_request = std::some(GLT::editor::script_language::cpp); }
+                mut std::ui::immediate::scope kinds = menu.submenu(std::ui::icon::plus, "New asset", (300.0 * k).round());
+                std::option<GLT::editor::new_asset_pick> asked = if (kinds.open()) { GLT::editor::new_asset_items(mut kinds, mut st, templates) } else { std::none };
+                match (move asked) {
+                    std::some(pick) => {
+                        new_pick = std::some(move pick);
+                        kinds.close_popup();
+                    },
+                    std::none => {},
                 }
-                if (st.script_request.is_some()) { menu.close_popup(); }
-                std::ui::styled::gap(mut menu, 4.0);
-            }
-            if (menu.menu_item(std::ui::icon::layers, "Material", "")) {
-                st.material.create = std::some(GLT::editor::material_create{
-                    .instance = false,
-                    .folder = folder.clone()
-                });
-                menu.close_popup();
             }
             std::str chosen = st.content.selected.as_str();
-            if (chosen.ends_with(".gmat") || chosen.ends_with(".gminst")) {
-                std::string parent =
-                    std::string::from(if (chosen.starts_with(root)
-                    && chosen.length() > root.length() + 1) { chosen.slice(root.length() + 1,
-                    chosen.length()) } else { chosen });
-                std::string label = std::format(f"Instance of {GLT::editor::content_file_name(parent.as_str())}");
-                if (menu.menu_item(std::ui::icon::plus, label.as_str(), "")) {
-                    st.material.create = std::some(GLT::editor::material_create{
-                        .instance = true,
-                        .folder = folder.clone(),
-                        .parent = move parent
-                    });
-                    menu.close_popup();
-                }
-            } else {
-                menu.muted(f"Select a material to make an instance of it.");
-            }
             // a source file: the asset kinds it can be imported as
             if (!chosen.is_empty()) {
                 std::darray<std::asset::import_choice> ways = assets.imports_for(std::filesystem::path::from(chosen));
@@ -798,10 +877,10 @@ namespace GLT::editor {
             std::string here = std::string::from(st.content.current.as_str());
             GLT::editor::create_folder(mut st, here.as_str());
         }
-        match (move from_template) {
-            std::some(label) => {
+        match (move new_pick) {
+            std::some(pick) => {
                 std::string here = std::string::from(st.content.current.as_str());
-                GLT::editor::create_from_template(mut st, templates, label.as_str(), here.as_str());
+                GLT::editor::make_new_asset(mut st, templates, pick, here.as_str());
             },
             std::none => {},
         }
@@ -1181,7 +1260,10 @@ namespace GLT::editor {
                             });
                         }
 
-                        if (resp.clicked) {
+                        // a click on a cell gives the browser the keys too
+                        if (resp.state.hovered) { st.content.hovered = true; }
+                        // clicked with the mouse (Enter on the focused cell is the browser's keys' below)
+                        if (resp.clicked && st.input.left_released) {
                             bool twice = st.content.clicked.as_str() == path.as_str()
                                 && st.clock - st.content.clicked_at < 0.35 && !st.input.ctrl && !st.input.shift;
                             GLT::editor::pick(mut st, path.as_str(), visible.as_span());
@@ -1243,7 +1325,7 @@ namespace GLT::editor {
                     if (st.input.backspace && st.content.can_up()) { go_up = true; }
                 }
 
-                // ---- a double-click or Enter: a folder opens, a material or a mesh opens in its editor, a world in the
+                // ---- a double-click or Enter: a folder opens, a material, a mesh or a procedural mesh opens in its editor, a world in the
                 // Scene, a source file opens in the import window ----
                 match (activate) {
                     std::some(i) => {
@@ -1251,13 +1333,16 @@ namespace GLT::editor {
                         GLT::editor::asset_kind kind = st.content.items[i].kind;
                         std::string rel = st.content.relative(path.as_str());
                         bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
-                            || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh");
+                            || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
+                            || path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph");
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
                         } else if (path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")) {
                             GLT::editor::open_material(mut st, rel.as_str());
                         } else if (path.as_str().ends_with(".gmesh")) {
                             GLT::editor::open_mesh(mut st, rel.as_str());
+                        } else if (path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph")) {
+                            GLT::editor::open_procmesh(mut st, rel.as_str());
                         } else if (path.as_str().ends_with(".world")) {
                             st.world.open_request = path.clone();
                         } else if (path.as_str().ends_with(".gprefab")) {
@@ -1300,7 +1385,14 @@ namespace GLT::editor {
                 std::some(folder) => st.content.open(move folder),
                 std::none => {},
             }
-            if (go_up) { st.content.up(); }
+            if (go_up) {
+                // up a level with the folder left picked, so the keys go on from there
+                std::string left_folder = std::string::from(st.content.current.as_str());
+                st.content.up();
+                st.content.selected = move left_folder;
+                st.content.picked = std::darray<std::string>{};
+                st.content.reveal_selected = true;
+            }
             match (move import_now) {
                 std::some(kind) => {
                     std::string source = st.content.selected.clone();
@@ -1321,22 +1413,25 @@ namespace GLT::editor {
         mut bool do_refresh = false;
         mut bool do_reimport = false;
         mut std::option<std::string> import_kind = std::none;
-        mut std::option<std::string> new_from = std::none;
+        mut std::option<GLT::editor::new_asset_pick> new_from = std::none;
         {
             bool flip = std::take(mut st.content.context_flip);
             mut std::ui::immediate::scope menu = w.popup_at("content context", st.content.context_at, (230.0 * k).round(), flip);
             if (menu.open() && !st.content.context.is_empty()) {
-                std::str target = st.content.context.as_str();
+                std::string target_text = st.content.context.clone();
+                std::str target = target_text.as_str();
                 bool is_root = target == st.content.root.as_str();
                 bool is_current = target == st.content.current.as_str();
                 std::filesystem::path p = std::filesystem::path::from(target);
                 if (std::filesystem::is_directory(p)) {
                     if (!is_current && menu.menu_item(std::ui::icon::folder, "Open", "")) { do_open = true; }
-                    if (menu.menu_item(std::ui::icon::plus, "New folder", "")) { do_new_folder = true; }
-                    for (GLT::asset::asset_template& made : templates.entries()) {
-                        std::string label = std::format(f"New {GLT::editor::lower(made.label.as_str()).as_str()}");
-                        if (menu.menu_item(GLT::editor::template_icon(made.extension.as_str()), label.as_str(), "")) {
-                            new_from = std::some(made.label.clone());
+                    if (menu.menu_item(std::ui::icon::folder, "New folder", "")) { do_new_folder = true; }
+                    {
+                        mut std::ui::immediate::scope kinds = menu.submenu(std::ui::icon::plus, "New asset", (300.0 * k).round());
+                        std::option<GLT::editor::new_asset_pick> asked = if (kinds.open()) { GLT::editor::new_asset_items(mut kinds, mut st, templates) } else { std::none };
+                        match (move asked) {
+                            std::some(pick) => { new_from = std::some(move pick); },
+                            std::none => {},
                         }
                     }
                     if (menu.menu_item(std::ui::icon::file, if (is_current) { "Import…" } else { "Import into it…" },
@@ -1373,12 +1468,7 @@ namespace GLT::editor {
         if (do_open) { st.content.open(std::filesystem::path::from(target.as_str())); }
         if (do_new_folder) { GLT::editor::create_folder(mut st, target.as_str()); }
         match (move new_from) {
-            std::some(label) => {
-                if (target.as_str() != st.content.current.as_str()) {
-                    st.content.open(std::filesystem::path::from(target.as_str()));
-                }
-                GLT::editor::create_from_template(mut st, templates, label.as_str(), target.as_str());
-            },
+            std::some(pick) => { GLT::editor::make_new_asset(mut st, templates, pick, target.as_str()); },
             std::none => {},
         }
         if (do_import) {

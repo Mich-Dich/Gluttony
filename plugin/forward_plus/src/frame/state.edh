@@ -374,6 +374,17 @@ namespace forward_plus {
 
         rg::texture                                                 atlas = default;
         rg::texture                                                 occlusion = default;
+        std::option<rg::texture>                                    background = std::none;     // the background's cube, when it is the sky
+    }
+
+
+    // The push constants of the background's drawing into its cube (core's GLT::render::background_bake_main): the
+    // parameter block's address and the texels along a face's side. 16 bytes
+    struct background_constants {
+
+        u64                                                         block = 0;
+        u32                                                         size = 0;
+        u32                                                         pad = 0;
     }
 
 
@@ -772,6 +783,20 @@ namespace forward_plus {
         vk::set_layout<GLT::platform::vulkan>                       lighting_set;
         vk::gpu_image<GLT::platform::vulkan>                        sky_cube;                           // the world's sky_cubemap (a black texel without one)
         u64                                                         sky_version = 0;                    // the sky_cubemap's version in sky_cube
+        // the environment's background material, drawn into a cube when it changes (sky = material): the cube's set (a
+        // storage image), the layout of the drawing (the table, that set, background_constants), a pipeline per
+        // material variant, the cube, the parameter block it was drawn with and what it holds
+        std::option<vk::set_layout<GLT::platform::vulkan>>          background_set = std::none;
+        std::option<vk::pipeline_layout<GLT::platform::vulkan>>     background_layout = std::none;
+        std::hash_map<u64, forward_plus::variant_state>             background_variant_of =
+            std::hash_map<u64, forward_plus::variant_state>::with_capacity(4);
+        std::darray<vk::pipeline<GLT::platform::vulkan>>            background_pipelines = default;
+        std::option<vk::gpu_image<GLT::platform::vulkan>>           background_cube = std::none;
+        std::option<vk::buffer<GLT::platform::vulkan>>              background_block = std::none;
+        u64                                                         background_key = 0;                 // what the cube holds (0: nothing yet)
+        usize                                                       background_pipeline = 0;            // the pipeline that draws it
+        bool                                                        background_pending = false;         // to be drawn in this frame
+        bool                                                        background_active = false;          // the cube is the sky this frame
         vk::sampler<GLT::platform::vulkan>                          shadow_sampler;
         bool                                                        depth_clamp = false;                // the GPU clamps depth (shadow pipelines)
         std::option<vk::pipeline<GLT::platform::vulkan>>            sky = std::none;                    // the sky behind the surfaces (shader/sky.frag)

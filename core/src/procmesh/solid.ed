@@ -1,0 +1,918 @@
+// The BSP booleans follow csg.js by Evan Wallace (MIT, licenses/LICENSE-csg-js.txt), written anew in Edax
+import std;
+import procmesh::geometry;
+import procmesh::ops;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time f64 plane_epsilon = 1.0e-5;              // closer to a plane than this is on it
+    private compile_time u8 on_plane = 0;
+    private compile_time u8 in_front = 1;
+    private compile_time u8 behind = 2;
+    private compile_time u8 spanning = 3;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A corner of a face: its position and texture coordinates, in f64 for the cuts
+    private struct cut_corner {
+
+        f64                                         x = 0.0;
+        f64                                         y = 0.0;
+        f64                                         z = 0.0;
+        f64                                         u = 0.0;
+        f64                                         v = 0.0;
+    }
+
+
+    // A plane: its normal and its distance from the origin along it
+    private struct cut_plane {
+
+        f64                                         nx = 0.0;
+        f64                                         ny = 0.0;
+        f64                                         nz = 0.0;
+        f64                                         w = 0.0;
+    }
+
+
+    // A convex face: its corners, its plane, what it looks like (an index into the looks) and the face of the input it
+    // is a piece of
+    private struct cut_face {
+
+        std::darray<GLT::procmesh::cut_corner>      corners = default;
+        GLT::procmesh::cut_plane                    plane = default;
+        u32                                         look = 0;
+        u32                                         origin = 0;
+    }
+
+
+    // A node of a BSP tree: its plane (once it has one), the faces on it, the nodes in front and behind (-1: none)
+    private struct bsp_node {
+
+        bool                                        planed = false;
+        GLT::procmesh::cut_plane                    plane = default;
+        std::darray<GLT::procmesh::cut_face>        faces = default;
+        i64                                         front = -1;
+        i64                                         back = -1;
+    }
+
+
+    // A BSP tree: its nodes, the first the root
+    private struct bsp_tree {
+
+        std::darray<GLT::procmesh::bsp_node>        nodes = default;
+    }
+
+
+    // What a face looks like: its material slot and colour
+    private struct cut_look {
+
+        std::string                                 material = default;
+        bool                                        colored = false;
+        std::math::vec3                             color = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The plane through a face's corners (Newell's normal); none when they make no area
+    private std::option<GLT::procmesh::cut_plane> plane_through(std::span<GLT::procmesh::cut_corner> c) {
+
+        mut f64 nx = 0.0;
+        mut f64 ny = 0.0;
+        mut f64 nz = 0.0;
+        mut f64 cx = 0.0;
+        mut f64 cy = 0.0;
+        mut f64 cz = 0.0;
+        for (usize i : 0..c.length()) {
+            GLT::procmesh::cut_corner& a = c[i];
+            GLT::procmesh::cut_corner& b = c[(i + 1) % c.length()];
+            nx += (a.y - b.y) * (a.z + b.z);
+            ny += (a.z - b.z) * (a.x + b.x);
+            nz += (a.x - b.x) * (a.y + b.y);
+            cx += a.x;
+            cy += a.y;
+            cz += a.z;
+        }
+        f64 l = std::math::sqrt(nx * nx + ny * ny + nz * nz);
+        if (l < 1.0e-12) { return std::none; }
+        f64 n = cast::round<f64>(c.length());
+        return std::some(GLT::procmesh::cut_plane{ .nx = nx / l, .ny = ny / l, .nz = nz / l, .w = (nx * cx + ny * cy + nz * cz) / (l * n) });
+    }
+
+
+    // The turn at corner `b` (from `a`, on to `c`) along the normal of `pl`: above 0 turns as the face winds
+    private f64 turn_at(GLT::procmesh::cut_corner& a, GLT::procmesh::cut_corner& b, GLT::procmesh::cut_corner& c, GLT::procmesh::cut_plane& pl) {
+
+        f64 ux = b.x - a.x;
+        f64 uy = b.y - a.y;
+        f64 uz = b.z - a.z;
+        f64 vx = c.x - b.x;
+        f64 vy = c.y - b.y;
+        f64 vz = c.z - b.z;
+        return (uy * vz - uz * vy) * pl.nx + (uz * vx - ux * vz) * pl.ny + (ux * vy - uy * vx) * pl.nz;
+    }
+
+
+    // Whether a flat face turns the same way at every corner
+    private bool is_convex(std::span<GLT::procmesh::cut_corner> c, GLT::procmesh::cut_plane& pl) {
+
+        usize n = c.length();
+        for (usize i : 0..n) {
+            if (GLT::procmesh::turn_at(c[i], c[(i + 1) % n], c[(i + 2) % n], pl) < -1.0e-12) { return false; }
+        }
+        return true;
+    }
+
+
+    // A flat face cut into triangles by clipping ears: a corner that turns the face's way and whose triangle holds no
+    // other corner is cut off, until three are left (a face too twisted for that is fanned out from what is left)
+    private std::darray<std::darray<GLT::procmesh::cut_corner>> ears_of(std::span<GLT::procmesh::cut_corner> c, GLT::procmesh::cut_plane& pl) {
+
+        mut std::darray<std::darray<GLT::procmesh::cut_corner>> out = default;
+        mut std::darray<GLT::procmesh::cut_corner> left = default;
+        for (GLT::procmesh::cut_corner& k : c) { left.push(k); }
+        while (left.length() > 3) {
+            usize n = left.length();
+            mut std::option<usize> ear = std::none;
+            for (usize i : 0..n) {
+                GLT::procmesh::cut_corner a = left[(i + n - 1) % n];
+                GLT::procmesh::cut_corner b = left[i];
+                GLT::procmesh::cut_corner d = left[(i + 1) % n];
+                if (GLT::procmesh::turn_at(a, b, d, pl) <= 1.0e-14) { continue; }
+                mut bool holds = false;
+                for (usize j : 0..n) {
+                    if (j == i || j == (i + n - 1) % n || j == (i + 1) % n) { continue; }
+                    GLT::procmesh::cut_corner q = left[j];
+                    // inside (or on the edge of) the triangle a b d: on the inner side of each of its edges
+                    if (GLT::procmesh::turn_at(a, b, q, pl) >= 0.0 && GLT::procmesh::turn_at(b, d, q, pl) >= 0.0
+                        && GLT::procmesh::turn_at(d, a, q, pl) >= 0.0) { holds = true; }
+                }
+                if (!holds) {
+                    ear = std::some(i);
+                    break;
+                }
+            }
+            match (ear) {
+                std::some(i) => {
+                    mut std::darray<GLT::procmesh::cut_corner> t = default;
+                    t.push(left[(i + n - 1) % n]);
+                    t.push(left[i]);
+                    t.push(left[(i + 1) % n]);
+                    out.push(move t);
+                    left.remove(i);
+                },
+                std::none => break,
+            }
+        }
+        for (usize k : 1..left.length() - 1) {
+            mut std::darray<GLT::procmesh::cut_corner> t = default;
+            t.push(left[0]);
+            t.push(left[k]);
+            t.push(left[k + 1]);
+            out.push(move t);
+        }
+        return out;
+    }
+
+
+    // The faces of `g`'s closed primitives, their looks added to `looks`
+    private std::darray<GLT::procmesh::cut_face> faces_of(GLT::procmesh::geometry& g, mut std::darray<GLT::procmesh::cut_look>& looks,
+        mut std::darray<GLT::procmesh::cut_face>& originals) {
+
+        GLT::procmesh::handle vertex_uv = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name);
+        GLT::procmesh::handle point_uv = g.find(GLT::procmesh::owner::point, GLT::procmesh::uv_name);
+        GLT::procmesh::handle material = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
+        GLT::procmesh::handle color = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::color_name);
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            mut std::darray<GLT::procmesh::cut_corner> corners = default;
+            for (u32 i : 0..g.size_of(p)) {
+                u32 v = g.first_vertex(p) + i;
+                u32 at = g.point_of(p, i);
+                std::math::vec3 pos = g.positions[cast<usize>(at)];
+                std::math::vec2 uv = if (vertex_uv.valid()) { g.get_vec2(vertex_uv, v) } else if (point_uv.valid()) { g.get_vec2(point_uv, at) }
+                    else { std::math::vec2::make(0.0, 0.0) };
+                corners.push(GLT::procmesh::cut_corner{ .x = cast<f64>(pos.x), .y = cast<f64>(pos.y), .z = cast<f64>(pos.z),
+                    .u = cast<f64>(uv.x), .v = cast<f64>(uv.y) });
+            }
+            // a face that isn't flat becomes a fan of triangles (each flat)
+            mut std::darray<std::darray<GLT::procmesh::cut_corner>> pieces = default;
+            mut bool flat = true;
+            match (GLT::procmesh::plane_through(corners.as_span())) {
+                std::some(pl) => {
+                    for (GLT::procmesh::cut_corner& c : corners) {
+                        if ((pl.nx * c.x + pl.ny * c.y + pl.nz * c.z - pl.w).abs() > GLT::procmesh::plane_epsilon * 0.5) { flat = false; }
+                    }
+                },
+                std::none => { flat = false; },
+            }
+            if (flat) {
+                // a flat face that bends inwards somewhere is cut into triangles: the tree needs convex faces
+                match (GLT::procmesh::plane_through(corners.as_span())) {
+                    std::some(pl) => {
+                        if (GLT::procmesh::is_convex(corners.as_span(), pl)) { pieces.push(corners.clone()); }
+                        else { for (std::darray<GLT::procmesh::cut_corner>& t : GLT::procmesh::ears_of(corners.as_span(), pl)) { pieces.push(t.clone()); } }
+                    },
+                    std::none => {},
+                }
+            } else {
+                for (usize k : 1..corners.length() - 1) {
+                    mut std::darray<GLT::procmesh::cut_corner> tri = default;
+                    tri.push(corners[0]);
+                    tri.push(corners[k]);
+                    tri.push(corners[k + 1]);
+                    pieces.push(move tri);
+                }
+            }
+            GLT::procmesh::cut_look look = GLT::procmesh::cut_look{
+                .material = if (material.valid()) { std::string::from(g.get_text(material, p)) } else { std::string{} },
+                .colored = color.valid(),
+                .color = if (color.valid()) { g.get_vec3(color, p) } else { std::math::vec3::make(1.0, 1.0, 1.0) },
+            };
+            mut u32 index = cast::truncate<u32>(looks.length());
+            for (usize k : 0..looks.length()) {
+                GLT::procmesh::cut_look& l = looks[k];
+                if (l.material.as_str() == look.material.as_str() && l.colored == look.colored && l.color.x == look.color.x
+                    && l.color.y == look.color.y && l.color.z == look.color.z) { index = cast::truncate<u32>(k); }
+            }
+            if (cast<usize>(index) == looks.length()) { looks.push(move look); }
+            for (std::darray<GLT::procmesh::cut_corner>& piece : pieces) {
+                match (GLT::procmesh::plane_through(piece.as_span())) {
+                    std::some(plane) => {
+                        GLT::procmesh::cut_face face = GLT::procmesh::cut_face{ .corners = piece.clone(), .plane = plane, .look = index,
+                            .origin = cast::truncate<u32>(originals.length()) };
+                        originals.push(face.clone());
+                        out.push(move face);
+                    },
+                    std::none => {},
+                }
+            }
+        }
+        return out;
+    }
+
+
+    // The area of a flat face (Newell's method)
+    private f64 face_area(std::span<GLT::procmesh::cut_corner> c) {
+
+        mut f64 nx = 0.0;
+        mut f64 ny = 0.0;
+        mut f64 nz = 0.0;
+        for (usize i : 0..c.length()) {
+            GLT::procmesh::cut_corner& a = c[i];
+            GLT::procmesh::cut_corner& b = c[(i + 1) % c.length()];
+            nx += (a.y - b.y) * (a.z + b.z);
+            ny += (a.z - b.z) * (a.x + b.x);
+            nz += (a.x - b.x) * (a.y + b.y);
+        }
+        return 0.5 * std::math::sqrt(nx * nx + ny * ny + nz * nz);
+    }
+
+
+    // The faces with every face of the input whose pieces all came through put back whole: the cuts made it in pieces
+    // by planes that only passed by (as the input faced, or turned when its pieces were)
+    private std::darray<GLT::procmesh::cut_face> whole_again(std::span<GLT::procmesh::cut_face> faces, std::span<GLT::procmesh::cut_face> originals) {
+
+        mut std::darray<f64> kept = default;
+        mut std::darray<u32> pieces = default;
+        mut std::darray<bool> turned = default;
+        for (usize k : 0..originals.length()) {
+            kept.push(0.0);
+            pieces.push(0);
+            turned.push(false);
+        }
+        for (GLT::procmesh::cut_face& f : faces) {
+            usize o = cast<usize>(f.origin);
+            kept[o] += GLT::procmesh::face_area(f.corners.as_span());
+            pieces[o] += 1;
+            GLT::procmesh::cut_plane& a = f.plane;
+            GLT::procmesh::cut_plane& b = originals[o].plane;
+            turned[o] = a.nx * b.nx + a.ny * b.ny + a.nz * b.nz < 0.0;
+        }
+        mut std::darray<bool> whole = default;
+        for (usize k : 0..originals.length()) {
+            f64 area = GLT::procmesh::face_area(originals[k].corners.as_span());
+            whole.push(pieces[k] > 1 && kept[k] >= area * (1.0 - 1.0e-6) && kept[k] <= area * (1.0 + 1.0e-6));
+        }
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        mut std::darray<bool> placed = default;
+        for (usize k : 0..originals.length()) { placed.push(false); }
+        for (GLT::procmesh::cut_face& f : faces) {
+            usize o = cast<usize>(f.origin);
+            if (!whole[o]) {
+                out.push(f.clone());
+                continue;
+            }
+            if (placed[o]) { continue; }
+            placed[o] = true;
+            mut GLT::procmesh::cut_face back = originals[o].clone();
+            if (turned[o]) { GLT::procmesh::flip_face(mut back); }
+            out.push(move back);
+        }
+        return out;
+    }
+
+
+    // `face` turned to face the other way
+    private void flip_face(mut GLT::procmesh::cut_face& face) {
+
+        mut std::darray<GLT::procmesh::cut_corner> turned = default;
+        mut usize i = face.corners.length();
+        while (i > 0) {
+            i -= 1;
+            turned.push(face.corners[i]);
+        }
+        face.corners = move turned;
+        face.plane = GLT::procmesh::cut_plane{ .nx = -face.plane.nx, .ny = -face.plane.ny, .nz = -face.plane.nz, .w = -face.plane.w };
+    }
+
+
+    // `face` sorted by `plane`: on it (into the list of the side it faces), in front, behind, or cut in two
+    private void split_face(GLT::procmesh::cut_plane& plane, GLT::procmesh::cut_face& face, mut std::darray<GLT::procmesh::cut_face>& on_front,
+        mut std::darray<GLT::procmesh::cut_face>& on_back, mut std::darray<GLT::procmesh::cut_face>& front, mut std::darray<GLT::procmesh::cut_face>& back) {
+
+        mut u8 all = 0;
+        mut std::darray<u8> kinds = default;
+        for (GLT::procmesh::cut_corner& c : face.corners) {
+            f64 t = plane.nx * c.x + plane.ny * c.y + plane.nz * c.z - plane.w;
+            u8 kind = if (t < -GLT::procmesh::plane_epsilon) { GLT::procmesh::behind } else if (t > GLT::procmesh::plane_epsilon) { GLT::procmesh::in_front }
+                else { GLT::procmesh::on_plane };
+            all = all | kind;
+            kinds.push(kind);
+        }
+        if (all == GLT::procmesh::on_plane) {
+            f64 facing = plane.nx * face.plane.nx + plane.ny * face.plane.ny + plane.nz * face.plane.nz;
+            if (facing > 0.0) { on_front.push(face.clone()); } else { on_back.push(face.clone()); }
+            return;
+        }
+        if (all == GLT::procmesh::in_front) {
+            front.push(face.clone());
+            return;
+        }
+        if (all == GLT::procmesh::behind) {
+            back.push(face.clone());
+            return;
+        }
+        mut std::darray<GLT::procmesh::cut_corner> f = default;
+        mut std::darray<GLT::procmesh::cut_corner> b = default;
+        usize n = face.corners.length();
+        for (usize i : 0..n) {
+            usize j = (i + 1) % n;
+            u8 ti = kinds[i];
+            u8 tj = kinds[j];
+            GLT::procmesh::cut_corner vi = face.corners[i];
+            GLT::procmesh::cut_corner vj = face.corners[j];
+            if (ti != GLT::procmesh::behind) { f.push(vi); }
+            if (ti != GLT::procmesh::in_front) { b.push(vi); }
+            if ((ti | tj) == GLT::procmesh::spanning) {
+                f64 di = plane.nx * vi.x + plane.ny * vi.y + plane.nz * vi.z;
+                f64 dj = plane.nx * vj.x + plane.ny * vj.y + plane.nz * vj.z;
+                f64 t = (plane.w - di) / (dj - di);
+                GLT::procmesh::cut_corner m = GLT::procmesh::cut_corner{
+                    .x = vi.x + (vj.x - vi.x) * t,
+                    .y = vi.y + (vj.y - vi.y) * t,
+                    .z = vi.z + (vj.z - vi.z) * t,
+                    .u = vi.u + (vj.u - vi.u) * t,
+                    .v = vi.v + (vj.v - vi.v) * t,
+                };
+                f.push(m);
+                b.push(m);
+            }
+        }
+        if (f.length() >= 3) { front.push(GLT::procmesh::cut_face{ .corners = move f, .plane = face.plane, .look = face.look, .origin = face.origin }); }
+        if (b.length() >= 3) { back.push(GLT::procmesh::cut_face{ .corners = move b, .plane = face.plane, .look = face.look, .origin = face.origin }); }
+    }
+
+
+    // A tree of `faces`
+    private GLT::procmesh::bsp_tree tree_of(std::darray<GLT::procmesh::cut_face> faces) {
+
+        mut GLT::procmesh::bsp_tree t = GLT::procmesh::bsp_tree{};
+        t.nodes.push(GLT::procmesh::bsp_node{});
+        GLT::procmesh::build_tree(mut t, 0, move faces);
+        return t;
+    }
+
+
+    // `faces` added to node `at` and the nodes under it (a list of work, not recursion: a convex shape makes a tree as
+    // deep as it has faces)
+    private void build_tree(mut GLT::procmesh::bsp_tree& t, usize at, std::darray<GLT::procmesh::cut_face> faces) {
+
+        mut std::darray<usize> todo_nodes = default;
+        mut std::darray<std::darray<GLT::procmesh::cut_face>> todo_faces = default;
+        todo_nodes.push(at);
+        todo_faces.push(move faces);
+        while (!todo_nodes.is_empty()) {
+            usize node = todo_nodes.pop().expect("work");
+            std::darray<GLT::procmesh::cut_face> list = todo_faces.pop().expect("work");
+            if (list.is_empty()) { continue; }
+            if (!t.nodes[node].planed) {
+                t.nodes[node].plane = list[0].plane;
+                t.nodes[node].planed = true;
+            }
+            GLT::procmesh::cut_plane plane = t.nodes[node].plane;
+            mut std::darray<GLT::procmesh::cut_face> on = default;
+            mut std::darray<GLT::procmesh::cut_face> front = default;
+            mut std::darray<GLT::procmesh::cut_face> back = default;
+            for (GLT::procmesh::cut_face& f : list) {
+                mut std::darray<GLT::procmesh::cut_face> on_back = default;
+                GLT::procmesh::split_face(plane, f, mut on, mut on_back, mut front, mut back);
+                for (GLT::procmesh::cut_face& o : on_back) { on.push(o.clone()); }
+            }
+            for (GLT::procmesh::cut_face& o : on) { t.nodes[node].faces.push(o.clone()); }
+            if (!front.is_empty()) {
+                if (t.nodes[node].front < 0) {
+                    t.nodes[node].front = cast::saturate<i64>(t.nodes.length());
+                    t.nodes.push(GLT::procmesh::bsp_node{});
+                }
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].front));
+                todo_faces.push(move front);
+            }
+            if (!back.is_empty()) {
+                if (t.nodes[node].back < 0) {
+                    t.nodes[node].back = cast::saturate<i64>(t.nodes.length());
+                    t.nodes.push(GLT::procmesh::bsp_node{});
+                }
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].back));
+                todo_faces.push(move back);
+            }
+        }
+    }
+
+
+    // The tree turned inside out: solid where it was empty
+    private void invert_tree(mut GLT::procmesh::bsp_tree& t) {
+
+        for (mut GLT::procmesh::bsp_node& n : t.nodes.as_mut_span()) {
+            for (mut GLT::procmesh::cut_face& f : n.faces.as_mut_span()) { GLT::procmesh::flip_face(mut f); }
+            n.plane = GLT::procmesh::cut_plane{ .nx = -n.plane.nx, .ny = -n.plane.ny, .nz = -n.plane.nz, .w = -n.plane.w };
+            i64 front = n.front;
+            n.front = n.back;
+            n.back = front;
+        }
+    }
+
+
+    // The parts of `faces` outside the solid of the tree under node `at`: down the front before the back, as a list of
+    // work
+    private std::darray<GLT::procmesh::cut_face> clip_faces(GLT::procmesh::bsp_tree& t, usize at, std::darray<GLT::procmesh::cut_face>& faces) {
+
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        mut std::darray<usize> todo_nodes = default;
+        mut std::darray<std::darray<GLT::procmesh::cut_face>> todo_faces = default;
+        todo_nodes.push(at);
+        todo_faces.push(faces.clone());
+        while (!todo_nodes.is_empty()) {
+            usize node = todo_nodes.pop().expect("work");
+            std::darray<GLT::procmesh::cut_face> list = todo_faces.pop().expect("work");
+            if (list.is_empty()) { continue; }
+            if (!t.nodes[node].planed) {
+                for (GLT::procmesh::cut_face& f : list) { out.push(f.clone()); }
+                continue;
+            }
+            GLT::procmesh::cut_plane plane = t.nodes[node].plane;
+            mut std::darray<GLT::procmesh::cut_face> front = default;
+            mut std::darray<GLT::procmesh::cut_face> back = default;
+            for (GLT::procmesh::cut_face& f : list) {
+                mut std::darray<GLT::procmesh::cut_face> on_front = default;
+                mut std::darray<GLT::procmesh::cut_face> on_back = default;
+                GLT::procmesh::split_face(plane, f, mut on_front, mut on_back, mut front, mut back);
+                for (GLT::procmesh::cut_face& o : on_front) { front.push(o.clone()); }
+                for (GLT::procmesh::cut_face& o : on_back) { back.push(o.clone()); }
+            }
+            // the back is done after the front (pushed first), what has no back node is inside: dropped
+            if (t.nodes[node].back >= 0) {
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].back));
+                todo_faces.push(move back);
+            }
+            if (t.nodes[node].front >= 0) {
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].front));
+                todo_faces.push(move front);
+            } else {
+                for (GLT::procmesh::cut_face& f : front) { out.push(f.clone()); }
+            }
+        }
+        return out;
+    }
+
+
+    // Every face of `a` clipped by the solid of `b`
+    private void clip_tree(mut GLT::procmesh::bsp_tree& a, GLT::procmesh::bsp_tree& b) {
+
+        for (usize i : 0..a.nodes.length()) {
+            std::darray<GLT::procmesh::cut_face> faces = std::take(mut a.nodes[i].faces);
+            a.nodes[i].faces = GLT::procmesh::clip_faces(b, 0, faces);
+        }
+    }
+
+
+    // Every face of the tree, the root's first
+    private std::darray<GLT::procmesh::cut_face> faces_in(GLT::procmesh::bsp_tree& t) {
+
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        for (GLT::procmesh::bsp_node& n : t.nodes) { for (GLT::procmesh::cut_face& f : n.faces) { out.push(f.clone()); } }
+        return out;
+    }
+
+
+    // The corners of all faces welded into one list of places (those within `eps` of each other are one), with a grid
+    // to find the places near a point
+    private struct weld_table {
+
+        std::darray<GLT::procmesh::cut_corner>      places = default;
+        std::hash_map<u64, std::darray<u32>>        cells = default;
+        f64                                         cell = 1.0;
+        f64                                         eps = 1.0e-9;
+    }
+
+
+    // The key of grid cell (x, y, z)
+    private u64 cell_key(i64 x, i64 y, i64 z) {
+
+        return std::hash_combine(std::hash_combine(std::hash(x), std::hash(y)), std::hash(z));
+    }
+
+
+    // The cell of `v` along one axis
+    private i64 cell_of(f64 v, f64 cell) {
+
+        return cast::saturate<i64>(std::math::floor(v / cell));
+    }
+
+
+    // The place `c` is, added when no place is within eps
+    private u32 weld(mut GLT::procmesh::weld_table& t, GLT::procmesh::cut_corner& c) {
+
+        i64 cx = GLT::procmesh::cell_of(c.x, t.cell);
+        i64 cy = GLT::procmesh::cell_of(c.y, t.cell);
+        i64 cz = GLT::procmesh::cell_of(c.z, t.cell);
+        for (i64 dx : -1..2) {
+            for (i64 dy : -1..2) {
+                for (i64 dz : -1..2) {
+                    match (t.cells.get(GLT::procmesh::cell_key(cx + dx, cy + dy, cz + dz))) {
+                        std::some(list) => {
+                            for (u32 id : list) {
+                                GLT::procmesh::cut_corner& q = t.places[cast<usize>(id)];
+                                if ((q.x - c.x).abs() <= t.eps && (q.y - c.y).abs() <= t.eps && (q.z - c.z).abs() <= t.eps) { return id; }
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+        }
+        u32 id = cast::truncate<u32>(t.places.length());
+        t.places.push(c.clone());
+        t.cells.get_or_insert(GLT::procmesh::cell_key(cx, cy, cz), std::darray<u32>{}).push(id);
+        return id;
+    }
+
+
+    // A face as welded places, with each corner's texture coordinates
+    private struct welded_face {
+
+        std::darray<u32>                            ids = default;
+        std::darray<GLT::procmesh::cut_corner>      corners = default;
+        GLT::procmesh::cut_plane                    plane = default;
+        u32                                         look = 0;
+        u32                                         origin = 0;
+    }
+
+
+    // The places strictly inside the edge from place a to place b (within eps of it), in order from a: where a
+    // neighbouring face has a corner the edge must have one too
+    private std::darray<(f64, u32)> places_on_edge(GLT::procmesh::weld_table& t, u32 a, u32 b) {
+
+        mut std::darray<(f64, u32)> out = default;
+        GLT::procmesh::cut_corner& p = t.places[cast<usize>(a)];
+        GLT::procmesh::cut_corner& q = t.places[cast<usize>(b)];
+        f64 dx = q.x - p.x;
+        f64 dy = q.y - p.y;
+        f64 dz = q.z - p.z;
+        f64 length2 = dx * dx + dy * dy + dz * dz;
+        if (length2 <= t.eps * t.eps) { return out; }
+        i64 x0 = GLT::procmesh::cell_of(p.x.min(q.x) - t.eps, t.cell);
+        i64 x1 = GLT::procmesh::cell_of(p.x.max(q.x) + t.eps, t.cell);
+        i64 y0 = GLT::procmesh::cell_of(p.y.min(q.y) - t.eps, t.cell);
+        i64 y1 = GLT::procmesh::cell_of(p.y.max(q.y) + t.eps, t.cell);
+        i64 z0 = GLT::procmesh::cell_of(p.z.min(q.z) - t.eps, t.cell);
+        i64 z1 = GLT::procmesh::cell_of(p.z.max(q.z) + t.eps, t.cell);
+        for (i64 cx : x0..(x1 + 1)) {
+            for (i64 cy : y0..(y1 + 1)) {
+                for (i64 cz : z0..(z1 + 1)) {
+                    match (t.cells.get(GLT::procmesh::cell_key(cx, cy, cz))) {
+                        std::some(list) => {
+                            for (u32 id : list) {
+                                if (id == a || id == b) { continue; }
+                                GLT::procmesh::cut_corner& c = t.places[cast<usize>(id)];
+                                f64 along = ((c.x - p.x) * dx + (c.y - p.y) * dy + (c.z - p.z) * dz) / length2;
+                                if (along <= 0.0 || along >= 1.0) { continue; }
+                                f64 ox = p.x + dx * along - c.x;
+                                f64 oy = p.y + dy * along - c.y;
+                                f64 oz = p.z + dz * along - c.z;
+                                if (ox * ox + oy * oy + oz * oz <= t.eps * t.eps) { out.push((along, id)); }
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+        }
+        out.sort_by([]((f64, u32)& l, (f64, u32)& r) { return l.0 < r.0; });
+        return out;
+    }
+
+
+    // The faces made watertight: corners welded, a corner added on every edge where a neighbour has one there
+    // (T-junctions closed, so edges are shared whole), and the pieces of one input face joined back into one polygon
+    // where they make a single outline (a face cut by a corner of the other shape becomes an L, not three pieces).
+    // Bevels and other operations that walk edges need it.
+    private std::darray<GLT::procmesh::cut_face> sealed(std::span<GLT::procmesh::cut_face> faces) {
+
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        mut usize corners = 0;
+        for (GLT::procmesh::cut_face& f : faces) {
+            for (GLT::procmesh::cut_corner& c : f.corners) {
+                box = std::math::merge(box, std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z)));
+                corners += 1;
+            }
+        }
+        if (corners == 0) { return std::darray<GLT::procmesh::cut_face>{}; }
+        f64 size = cast<f64>(std::math::length(box.max - box.min)).max(1.0e-6);
+        mut GLT::procmesh::weld_table t = GLT::procmesh::weld_table{ .eps = size * 1.0e-6, .cell = size / 32.0 };
+        mut std::darray<GLT::procmesh::welded_face> welded = default;
+        for (GLT::procmesh::cut_face& f : faces) {
+            mut GLT::procmesh::welded_face w = GLT::procmesh::welded_face{ .plane = f.plane, .look = f.look, .origin = f.origin };
+            for (GLT::procmesh::cut_corner& c : f.corners) {
+                u32 id = GLT::procmesh::weld(mut t, c);
+                if (!w.ids.is_empty() && w.ids[w.ids.length() - 1] == id) { continue; }
+                w.ids.push(id);
+                w.corners.push(c.clone());
+            }
+            while (w.ids.length() > 1 && w.ids[0] == w.ids[w.ids.length() - 1]) {
+                _ = w.ids.pop();
+                _ = w.corners.pop();
+            }
+            if (w.ids.length() >= 3) { welded.push(move w); }
+        }
+        // corners on the edges where neighbours have them
+        for (usize fi : 0..welded.length()) {
+            GLT::procmesh::welded_face& f = welded[fi];
+            mut std::darray<u32> ids = default;
+            mut std::darray<GLT::procmesh::cut_corner> cs = default;
+            usize n = f.ids.length();
+            for (usize i : 0..n) {
+                u32 a = f.ids[i];
+                u32 b = f.ids[(i + 1) % n];
+                GLT::procmesh::cut_corner& ca = f.corners[i];
+                GLT::procmesh::cut_corner& cb = f.corners[(i + 1) % n];
+                ids.push(a);
+                cs.push(ca.clone());
+                for ((f64, u32) on : GLT::procmesh::places_on_edge(t, a, b)) {
+                    GLT::procmesh::cut_corner& place = t.places[cast<usize>(on.1)];
+                    ids.push(on.1);
+                    cs.push(GLT::procmesh::cut_corner{ .x = place.x, .y = place.y, .z = place.z,
+                        .u = ca.u + (cb.u - ca.u) * on.0, .v = ca.v + (cb.v - ca.v) * on.0 });
+                }
+            }
+            welded[fi].ids = move ids;
+            welded[fi].corners = move cs;
+        }
+        // which input faces use each place (a corner others use must stay)
+        mut std::darray<u32> first_user = default;
+        mut std::darray<bool> shared = default;
+        for (usize i : 0..t.places.length()) {
+            first_user.push(0xffffffff);
+            shared.push(false);
+        }
+        for (GLT::procmesh::welded_face& f : welded) {
+            for (u32 id : f.ids) {
+                usize at = cast<usize>(id);
+                if (first_user[at] == 0xffffffff) { first_user[at] = f.origin; }
+                else if (first_user[at] != f.origin) { shared[at] = true; }
+            }
+        }
+        // the pieces of each input face joined where their outline is one loop; in the order of the faces and from
+        // the smallest corner id, so the same cut gives the same faces in every run
+        mut std::tree_map<u32, std::darray<usize>> by_origin = default;
+        for (usize fi : 0..welded.length()) { by_origin.get_or_insert(welded[fi].origin, std::darray<usize>{}).push(fi); }
+        mut std::darray<bool> joined = default;
+        for (usize fi : 0..welded.length()) { joined.push(false); }
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        for (std::map_entry<u32, std::darray<usize>> group : by_origin.entries()) {
+            if (group.value.length() < 2) { continue; }
+            // the directed edges of the pieces; an edge whose reverse is there too is inside the face
+            mut std::hash_map<u64, i32> edges = default;
+            mut std::hash_map<u32, GLT::procmesh::cut_corner> corner_of = default;
+            for (usize fi : group.value) {
+                GLT::procmesh::welded_face& f = welded[fi];
+                usize n = f.ids.length();
+                for (usize i : 0..n) {
+                    u64 key = (cast<u64>(f.ids[i]) << 32) | cast<u64>(f.ids[(i + 1) % n]);
+                    _ = edges.insert(key, 1);
+                    _ = corner_of.insert(f.ids[i], f.corners[i].clone());
+                }
+            }
+            mut std::tree_map<u32, u32> next = default;
+            mut bool simple = true;
+            mut usize outline = 0;
+            for (std::map_entry<u64, i32> e : edges.entries()) {
+                u32 a = cast::truncate<u32>(e.key >> 32);
+                u32 b = cast::truncate<u32>(e.key & 0xffffffff);
+                u64 back = (cast<u64>(b) << 32) | cast<u64>(a);
+                if (edges.contains(back)) { continue; }
+                if (next.contains(a)) { simple = false; }
+                _ = next.insert(a, b);
+                outline += 1;
+            }
+            if (!simple || outline < 3) { continue; }
+            // one loop through every outline edge?
+            mut std::darray<u32> loop = default;
+            u32 start = match (next.first()) {
+                std::some(e) => e.key,
+                std::none => continue,
+            };
+            mut u32 at = start;
+            mut bool closed = false;
+            while (loop.length() <= outline) {
+                loop.push(at);
+                match (next.get(at)) {
+                    std::some(b) => { at = b; },
+                    std::none => break,
+                }
+                if (at == start) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed || loop.length() != outline) { continue; }
+            // corners the cuts made in the middle of a straight run, that no other face uses, go
+            GLT::procmesh::cut_plane plane = welded[group.value[0]].plane;
+            mut std::darray<GLT::procmesh::cut_corner> polygon = default;
+            usize m = loop.length();
+            for (usize i : 0..m) {
+                u32 id = loop[i];
+                if (!shared[cast<usize>(id)] && m > 3) {
+                    GLT::procmesh::cut_corner& p = t.places[cast<usize>(loop[(i + m - 1) % m])];
+                    GLT::procmesh::cut_corner& c = t.places[cast<usize>(id)];
+                    GLT::procmesh::cut_corner& q = t.places[cast<usize>(loop[(i + 1) % m])];
+                    f64 ax = c.x - p.x;
+                    f64 ay = c.y - p.y;
+                    f64 az = c.z - p.z;
+                    f64 bx = q.x - c.x;
+                    f64 by = q.y - c.y;
+                    f64 bz = q.z - c.z;
+                    f64 cx = ay * bz - az * by;
+                    f64 cy = az * bx - ax * bz;
+                    f64 cz = ax * by - ay * bx;
+                    f64 bend = std::math::sqrt(cx * cx + cy * cy + cz * cz);
+                    f64 scale = std::math::sqrt(ax * ax + ay * ay + az * az) * std::math::sqrt(bx * bx + by * by + bz * bz);
+                    bool forward = ax * bx + ay * by + az * bz > 0.0;
+                    if (forward && bend <= scale * 1.0e-9) { continue; }
+                }
+                match (corner_of.get(id)) {
+                    std::some(c) => polygon.push(c.clone()),
+                    std::none => {},
+                }
+            }
+            if (polygon.length() < 3) { continue; }
+            for (usize fi : group.value) { joined[fi] = true; }
+            out.push(GLT::procmesh::cut_face{ .corners = move polygon, .plane = plane, .look = welded[group.value[0]].look, .origin = group.key });
+        }
+        for (usize fi : 0..welded.length()) {
+            if (joined[fi]) { continue; }
+            GLT::procmesh::welded_face& f = welded[fi];
+            out.push(GLT::procmesh::cut_face{ .corners = f.corners.clone(), .plane = f.plane, .look = f.look, .origin = f.origin });
+        }
+        return out;
+    }
+
+
+    // The faces as geometry: a polygon each, uv, material and colour where the shapes had them, points fused
+    private GLT::procmesh::geometry geometry_of(std::span<GLT::procmesh::cut_face> faces, std::span<GLT::procmesh::cut_look> looks, bool uv, bool materials,
+        bool colors) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        std::array<f32, 2> zero2 = [0.0, 0.0];
+        std::array<f32, 3> white = [1.0, 1.0, 1.0];
+        GLT::procmesh::handle uv_at = if (uv) { g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero2.as_span()) }
+            else { GLT::procmesh::handle{} };
+        GLT::procmesh::handle material_at = if (materials) { g.add_text_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::material_name, "") }
+            else { GLT::procmesh::handle{} };
+        GLT::procmesh::handle color_at = if (colors) { g.add_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::color_name, 3, white.as_span()) }
+            else { GLT::procmesh::handle{} };
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        for (GLT::procmesh::cut_face& f : faces) {
+            mut std::darray<u32> points = default;
+            for (GLT::procmesh::cut_corner& c : f.corners) {
+                std::math::vec3 p = std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z));
+                box = std::math::merge(box, p);
+                points.push(g.add_point(p));
+            }
+            u32 prim = g.add_polygon(points.as_span());
+            if (uv) {
+                for (usize i : 0..f.corners.length()) {
+                    g.set_vec2(uv_at, g.first_vertex(prim) + cast::truncate<u32>(i), std::math::vec2::make(cast::round<f32>(f.corners[i].u), cast::round<f32>(f.corners[i].v)));
+                }
+            }
+            GLT::procmesh::cut_look& look = looks[cast<usize>(f.look)];
+            if (materials) { g.set_text(material_at, prim, look.material.as_str()); }
+            if (colors) { g.set_vec3(color_at, prim, look.color); }
+        }
+        if (g.point_count() > 0) {
+            f32 size = std::math::length(box.max - box.min);
+            _ = GLT::procmesh::fuse(mut g, (size * 1.0e-6).max(1.0e-7));
+        }
+        return g;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::procmesh::geometry boolean(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b, GLT::procmesh::boolean_op op) {
+
+        mut std::darray<GLT::procmesh::cut_look> looks = default;
+        mut std::darray<GLT::procmesh::cut_face> originals = default;
+        mut GLT::procmesh::bsp_tree ta = GLT::procmesh::tree_of(GLT::procmesh::faces_of(a, mut looks, mut originals));
+        mut GLT::procmesh::bsp_tree tb = GLT::procmesh::tree_of(GLT::procmesh::faces_of(b, mut looks, mut originals));
+        if (op == GLT::procmesh::boolean_op::union_of) {
+            GLT::procmesh::clip_tree(mut ta, tb);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::invert_tree(mut tb);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::invert_tree(mut tb);
+            GLT::procmesh::build_tree(mut ta, 0, GLT::procmesh::faces_in(tb));
+        } else if (op == GLT::procmesh::boolean_op::difference) {
+            GLT::procmesh::invert_tree(mut ta);
+            GLT::procmesh::clip_tree(mut ta, tb);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::invert_tree(mut tb);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::invert_tree(mut tb);
+            GLT::procmesh::build_tree(mut ta, 0, GLT::procmesh::faces_in(tb));
+            GLT::procmesh::invert_tree(mut ta);
+        } else {
+            GLT::procmesh::invert_tree(mut ta);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::invert_tree(mut tb);
+            GLT::procmesh::clip_tree(mut ta, tb);
+            GLT::procmesh::clip_tree(mut tb, ta);
+            GLT::procmesh::build_tree(mut ta, 0, GLT::procmesh::faces_in(tb));
+            GLT::procmesh::invert_tree(mut ta);
+        }
+        std::darray<GLT::procmesh::cut_face> cut = GLT::procmesh::faces_in(ta);
+        std::darray<GLT::procmesh::cut_face> whole = GLT::procmesh::whole_again(cut.as_span(), originals.as_span());
+        std::darray<GLT::procmesh::cut_face> faces = GLT::procmesh::sealed(whole.as_span());
+        bool uv = a.find_any(GLT::procmesh::uv_name).valid() || b.find_any(GLT::procmesh::uv_name).valid();
+        bool materials = a.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name).valid()
+            || b.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name).valid();
+        bool colors = a.find(GLT::procmesh::owner::primitive, GLT::procmesh::color_name).valid()
+            || b.find(GLT::procmesh::owner::primitive, GLT::procmesh::color_name).valid();
+        return GLT::procmesh::geometry_of(faces.as_span(), looks.as_span(), uv, materials, colors);
+    }
+
+
+    f64 volume_of(GLT::procmesh::geometry& g) {
+
+        mut f64 sum = 0.0;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            std::math::vec3 a = g.positions[cast<usize>(g.point_of(p, 0))];
+            for (u32 i : 1..g.size_of(p) - 1) {
+                std::math::vec3 b = g.positions[cast<usize>(g.point_of(p, i))];
+                std::math::vec3 c = g.positions[cast<usize>(g.point_of(p, i + 1))];
+                f64 ax = cast<f64>(a.x);
+                f64 ay = cast<f64>(a.y);
+                f64 az = cast<f64>(a.z);
+                f64 bx = cast<f64>(b.x);
+                f64 by = cast<f64>(b.y);
+                f64 bz = cast<f64>(b.z);
+                f64 cx = cast<f64>(c.x);
+                f64 cy = cast<f64>(c.y);
+                f64 cz = cast<f64>(c.z);
+                sum += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+            }
+        }
+        return sum / 6.0;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+}

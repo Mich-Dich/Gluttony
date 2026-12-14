@@ -96,6 +96,7 @@ namespace GLT::editor {
             .delete_key = !typing && input.key_pressed(std::windowing::key::delete),
             .f2 = !typing && input.key_pressed(std::windowing::key::f2),
             .select_all = !typing && held.control && input.key_pressed(std::windowing::key::a),
+            .comment_key = !typing && !held.control && !held.alt && input.key_pressed(std::windowing::key::c),
             .left = !typing_text && input.key_pressed(std::windowing::key::left),
             .right = !typing_text && input.key_pressed(std::windowing::key::right),
             .up = !typing_text && input.key_pressed(std::windowing::key::up),

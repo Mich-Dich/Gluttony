@@ -1,0 +1,882 @@
+import std;
+import script::script;
+import asset::templates;
+import procmesh::geometry;
+import graph::expression;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // INTERNAL CONSTANTS ==============================================================================================
+
+    // INTERNAL MACROS =================================================================================================
+
+    // INTERNAL TYPES ==================================================================================================
+
+    // INTERNAL STATIC VARIABLES =======================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // The parameters of generator T: every field, with its @parameter's range and tooltip
+    template<type T>
+    private std::darray<GLT::script::field_info> parameters_of() {
+
+        mut std::darray<GLT::script::field_info> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            mut GLT::script::field_info info = GLT::script::field_info{
+                .name = std::string::from(f.name),
+                .kind = GLT::script::kind_of<ft>(),
+                .editable = true,
+            };
+            if compile_time (f.has<GLT::procmesh::parameter>()) {
+                GLT::procmesh::parameter about = f.annotation<GLT::procmesh::parameter>().expect("has");
+                info.min = about.min;
+                info.max = about.max;
+                info.step = about.step;
+                info.tooltip = std::string::from(about.tooltip);
+            }
+            out.push(move info);
+        }
+        return out;
+    }
+
+    // The settings of a node struct: its fields that aren't inputs, as parameters_of sees them
+    private template<type T>
+    std::darray<GLT::script::field_info> settings_of() {
+
+        mut std::darray<GLT::script::field_info> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (!f.has<GLT::procmesh::input>()) {
+                compile_time type ft = f.type;
+                mut GLT::script::field_info info = GLT::script::field_info{
+                    .name = std::string::from(f.name),
+                    .kind = GLT::script::kind_of<ft>(),
+                    .editable = true,
+                };
+                if compile_time (f.has<GLT::procmesh::parameter>()) {
+                    GLT::procmesh::parameter about = f.annotation<GLT::procmesh::parameter>().expect("has");
+                    info.min = about.min;
+                    info.max = about.max;
+                    info.step = about.step;
+                    info.tooltip = std::string::from(about.tooltip);
+                }
+                out.push(move info);
+            }
+        }
+        return out;
+    }
+
+
+    // The types of a node struct's settings, as settings_of lists them
+    private template<type T>
+    std::darray<std::string> setting_types() {
+
+        mut std::darray<std::string> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (!f.has<GLT::procmesh::input>()) {
+                compile_time type ft = f.type;
+                out.push(std::string::from(std::type_name<ft>()));
+            }
+        }
+        return out;
+    }
+
+
+    // The values of a node struct's settings made with their defaults
+    private template<type T>
+    std::darray<GLT::script::field_value> setting_defaults() {
+
+        T made = T{};
+        mut std::darray<GLT::script::field_value> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (!f.has<GLT::procmesh::input>()) {
+                compile_time type ft = f.type;
+                out.push(GLT::script::encode<ft>(f.name, f.get(made)));
+            }
+        }
+        return out;
+    }
+
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // "game::crate" as "crate"
+    private std::string last_part(std::str full) {
+
+        mut usize from = 0;
+        for (usize i : 0..full.length()) {
+            if (full.byte(i) == 58) { from = i + 1; }
+        }
+        return std::string::from(full.slice(from, full.length()));
+    }
+
+
+    // `text` without a comment at its end (a // outside quotes)
+    private std::str without_comment(std::str text) {
+
+        mut bool quoted = false;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c == 34) { quoted = !quoted; }
+            if (!quoted && c == 47 && i + 1 < text.length() && text.byte(i + 1) == 47) { return text.slice(0, i); }
+        }
+        return text;
+    }
+
+
+    // The numbers of "(a, b, c)", none when it isn't that
+    private std::option<std::darray<f32>> numbers_in(std::str text, usize wanted) {
+
+        std::str t = text.trim();
+        if (!t.starts_with("(") || !t.ends_with(")")) { return std::none; }
+        mut std::darray<f32> out = default;
+        for (std::str part : t.slice(1, t.length() - 1).split(',')) {
+            match (part.trim().parse<f32>()) {
+                std::some(v) => out.push(v),
+                std::none => return std::none,
+            }
+        }
+        if (out.length() != wanted) { return std::none; }
+        return std::some(move out);
+    }
+
+
+    // A name a module and a struct can have: small letters, digits and _ (capitals made small, others become one _,
+    // none at the end), not a digit first
+    private std::string identifier_of(std::str name) {
+
+        mut std::string out = default;
+        for (usize i : 0..name.length()) {
+            u8 c = name.byte(i);
+            bool letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+            bool digit = c >= 48 && c <= 57;
+            if (c >= 65 && c <= 90) {
+                usize at = cast<usize>(c - 65);
+                out.push_str("abcdefghijklmnopqrstuvwxyz".slice(at, at + 1));
+            } else if (letter || (digit && !out.is_empty())) { out.push_str(name.slice(i, i + 1)); }
+            else if (digit) {
+                out.push_str("_");
+                out.push_str(name.slice(i, i + 1));
+            } else if (!out.is_empty() && !out.as_str().ends_with("_")) { out.push_str("_"); }
+        }
+        mut std::str trimmed = out.as_str();
+        while (trimmed.ends_with("_")) { trimmed = trimmed.slice(0, trimmed.length() - 1); }
+        if (trimmed.is_empty()) { return std::string::from("mesh"); }
+        return std::string::from(trimmed);
+    }
+
+
+    // The folder above `file` that holds a project.edp, none when there is none
+    private std::option<std::filesystem::path> project_of(std::str file) {
+
+        mut std::filesystem::path at = std::filesystem::path::from(file).parent();
+        for (u32 i : 0..32) {
+            if (std::filesystem::exists(at / "project.edp")) { return std::some(move at); }
+            std::filesystem::path up = at.parent();
+            if (up.as_str() == at.as_str() || up.as_str().is_empty()) { return std::none; }
+            at = move up;
+        }
+        return std::none;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    void set_settings(mut T& made, std::span<GLT::script::field_value> values) {
+
+        for (GLT::script::field_value& v : values) {
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                if compile_time (!f.has<GLT::procmesh::input>()) {
+                    compile_time type ft = f.type;
+                    if (v.name.as_str() == f.name) { GLT::script::decode<ft>(v, mut f.get(mut made)); }
+                }
+            }
+        }
+    }
+
+
+    template<type T>
+    GLT::procmesh::generator_table table_of() {
+
+        std::fn_ptr<std::darray<GLT::script::field_value>()> defaults = []() -> std::darray<GLT::script::field_value> {
+
+            T made = T{};
+            mut std::darray<GLT::script::field_value> out = default;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                out.push(GLT::script::encode<ft>(f.name, f.get(made)));
+            }
+            return out;
+        };
+        GLT::procmesh::generator about = std::meta::annotation<GLT::procmesh::generator, T>().value_or(GLT::procmesh::generator{});
+        std::string name = if (about.name.is_empty()) { GLT::procmesh::last_part(std::type_name<T>()) } else { std::string::from(about.name) };
+        std::string description = std::string::from(about.description);
+        return GLT::procmesh::generator_table{
+            .name = move name,
+            .description = move description,
+            .parameters = GLT::procmesh::parameters_of<T>(),
+            .looks_around = about.looks_around,
+            .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
+            .defaults = defaults,
+            .build = [](std::span<GLT::script::field_value> values, std::raw_ptr<mut u8> context_at) -> GLT::procmesh::geometry {
+
+                mut T made = T{};
+                for (GLT::script::field_value& v : values) {
+                    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                        compile_time type ft = f.type;
+                        if (v.name.as_str() == f.name) { GLT::script::decode<ft>(v, mut f.get(mut made)); }
+                    }
+                }
+                mut GLT::procmesh::context& ctx = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::procmesh::context>>(context_at) };
+                return made.build(mut ctx);
+            },
+        };
+    }
+
+
+    template<type T>
+    GLT::procmesh::node_table node_table_of() {
+
+        std::fn_ptr<std::darray<GLT::script::field_value>()> defaults = []() -> std::darray<GLT::script::field_value> {
+            return GLT::procmesh::setting_defaults<T>();
+        };
+        GLT::procmesh::node about = std::meta::annotation<GLT::procmesh::node, T>().value_or(GLT::procmesh::node{});
+        mut std::darray<GLT::procmesh::node_input> inputs = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<GLT::procmesh::input>()) {
+                compile_time type ft = f.type;
+                GLT::procmesh::input marked = f.annotation<GLT::procmesh::input>().expect("has");
+                inputs.push(GLT::procmesh::node_input{ .name = std::string::from(f.name),
+                    .many = std::is_same<ft, std::darray<GLT::procmesh::geometry>>(), .kind = marked.kind });
+            }
+        }
+        return GLT::procmesh::node_table{
+            .name = if (about.name.is_empty()) { GLT::procmesh::last_part(std::type_name<T>()) } else { std::string::from(about.name) },
+            .category = std::string::from(about.category),
+            .description = std::string::from(about.description),
+            .inputs = move inputs,
+            .parameters = GLT::procmesh::settings_of<T>(),
+            .gives = about.gives,
+            .color = about.color,
+            .type_name = std::string::from(std::type_name<T>()),
+            .parameter_types = GLT::procmesh::setting_types<T>(),
+            .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
+            .defaults = defaults,
+            .build = [](std::span<GLT::script::field_value> values, std::raw_ptr<mut u8> inputs_at, std::raw_ptr<mut u8> context_at)
+                -> GLT::procmesh::geometry {
+
+                mut T made = T{};
+                GLT::procmesh::set_settings<T>(mut made, values);
+                mut std::darray<std::darray<GLT::procmesh::geometry>>& given = unsafe {
+                    *cast::reinterpret<std::raw_ptr<mut std::darray<std::darray<GLT::procmesh::geometry>>>>(inputs_at) };
+                mut usize at = 0;
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    if compile_time (f.has<GLT::procmesh::input>()) {
+                        compile_time type ft = f.type;
+                        if (at < given.length()) {
+                            if compile_time (std::is_same<ft, std::darray<GLT::procmesh::geometry>>()) {
+                                f.get(mut made) = std::take(mut given[at]);
+                            } else {
+                                if (!given[at].is_empty()) { f.get(mut made) = std::take(mut given[at][0]); }
+                            }
+                        }
+                        at += 1;
+                    }
+                }
+                mut GLT::procmesh::context& ctx = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::procmesh::context>>(context_at) };
+                return made.build(mut ctx);
+            },
+        };
+    }
+
+
+    template<type T>
+    GLT::procmesh::node_table code_table_of() {
+
+        std::fn_ptr<std::darray<GLT::script::field_value>()> defaults = []() -> std::darray<GLT::script::field_value> {
+            mut std::darray<GLT::script::field_value> out = GLT::procmesh::setting_defaults<T>();
+            out.push(GLT::script::encode<std::string>("group", std::string{}));
+            return out;
+        };
+        GLT::procmesh::code about = std::meta::annotation<GLT::procmesh::code, T>().value_or(GLT::procmesh::code{});
+        mut std::darray<GLT::script::field_info> settings = GLT::procmesh::settings_of<T>();
+        settings.push(GLT::script::field_info{ .name = std::string::from("group"), .kind = GLT::script::field_kind::text, .editable = true,
+            .tooltip = std::string::from("The elements it runs on (empty: all)") });
+        mut std::darray<std::string> types = GLT::procmesh::setting_types<T>();
+        types.push(std::string::from("std::string"));
+        mut std::darray<GLT::procmesh::node_input> inputs = default;
+        inputs.push(GLT::procmesh::node_input{ .name = std::string::from("in") });
+        std::string description = if (about.description.is_empty()) {
+            std::string::from(if (about.over == GLT::procmesh::owner::primitive) { "Code run for every primitive" } else { "Code run for every point" })
+        } else { std::string::from(about.description) };
+        return GLT::procmesh::node_table{
+            .name = if (about.name.is_empty()) { GLT::procmesh::last_part(std::type_name<T>()) } else { std::string::from(about.name) },
+            .category = std::string::from(about.category),
+            .description = move description,
+            .inputs = move inputs,
+            .parameters = move settings,
+            .type_name = std::string::from(std::type_name<T>()),
+            .parameter_types = move types,
+            .code = true,
+            .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
+            .defaults = defaults,
+            .build = [](std::span<GLT::script::field_value> values, std::raw_ptr<mut u8> inputs_at, std::raw_ptr<mut u8> context_at)
+                -> GLT::procmesh::geometry {
+
+                mut T made = T{};
+                GLT::procmesh::set_settings<T>(mut made, values);
+                mut std::string group = default;
+                for (GLT::script::field_value& v : values) {
+                    if (v.name.as_str() == "group") { GLT::script::decode<std::string>(v, mut group); }
+                }
+                mut std::darray<std::darray<GLT::procmesh::geometry>>& given = unsafe {
+                    *cast::reinterpret<std::raw_ptr<mut std::darray<std::darray<GLT::procmesh::geometry>>>>(inputs_at) };
+                GLT::procmesh::geometry g = if (!given.is_empty() && !given[0].is_empty()) { std::take(mut given[0][0]) }
+                    else { GLT::procmesh::geometry{} };
+                mut GLT::procmesh::context& ctx = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::procmesh::context>>(context_at) };
+                return GLT::procmesh::run_code<T>(move made, group.as_str(), move g, mut ctx);
+            },
+        };
+    }
+
+
+    template<type T>
+    GLT::procmesh::geometry run_node(T made, mut GLT::procmesh::context& ctx) {
+
+        mut T node = move made;
+        return node.build(mut ctx);
+    }
+
+
+    template<type T>
+    GLT::procmesh::geometry run_code(T made, std::str group, GLT::procmesh::geometry g, mut GLT::procmesh::context& ctx) {
+
+        mut T node = move made;
+        mut GLT::procmesh::geometry out = move g;
+        GLT::procmesh::code about = std::meta::annotation<GLT::procmesh::code, T>().value_or(GLT::procmesh::code{});
+        GLT::procmesh::owner over = if (about.over == GLT::procmesh::owner::primitive) { GLT::procmesh::owner::primitive }
+            else { GLT::procmesh::owner::point };
+        u32 count = out.count_of(over);
+        for (u32 i : 0..count) {
+            if (!group.is_empty() && !out.selected(over, group, i)) { continue; }
+            if ((i & 1023) == 0 && !ctx.check(1)) { break; }
+            node.run(mut out, i, mut ctx);
+        }
+        return out;
+    }
+
+
+    template<type R>
+    void register_all(mut R& registry) {
+
+        for compile_time (type t : std::meta::types_with<GLT::procmesh::generator>()) {
+            registry.add(GLT::procmesh::table_of<t>());
+        }
+        // core's own nodes are registered by core (register_builtin_nodes), not again with the caller's code
+        for compile_time (type t : std::meta::types_with<GLT::procmesh::node>()) {
+            if (!std::type_name<t>().starts_with("GLT::procmesh::")) { registry.add_node(GLT::procmesh::node_table_of<t>()); }
+        }
+        for compile_time (type t : std::meta::types_with<GLT::procmesh::code>()) {
+            if (!std::type_name<t>().starts_with("GLT::procmesh::")) { registry.add_node(GLT::procmesh::code_table_of<t>()); }
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::static_str value_kind_name(GLT::procmesh::value_kind kind) {
+
+        return std::meta::name_of(kind);
+    }
+
+
+    GLT::script::field_kind setting_field_kind(GLT::procmesh::value_kind kind) {
+
+        return match (kind) {
+            GLT::procmesh::value_kind::integer => GLT::script::field_kind::integer,
+            GLT::procmesh::value_kind::truth => GLT::script::field_kind::boolean,
+            GLT::procmesh::value_kind::vector => GLT::script::field_kind::vec3,
+            GLT::procmesh::value_kind::text => GLT::script::field_kind::text,
+            _ => GLT::script::field_kind::number,
+        };
+    }
+
+
+    std::option<GLT::procmesh::value_kind> setting_value_kind(GLT::script::field_kind kind) {
+
+        if (kind == GLT::script::field_kind::number) { return std::some(GLT::procmesh::value_kind::number); }
+        if (kind == GLT::script::field_kind::integer) { return std::some(GLT::procmesh::value_kind::integer); }
+        if (kind == GLT::script::field_kind::boolean) { return std::some(GLT::procmesh::value_kind::truth); }
+        if (kind == GLT::script::field_kind::vec2 || kind == GLT::script::field_kind::vec3 || kind == GLT::script::field_kind::vec4) {
+            return std::some(GLT::procmesh::value_kind::vector);
+        }
+        if (kind == GLT::script::field_kind::text) { return std::some(GLT::procmesh::value_kind::text); }
+        return std::none;
+    }
+
+
+    bool is_value_kind(GLT::procmesh::value_kind kind) {
+
+        return kind == GLT::procmesh::value_kind::number || kind == GLT::procmesh::value_kind::integer || kind == GLT::procmesh::value_kind::truth
+            || kind == GLT::procmesh::value_kind::vector || kind == GLT::procmesh::value_kind::text;
+    }
+
+
+    void end_build(std::shared_ptr<GLT::procmesh::build_watch>& watch) {
+
+        _ = (*watch).running.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
+    }
+
+
+    std::result<GLT::procmesh::geometry, std::string> run(GLT::procmesh::generator_table& table, std::span<GLT::script::field_value> values,
+        mut GLT::procmesh::context& ctx) {
+
+        GLT::procmesh::geometry made = match (table.program) {
+            std::some(p) => (*p).build(values, mut ctx),
+            std::none => unsafe { (table.build)(values, cast::reinterpret<std::raw_ptr<mut u8>>(&ctx)) },
+        };
+        ctx.mark("end");
+        if (ctx.stopped != GLT::procmesh::stop_reason::none) {
+            return std::error(std::format(f"{table.name.as_str()}: {ctx.message.as_str()}"));
+        }
+        match (made.problem()) {
+            std::some(p) => return std::error(std::format(f"{table.name.as_str()} made geometry out of step: {p.as_str()}")),
+            std::none => {},
+        }
+        return std::ok(move made);
+    }
+
+
+    std::darray<GLT::script::field_value> values_of(GLT::procmesh::generator_table& table, GLT::procmesh::recipe_asset& asset,
+        mut std::darray<std::string>& problems) {
+
+        mut std::darray<GLT::script::field_value> out = default;
+        for (GLT::procmesh::recipe_value& given : asset.values) {
+            mut std::option<GLT::script::field_kind> kind = std::none;
+            for (GLT::script::field_info& p : table.parameters) {
+                if (p.name.as_str() == given.name.as_str()) { kind = std::some(p.kind); }
+            }
+            std::str n = given.name.as_str();
+            std::str t = given.text.as_str().trim();
+            match (kind) {
+                std::none => {
+                    problems.push(std::format(f"{table.name.as_str()} has no parameter {n}"));
+                    continue;
+                },
+                std::some(k) => {
+                    mut bool read = true;
+                    if (k == GLT::script::field_kind::number) {
+                        match (t.parse<f64>()) {
+                            std::some(v) => out.push(GLT::script::encode<f64>(n, v)),
+                            std::none => { read = false; },
+                        }
+                    } else if (k == GLT::script::field_kind::integer) {
+                        match (t.parse<i64>()) {
+                            std::some(v) => out.push(GLT::script::encode<i64>(n, v)),
+                            std::none => { read = false; },
+                        }
+                    } else if (k == GLT::script::field_kind::boolean) {
+                        if (t == "true" || t == "false") { out.push(GLT::script::encode<bool>(n, t == "true")); } else { read = false; }
+                    } else if (k == GLT::script::field_kind::vec2) {
+                        match (GLT::procmesh::numbers_in(t, 2)) {
+                            std::some(v) => out.push(GLT::script::encode<std::math::vec2>(n, std::math::vec2::make(v[0], v[1]))),
+                            std::none => { read = false; },
+                        }
+                    } else if (k == GLT::script::field_kind::vec3) {
+                        match (GLT::procmesh::numbers_in(t, 3)) {
+                            std::some(v) => out.push(GLT::script::encode<std::math::vec3>(n, std::math::vec3::make(v[0], v[1], v[2]))),
+                            std::none => { read = false; },
+                        }
+                    } else if (k == GLT::script::field_kind::vec4) {
+                        match (GLT::procmesh::numbers_in(t, 4)) {
+                            std::some(v) => out.push(GLT::script::encode<std::math::vec4>(n, std::math::vec4::make(v[0], v[1], v[2], v[3]))),
+                            std::none => { read = false; },
+                        }
+                    } else if (k == GLT::script::field_kind::text) {
+                        // quoted as the files write them, or as typed (a name like top)
+                        if (t.length() >= 2 && t.starts_with("\"") && t.ends_with("\"")) {
+                            std::string inner = std::string::from(t.slice(1, t.length() - 1));
+                            out.push(GLT::script::encode<std::string>(n, inner));
+                        } else { out.push(GLT::script::encode<std::string>(n, std::string::from(t))); }
+                    } else {
+                        problems.push(std::format(f"{n} of {table.name.as_str()} can't be set in an asset"));
+                        continue;
+                    }
+                    if (!read) { problems.push(std::format(f"{n} = {t} doesn't read as its kind")); }
+                },
+            }
+        }
+        return out;
+    }
+
+
+    std::option<std::string> text_of(GLT::script::field_value& v) {
+
+        if (v.kind == GLT::script::field_kind::number) {
+            mut f64 x = 0.0;
+            GLT::script::decode<f64>(v, mut x);
+            return std::some(GLT::graph::number_text(x));
+        }
+        if (v.kind == GLT::script::field_kind::integer) {
+            mut i64 x = 0;
+            GLT::script::decode<i64>(v, mut x);
+            return std::some(std::format(f"{x}"));
+        }
+        if (v.kind == GLT::script::field_kind::boolean) {
+            mut bool x = false;
+            GLT::script::decode<bool>(v, mut x);
+            return std::some(std::string::from(if (x) { "true" } else { "false" }));
+        }
+        if (v.kind == GLT::script::field_kind::vec2) {
+            mut std::math::vec2 x = default;
+            GLT::script::decode<std::math::vec2>(v, mut x);
+            return std::some(std::format(f"({GLT::graph::number_text(cast<f64>(x.x)).as_str()}, {GLT::graph::number_text(cast<f64>(x.y)).as_str()})"));
+        }
+        if (v.kind == GLT::script::field_kind::vec3) {
+            mut std::math::vec3 x = default;
+            GLT::script::decode<std::math::vec3>(v, mut x);
+            return std::some(std::format(f"({GLT::graph::number_text(cast<f64>(x.x)).as_str()}, {GLT::graph::number_text(cast<f64>(x.y)).as_str()}, {GLT::graph::number_text(cast<f64>(x.z)).as_str()})"));
+        }
+        if (v.kind == GLT::script::field_kind::vec4) {
+            mut std::math::vec4 x = default;
+            GLT::script::decode<std::math::vec4>(v, mut x);
+            return std::some(std::format(f"({GLT::graph::number_text(cast<f64>(x.x)).as_str()}, {GLT::graph::number_text(cast<f64>(x.y)).as_str()}, {GLT::graph::number_text(cast<f64>(x.z)).as_str()}, {GLT::graph::number_text(cast<f64>(x.w)).as_str()})"));
+        }
+        if (v.kind == GLT::script::field_kind::text) {
+            mut std::string x = default;
+            GLT::script::decode<std::string>(v, mut x);
+            return std::some(std::format(f"\"{x.as_str()}\""));
+        }
+        return std::none;
+    }
+
+
+    std::result<GLT::procmesh::recipe_asset, GLT::procmesh::recipe_problem> parse_recipe(std::str text) {
+
+        mut GLT::procmesh::recipe_asset out = GLT::procmesh::recipe_asset{};
+        mut std::string block = default;            // "" between blocks
+        mut bool any_block = false;
+        mut u32 line = 0;
+        for (std::str raw : text.split('\n')) {
+            line += 1;
+            std::str whole = raw.trim();
+            if (!any_block && (whole.is_empty() || whole.starts_with("//"))) {
+                out.header.push_str(raw);
+                out.header.push_str("\n");
+                continue;
+            }
+            std::str l = GLT::procmesh::without_comment(raw).trim();
+            if (l.is_empty()) { continue; }
+            if (block.is_empty()) {
+                if (!l.ends_with("{")) {
+                    return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"expected a block, found [{l}]") });
+                }
+                std::str name = l.slice(0, l.length() - 1).trim();
+                if (name != "procedural_mesh" && name != "parameters") {
+                    return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"there is no block [{name}]") });
+                }
+                block = std::string::from(name);
+                any_block = true;
+                continue;
+            }
+            if (l == "}") {
+                block = std::string{};
+                continue;
+            }
+            mut std::str entry = l;
+            if (entry.ends_with(";")) { entry = entry.slice(0, entry.length() - 1); }
+            usize at = match (entry.find("=")) {
+                std::some(i) => i,
+                std::none => return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"expected name = value, found [{l}]") }),
+            };
+            std::str key = entry.slice(0, at).trim();
+            std::str value = entry.slice(at + 1, entry.length()).trim();
+            if (block.as_str() == "parameters") {
+                out.values.push(GLT::procmesh::recipe_value{ .name = std::string::from(key), .text = std::string::from(value) });
+            } else if (key == "generator") {
+                if (value.length() < 2 || !value.starts_with("\"") || !value.ends_with("\"")) {
+                    return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::string::from("the generator's name is a text in quotes") });
+                }
+                out.generator = std::string::from(value.slice(1, value.length() - 1));
+            } else if (key == "seed") {
+                match (value.parse<u64>()) {
+                    std::some(s) => { out.seed = s; },
+                    std::none => return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"seed = {value} isn't a whole number") }),
+                }
+            } else {
+                return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"procedural_mesh has no setting [{key}]") });
+            }
+        }
+        if (!block.is_empty()) {
+            return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"the block {block.as_str()} isn't closed") });
+        }
+        if (out.generator.is_empty()) {
+            return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::string::from("procedural_mesh names no generator") });
+        }
+        return std::ok(move out);
+    }
+
+
+    std::string write_recipe(GLT::procmesh::recipe_asset& asset) {
+
+        mut std::string out = asset.header.clone();
+        out.push_str(std::format(f"procedural_mesh {{\n    generator = \"{asset.generator.as_str()}\";\n    seed = {asset.seed};\n}}\n").as_str());
+        if (!asset.values.is_empty()) {
+            out.push_str("parameters {\n");
+            for (GLT::procmesh::recipe_value& v : asset.values) {
+                out.push_str(std::format(f"    {v.name.as_str()} = {v.text.as_str()};\n").as_str());
+            }
+            out.push_str("}\n");
+        }
+        return out;
+    }
+
+
+    void register_recipe_templates(mut GLT::asset::template_registry& templates) {
+
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Procedural mesh (Edax)"),
+            .extension = std::string::from(GLT::procmesh::recipe_extension),
+            .note = std::string::from("A mesh made by Edax code of the game: the asset with its parameters, and code/src/mesh/<name>.ed to write the recipe in"),
+            .category = std::string::from("Meshes"),
+            .color = 0xc8a040,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                std::filesystem::path project = match (GLT::procmesh::project_of(file)) {
+                    std::some(p) => p.clone(),
+                    std::none => return std::error(std::string::from("the asset isn't inside a project (no project.edp above it)")),
+                };
+                std::filesystem::path code = project / "code";
+                if (!std::filesystem::exists(code / "build.ed")) {
+                    return std::error(std::string::from("the project has no game code yet: make a script first (Content › New script), then the procedural mesh"));
+                }
+                std::filesystem::path leaf = std::filesystem::path::from(file);
+                std::str stem = leaf.stem();
+                std::string name = GLT::procmesh::identifier_of(stem);
+                std::filesystem::path folder = code / "src" / "mesh";
+                std::filesystem::path header = folder / std::format(f"{name.as_str()}.edh").as_str();
+                std::filesystem::path body = folder / std::format(f"{name.as_str()}.ed").as_str();
+                if (std::filesystem::exists(header) || std::filesystem::exists(body)) {
+                    return std::error(std::format(f"code/src/mesh/{name.as_str()}.ed is there already: name the asset differently"));
+                }
+                if (std::filesystem::create_directories(folder).is_error()) { return std::error(std::format(f"{folder.as_str()} can't be made")); }
+                std::string header_text = std::format(f"import std;\nimport engine::procmesh::geometry;\nimport engine::procmesh::recipe;\n\n\n\n// FORWARD DECLARATIONS ================================================================================================\n\nnamespace game {{\n\n    // TYPES ===========================================================================================================\n\n    // {name.as_str()}: the recipe of content's {stem}.gpmesh. Its fields are the parameters (the asset sets them, the\n    // game can too); build makes the geometry\n    @GLT::procmesh::generator{{ .name = \"{name.as_str()}\", .description = \"\" }}\n    struct {name.as_str()} {{\n\n        @GLT::procmesh::parameter{{ .min = 0.1, .max = 10.0, .tooltip = \"How big it is (m)\" }}\n        f32 size = 1.0;\n\n        @GLT::procmesh::parameter{{ .min = 0.0, .max = 5.0, .tooltip = \"How far the top is pushed up (m)\" }}\n        f32 raise = 0.5;\n\n        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);\n    }}\n\n}}\n");
+                std::string body_text = std::format(f"import std;\nimport engine::procmesh::geometry;\nimport engine::procmesh::ops;\nimport engine::procmesh::recipe;\n\n\n\nnamespace game {{\n\n    // CLASS IMPLEMENTATION ============================================================================================\n\n    struct {name.as_str()} {{\n\n        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {{\n\n            mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(size, size, size));\n            _ = GLT::procmesh::group_by_normal(mut g, \"top\", std::math::vec3::unit_y(), 10.0);\n            GLT::procmesh::extrude(mut g, \"top\", GLT::procmesh::extrude_settings{{ .distance = raise, .inset = 0.0 }});\n            GLT::procmesh::normals(mut g, 30.0);\n            GLT::procmesh::uv_box(mut g, 1.0);\n            return g;\n        }}\n    }}\n\n}}\n");
+                if (std::filesystem::write_text(header, header_text.as_str()).is_error()) { return std::error(std::format(f"{header.as_str()} can't be written")); }
+                if (std::filesystem::write_text(body, body_text.as_str()).is_error()) { return std::error(std::format(f"{body.as_str()} can't be written")); }
+                GLT::procmesh::recipe_asset asset = GLT::procmesh::recipe_asset{
+                    .header = std::format(f"// A procedural mesh: made by the generator \"{name.as_str()}\" of the game code (code/src/mesh/{name.as_str()}.ed)\n"),
+                    .generator = name.clone(),
+                    .seed = 1,
+                };
+                if (std::filesystem::write_text(leaf, GLT::procmesh::write_recipe(asset).as_str()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct context {
+
+        static GLT::procmesh::context make(u64 seed) {
+
+            mut GLT::procmesh::context out = GLT::procmesh::context{ .seed = seed };
+            out.started = std::time::instant::now();
+            out.last_mark = 0.0;
+            return out;
+        }
+
+
+        std::math::random random(std::str key) { return std::math::random::make(seed).split(key); }
+
+
+        bool check(u64 count) mut {
+
+            if (stopped != GLT::procmesh::stop_reason::none) { return false; }
+            steps += count;
+            if (steps > step_limit) {
+                stopped = GLT::procmesh::stop_reason::steps;
+                message = std::format(f"stopped after {steps} steps (the limit is {step_limit}): a loop that doesn't end?");
+                return false;
+            }
+            // the clock and the cancel flag every 1024 steps, not every one
+            if ((steps & 1023) < count || count >= 1024) {
+                if (time_limit > 0.0 && elapsed() > time_limit) {
+                    stopped = GLT::procmesh::stop_reason::time;
+                    message = std::format(f"stopped after {elapsed()} s (the limit is {time_limit} s)");
+                    return false;
+                }
+                bool asked = match (cancel) {
+                    std::some(flag) => (*flag).load(std::memory_order::relaxed),
+                    std::none => false,
+                } || match (watch) {
+                    std::some(w) => (*w).halt.load(std::memory_order::relaxed),
+                    std::none => false,
+                };
+                if (asked) {
+                    stopped = GLT::procmesh::stop_reason::cancelled;
+                    message = std::string::from("cancelled");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+
+        bool is_stopped() { return stopped != GLT::procmesh::stop_reason::none; }
+
+
+        void fail(std::str why) mut {
+
+            if (stopped != GLT::procmesh::stop_reason::none) { return; }
+            stopped = GLT::procmesh::stop_reason::failed;
+            message = std::string::from(why);
+        }
+
+
+        void mark(std::str name) mut {
+
+            f64 now = elapsed();
+            marks.push(GLT::procmesh::timing_mark{ .name = std::string::from(name), .seconds = now - last_mark });
+            last_mark = now;
+        }
+
+
+        f64 elapsed() { return started.elapsed().as_seconds_f64(); }
+    }
+
+
+    class generator_registry {
+    public:
+
+        static GLT::procmesh::generator_registry make() { return GLT::procmesh::generator_registry{}; }
+
+
+        void add(GLT::procmesh::generator_table table) mut {
+
+            for (mut GLT::procmesh::generator_table& t : tables.as_mut_span()) {
+                if (t.name.as_str() == table.name.as_str()) {
+                    t = move table;
+                    changes += 1;
+                    return;
+                }
+            }
+            tables.push(move table);
+            changes += 1;
+        }
+
+
+        std::option<GLT::procmesh::generator_table&> find(std::str name) {
+
+            for (GLT::procmesh::generator_table& t : tables.as_span()) {
+                if (t.name.as_str() == name) { return std::some(t); }
+            }
+            return std::none;
+        }
+
+
+        std::span<GLT::procmesh::generator_table> entries() { return tables.as_span(); }
+
+
+        void add_node(GLT::procmesh::node_table table) mut {
+
+            for (mut GLT::procmesh::node_table& t : node_tables.as_mut_span()) {
+                if (t.name.as_str() == table.name.as_str()) {
+                    t = move table;
+                    changes += 1;
+                    return;
+                }
+            }
+            node_tables.push(move table);
+            changes += 1;
+        }
+
+
+        std::option<GLT::procmesh::node_table&> find_node(std::str name) {
+
+            for (GLT::procmesh::node_table& t : node_tables.as_span()) {
+                if (t.name.as_str() == name) { return std::some(t); }
+            }
+            return std::none;
+        }
+
+
+        std::span<GLT::procmesh::node_table> nodes() { return node_tables.as_span(); }
+
+        u64 generation() { return changes; }
+
+
+        std::shared_ptr<GLT::procmesh::build_watch> begin_build() mut {
+
+            std::shared_ptr<GLT::procmesh::build_watch> w = watched();
+            _ = (*w).running.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
+            return w;
+        }
+
+
+        template<type F>
+        usize forget_code(F owns) mut {
+
+            mut bool any = false;
+            for (GLT::procmesh::generator_table& t : tables.as_span()) { if (owns(t.owner)) { any = true; } }
+            for (GLT::procmesh::node_table& t : node_tables.as_span()) { if (owns(t.owner)) { any = true; } }
+            if (any) { wait_for_builds(); }
+            usize before = tables.length() + node_tables.length();
+            tables.retain([&owns](GLT::procmesh::generator_table& t) { return !owns(t.owner); });
+            node_tables.retain([&owns](GLT::procmesh::node_table& t) { return !owns(t.owner); });
+            usize gone = before - tables.length() - node_tables.length();
+            if (gone > 0) { changes += 1; }
+            return gone;
+        }
+
+    private:
+
+        std::darray<GLT::procmesh::generator_table> tables = default;
+        std::darray<GLT::procmesh::node_table>      node_tables = default;
+        u64                                         changes = 0;
+        std::option<std::shared_ptr<GLT::procmesh::build_watch>> watch = std::none;  // made by the first build
+
+
+        // The watch of the builds, made the first time
+        std::shared_ptr<GLT::procmesh::build_watch> watched() mut {
+
+            match (watch) {
+                std::some(w) => { return w.clone(); },
+                std::none => {},
+            }
+            std::shared_ptr<GLT::procmesh::build_watch> made = std::shared_ptr<GLT::procmesh::build_watch>::make(
+                GLT::procmesh::build_watch{});
+            watch = std::some(made.clone());
+            return made;
+        }
+
+
+        // The running builds stopped, and waited for (at most 30 s: one that never checks is left alone then)
+        void wait_for_builds() mut {
+
+            std::shared_ptr<GLT::procmesh::build_watch> w = match (watch) {
+                std::some(x) => x.clone(),
+                std::none => return,
+            };
+            if ((*w).running.load(std::memory_order::sequentially_consistent) == 0) { return; }
+            (*w).halt.store(true, std::memory_order::sequentially_consistent);
+            std::time::instant start = std::time::instant::now();
+            while ((*w).running.load(std::memory_order::sequentially_consistent) > 0
+                && start.elapsed().as_seconds_f64() < 30.0) {
+                std::thread::sleep(std::time::duration::milliseconds(1));
+            }
+            if ((*w).running.load(std::memory_order::sequentially_consistent) > 0) {
+                std::log::warn(f"a procedural mesh build didn't stop within 30 s while its code unloads");
+            }
+            (*w).halt.store(false, std::memory_order::sequentially_consistent);
+        }
+    }
+
+}
