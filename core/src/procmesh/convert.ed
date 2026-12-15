@@ -1427,9 +1427,11 @@ namespace GLT::procmesh {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::result<GLT::procmesh::edax_recipe, std::string> graph_to_edax(GLT::procmesh::graph_asset& asset,
+    std::result<GLT::procmesh::edax_recipe, std::string> graph_to_edax(GLT::procmesh::graph_asset& given,
         GLT::procmesh::generator_registry& registry, std::str name, GLT::procmesh::convert_settings& settings) {
 
+        // reroutes are points links pass through: written as the links joined past them
+        GLT::procmesh::graph_asset asset = GLT::procmesh::without_reroutes(given);
         std::string generator = GLT::procmesh::edax_name(name);
         mut std::option<u64> start = std::none;
         for (GLT::procmesh::graph_node& n : asset.nodes) { if (n.kind.as_str() == GLT::procmesh::start_node && start.is_none()) { start = std::some(n.id); } }
@@ -1439,8 +1441,17 @@ namespace GLT::procmesh {
             if (n.kind.as_str() == GLT::procmesh::operation_node_kind) {
                 return std::error(std::format(f"{asset.title_of(n.id).as_str()}: an operation node isn't written as Edax yet (a math node is)"));
             }
+            if (n.kind.as_str() == GLT::procmesh::vector_node_kind) {
+                GLT::procmesh::data_type typed = GLT::procmesh::vector_type_of(n);
+                if (typed.shape != GLT::procmesh::vector_shape::vec3 || typed.element != GLT::procmesh::scalar_type::t_f32) {
+                    return std::error(std::format(f"{asset.title_of(n.id).as_str()}: a vector node of another type than vec3<f32> isn't written as Edax yet"));
+                }
+            }
             if (n.kind.as_str() == GLT::procmesh::list_node_kind) {
                 return std::error(std::format(f"{asset.title_of(n.id).as_str()}: a list node isn't written as Edax yet (a math node with append(), set() or remove() is)"));
+            }
+            if (n.kind.as_str() == "spline_point") {
+                return std::error(std::format(f"{asset.title_of(n.id).as_str()}: a spline point node isn't written as Edax yet (write the points on the spline node)"));
             }
         }
         for (GLT::procmesh::graph_link& l : asset.links) {

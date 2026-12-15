@@ -881,6 +881,22 @@ void curves_and_edits() {
         else f"handles up arch the middle to 0.75 ({arched.points[2].y})";
     GLT::procmesh::curve loop = GLT::procmesh::bezier(bezier_stops.as_span(), up_in.as_span(), up_out.as_span(), 4, true);
     run_time check (loop.closed && loop.points.length() == 8) else f"a closed spline: two segments, the last back to the first ({loop.points.length()})";
+    // spline points: collinear turns the in handle away from the out handle (its own length kept), equal magnitude makes
+    // it as long; the in handle leading, the out handle follows
+    GLT::procmesh::spline_point bent = GLT::procmesh::spline_point{ .handle_in = std::math::vec3::make(0.0, 2.0, 0.0), .handle_out = std::math::vec3::make(1.0, 0.0, 0.0) };
+    run_time check (std::math::length(GLT::procmesh::held_together(bent, 2).handle_in - std::math::vec3::make(-2.0, 0.0, 0.0)) < 1.0e-5) else "collinear: the in handle turned round";
+    GLT::procmesh::spline_point matched = GLT::procmesh::spline_point{ .handle_in = std::math::vec3::make(0.0, 2.0, 0.0), .handle_out = std::math::vec3::make(1.0, 0.0, 0.0),
+        .equal_magnitude = true };
+    run_time check (std::math::length(GLT::procmesh::held_together(matched, 2).handle_in - std::math::vec3::make(-1.0, 0.0, 0.0)) < 1.0e-5) else "both: the out handle turned round";
+    GLT::procmesh::spline_point loose = GLT::procmesh::spline_point{ .handle_in = std::math::vec3::make(0.0, 2.0, 0.0), .handle_out = std::math::vec3::make(1.0, 0.0, 0.0),
+        .collinear = false, .equal_magnitude = true };
+    run_time check (std::math::length(GLT::procmesh::held_together(loose, 2).handle_in - std::math::vec3::make(0.0, 1.0, 0.0)) < 1.0e-5) else "equal: as long, its own way";
+    run_time check (std::math::length(GLT::procmesh::held_together(loose, 1).handle_out - std::math::vec3::make(2.0, 0.0, 0.0)) < 1.0e-5) else "the in handle leading";
+    std::darray<GLT::procmesh::spline_point> free_points = std::darray<GLT::procmesh::spline_point>::from([
+        GLT::procmesh::spline_point{ .point = bezier_stops[0], .handle_in = up_in[0], .handle_out = up_out[0], .collinear = false },
+        GLT::procmesh::spline_point{ .point = bezier_stops[1], .handle_in = up_in[1], .handle_out = up_out[1], .collinear = false }]);
+    GLT::procmesh::curve through = GLT::procmesh::spline_through(free_points.as_span(), 4, false);
+    run_time check (through.points.length() == 5 && std::math::length(through.points[2] - arched.points[2]) < 1.0e-5) else "free spline points: bezier's curve";
 
     // curves: a spline goes through its points, resampling spaces them evenly, frames stay square
     std::array<std::math::vec3, 4> knots = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(2.0, 1.0, 0.0),
@@ -1037,6 +1053,58 @@ void curves_and_edits() {
     run_time check (pipe.primitive_count() == 64 * 511 + 2 && closed_and_consistent(fine_hull)) else "the long ones";
 }
 
+// Handles that flow on their own, and a surface through a network of curves
+void networks() {
+
+    // three points on a line without handles: collinear handles along the line, a third of the way to each neighbour
+    std::darray<GLT::procmesh::spline_point> bare = std::darray<GLT::procmesh::spline_point>::from([
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(0.0, 0.0, 0.0) },
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(1.0, 0.0, 0.0) },
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(3.0, 0.0, 0.0) }]);
+    std::darray<GLT::procmesh::spline_point> flowed = GLT::procmesh::flowing(bare.as_span(), false);
+    run_time check (std::math::length(flowed[1].handle_in - std::math::vec3::make(-1.0 / 3.0, 0.0, 0.0)) < 1.0e-5
+        && std::math::length(flowed[1].handle_out - std::math::vec3::make(2.0 / 3.0, 0.0, 0.0)) < 1.0e-5) else "the middle's handles flow along the line";
+    run_time check (std::math::length(flowed[0].handle_out - std::math::vec3::make(1.0 / 3.0, 0.0, 0.0)) < 1.0e-5) else "an end mirrors its one neighbour";
+    GLT::procmesh::curve straight = GLT::procmesh::spline_through(bare.as_span(), 4, false);
+    mut bool on_line = true;
+    for (std::math::vec3 q : straight.points) { if (q.y.abs() > 1.0e-5 || q.z.abs() > 1.0e-5) { on_line = false; } }
+    run_time check (on_line && straight.points.length() == 9) else "points on a line make a straight spline";
+    // only an out handle set: the in handle follows it on its line, as long as a third of the way back
+    std::darray<GLT::procmesh::spline_point> leading = std::darray<GLT::procmesh::spline_point>::from([
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(0.0, 0.0, 0.0) },
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(3.0, 0.0, 0.0), .handle_out = std::math::vec3::make(0.0, 2.0, 0.0) },
+        GLT::procmesh::spline_point{ .point = std::math::vec3::make(6.0, 0.0, 0.0) }]);
+    std::darray<GLT::procmesh::spline_point> followed = GLT::procmesh::flowing(leading.as_span(), false);
+    run_time check (std::math::length(followed[1].handle_in - std::math::vec3::make(0.0, -1.0, 0.0)) < 1.0e-5) else "the in handle follows the out handle";
+
+    // a flat network: two stringers along x, three ribs along z, meeting at their points
+    std::array<std::math::vec3, 3> near_side = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0), std::math::vec3::make(2.0, 0.0, 0.0)];
+    std::array<std::math::vec3, 3> far_side = [std::math::vec3::make(0.0, 0.0, 1.0), std::math::vec3::make(1.0, 0.0, 1.0), std::math::vec3::make(2.0, 0.0, 1.0)];
+    std::darray<GLT::procmesh::curve> stringers = std::darray<GLT::procmesh::curve>::from([
+        GLT::procmesh::polyline(near_side.as_span(), false), GLT::procmesh::polyline(far_side.as_span(), false)]);
+    mut std::darray<GLT::procmesh::curve> ribs = default;
+    for (usize k : 0..3) {
+        std::array<std::math::vec3, 2> rib_points = [near_side[k], far_side[k]];
+        ribs.push(GLT::procmesh::polyline(rib_points.as_span(), false));
+    }
+    GLT::procmesh::geometry sheet = GLT::procmesh::network_surface(stringers.as_span(), ribs.as_span(), 2, 2, false).expect("a network that meets");
+    run_time check (sheet.point_count() == 15 && sheet.primitive_count() == 8) else f"5 by 3 points, 8 quads ({sheet.point_count()} points)";
+    mut bool flat = true;
+    mut bool has_middle = false;
+    for (std::math::vec3 q : sheet.positions) {
+        if (q.y.abs() > 1.0e-5 || q.x < -1.0e-5 || q.x > 2.0 + 1.0e-5 || q.z < -1.0e-5 || q.z > 1.0 + 1.0e-5) { flat = false; }
+        if (std::math::length(q - std::math::vec3::make(1.0, 0.0, 0.5)) < 1.0e-5) { has_middle = true; }
+    }
+    run_time check (flat && has_middle) else "the surface fills the network";
+    // a rib lifted away: it doesn't meet the stringers
+    std::array<std::math::vec3, 2> lifted_points = [std::math::vec3::make(1.0, 5.0, 0.0), std::math::vec3::make(1.0, 5.0, 1.0)];
+    ribs[1] = GLT::procmesh::polyline(lifted_points.as_span(), false);
+    run_time check (GLT::procmesh::network_surface(stringers.as_span(), ribs.as_span(), 2, 2, false).is_error()) else "curves that don't meet";
+    std::darray<GLT::procmesh::curve> one_rib = std::darray<GLT::procmesh::curve>::from([ribs[0].clone()]);
+    run_time check (GLT::procmesh::network_surface(stringers.as_span(), one_rib.as_span(), 2, 2, false).is_error()) else "too few ribs";
+}
+
+
 i32 main() {
 
     geometry_basics();
@@ -1047,6 +1115,7 @@ i32 main() {
     on_entities();
     looking_around();
     curves_and_edits();
+    networks();
     speed();
     std::println("procmesh_test: passed");
     return 0;

@@ -620,7 +620,7 @@ namespace GLT::editor {
         f64                                         seconds = 0.0;
         u64                                         steps = 0;
         std::darray<GLT::procmesh::timing_mark>     marks = default;
-        // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost node's edges
+        // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost nodes' edges
         std::option<GLT::procmesh::graph_cache>     cache = std::none;
         std::darray<GLT::graph::node_report>        reports = default;
         std::darray<GLT::procmesh::node_trace>      traces = default;   // what each node read and gave

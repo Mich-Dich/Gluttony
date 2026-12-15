@@ -210,8 +210,9 @@ namespace GLT::editor {
                 if (chosen != before) { settings.set_field_text(i, f, about.choices[chosen].as_str()); }
             },
             GLT::settings::field_control::slider => {
-                mut f32 v = cast::round<f32>(now.as_str().parse<f64>().value_or(0.0));
-                if (inner.width(std::ui::px(360.0)).slider("", mut v, cast::round<f32>(about.min), cast::round<f32>(about.max))) {
+                // the number field the graphs use: dragged, or typed after a double click, kept in its range
+                mut f64 v = now.as_str().parse<f64>().value_or(0.0);
+                if (inner.width(std::ui::px(200.0)).number("", mut v, about.min, about.max)) {
                     std::string text = if (about.whole) { std::format(f"{cast::saturate<i64>(v.round())}") } else { std::format(f"{v}") };
                     settings.set_field_text(i, f, text.as_str());
                 }

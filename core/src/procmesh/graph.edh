@@ -39,6 +39,8 @@ import asset::templates;
 //         seed = 1;
 //         display = 4;
 //     }
+//
+// (`ghost = 3;` or `ghost = (3, 5, 8);`: the nodes the editor draws faintly with the one it displays)
 //     parameter height {
 //         type = f32;
 //         value = 1.2;
@@ -110,8 +112,10 @@ namespace GLT::procmesh {
 
     // A link from a node's output (`output`: its index; most nodes have one) to an input of another node (by the
     // input's index), or its value to a setting (by name); links into an input that takes any number come in the order
-    // they are listed. `part` takes one part of a vector output (1 x, 2 y, 3 z, 4 w; 0 all of it: `link 5.0.y -> 7.a;`),
-    // and a setting written `size.x` takes the value into that part of the setting (its other parts as written)
+    // they are listed. `part` takes one part of an output (types' part_names: a vector's 1 x, 2 y, 3 z, 4 w, a spline
+    // point's 1 point … 5 equal_magnitude; 0 all of it: `link 5.0.y -> 7.a;`, `link 9.0.handle_in -> 7.b;`), and a
+    // setting written `size.x` (or `item.handle_out`) takes the value into that part of the setting (its other parts as
+    // written)
     struct graph_link {
 
         u64                                         from = 0;
@@ -177,7 +181,7 @@ namespace GLT::procmesh {
         u64                                         seed = 1;
         u64                                         node_limit = GLT::graph::default_node_limit;
         u64                                         display = 0;            // the node the editor shows
-        u64                                         ghost = 0;              // a node the editor draws faintly over it (0: none)
+        std::darray<u64>                            ghosts = default;       // the nodes the editor draws faintly over it
         std::darray<GLT::procmesh::graph_parameter> parameters = default;
         std::darray<GLT::procmesh::graph_variable>  variables = default;
         std::darray<GLT::procmesh::graph_node>      nodes = default;
@@ -337,6 +341,9 @@ namespace GLT::procmesh {
         std::darray<GLT::script::field_info>        parameters = default;
         std::darray<GLT::procmesh::included_recipe> included = default;
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        // the reroute nodes of the graph it was made of, each with the node whose result it passes on (0: none); `asset`
+        // has its links joined past them (without_reroutes)
+        std::hash_map<u64, u64>                     rerouted = default;
 
         GLT::procmesh::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx) override;
 
@@ -407,20 +414,46 @@ namespace GLT::procmesh {
     std::result<GLT::graph::value, std::string> operation_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
         std::hash_map<std::string, GLT::graph::value>& linked);
 
+    // The type of vector node `n` (its `type` setting: a vec2, vec3 or vec4 of a number; vec3<f32> when it isn't one)
+    GLT::procmesh::data_type vector_type_of(GLT::procmesh::graph_node& n);
+
+    // Works out vector node `n`: as many parts as its type has, from what is linked to them (`linked`), else as written
+    // (worked out with `vars`), whole numbers rounded when its type's are
+    std::result<GLT::graph::value, std::string> vector_of(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
+        std::hash_map<std::string, GLT::graph::value>& linked);
+
     // What list node `n` does (its `operation` setting by name or number; push when it has none)
     GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n);
 
+    // What the list of list node `n` holds as its `type` setting names it (a type that isn't a container or geometry),
+    // none when it names none (its links say)
+    std::option<GLT::procmesh::data_type> list_item_type(GLT::procmesh::graph_node& n);
+    // What the list of list node `id` of `asset` holds: its own `type`, else that of the list node its list links from
+    // (a push after a make of spline points holds spline points); none when no type is written along the way
+    std::option<GLT::procmesh::data_type> list_holds(GLT::procmesh::graph_asset& asset, u64 id);
+
     // Works out list node `n`: its list, index and item from what is linked to them (`linked`), else as written (worked
-    // out with `vars`); why not when the list isn't one or an index is outside it
-    std::result<GLT::graph::value, std::string> list_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
-        std::hash_map<std::string, GLT::graph::value>& linked);
+    // out with `vars`; an item not written: 0, or the zero of `holds`), made to fit what the list holds when that is
+    // known (`holds`: list_holds); why not when the list isn't one, an item doesn't fit or an index is outside it
+    std::result<GLT::graph::value, std::string> list_value(GLT::procmesh::graph_node& n, std::option<GLT::procmesh::data_type> holds,
+        std::hash_map<std::string, GLT::graph::value>& vars, std::hash_map<std::string, GLT::graph::value>& linked);
 
     // Works out math node `n`: its names from what is linked to them (`linked`, by name), else their settings (worked out
     // with `vars`), else 0 of their kind
     std::result<GLT::graph::value, std::string> math_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
         std::hash_map<std::string, GLT::graph::value>& linked);
 
-    // Reads and writes .gpgraph files (the format above)
+    // REROUTES: a reroute node is a point a link (or the white step line) passes through. A run joins the links again past
+    // them: what links into a reroute goes straight to where it links on, a step into one to where it steps on
+
+    // `asset` with its reroute nodes taken out and their links and steps joined past them (display and ghosts on a reroute:
+    // what it passes on)
+    GLT::procmesh::graph_asset without_reroutes(GLT::procmesh::graph_asset& asset);
+    // The node whose result node `id` gives: itself, or for a reroute the node what it passes on comes from (0: nothing
+    // links into it)
+    u64 passed_on(GLT::procmesh::graph_asset& asset, u64 id);
+
+    // Reads and writes .gpgraph files (the format above; an older file's spline points and handles read as spline points)
     std::result<GLT::procmesh::graph_asset, GLT::procmesh::recipe_problem> parse_graph(std::str text);
     std::string write_graph(GLT::procmesh::graph_asset& asset);
 

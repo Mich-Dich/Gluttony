@@ -38,6 +38,21 @@ namespace GLT::procmesh {
     }
 
 
+    // A point of a Bezier spline: where the curve goes through and its handles, offsets from the point (the curve comes in
+    // from `handle_in` and leaves toward `handle_out`; a longer handle bends it more). `collinear` keeps the handles on
+    // one line through the point, pointing away from each other (a smooth point: only their lengths may differ);
+    // `equal_magnitude` keeps them as long as each other. Both together: the in handle is the out handle turned round. A
+    // handle of no length isn't set: it flows naturally through the points around it (flowing)
+    struct spline_point {
+
+        std::math::vec3                             point = default;
+        std::math::vec3                             handle_in = default;    // (0: not set, it flows: flowing)
+        std::math::vec3                             handle_out = default;
+        bool                                        collinear = true;
+        bool                                        equal_magnitude = false;
+    }
+
+
     // How sweep makes its shape
     struct sweep_settings {
 
@@ -79,6 +94,20 @@ namespace GLT::procmesh {
     GLT::procmesh::curve bezier(std::span<std::math::vec3> points, std::span<std::math::vec3> handles_in, std::span<std::math::vec3> handles_out,
         u32 per_segment, bool closed);
 
+    // `p` with its handles held together as its flags say: `leading` keeps its own (1 the in handle, 2 the out handle) and
+    // the other follows it (turned round onto its line with collinear, made as long with equal_magnitude)
+    GLT::procmesh::spline_point held_together(GLT::procmesh::spline_point p, u8 leading);
+
+    // `points` with every handle of no length (one not set) made to flow naturally through its neighbours: collinear,
+    // along the line from the point before to the point after (a third of the way to its neighbour long); not collinear,
+    // toward its own neighbour (a straight run to it); equal_magnitude makes the two as long. A handle that is set leads
+    // the other as held_together says; an end of an open curve takes its one neighbour
+    std::darray<GLT::procmesh::spline_point> flowing(std::span<GLT::procmesh::spline_point> points, bool closed);
+
+    // A Bezier curve through spline points (bezier's): handles not set flow naturally (flowing), the others are held
+    // together first (the out handle leading)
+    GLT::procmesh::curve spline_through(std::span<GLT::procmesh::spline_point> points, u32 per_segment, bool closed);
+
 
     // The curve of primitive `p` of `g` (its points in order; closed when it is a polygon), and a curve as geometry
     // (an open one a polyline, a closed one a polygon)
@@ -119,6 +148,17 @@ namespace GLT::procmesh {
     // A surface through `sections` in their order (each resampled to the most points among them when they differ):
     // `caps` closes the first and the last when they are closed, `loop` joins the last back to the first
     GLT::procmesh::geometry loft(std::span<GLT::procmesh::curve> sections, bool caps, bool loop, f32 uv_scale);
+
+
+    // A surface through a network of curves: `stringers` run one way and `ribs` across them (two or more of each, in
+    // order: each stringer meets every rib, the outer ones closing the network as a loop around it). Each stringer and
+    // rib meet where they come closest (their points there); between two neighbouring stringers and two neighbouring
+    // ribs the four pieces of curve bound a cell, filled as a Coons patch (a point of it follows the four curves around
+    // it, each the more the nearer it is). `along` points per cell along the stringers, `across` along the ribs; quads,
+    // their winding turned round with `flip`, vertex "uv" across the whole network (0 to 1 each way). Parts of a curve
+    // beyond the outer ones aren't used. Why not when there are too few curves or a stringer and a rib don't meet
+    std::result<GLT::procmesh::geometry, std::string> network_surface(std::span<GLT::procmesh::curve> stringers, std::span<GLT::procmesh::curve> ribs,
+        u32 along, u32 across, bool flip);
 
 
     // `profile` (XY, x the distance from the axis) turned `degrees` around the y axis in `segments` steps; points on

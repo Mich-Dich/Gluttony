@@ -111,6 +111,9 @@ namespace GLT::procmesh {
         std::static_str                             description = "";
         GLT::procmesh::value_kind                   gives = GLT::procmesh::value_kind::geometry;
         u32                                         color = 0;
+        // A value node whose value has a type no value kind names: that type (procmesh::types: "spline_point"); its
+        // `gives` is then text, as such a value is kept as its text
+        std::static_str                             gives_type = "";
     }
 
 
@@ -162,6 +165,9 @@ namespace GLT::procmesh {
         f32                                         max = 0.0;
         f32                                         step = 0.0;
         std::static_str                             tooltip = "";
+        // A node's text setting: the type of the value its text holds, as graphs see it (procmesh::types: a text that
+        // holds a list of spline points is "darray<spline_point>"); its pin takes that type ("": the field's own)
+        std::static_str                             holds = "";
     }
 
 
@@ -296,6 +302,10 @@ namespace GLT::procmesh {
         // graphs written as Edax (procmesh::convert); whether it is a code node (@code)
         std::string                                 type_name = default;
         std::darray<std::string>                    parameter_types = default;
+        // per setting, the type its text holds for graphs when that isn't its field's (@parameter's holds; "" otherwise),
+        // and the type of what a value node gives when no value kind names it (@node's gives_type; "" otherwise)
+        std::darray<std::string>                    setting_holds = default;
+        std::string                                 gives_type = default;
         // what each text setting names among what the first input holds (@names; as `parameters` lists them)
         std::darray<GLT::procmesh::names_of>        parameter_names = default;
         bool                                        code = false;

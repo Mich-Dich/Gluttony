@@ -2,16 +2,22 @@ import std;
 import script::script;
 import graph::expression;
 import procmesh::recipe;
+import procmesh::curves;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
 // The types of a graph's values, as the language has them: a graph's parameters, its local variables, the names of a
-// math node and every pin have one. A type is an element (bool, u8 to u64, i8 to i64, f32, f64, string, or a kind of
-// geometry), alone or as a vec2, vec3 or vec4 of it, alone or in a container (array<T, N>, darray<T>, hash_map<K, T>,
+// math node and every pin have one. A type is an element (bool, u8 to u64, i8 to i64, f32, f64, string, a spline_point,
+// or a kind of geometry), alone or as a vec2, vec3 or vec4 of a number, alone or in a container (array<T, N>, darray<T>, hash_map<K, T>,
 // tree_map<K, T>). It is written as in Edax without the namespaces: "f32", "vec3<f32>", "darray<vec3<f32>>",
-// "hash_map<string, u32>", "array<u8, 4>".
+// "hash_map<string, u32>", "array<u8, 4>", "darray<spline_point>".
+//
+// A spline_point (curves' GLT::procmesh::spline_point: a point of a Bezier spline with its handles) is a value written as
+// a map of its fields: {"point": (0, 0, 0), "handle_in": (0, 0, 0), "handle_out": (0, 0, 0), "collinear": true,
+// "equal_magnitude": false}; the fields not written keep those (handles of no length flow naturally), and a vector alone
+// is a point with them.
 //
 // A value of a type is a GLT::graph::value made to fit it (fit): whole numbers rounded and kept in their type's range,
 // a bool 0 or 1, a vector of its width, every item of a container of the item's type, an array of its size.
@@ -46,6 +52,7 @@ namespace GLT::procmesh {
         t_curve,                                    // open polylines
         t_points,                                   // points without primitives
         t_field,                                    // a distance field
+        t_spline_point,                             // GLT::procmesh::spline_point (a struct: not in a vector)
     }
 
 
@@ -96,12 +103,12 @@ namespace GLT::procmesh {
 
     // STATIC VARIABLES ================================================================================================
 
-    // The elements a value can be made of (bool to string), the kinds of geometry, and the elements a map's key can be
-    // (string and the whole numbers)
-    compile_time std::array<GLT::procmesh::scalar_type, 12> value_scalars = [GLT::procmesh::scalar_type::t_bool,
+    // The elements a value can be made of (bool to string, a spline point), the kinds of geometry, and the elements a
+    // map's key can be (string and the whole numbers)
+    compile_time std::array<GLT::procmesh::scalar_type, 13> value_scalars = [GLT::procmesh::scalar_type::t_bool,
         GLT::procmesh::scalar_type::t_u8, GLT::procmesh::scalar_type::t_u16, GLT::procmesh::scalar_type::t_u32, GLT::procmesh::scalar_type::t_u64,
         GLT::procmesh::scalar_type::t_i8, GLT::procmesh::scalar_type::t_i16, GLT::procmesh::scalar_type::t_i32, GLT::procmesh::scalar_type::t_i64,
-        GLT::procmesh::scalar_type::t_f32, GLT::procmesh::scalar_type::t_f64, GLT::procmesh::scalar_type::t_string];
+        GLT::procmesh::scalar_type::t_f32, GLT::procmesh::scalar_type::t_f64, GLT::procmesh::scalar_type::t_string, GLT::procmesh::scalar_type::t_spline_point];
     compile_time std::array<GLT::procmesh::scalar_type, 4> geometry_scalars = [GLT::procmesh::scalar_type::t_geometry,
         GLT::procmesh::scalar_type::t_curve, GLT::procmesh::scalar_type::t_points, GLT::procmesh::scalar_type::t_field];
     compile_time std::array<GLT::procmesh::scalar_type, 9> key_scalars = [GLT::procmesh::scalar_type::t_string,
@@ -149,6 +156,21 @@ namespace GLT::procmesh {
     // true or false)
     std::result<GLT::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text);
     std::string typed_text(GLT::procmesh::data_type& t, GLT::graph::value& v);
+
+    // The parts a value of type `t` splits into (a pin per part in the editor): a vector's x, y, z (and w), a spline
+    // point's fields (point, handle_in, handle_out, collinear, equal_magnitude); none for anything else. Part `i`'s type
+    // (a vector's element; a spline point's vec3<f32> places and bool flags), and the index of a part by its name (any
+    // type's: x 0 … w 3, point 0 … equal_magnitude 4; none when no type has it)
+    std::darray<std::string> part_names(GLT::procmesh::data_type& t);
+    GLT::procmesh::data_type part_type(GLT::procmesh::data_type& t, usize i);
+    std::option<usize> part_index(std::str name);
+    // Whether `name` is a field of a spline point (a part that sets a field of a map, not a number of a vector)
+    bool spline_point_field(std::str name);
+
+    // A spline point as a value of the type spline_point (a map of its fields), and such a value as a spline point (fields
+    // it hasn't got keep their defaults)
+    GLT::graph::value spline_point_value(GLT::procmesh::spline_point& p);
+    GLT::procmesh::spline_point spline_point_of(GLT::graph::value& v);
 
     // A value of type `t` as a field's value called `name` (field_of_type's kind) and a field's value back
     GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, GLT::graph::value& v);

@@ -288,6 +288,33 @@ namespace GLT::platform {
         }
 
 
+        std::option<std::windowing::rect> work_area(GLT::platform::window_handle window) {
+
+            if (!is_valid(window)) { return std::none; }
+            std::darray<std::windowing::monitor> all = match (sys) {
+                std::some(connection) => connection.monitors(),
+                std::none => return std::none,
+            };
+            if (all.is_empty()) { return std::none; }
+            std::windowing::point at = position(window);
+            std::windowing::size extent = size(window);
+            i64 mid_x = cast<i64>(at.x) + cast<i64>(extent.width) / 2;
+            i64 mid_y = cast<i64>(at.y) + cast<i64>(extent.height) / 2;
+            // the monitor holding the middle; none holds it (off screen): the first, the primary
+            mut usize chosen = 0;
+            for (usize k : 0..all.length()) {
+                std::windowing::rect a = all[k].area;
+                bool inside = mid_x >= cast<i64>(a.origin.x) && mid_y >= cast<i64>(a.origin.y)
+                    && mid_x < cast<i64>(a.origin.x) + cast<i64>(a.extent.width) && mid_y < cast<i64>(a.origin.y) + cast<i64>(a.extent.height);
+                if (inside) {
+                    chosen = k;
+                    break;
+                }
+            }
+            return std::some(all[chosen].work_area);
+        }
+
+
         GLT::platform::window_state state(GLT::platform::window_handle window) {
 
             mut GLT::platform::window_state found = GLT::platform::window_state::windowed;

@@ -7,6 +7,8 @@ import procmesh::edits;
 import procmesh::output;
 import procmesh::solid;
 import procmesh::sdf;
+import procmesh::types;
+import graph::expression;
 
 
 
@@ -159,8 +161,30 @@ namespace GLT::procmesh {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::bezier(points.as_span(), handles_in.as_span(), handles_out.as_span(), per_segment.max(1), closed);
+            GLT::procmesh::data_type list = GLT::procmesh::data_type{ .element = GLT::procmesh::scalar_type::t_spline_point,
+                .container = GLT::procmesh::container_kind::darray };
+            GLT::graph::value read = match (GLT::procmesh::read_typed(list, points.as_str())) {
+                std::ok(v) => v.clone(),
+                std::error(why) => {
+                    ctx.fail(std::format(f"points: {why.as_str()}").as_str());
+                    return GLT::procmesh::geometry{};
+                },
+            };
+            mut std::darray<GLT::procmesh::spline_point> through = std::darray<GLT::procmesh::spline_point>::with_capacity(read.items.length());
+            for (GLT::graph::value& item : read.items) { through.push(GLT::procmesh::spline_point_of(item)); }
+            GLT::procmesh::curve c = GLT::procmesh::spline_through(through.as_span(), per_segment.max(1), closed);
             return GLT::procmesh::curve_geometry(c);
+        }
+    }
+
+
+    struct spline_point_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            GLT::procmesh::spline_point p = GLT::procmesh::spline_point{ .point = point, .handle_in = handle_in, .handle_out = handle_out,
+                .collinear = collinear, .equal_magnitude = equal_magnitude };
+            return GLT::procmesh::exact_value(GLT::procmesh::spline_point_value(p).to_text().as_str());
         }
     }
 
@@ -215,6 +239,30 @@ namespace GLT::procmesh {
                 return GLT::procmesh::geometry{};
             }
             return GLT::procmesh::loft(all.as_span(), caps, loop, uv_scale);
+        }
+    }
+
+
+    struct network_surface_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::darray<GLT::procmesh::curve> along_curves = default;
+            for (GLT::procmesh::geometry& g : stringers) {
+                for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(g)) { along_curves.push(c.clone()); }
+            }
+            mut std::darray<GLT::procmesh::curve> across_curves = default;
+            for (GLT::procmesh::geometry& g : ribs) {
+                for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(g)) { across_curves.push(c.clone()); }
+            }
+            GLT::procmesh::geometry made = match (GLT::procmesh::network_surface(along_curves.as_span(), across_curves.as_span(), along, across, flip)) {
+                std::ok(g) => g.clone(),
+                std::error(why) => {
+                    ctx.fail(why.as_str());
+                    return GLT::procmesh::geometry{};
+                },
+            };
+            return made;
         }
     }
 
@@ -723,6 +771,12 @@ namespace GLT::procmesh {
     }
 
 
+    struct reroute_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut value); }
+    }
+
+
     struct output_node_settings {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
@@ -1101,10 +1155,12 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::rectangle_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::smooth_curve_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::spline_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::spline_point_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::resample_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::polygon_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sweep_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::loft_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::network_surface_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::revolve_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::transform_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::extrude_node>());
@@ -1163,6 +1219,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::jitter_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::curve_through_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::null_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::reroute_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::output_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::start_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::input_node_settings>());
@@ -1214,6 +1271,15 @@ namespace GLT::procmesh {
         mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
         GLT::procmesh::handle h = g.add_text_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_attribute, "");
         g.set_text(h, 0, x);
+        return g;
+    }
+
+
+    GLT::procmesh::geometry exact_value(std::str written) {
+
+        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        GLT::procmesh::handle h = g.add_text_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_text_attribute, "");
+        g.set_text(h, 0, written);
         return g;
     }
 

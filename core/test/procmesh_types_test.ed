@@ -3,6 +3,7 @@ import script::script;
 import graph::expression;
 import procmesh::recipe;
 import procmesh::types;
+import procmesh::curves;
 
 // The types of a graph's values (procmesh::types) and lists and maps in expressions (graph::expression): names read and
 // written, values made to fit their type, what links into what, and what the functions on containers give
@@ -107,12 +108,42 @@ void containers() {
 }
 
 
+// Spline points: a type of their own, written as a map of their fields
+void spline_points() {
+
+    GLT::procmesh::data_type one = named("spline_point");
+    GLT::procmesh::data_type many = named("darray<spline_point>");
+    run_time check (GLT::procmesh::type_name(many).as_str() == "darray<spline_point>") else "a list of spline points reads back";
+    run_time check (GLT::procmesh::type_name(named("std::darray<GLT::procmesh::spline_point>")).as_str() == "darray<spline_point>") else "Edax's spelling reads";
+    run_time check (GLT::procmesh::edax_type(many).as_str() == "std::darray<GLT::procmesh::spline_point>") else "as Edax";
+    run_time check (GLT::procmesh::type_named("vec3<spline_point>").is_none()) else "no vector of spline points";
+    run_time check (!GLT::procmesh::links_into(one, named("vec3<f32>")) && GLT::procmesh::links_into(many, named("array<spline_point, 3>"))) else "spline points link only into spline points";
+    GLT::procmesh::spline_point alone = GLT::procmesh::spline_point_of(GLT::procmesh::read_typed(one, "(1, 2, 3)").expect("a point alone"));
+    run_time check (alone.point.y == 2.0 && std::math::length(alone.handle_out) < 1.0e-6 && alone.collinear && !alone.equal_magnitude)
+        else "a vector alone is a point with the default handles (not set: they flow)";
+    std::string written = GLT::procmesh::read_typed(one, "{\"point\": (0, 1, 0), \"collinear\": false}").expect("fits").to_text();
+    run_time check (written.as_str() == "{\"point\": (0, 1, 0), \"handle_in\": (0, 0, 0), \"handle_out\": (0, 0, 0), \"collinear\": 0, \"equal_magnitude\": 0}")
+        else f"the fields not written keep their defaults: {written.as_str()}";
+    run_time check (GLT::procmesh::read_typed(one, "{\"knot\": 1}").is_error() && GLT::procmesh::read_typed(one, "2").is_error()) else "what isn't a spline point";
+    run_time check (GLT::procmesh::read_typed(many, "").expect("empty").items.is_empty()) else "an empty list";
+    // split into parts: a spline point by its fields, a vector by its letters
+    std::darray<std::string> fields = GLT::procmesh::part_names(one);
+    run_time check (fields.length() == 5 && fields[1].as_str() == "handle_in" && fields[4].as_str() == "equal_magnitude") else "a spline point's parts";
+    run_time check (GLT::procmesh::type_name(GLT::procmesh::part_type(one, 2)).as_str() == "vec3<f32>"
+        && GLT::procmesh::type_name(GLT::procmesh::part_type(one, 3)).as_str() == "bool") else "its parts' types";
+    run_time check (GLT::procmesh::part_names(named("vec2<f32>")).length() == 2 && GLT::procmesh::part_names(named("f32")).is_empty()) else "a vector's parts, none of a number";
+    run_time check (GLT::procmesh::part_index("handle_out").value_or(9) == 2 && GLT::procmesh::part_index("z").value_or(9) == 2
+        && GLT::procmesh::part_index("knot").is_none()) else "parts by name";
+}
+
+
 i32 main() {
 
     names();
     fitting();
     linking();
     containers();
+    spline_points();
     std::println("procmesh_types_test: passed");
     return 0;
 }

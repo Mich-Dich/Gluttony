@@ -69,6 +69,10 @@ namespace GLT::platform {
 
         std::windowing::point position(GLT::platform::window_handle window);
 
+        // The work area of the monitor the window's middle is on (desktop coordinates): the monitor without its
+        // taskbars and panels, where popups and lists may go. None without a window system or for a closed window
+        std::option<std::windowing::rect> work_area(GLT::platform::window_handle window);
+
         GLT::platform::window_state state(GLT::platform::window_handle window);
 
         bool vsync(GLT::platform::window_handle window);

@@ -15,17 +15,21 @@ import engine::procmesh::world;
 // The Procedural mesh editor: a window of the main dockspace per open recipe (.gpmesh or .gpgraph, opened from Content
 // by a double-click), with a dockspace of its own (window::layouts) holding four panels:
 //
-//   Parameters   the generator's parameters and the seed; a change is written to the recipe (Save writes the file)
-//                and builds again on a worker thread, stopping a build that runs long. A recipe that looks around
-//                (procmesh::world) builds in a test world picked here (a slope, a shore, a dark corner, none)
+//   Parameters   the generator's parameters and the seed; a change is written to the recipe (the View's Save writes
+//                the file) and builds again on a worker thread, stopping a build that runs long. A recipe that looks
+//                around (procmesh::world) builds in a test world picked here (a slope, a shore, a dark corner, none)
 //   View         the result lit in a preview of its own (drag to orbit, the wheel to zoom; ground, bounds, edges), with
-//                the test world as lines and what the recipe's queries did (rays, terrain samples, light samples)
+//                the test world as lines and what the recipe's queries did (rays, terrain samples, light samples);
+//                Save (writes the recipe) before Frame
 //   Spreadsheet  the points, vertices, primitives and detail of the result with their attributes and groups
 //   Code         the recipe's module of the game code (code/src/mesh/<name>.edh/.ed), the problems the last build of
-//                the game code found in it, and a button that opens it in the system's editor
+//                the game code found in it, a button that opens it in the system's editor, and Bake (writes the mesh
+//                and its variants as .gmesh files)
 //   Graph        (a graph recipe's, in place of Code) its nodes on a canvas: a right click or Space (or a link dropped
-//                on the canvas) opens the add menu, links are drawn from a node's output to an input, Delete removes,
-//                Ctrl+D duplicates; each node's Display flag picks what the View shows, Ghost what it draws faintly
+//                on the canvas) opens the add menu, links are drawn from a node's output to an input, a double click on
+//                a link puts a reroute dot on it (a pin the link passes through: grey and taking any link while
+//                nothing links to it; deleted, its links join again), Delete removes, Ctrl+D duplicates; To Edax and
+//                Bake in its bar; each node's Display flag picks what the View shows, Ghost adds to what it draws faintly (any number)
 //                over it, Open goes into a subgraph or loop (the path above goes back); a node shows its time, or its
 //                problem in red. Undo and Redo (the editor's keys while the window has the focus) step through edits.
 //                Parameters shows the graph's parameters and the settings of the node picked: plain values or

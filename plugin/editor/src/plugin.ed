@@ -440,6 +440,11 @@ namespace GLT::editor {
                         .y = cast::round<f32>(origin.y)
                     });
                     mut std::ui::input in = std::ui::input_of(ctx.windows.input(ctx.main_window), events.as_span(), ctx.delta_time);
+                    // popups and lists stay on the monitor's work area (above the taskbar)
+                    in.usable = match (ctx.windows.work_area(ctx.main_window)) {
+                        std::some(main_work) => std::ui::usable_in(main_work, origin, std::ui::window_size(ctx.windows.size(ctx.main_window))),
+                        std::none => std::ui::rect{},
+                    };
                     if (st.world.flying || st.play.captured) {
                         // the keys fly the camera or play: Space and Tab would press and move the focus too
                         in.keys.clear();
@@ -816,6 +821,10 @@ namespace GLT::editor {
                         }
                         st.drawing_window = std::some(w);
                         mut std::ui::input in = std::ui::input_of(ctx.windows.input(w), outsides[k].events.as_span(), ctx.delta_time);
+                        in.usable = match (ctx.windows.work_area(w)) {
+                            std::some(outside_work) => std::ui::usable_in(outside_work, at, std::ui::window_size(sz)),
+                            std::none => std::ui::rect{},
+                        };
                         if (st.world.flying || st.play.captured) {
                             in.keys.clear();
                             in.typed = std::string{};

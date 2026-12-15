@@ -5,6 +5,7 @@ import script::script;
 import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::types;
+import procmesh::curves;
 import procmesh::nodes;
 import procmesh::graph;
 import procmesh::ops;
@@ -591,6 +592,13 @@ void values_and_points() {
     std::string crossed = GLT::procmesh::value_in(run_text(operated, 6, std::none).made.clone().expect("a value")).expect("a vector").to_text();
     run_time check (crossed.as_str() == "(0, 0, 1)") else f"x cross y ({crossed.as_str()})";
     run_time check (GLT::procmesh::value_part(run_text(chosen, 4, std::none).made.clone().expect("a value"), 0) == 1.0) else "2 >= 2";
+    // a vector node of any type: a vec2<i32> rounds its parts and has no z
+    std::str typed_vector = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 vector at (0, 0) {\n    type = vec2<i32>;\n    x = 2.6;\n    y = -1;\n    z = 9;\n}\nnode 3 vector at (0, 200) {\n    type = vec4<f64>;\n    w = 0.5;\n}\n";
+    std::string pair = GLT::procmesh::value_in(run_text(typed_vector, 2, std::none).made.clone().expect("a vector")).expect("a value").to_text();
+    run_time check (pair.as_str() == "(3, -1)") else f"a vec2<i32> from 2.6 and -1 ({pair.as_str()})";
+    std::string four = GLT::procmesh::value_in(run_text(typed_vector, 3, std::none).made.clone().expect("a vector")).expect("a value").to_text();
+    run_time check (four.as_str() == "(0, 0, 0, 0.5)") else f"a vec4<f64> ({four.as_str()})";
+
     // list nodes: make, push, insert, set, remove, get, length, find, contains, clear; an index outside the list says so
     std::str list_steps = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 list at (0, 0) {\n    operation = make;\n}\nnode 3 list at (200, 0) {\n    operation = push;\n    item = 3;\n}\nnode 4 list at (400, 0) {\n    operation = push;\n    item = 5;\n}\nnode 5 list at (600, 0) {\n    operation = insert;\n    index = 1;\n    item = 4;\n}\nnode 6 list at (800, 0) {\n    operation = set;\n    index = 0;\n    item = 2;\n}\nnode 7 list at (1000, 0) {\n    operation = remove;\n    index = 2;\n}\nnode 8 list at (1200, 0) {\n    operation = get;\n    index = 1;\n}\nnode 9 list at (1200, 200) {\n    operation = length;\n}\nnode 10 list at (1200, 400) {\n    operation = find;\n    item = 4;\n}\nnode 11 list at (1200, 600) {\n    operation = contains;\n    item = 5;\n}\nnode 12 list at (1200, 800) {\n    operation = clear;\n}\nnode 13 list at (1200, 1000) {\n    operation = get;\n    index = 7;\n}\nlink 2 -> 3.list;\nlink 3 -> 4.list;\nlink 4 -> 5.list;\nlink 5 -> 6.list;\nlink 6 -> 7.list;\nlink 7 -> 8.list;\nlink 7 -> 9.list;\nlink 7 -> 10.list;\nlink 7 -> 11.list;\nlink 7 -> 12.list;\nlink 7 -> 13.list;\n";
     std::string steps = GLT::procmesh::value_in(run_text(list_steps, 7, std::none).made.clone().expect("a list")).expect("a value").to_text();
@@ -752,6 +760,81 @@ void shaped_copies() {
     run_time check ((GLT::procmesh::volume_of(cut) - 0.5).abs() < 1.0e-5) else f"an intersection, unquoted ({GLT::procmesh::volume_of(cut)})";
 }
 
+// Reroutes (dots a link or the step line passes through), a list of spline points made in the graph (make with a type,
+// pushes) and a spline through it; an older file's spline points and handles read as spline points
+void reroutes_and_spline_lists() {
+
+    std::str made = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 list at (0, 200) {\n    operation = make;\n    type = spline_point;\n}\nnode 3 spline_point at (0, 300) {\n    handle_out = (1, 0, 0);\n}\nnode 4 list at (300, 200) {\n    operation = push;\n}\nnode 5 list at (600, 200) {\n    operation = push;\n    item = {\"point\": (3, 0, 0), \"handle_in\": (-1, 0, 0), \"collinear\": false};\n}\nnode 6 reroute at (200, 300) {\n}\nnode 7 spline at (900, 0) {\n    per_segment = 4;\n}\nnode 8 reroute at (300, 0) {\n}\nnode 9 output at (1200, 0) {\n}\nstep 1 -> 8;\nstep 8 -> 7;\nstep 7 -> 9;\nlink 2 -> 4.list;\nlink 3 -> 6.0;\nlink 6 -> 4.item;\nlink 4 -> 5.list;\nlink 5 -> 7.points;\nlink 7 -> 9.0;\n";
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(made).expect("the spline list reads");
+    GLT::procmesh::graph_asset joined = GLT::procmesh::without_reroutes(asset);
+    run_time check (joined.index_of(6).is_none() && joined.index_of(8).is_none() && joined.nodes.length() == 7) else "the reroutes are taken out";
+    run_time check (joined.step_from(1, 0).value_or(0) == 7) else "the step line steps past its reroute";
+    run_time check (joined.setting_source(4, "item").value_or(0) == 3) else "the spline point links past its reroute into the push";
+    run_time check (GLT::procmesh::passed_on(asset, 6) == 3 && GLT::procmesh::passed_on(asset, 8) == 0 && GLT::procmesh::passed_on(asset, 5) == 5)
+        else "what a reroute passes on";
+    run_time check (GLT::procmesh::list_holds(asset, 5).is_some() && GLT::procmesh::list_holds(asset, 3).is_none()) else "a push after a typed make holds its type";
+    // the pushes make two spline points: from the origin (out handle along x) to (3, 0, 0) (in handle back along x)
+    GLT::procmesh::graph_result list = run_text(made, 5, std::none);
+    run_time check (list.problem.is_empty()) else f"the list: {list.problem.as_str()}";
+    GLT::graph::value points = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
+    run_time check (points.items.length() == 2) else f"two spline points ({points.to_text().as_str()})";
+    GLT::procmesh::graph_result run = run_text(made, 0, std::none);
+    run_time check (run.problem.is_empty()) else f"the spline: {run.problem.as_str()}";
+    GLT::procmesh::geometry curve = run.made.clone().expect("a curve");
+    run_time check (curve.point_count() == 5 && (curve.positions[2].x - 1.5).abs() < 1.0e-4 && (curve.positions[4].x - 3.0).abs() < 1.0e-4)
+        else f"a straight curve through the points, its handles a third of the way ({curve.point_count()} points)";
+    // shown: a reroute shows what it passes on
+    GLT::procmesh::graph_result shown = run_text(made, 6, std::none);
+    run_time check (shown.problem.is_empty() && shown.made.is_some()) else "a reroute shown shows the spline point";
+
+    // an older spline: its points and handles become spline points with free handles
+    std::str older = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 spline at (300, 0) {\n    points = [(0, 0, 0), (3, 0, 0)];\n    handles_in = [(0, 0, 0), (-1, 0, 0)];\n    handles_out = [(1, 0, 0), (0, 0, 0)];\n    per_segment = 4;\n}\nstep 1 -> 2;\n";
+    GLT::procmesh::graph_asset upgraded = GLT::procmesh::parse_graph(older).expect("the older spline reads");
+    run_time check (upgraded.setting(2, "handles_in").is_none() && upgraded.setting(2, "handles_out").is_none()) else "the handles are in the points now";
+    GLT::procmesh::data_type list_type = GLT::procmesh::type_named("darray<spline_point>").expect("a type");
+    GLT::graph::value read = GLT::procmesh::read_typed(list_type, upgraded.setting(2, "points").expect("points").as_str()).expect("spline points");
+    GLT::procmesh::spline_point second = GLT::procmesh::spline_point_of(read.items[1]);
+    run_time check (read.items.length() == 2 && !second.collinear && (second.handle_in.x + 1.0).abs() < 1.0e-6) else "each point with its own handles";
+    GLT::procmesh::geometry same = run_text(older, 2, std::none).made.clone().expect("the older curve");
+    run_time check (same.point_count() == 5 && (same.positions[2].x - 1.5).abs() < 1.0e-4) else "it makes the same curve";
+}
+
+
+// A spline point split into its fields: a field of one linked into a field of a push's item, the item's other fields
+// as a spline point with no handles set; written back by the fields' names
+void split_spline_points() {
+
+    std::str made = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 list at (0, 200) {\n    operation = make;\n    type = spline_point;\n}\nnode 3 spline_point at (0, 300) {\n    point = (5, 0, 0);\n    handle_out = (0, 2, 0);\n}\nnode 4 list at (300, 200) {\n    operation = push;\n}\nlink 2 -> 4.list;\nlink 3.0.handle_out -> 4.item.handle_out;\n";
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(made).expect("split spline points read");
+    std::string written = GLT::procmesh::write_graph(asset);
+    run_time check (written.as_str().contains("link 3.0.handle_out -> 4.item.handle_out;")) else f"written by the fields' names: {written.as_str()}";
+    GLT::procmesh::graph_result list = run_text(made, 4, std::none);
+    run_time check (list.problem.is_empty()) else f"the list: {list.problem.as_str()}";
+    GLT::graph::value items = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
+    run_time check (items.items.length() == 1) else f"one spline point ({items.to_text().as_str()})";
+    GLT::procmesh::spline_point pushed = GLT::procmesh::spline_point_of(items.items[0]);
+    run_time check (std::math::length(pushed.handle_out - std::math::vec3::make(0.0, 2.0, 0.0)) < 1.0e-6 && std::math::length(pushed.point) < 1.0e-6
+        && std::math::length(pushed.handle_in) < 1.0e-6) else f"only its out handle linked ({items.to_text().as_str()})";
+}
+
+
+// Ghosts: one node or several in brackets, read and written back; a removed node stops being one
+void many_ghosts() {
+
+    std::str one = "procedural_graph {\n    seed = 1;\n    ghost = 2;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (240, 0) {\n}\nnode 3 box at (480, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\n";
+    GLT::procmesh::graph_asset single = GLT::procmesh::parse_graph(one).expect("one ghost reads");
+    run_time check (single.ghosts.length() == 1 && single.ghosts[0] == 2) else "one ghost";
+    run_time check (GLT::procmesh::write_graph(single).as_str().contains("    ghost = 2;\n")) else "one ghost is written as before";
+    std::str several = "procedural_graph {\n    seed = 1;\n    ghost = (2, 3, 3);\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (240, 0) {\n}\nnode 3 box at (480, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\n";
+    mut GLT::procmesh::graph_asset many = GLT::procmesh::parse_graph(several).expect("several ghosts read");
+    run_time check (many.ghosts.length() == 2 && many.ghosts[1] == 3) else "several ghosts, each once";
+    run_time check (GLT::procmesh::write_graph(many).as_str().contains("    ghost = (2, 3);\n")) else "several ghosts are written in brackets";
+    many.remove_node(2);
+    run_time check (many.ghosts.length() == 1 && many.ghosts[0] == 3) else "a removed node is no ghost";
+    run_time check (GLT::procmesh::parse_graph("procedural_graph {\n    ghost = (2, x);\n}\n").is_error()) else "a ghost that isn't a node";
+}
+
+
 i32 main() {
 
     expressions();
@@ -765,6 +848,9 @@ i32 main() {
     values_and_points();
     includes();
     shaped_copies();
+    reroutes_and_spline_lists();
+    many_ghosts();
+    split_spline_points();
     std::println("procmesh_graph_test: passed");
     return 0;
 }

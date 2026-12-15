@@ -17,7 +17,8 @@ import procmesh::solid;
 // "loop body" step once per piece, then "completed"; element, index and count as outputs), `while` (its body while its
 // condition holds), `branch` (true or false), `sequence` (its steps one after another), `set_variable` and
 // `get_variable` (a local variable of the graph: what a loop collects), `include` (another procedural mesh asset, its
-// parameters set on the node) and `input` (in an included graph: the geometry handed to the include node).
+// parameters set on the node), `input` (in an included graph: the geometry handed to the include node) and `reroute` (a
+// point a link or the step line passes through: procmesh::graph joins its links again before a run).
 //
 // A setting that chooses among a few things is an enum (an owner, a boolean's operation, what a loop runs over): the
 // editor lists them. A text setting is a name: of something the node makes (a group, an attribute, a socket), or with
@@ -42,6 +43,9 @@ namespace GLT::procmesh {
     compile_time std::static_str math_node_kind = "math";
     compile_time std::static_str operation_node_kind = "operation";
     compile_time std::static_str list_node_kind = "list";
+    compile_time std::static_str vector_node_kind = "vector";
+    compile_time std::static_str reroute_node_kind = "reroute";
+    compile_time std::static_str spline_node_kind = "spline";
 
     // MACROS ==========================================================================================================
 
@@ -250,18 +254,15 @@ namespace GLT::procmesh {
     }
 
 
-    // A Bezier spline through its own points: each point has a handle in and a handle out (offsets from the point; the
-    // curve leaves the point toward its out handle and comes in from its in handle), `per_segment` points from one
-    // point to the next. The editor shows its points and handles in the View with arrows to drag them along x, y and z
-    @GLT::procmesh::node{ .name = "spline", .category = "Curves", .description = "A Bezier curve through points with handles", .gives = GLT::procmesh::value_kind::curve }
+    // A Bezier spline through its spline points (a darray<spline_point>, kept as its text: curves' spline_point, each
+    // with its handles and how they hold together), `per_segment` points from one point to the next. Its points are
+    // written on it, or linked in (a list node's darray<spline_point>, a parameter's). The editor shows written points
+    // and their handles in the View with arrows to drag them along x, y and z
+    @GLT::procmesh::node{ .name = "spline", .category = "Curves", .description = "A Bezier curve through spline points (point, handles, collinear, equal magnitude)", .gives = GLT::procmesh::value_kind::curve }
     struct spline_node {
 
-        @GLT::procmesh::parameter{ .tooltip = "Where the curve goes through, in order" }
-        std::darray<std::math::vec3>                points = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0)]);
-        @GLT::procmesh::parameter{ .tooltip = "Per point: where the curve comes in from, as an offset from the point (a longer handle bends it more)" }
-        std::darray<std::math::vec3>                handles_in = std::darray<std::math::vec3>::from([std::math::vec3::make(-0.33, 0.0, 0.0), std::math::vec3::make(-0.33, 0.0, 0.0)]);
-        @GLT::procmesh::parameter{ .tooltip = "Per point: where the curve leaves toward, as an offset from the point (a longer handle bends it more)" }
-        std::darray<std::math::vec3>                handles_out = std::darray<std::math::vec3>::from([std::math::vec3::make(0.33, 0.0, 0.0), std::math::vec3::make(0.33, 0.0, 0.0)]);
+        @GLT::procmesh::parameter{ .tooltip = "The spline points the curve goes through, in order", .holds = "darray<spline_point>" }
+        std::string                                 points = std::string::from("[{\"point\": (0, 0, 0), \"handle_in\": (-0.33, 0, 0), \"handle_out\": (0.33, 0, 0), \"collinear\": true, \"equal_magnitude\": false}, {\"point\": (1, 0, 0), \"handle_in\": (-0.33, 0, 0), \"handle_out\": (0.33, 0, 0), \"collinear\": true, \"equal_magnitude\": false}]");
         @GLT::procmesh::parameter{ .tooltip = "Join the last point back to the first (a loop)" }
         bool                                        closed = false;
         @GLT::procmesh::parameter{ .tooltip = "How many points the curve has between two of your points: more is smoother, fewer is cheaper" }
@@ -327,6 +328,26 @@ namespace GLT::procmesh {
         bool                                        loop = false;
         @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         uv_scale = 1.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A surface through a network of curves (curves' network_surface): stringers one way, ribs across them, in order,
+    // the outer ones meeting in a loop around the network; every cell between two neighbouring stringers and ribs is a
+    // Coons patch of the four pieces of curve around it (a boat's hull from its sheer, chine and keel and its frames; a
+    // wing from its spars and ribs)
+    @GLT::procmesh::node{ .name = "network_surface", .category = "Curves", .description = "A surface through stringers and ribs crossing each other" }
+    struct network_surface_node {
+
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curves one way, in order (every curve of each input): each meets every rib" } std::darray<GLT::procmesh::geometry> stringers = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curves across the stringers, in order (every curve of each input): each meets every stringer" } std::darray<GLT::procmesh::geometry> ribs = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many quads a cell has along the stringers" }
+        u32                                         along = 8;
+        @GLT::procmesh::parameter{ .tooltip = "How many quads a cell has along the ribs" }
+        u32                                         across = 8;
+        @GLT::procmesh::parameter{ .tooltip = "Turn the faces round (they face the other side)" }
+        bool                                        flip = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -1016,6 +1037,17 @@ namespace GLT::procmesh {
     }
 
 
+    // A point a link passes through (a data link: its value or geometry as it is) or the white step line (its step in to
+    // its step out): the editor shows it as a dot of one pin. procmesh::graph links past it before a run
+    @GLT::procmesh::node{ .name = "reroute", .category = "Flow", .description = "A point a link or the step line passes through" }
+    struct reroute_node {
+
+        @GLT::procmesh::input{ .tooltip = "What it passes on" } GLT::procmesh::geometry value = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // Where a run begins: the white step line leaves from here
     @GLT::procmesh::node{ .name = "start", .category = "Flow", .description = "Where the run begins" }
     struct start_node_settings {
@@ -1178,16 +1210,43 @@ namespace GLT::procmesh {
     }
 
 
-    // A vector of three numbers
-    @GLT::procmesh::node{ .name = "vector", .category = "Values", .description = "A vector from three numbers", .gives = GLT::procmesh::value_kind::vector }
+    // A spline point (curves' spline_point) from its place, its handles and how they hold together: link it into a list
+    // node's item (push it onto a darray<spline_point>) to make a spline's points in the graph. A handle it isn't given
+    // (0) flows naturally through the points around it on the spline (curves' flowing), as its two flags say
+    @GLT::procmesh::node{ .name = "spline_point", .category = "Curves", .description = "A point of a spline with its handles", .gives = GLT::procmesh::value_kind::text,
+        .gives_type = "spline_point" }
+    struct spline_point_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "Where the curve goes through" }
+        std::math::vec3                             point = std::math::vec3::make(0.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where the curve comes in from, as an offset from the point (a longer handle bends it more); not set (0): it flows naturally from the points around it" }
+        std::math::vec3                             handle_in = std::math::vec3::make(0.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where the curve leaves toward, as an offset from the point (a longer handle bends it more); not set (0): it flows naturally to the points around it" }
+        std::math::vec3                             handle_out = std::math::vec3::make(0.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Keep the handles on one line through the point (a smooth point): the in handle turns to point away from the out handle" }
+        bool                                        collinear = true;
+        @GLT::procmesh::parameter{ .tooltip = "Keep the handles as long as each other: the in handle takes the out handle's length" }
+        bool                                        equal_magnitude = false;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A vector of its type (vec2, vec3 or vec4 of any number: "vec2<i32>", "vec4<f64>") from its parts; the parts its
+    // type hasn't got are left out. procmesh::graph works it out (vector_of)
+    @GLT::procmesh::node{ .name = "vector", .category = "Values", .description = "A vec2, vec3 or vec4 of any number from its parts", .gives = GLT::procmesh::value_kind::vector }
     struct vector_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How many parts it has and what kind of number they are" }
+        std::string                                 type = std::string::from("vec3<f32>");
         @GLT::procmesh::parameter{ .tooltip = "Its x part" }
         f64                                         x = 0.0;
         @GLT::procmesh::parameter{ .tooltip = "Its y part" }
         f64                                         y = 0.0;
-        @GLT::procmesh::parameter{ .tooltip = "Its z part" }
+        @GLT::procmesh::parameter{ .tooltip = "Its z part (vec3 and vec4)" }
         f64                                         z = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Its w part (vec4)" }
+        f64                                         w = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -1231,13 +1290,17 @@ namespace GLT::procmesh {
 
     // One step on a list (a darray) of any type: what it gives is a new list (or its item, length, …); to change a local
     // variable's list, set the variable to what the node gives. Its list, index and item take what links in (the editor
-    // types them by the list: grey until one links); what isn't linked is written. procmesh::graph works it out
-    // (list_value)
+    // types them by the list: grey until one links); what isn't linked is written. Its `type` names what the list holds
+    // ("spline_point", "vec3<f32>"): a make with a type gives a new empty list of it, a list that lives only in the graph,
+    // and push nodes after it add to it (each a new list: make → push → push → a spline's points); "" takes the type
+    // from what links in. procmesh::graph works it out (list_value)
     @GLT::procmesh::node{ .name = "list", .category = "Lists", .description = "make, push, insert, get, set, remove, clear, length, contains, find", .gives = GLT::procmesh::value_kind::number }
     struct list_node {
 
         @GLT::procmesh::parameter{ .tooltip = "What it does with the list" }
         GLT::procmesh::list_kind                    operation = GLT::procmesh::list_kind::push;
+        @GLT::procmesh::parameter{ .tooltip = "What the list holds (empty: what links in says)" }
+        std::string                                 type = default;
         @GLT::procmesh::parameter{ .tooltip = "The list it works on" }
         std::string                                 list = std::string::from("[]");
         @GLT::procmesh::parameter{ .tooltip = "Which item: 0 is the first" }
@@ -1443,6 +1506,9 @@ namespace GLT::procmesh {
     GLT::procmesh::geometry truth_value(bool x);
     GLT::procmesh::geometry vector_value(std::math::vec3 x);
     GLT::procmesh::geometry text_value(std::str x);
+    // A value node's result holding a value as its plain text (`written`: a list, a map, a spline point) in the detail
+    // attribute "value_text" (value_text_attribute)
+    GLT::procmesh::geometry exact_value(std::str written);
 
     // The primitives of `g` that `keep` says, with their points, attributes and groups
     GLT::procmesh::geometry primitive_piece(GLT::procmesh::geometry& g, std::span<bool> keep);

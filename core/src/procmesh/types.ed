@@ -2,6 +2,7 @@ import std;
 import script::script;
 import graph::expression;
 import procmesh::recipe;
+import procmesh::curves;
 
 
 
@@ -64,11 +65,56 @@ namespace GLT::procmesh {
     }
 
 
+    // `x` as an f64 that writes as short as the f32 does (0.33f32 as 0.33, not 0.33000001311302185)
+    private f64 short_f64(f32 x) {
+
+        return std::format(f"{x}").as_str().parse<f64>().value_or(cast<f64>(x));
+    }
+
+
+    // `v` made a spline point: a map of its fields (each made its field's type; the others keep their defaults), or a vector
+    // alone as its point
+    private std::result<GLT::graph::value, std::string> fit_spline_point(GLT::graph::value& v) {
+
+        mut GLT::procmesh::spline_point p = GLT::procmesh::spline_point{};
+        if (v.holds == GLT::graph::value_holds::map) {
+            for (usize i : 0..v.items.length().min(v.keys.length())) {
+                std::str name = v.keys[i].text.as_str();
+                GLT::graph::value& item = v.items[i];
+                bool place = name == "point" || name == "handle_in" || name == "handle_out" || name == "in" || name == "out";
+                if (place) {
+                    GLT::graph::value at = match (GLT::procmesh::fit_one(GLT::procmesh::scalar_type::t_f32, GLT::procmesh::vector_shape::vec3, item)) {
+                        std::ok(x) => x.clone(),
+                        std::error(why) => return std::error(std::format(f"{name} of a spline point: {why.as_str()}")),
+                    };
+                    std::math::vec3 x = std::math::vec3::make(cast::round<f32>(at.numbers[0]), cast::round<f32>(at.numbers[1]), cast::round<f32>(at.numbers[2]));
+                    if (name == "point") { p.point = x; } else if (name == "handle_in" || name == "in") { p.handle_in = x; } else { p.handle_out = x; }
+                } else if (name == "collinear" || name == "equal_magnitude") {
+                    if (item.is_text() || item.is_container()) { return std::error(std::format(f"{name} of a spline point is true or false")); }
+                    if (name == "collinear") { p.collinear = item.truth(); } else { p.equal_magnitude = item.truth(); }
+                } else {
+                    return std::error(std::format(f"a spline point has no {name} (it has point, handle_in, handle_out, collinear, equal_magnitude)"));
+                }
+            }
+            return std::ok(GLT::procmesh::spline_point_value(p));
+        }
+        if (!v.is_container() && !v.is_text() && v.width == 3) {
+            p.point = std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2]));
+            return std::ok(GLT::procmesh::spline_point_value(p));
+        }
+        return std::error(std::format(f"{v.to_text().as_str()} where a spline_point goes (a map of point, handle_in, handle_out, collinear and equal_magnitude, or a point alone)"));
+    }
+
+
     // One value (not a container) made a value of `shape` of `element`
     private std::result<GLT::graph::value, std::string> fit_one(GLT::procmesh::scalar_type element, GLT::procmesh::vector_shape shape,
         GLT::graph::value& v) {
 
         GLT::procmesh::data_type wanted = GLT::procmesh::data_type::vector(shape, element);
+        if (element == GLT::procmesh::scalar_type::t_spline_point) {
+            if (shape != GLT::procmesh::vector_shape::single) { return std::error(std::string::from("a vector of spline points")); }
+            return GLT::procmesh::fit_spline_point(v);
+        }
         if (v.is_container()) { return std::error(std::format(f"a list or a map where a {GLT::procmesh::type_name(wanted).as_str()} goes")); }
         if (GLT::procmesh::is_geometry_scalar(element)) { return std::error(std::format(f"a value where {GLT::procmesh::scalar_name(element).as_str()} goes")); }
         if (element == GLT::procmesh::scalar_type::t_string) {
@@ -91,12 +137,17 @@ namespace GLT::procmesh {
     }
 
 
-    // `name` without the namespaces Edax writes ("std::darray<std::math::vec3<f32>>" as "darray<vec3<f32>>") and spaces
+    // `name` without the namespaces Edax writes ("std::darray<std::math::vec3<f32>>" as "darray<vec3<f32>>",
+    // "GLT::procmesh::spline_point" as "spline_point") and spaces
     private std::string bare_type(std::str name) {
 
         mut std::string out = default;
         mut usize i = 0;
         while (i < name.length()) {
+            if (name.slice(i, name.length()).starts_with("GLT::procmesh::")) {
+                i += 15;
+                continue;
+            }
             if (name.slice(i, name.length()).starts_with("std::math::")) {
                 i += 11;
                 continue;
@@ -244,7 +295,7 @@ namespace GLT::procmesh {
     bool is_whole(GLT::procmesh::scalar_type s) {
 
         return s != GLT::procmesh::scalar_type::t_bool && s != GLT::procmesh::scalar_type::t_f32 && s != GLT::procmesh::scalar_type::t_f64
-            && s != GLT::procmesh::scalar_type::t_string && !GLT::procmesh::is_geometry_scalar(s);
+            && s != GLT::procmesh::scalar_type::t_string && s != GLT::procmesh::scalar_type::t_spline_point && !GLT::procmesh::is_geometry_scalar(s);
     }
 
 
@@ -289,6 +340,7 @@ namespace GLT::procmesh {
 
         std::string element = GLT::procmesh::scalar_name(t.element);
         std::string one = if (t.element == GLT::procmesh::scalar_type::t_string) { std::string::from("std::string") }
+            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { std::string::from("GLT::procmesh::spline_point") }
             else if (GLT::procmesh::is_geometry_scalar(t.element)) { std::string::from("GLT::procmesh::geometry") } else { element.clone() };
         std::string item = if (t.shape == GLT::procmesh::vector_shape::single) { one.clone() }
             else { std::format(f"std::math::{std::meta::name_of(t.shape)}<{one.as_str()}>") };
@@ -330,6 +382,8 @@ namespace GLT::procmesh {
             GLT::procmesh::scalar_type::t_field => GLT::procmesh::value_kind::field,
             GLT::procmesh::scalar_type::t_bool => GLT::procmesh::value_kind::truth,
             GLT::procmesh::scalar_type::t_string => GLT::procmesh::value_kind::text,
+            // (kept as its text)
+            GLT::procmesh::scalar_type::t_spline_point => GLT::procmesh::value_kind::text,
             GLT::procmesh::scalar_type::t_f32 => GLT::procmesh::value_kind::number,
             GLT::procmesh::scalar_type::t_f64 => GLT::procmesh::value_kind::number,
             _ => GLT::procmesh::value_kind::integer,
@@ -355,7 +409,9 @@ namespace GLT::procmesh {
 
     GLT::script::field_kind field_of_type(GLT::procmesh::data_type& t) {
 
-        if (t.container != GLT::procmesh::container_kind::none || GLT::procmesh::is_geometry_scalar(t.element)) { return GLT::script::field_kind::other; }
+        if (t.container != GLT::procmesh::container_kind::none || GLT::procmesh::is_geometry_scalar(t.element) || t.element == GLT::procmesh::scalar_type::t_spline_point) {
+            return GLT::script::field_kind::other;
+        }
         return match (t.shape) {
             GLT::procmesh::vector_shape::vec2 => GLT::script::field_kind::vec2,
             GLT::procmesh::vector_shape::vec3 => GLT::script::field_kind::vec3,
@@ -390,6 +446,7 @@ namespace GLT::procmesh {
             GLT::procmesh::scalar_type::t_curve => 0xe8a85f,
             GLT::procmesh::scalar_type::t_points => 0xc58ae8,
             GLT::procmesh::scalar_type::t_field => 0xb08860,
+            GLT::procmesh::scalar_type::t_spline_point => 0xf06ec8,
         };
         return match (t.shape) {
             GLT::procmesh::vector_shape::single => element,
@@ -423,6 +480,7 @@ namespace GLT::procmesh {
     GLT::graph::value zero_of(GLT::procmesh::data_type& t) {
 
         GLT::graph::value one = if (t.element == GLT::procmesh::scalar_type::t_string) { GLT::graph::value::of_text("") }
+            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { GLT::procmesh::spline_point_value(GLT::procmesh::spline_point{}) }
             else { GLT::graph::value{ .width = GLT::procmesh::width_of(t.shape) } };
         if (t.container == GLT::procmesh::container_kind::none) { return one; }
         if (t.is_map()) { return GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{}); }
@@ -496,6 +554,82 @@ namespace GLT::procmesh {
 
         if (t == GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_bool)) { return std::string::from(if (v.truth()) { "true" } else { "false" }); }
         return v.to_text();
+    }
+
+
+    std::darray<std::string> part_names(GLT::procmesh::data_type& t) {
+
+        mut std::darray<std::string> out = default;
+        if (t.container != GLT::procmesh::container_kind::none) { return out; }
+        if (t.element == GLT::procmesh::scalar_type::t_spline_point) {
+            std::array<std::static_str, 5> fields = ["point", "handle_in", "handle_out", "collinear", "equal_magnitude"];
+            for (std::static_str f : fields) { out.push(std::string::from(f)); }
+            return out;
+        }
+        std::array<std::static_str, 4> letters = ["x", "y", "z", "w"];
+        usize width = cast<usize>(GLT::procmesh::width_of(t.shape));
+        if (width < 2) { return out; }
+        for (usize i : 0..width) { out.push(std::string::from(letters[i])); }
+        return out;
+    }
+
+
+    GLT::procmesh::data_type part_type(GLT::procmesh::data_type& t, usize i) {
+
+        if (t.element == GLT::procmesh::scalar_type::t_spline_point) {
+            return if (i < 3) { GLT::procmesh::data_type::vector(GLT::procmesh::vector_shape::vec3, GLT::procmesh::scalar_type::t_f32) }
+                else { GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_bool) };
+        }
+        return GLT::procmesh::data_type::of(t.element);
+    }
+
+
+    std::option<usize> part_index(std::str name) {
+
+        std::array<std::static_str, 4> letters = ["x", "y", "z", "w"];
+        for (usize i : 0..4) { if (name == letters[i]) { return std::some(i); } }
+        std::array<std::static_str, 5> fields = ["point", "handle_in", "handle_out", "collinear", "equal_magnitude"];
+        for (usize i : 0..5) { if (name == fields[i]) { return std::some(i); } }
+        return std::none;
+    }
+
+
+    bool spline_point_field(std::str name) {
+
+        return name == "point" || name == "handle_in" || name == "handle_out" || name == "collinear" || name == "equal_magnitude";
+    }
+
+
+    GLT::graph::value spline_point_value(GLT::procmesh::spline_point& p) {
+
+        std::array<std::static_str, 5> names = ["point", "handle_in", "handle_out", "collinear", "equal_magnitude"];
+        mut std::darray<GLT::graph::value> keys = default;
+        for (std::static_str n : names) { keys.push(GLT::graph::value::of_text(n)); }
+        mut std::darray<GLT::graph::value> items = default;
+        std::array<std::math::vec3, 3> places = [p.point, p.handle_in, p.handle_out];
+        for (std::math::vec3 x : places) {
+            std::array<f64, 3> parts = [GLT::procmesh::short_f64(x.x), GLT::procmesh::short_f64(x.y), GLT::procmesh::short_f64(x.z)];
+            items.push(GLT::graph::value::vector(parts.as_span()));
+        }
+        items.push(GLT::graph::value::number(if (p.collinear) { 1.0 } else { 0.0 }));
+        items.push(GLT::graph::value::number(if (p.equal_magnitude) { 1.0 } else { 0.0 }));
+        return GLT::graph::value::map(move keys, move items);
+    }
+
+
+    GLT::procmesh::spline_point spline_point_of(GLT::graph::value& v) {
+
+        GLT::graph::value fitted = match (GLT::procmesh::fit_spline_point(v)) {
+            std::ok(x) => x.clone(),
+            std::error(_) => return GLT::procmesh::spline_point{},
+        };
+        mut std::array<std::math::vec3, 3> read = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0)];
+        for (usize i : 0..3) {
+            GLT::graph::value& x = fitted.items[i];
+            read[i] = std::math::vec3::make(cast::round<f32>(x.numbers[0]), cast::round<f32>(x.numbers[1]), cast::round<f32>(x.numbers[2]));
+        }
+        return GLT::procmesh::spline_point{ .point = read[0], .handle_in = read[1], .handle_out = read[2], .collinear = fitted.items[3].truth(),
+            .equal_magnitude = fitted.items[4].truth() };
     }
 
 
