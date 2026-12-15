@@ -95,15 +95,15 @@ namespace GLT::procmesh {
     }
 
 
-    // `a` and `b` combined by `op` over `k` metres
+    // `a` and `b` combined by `op` (a boolean_op as its number) over `k` metres
     private f32 combined(f32 a, f32 b, u32 op, f32 k) {
 
-        if (op == 0) {
+        if (op == cast<u32>(cast<u8>(GLT::procmesh::boolean_op::union))) {
             if (k <= 0.0) { return a.min(b); }
             f32 h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
             return b + (a - b) * h - k * h * (1.0 - h);
         }
-        if (op == 1) {
+        if (op == cast<u32>(cast<u8>(GLT::procmesh::boolean_op::difference))) {
             if (k <= 0.0) { return a.max(-b); }
             f32 h = (0.5 - 0.5 * (b + a) / k).clamp(0.0, 1.0);
             return a + (-b - a) * h + k * h * (1.0 - h);
@@ -294,7 +294,8 @@ namespace GLT::procmesh {
                     std::math::aabb<f32> a = stack.pop().expect("two");
                     u32 how = cast::truncate<u32>(op.numbers[0]);
                     f32 k = op.numbers[1];
-                    stack.push(if (how == 0) { GLT::procmesh::grown(std::math::merge(a, b), k) } else if (how == 1) { GLT::procmesh::grown(a, k) }
+                    stack.push(if (how == cast<u32>(cast<u8>(GLT::procmesh::boolean_op::union))) { GLT::procmesh::grown(std::math::merge(a, b), k) }
+                        else if (how == cast<u32>(cast<u8>(GLT::procmesh::boolean_op::difference))) { GLT::procmesh::grown(a, k) }
                         else { GLT::procmesh::grown(std::math::aabb<f32>{ .min = std::math::max(a.min, b.min), .max = std::math::min(a.max, b.max) }, k) });
                 },
                 GLT::procmesh::sdf_kind::begin_move => {

@@ -12,10 +12,18 @@ import std;
 //     (0, $height + 0.1, -$length / 2)    vectors of 2 to 4 parts, worked out part by part
 //     @primitives < 500                   a detail attribute of the node's first input
 //     max($width, 0.2)  $size.y  "row_" + $iteration  if($winch, 0.4, 0.2)
+//     $heights[2]  $prices["oak"]  count($heights)  append($heights, 1.5)
 //
 // Numbers are f64; a vector and a number combine part by part (the number goes to every part); comparisons, && and ||
 // give 1 or 0 (0 is false, anything else true); + joins texts (numbers in them written out). Functions: abs, floor,
-// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, pow, if, length, x, y, z, w.
+// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, pow, if, length, x, y, z, w, and on vectors dot,
+// cross, normalize, distance, rotate_y (a vector turned degrees around y).
+//
+// A list is written [1, 2, 3] and a map {"oak": 2, "pine": 1.5}; `list[i]` reads item i (from 0), `map[key]` the value
+// of a key. count(c) is how many it holds, sum(list) its numbers added, contains(c, v) whether a list holds v or a map
+// the key v, append(list, v) the list with v at its end, set(c, at, v) with item (or key) `at` set to v, remove(c, at)
+// without it, keys(map) and values(map) its keys and values as lists. None of these changes what it is given: the
+// result is a new list or map.
 
 namespace GLT::graph {
 
@@ -25,24 +33,47 @@ namespace GLT::graph {
 
     // TYPES ===========================================================================================================
 
-    // What an expression gives: 1 to 4 numbers, or a text (width 0)
+    // Whether a value is one value, a list of them or a map of keys to them
+    enum value_holds : u8 {
+
+        one = 0,
+        list,
+        map,
+    }
+
+
+    // What an expression gives: 1 to 4 numbers, or a text (width 0); or a list of such values (`items`), or a map (`keys`
+    // and their `items`, in the order they were put in)
     struct value {
 
         u32                                         width = 1;
         std::array<f64, 4>                          numbers = [0.0, 0.0, 0.0, 0.0];
         std::string                                 text = default;
+        GLT::graph::value_holds                     holds = GLT::graph::value_holds::one;
+        std::darray<GLT::graph::value>              items = default;
+        std::darray<GLT::graph::value>              keys = default;
 
-        // A number, a vector of `parts` (1 to 4) and a text
+        // A number, a vector of `parts` (1 to 4), a text, a list and a map (a key for every item)
         static GLT::graph::value number(f64 v);
         static GLT::graph::value vector(std::span<f64> parts);
         static GLT::graph::value of_text(std::str t);
+        static GLT::graph::value list(std::darray<GLT::graph::value> items);
+        static GLT::graph::value map(std::darray<GLT::graph::value> keys, std::darray<GLT::graph::value> items);
 
+        // Whether it is one text (not a list or a map), and whether it is a list or a map
         bool is_text();
+        bool is_container();
+
+        // Whether it is the same as `other`: its numbers, text, items and keys
+        bool same_as(GLT::graph::value& other);
+
+        // Where the map keeps `key`
+        std::option<usize> key_index(GLT::graph::value& key);
 
         // Whether it counts as true: a number that isn't 0, a text that isn't empty
         bool truth();
 
-        // The value as a setting's plain text: "1.5", "(1, 0, 2)", "\"oak\""
+        // The value as a setting's plain text: "1.5", "(1, 0, 2)", "\"oak\"", "[1, 2]", "{\"oak\": 2}"
         std::string to_text();
     }
 
@@ -54,8 +85,8 @@ namespace GLT::graph {
 
     // Whether `text` is an expression (a $ or an @ outside quotes) rather than a plain value
     bool is_expression(std::str text);
-    // `text` with commas used as decimal points made points: a comma before a digit outside parentheses and quotes
-    // (",5" and "0,5" are 0.5; in "(0, 5)" and "max(1,5)" commas still part the values)
+    // `text` with commas used as decimal points made points: a comma before a digit outside parentheses, brackets, braces
+    // and quotes (",5" and "0,5" are 0.5; in "(0, 5)", "[1,5]" and "max(1,5)" commas still part the values)
     std::string decimal_commas(std::str text);
 
     // Where a name ($parameter, @detail, function: letters, digits after the first, _) starting at `from` ends in `text`
@@ -66,8 +97,8 @@ namespace GLT::graph {
     // `v` with the shortest text that reads back the same
     std::string number_text(f64 v);
 
-    // A plain value's text read as a value: a number, "(a, b, c)", "true"/"false" (1 and 0), a quoted text; none when it
-    // is none of these
+    // A plain value's text read as a value: a number, "(a, b, c)", "true"/"false" (1 and 0), a quoted text, a list
+    // "[a, b]" or a map "{k: v}" of such values; none when it is none of these
     std::option<GLT::graph::value> read_plain(std::str text);
 
     // TEMPLATE DECLARATION ============================================================================================

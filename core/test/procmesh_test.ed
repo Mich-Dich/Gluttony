@@ -868,6 +868,20 @@ void curves_and_edits() {
 
     f32 pi = std::math::tau * 0.5;
 
+    // a Bezier spline: through its points, a bezier_line segment with handles along it, a bend from the handles
+    std::darray<std::math::vec3> bezier_stops = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(3.0, 0.0, 0.0)]);
+    std::darray<std::math::vec3> no_handles = std::darray<std::math::vec3>{};
+    GLT::procmesh::curve bezier_line = GLT::procmesh::bezier(bezier_stops.as_span(), no_handles.as_span(), no_handles.as_span(), 4, false);
+    run_time check (bezier_line.points.length() == 5 && std::math::length(bezier_line.points[2] - std::math::vec3::make(1.5, 0.0, 0.0)) < 1.0e-4)
+        else f"a spline without handles is a bezier_line line ({bezier_line.points.length()} points)";
+    std::darray<std::math::vec3> up_out = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0)]);
+    std::darray<std::math::vec3> up_in = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 1.0, 0.0)]);
+    GLT::procmesh::curve arched = GLT::procmesh::bezier(bezier_stops.as_span(), up_in.as_span(), up_out.as_span(), 4, false);
+    run_time check ((arched.points[2].y - 0.75).abs() < 1.0e-4 && std::math::length(arched.points[4] - bezier_stops[1]) < 1.0e-4)
+        else f"handles up arch the middle to 0.75 ({arched.points[2].y})";
+    GLT::procmesh::curve loop = GLT::procmesh::bezier(bezier_stops.as_span(), up_in.as_span(), up_out.as_span(), 4, true);
+    run_time check (loop.closed && loop.points.length() == 8) else f"a closed spline: two segments, the last back to the first ({loop.points.length()})";
+
     // curves: a spline goes through its points, resampling spaces them evenly, frames stay square
     std::array<std::math::vec3, 4> knots = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(2.0, 1.0, 0.0),
         std::math::vec3::make(4.0, 0.0, 1.0), std::math::vec3::make(6.0, 1.0, 1.0)];

@@ -61,6 +61,9 @@ namespace GLT::procmesh {
 
     // The detail attribute a value node's result holds its value in (value_kind)
     compile_time std::static_str value_attribute = "value";
+    // The detail attribute that holds a value as its exact text (procmesh::graph's value_result): a list and a map are
+    // kept there only
+    compile_time std::static_str value_text_attribute = "value_text";
 
     // The extension of a recipe asset (a text file)
     compile_time std::static_str recipe_extension = "gpmesh";
@@ -129,6 +132,25 @@ namespace GLT::procmesh {
     struct input {
 
         GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+        std::static_str                             tooltip = "";           // what it takes, shown by the editor
+    }
+
+
+    // What a text setting names among what its node's first input holds
+    enum names_of : u8 {
+
+        nothing = 0,
+        group,                                      // one of its groups ("": all of it)
+        attribute,                                  // one of its attributes
+    }
+
+
+    // On a text setting of a node: it names something the node's first input holds, so the editor lists what is there to
+    // choose from
+    annotation(std::meta::target::field)
+    struct names {
+
+        GLT::procmesh::names_of                     of = GLT::procmesh::names_of::group;
     }
 
 
@@ -256,6 +278,7 @@ namespace GLT::procmesh {
         std::string                                 name = default;
         bool                                        many = false;
         GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+        std::string                                 tooltip = default;      // what it takes
     }
 
 
@@ -273,6 +296,8 @@ namespace GLT::procmesh {
         // graphs written as Edax (procmesh::convert); whether it is a code node (@code)
         std::string                                 type_name = default;
         std::darray<std::string>                    parameter_types = default;
+        // what each text setting names among what the first input holds (@names; as `parameters` lists them)
+        std::darray<GLT::procmesh::names_of>        parameter_names = default;
         bool                                        code = false;
         std::raw_ptr<u8>                            owner = default;
         std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;

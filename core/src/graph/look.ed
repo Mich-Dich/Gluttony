@@ -34,6 +34,7 @@ namespace GLT::graph {
         s.major_every = 5;
         s.origin_lines = look.origin_lines;
         s.snap = if (look.snap) { s.grid_step } else { 0.0 };
+        s.size_to_grid = true;
         s.minimap = look.minimap;
         return s;
     }

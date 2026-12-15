@@ -123,8 +123,27 @@ namespace GLT {
                 std::some(r) => { if (!r.is_empty() && r.as_str() != "none") { named.insert(0, r.clone()); } },
                 std::none => {},
             }
-            GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
+            mut GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
             for (std::string& note : chosen.notes) { std::log::info(f"plugins: {note.as_str()}"); }
+            // a project plugin built for another engine build may read the engine's types with another layout: with
+            // the editor it waits for the editor's build of it (then it is added), without it runs with a warning
+            mut bool editing = false;
+            for (std::string& n : chosen.plugins) { if (n.as_str() == "editor") { editing = true; } }
+            if (std::filesystem::is_directory(own)) {
+                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(own)) {
+                    if (GLT::catalog::built_for_this_engine(entry.path)) { continue; }
+                    if (!editing) {
+                        std::log::warn(f"plugin [{entry.name.as_str()}] was built for another engine build: build it again (edaxc build) if it misbehaves");
+                        continue;
+                    }
+                    mut usize at = usize::max;
+                    for (usize k : 0..chosen.plugins.length()) { if (chosen.plugins[k].as_str() == entry.name.as_str()) { at = k; } }
+                    if (at != usize::max) {
+                        std::log::info(f"plugin [{entry.name.as_str()}] was built for another engine build: it loads after the editor built it again");
+                        _ = chosen.plugins.remove(at);
+                    }
+                }
+            }
             _ = GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());
 
             // the application claims the requests addressed to it; plugins post them

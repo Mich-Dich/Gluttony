@@ -479,7 +479,7 @@ namespace GLT::script {
 
         if compile_time (std::is_float<V>()) {
             return GLT::script::field_kind::number;
-        } else if compile_time (std::is_integer<V>()) {
+        } else if compile_time (std::is_integer<V>() || std::meta::is_enum<V>()) {
             return GLT::script::field_kind::integer;
         } else if compile_time (std::is_same<V, bool>()) {
             return GLT::script::field_kind::boolean;
@@ -504,12 +504,29 @@ namespace GLT::script {
 
 
     template<type V>
+    std::darray<std::string> choices_of() {
+
+        mut std::darray<std::string> out = default;
+        if compile_time (std::meta::is_enum<V>()) {
+            for compile_time (std::meta::alternative a : std::meta::alternatives<V>()) { out.push(std::string::from(a.name)); }
+        }
+        return out;
+    }
+
+
+    template<type V>
     GLT::script::field_value encode(std::str name, V& value) {
 
         compile_time GLT::script::field_kind kind = GLT::script::kind_of<V>();
         mut GLT::script::field_value out = GLT::script::field_value{ .name = std::string::from(name), .kind = kind };
         if compile_time (kind == GLT::script::field_kind::number) {
             f64 wide = cast<f64>(value);
+            GLT::script::put_u64(mut out.data, unsafe { cast::reinterpret<u64>(wide) });
+        } else if compile_time (std::meta::is_enum<V>()) {
+            mut i64 wide = 0;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if (a.is(value)) { wide = cast::truncate<i64>(a.index); }
+            }
             GLT::script::put_u64(mut out.data, unsafe { cast::reinterpret<u64>(wide) });
         } else if compile_time (kind == GLT::script::field_kind::integer) {
             i64 wide = cast::saturate<i64>(value);
@@ -554,6 +571,13 @@ namespace GLT::script {
         if compile_time (kind == GLT::script::field_kind::number) {
             f64 n = GLT::script::number_in(from);
             if compile_time (std::is_same<V, f64>()) { into = n; } else { into = cast::round<V>(n); }
+        } else if compile_time (std::meta::is_enum<V>()) {
+            i64 wanted = cast::saturate<i64>(GLT::script::number_in(from).round());
+            for compile_time (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if compile_time (!a.has_payload) {
+                    if (wanted == cast::truncate<i64>(a.index)) { into = a.make(); }
+                }
+            }
         } else if compile_time (kind == GLT::script::field_kind::integer) {
             into = cast::saturate<V>(GLT::script::number_in(from).round());
         } else if compile_time (kind == GLT::script::field_kind::boolean) {

@@ -110,12 +110,20 @@ namespace GLT::graph {
             return std::ok(GLT::graph::value::number(if (inner.truth()) { 0.0 } else { 1.0 }));
         }
         mut GLT::graph::value v = GLT::graph::read_primary(text, mut at, lookup)?;
-        // .x .y .z .w: one part
-        while (at < text.length() && text.byte(at) == 46 && at + 1 < text.length()) {
+        // .x .y .z .w: one part; [i]: an item of a list (or a part of a vector), [key]: a map's value
+        while (at < text.length()) {
+            if (text.byte(at) == 91) {
+                at += 1;
+                GLT::graph::value index = GLT::graph::read_or(text, mut at, lookup)?;
+                if (!GLT::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
+                v = GLT::graph::item_of(v, index)?;
+                continue;
+            }
+            if (text.byte(at) != 46 || at + 1 >= text.length()) { break; }
             u8 c = text.byte(at + 1);
             u32 part = if (c == 120) { 0 } else if (c == 121) { 1 } else if (c == 122) { 2 } else if (c == 119) { 3 } else { 9 };
             if (part == 9) { break; }
-            if (v.is_text() || part >= v.width) { return std::error(std::format(f"\".{text.slice(at + 1, at + 2)}\" of a value without it")); }
+            if (v.is_text() || v.is_container() || part >= v.width) { return std::error(std::format(f"\".{text.slice(at + 1, at + 2)}\" of a value without it")); }
             v = GLT::graph::value::number(v.numbers[cast<usize>(part)]);
             at += 2;
         }
@@ -144,6 +152,33 @@ namespace GLT::graph {
                 numbers.push(p.numbers[0]);
             }
             return std::ok(GLT::graph::value::vector(numbers.as_span()));
+        }
+        // a list
+        if (c == 91) {
+            at += 1;
+            mut std::darray<GLT::graph::value> items = default;
+            if (!GLT::graph::take(text, mut at, "]")) {
+                items.push(GLT::graph::read_or(text, mut at, lookup)?);
+                while (GLT::graph::take(text, mut at, ",")) { items.push(GLT::graph::read_or(text, mut at, lookup)?); }
+                if (!GLT::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
+            }
+            return std::ok(GLT::graph::value::list(move items));
+        }
+        // a map
+        if (c == 123) {
+            at += 1;
+            mut GLT::graph::value made = GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{});
+            if (!GLT::graph::take(text, mut at, "}")) {
+                while (true) {
+                    GLT::graph::value key = GLT::graph::read_or(text, mut at, lookup)?;
+                    if (!GLT::graph::take(text, mut at, ":")) { return std::error(std::string::from("a map's key without its : and value")); }
+                    GLT::graph::value item = GLT::graph::read_or(text, mut at, lookup)?;
+                    made = GLT::graph::with_item(made, key, item)?;
+                    if (!GLT::graph::take(text, mut at, ",")) { break; }
+                }
+                if (!GLT::graph::take(text, mut at, "}")) { return std::error(std::string::from("a { without its }")); }
+            }
+            return std::ok(move made);
         }
         // a text
         if (c == 34) {
@@ -239,8 +274,162 @@ namespace GLT::graph {
     }
 
 
+    // Item `index` of the list `v` (a number, from 0), the value of key `index` of the map `v`, or part `index` of a vector
+    private std::result<GLT::graph::value, std::string> item_of(GLT::graph::value& v, GLT::graph::value& index) {
+
+        if (v.holds == GLT::graph::value_holds::map) {
+            return match (v.key_index(index)) {
+                std::some(i) => std::ok(v.items[i].clone()),
+                std::none => std::error(std::format(f"the map has no key {index.to_text().as_str()}")),
+            };
+        }
+        if (index.is_text() || index.is_container() || index.width != 1) { return std::error(std::string::from("an index must be a number")); }
+        f64 wanted = std::math::floor(index.numbers[0] + 0.5);
+        usize size = if (v.holds == GLT::graph::value_holds::list) { v.items.length() } else if (v.is_text()) { 0 } else { cast<usize>(v.width) };
+        if (wanted < 0.0 || wanted >= cast::round<f64>(size)) {
+            return std::error(std::format(f"index {GLT::graph::number_text(wanted).as_str()} of {size} items"));
+        }
+        usize i = cast::truncate<usize>(wanted);
+        if (v.holds == GLT::graph::value_holds::list) { return std::ok(v.items[i].clone()); }
+        return std::ok(GLT::graph::value::number(v.numbers[i]));
+    }
+
+
+    // `c` with item `at` (a list's index, which may be its count: one more; a map's key) set to `item`
+    private std::result<GLT::graph::value, std::string> with_item(GLT::graph::value& c, GLT::graph::value& at, GLT::graph::value& item) {
+
+        mut GLT::graph::value out = c.clone();
+        if (c.holds == GLT::graph::value_holds::map) {
+            if (at.is_container()) { return std::error(std::string::from("a map's key must be a number, a vector or a text")); }
+            match (c.key_index(at)) {
+                std::some(i) => { out.items[i] = item.clone(); },
+                std::none => {
+                    out.keys.push(at.clone());
+                    out.items.push(item.clone());
+                },
+            }
+            return std::ok(move out);
+        }
+        if (c.holds != GLT::graph::value_holds::list) { return std::error(std::string::from("set() works on a list or a map")); }
+        if (at.is_text() || at.is_container() || at.width != 1) { return std::error(std::string::from("an index must be a number")); }
+        f64 wanted = std::math::floor(at.numbers[0] + 0.5);
+        if (wanted < 0.0 || wanted > cast::round<f64>(c.items.length())) {
+            return std::error(std::format(f"index {GLT::graph::number_text(wanted).as_str()} of {c.items.length()} items"));
+        }
+        usize i = cast::truncate<usize>(wanted);
+        if (i == out.items.length()) { out.items.push(item.clone()); } else { out.items[i] = item.clone(); }
+        return std::ok(move out);
+    }
+
+
+    // The functions on lists and maps (count, sum, contains, append, set, remove, keys, values); none when `name` isn't one
+    private std::option<std::result<GLT::graph::value, std::string>> container_call(std::str name, std::span<GLT::graph::value> args) {
+
+        bool known = name == "count" || name == "sum" || name == "contains" || name == "append" || name == "set" || name == "remove"
+            || name == "keys" || name == "values";
+        if (!known) { return std::none; }
+        usize wanted = if (name == "set") { 3 } else if (name == "contains" || name == "append" || name == "remove") { 2 } else { 1 };
+        if (args.length() != wanted) { return std::some(std::error(std::format(f"{name}() takes {wanted} values"))); }
+        GLT::graph::value& c = args[0];
+        bool is_map = c.holds == GLT::graph::value_holds::map;
+        if (!c.is_container()) { return std::some(std::error(std::format(f"{name}() works on a list or a map"))); }
+        if (name == "count") { return std::some(std::ok(GLT::graph::value::number(cast::round<f64>(c.items.length())))); }
+        if (name == "sum") {
+            mut GLT::graph::value total = GLT::graph::value::number(0.0);
+            for (GLT::graph::value& item : c.items) {
+                total = match (GLT::graph::combine(total, item, 43)) {
+                    std::ok(t) => t.clone(),
+                    std::error(why) => return std::some(std::error(why.clone())),
+                };
+            }
+            return std::some(std::ok(move total));
+        }
+        if (name == "contains") {
+            if (is_map) { return std::some(std::ok(GLT::graph::value::number(if (c.key_index(args[1]).is_some()) { 1.0 } else { 0.0 }))); }
+            mut bool found = false;
+            for (GLT::graph::value& item : c.items) { if (item.same_as(args[1])) { found = true; } }
+            return std::some(std::ok(GLT::graph::value::number(if (found) { 1.0 } else { 0.0 })));
+        }
+        if (name == "append") {
+            if (is_map) { return std::some(std::error(std::string::from("append() works on a list (a map: set(map, key, value))"))); }
+            mut GLT::graph::value out = c.clone();
+            out.items.push(args[1].clone());
+            return std::some(std::ok(move out));
+        }
+        if (name == "set") { return std::some(GLT::graph::with_item(c, args[1], args[2])); }
+        if (name == "remove") {
+            mut GLT::graph::value out = c.clone();
+            if (is_map) {
+                match (c.key_index(args[1])) {
+                    std::some(i) => {
+                        _ = out.keys.remove(i);
+                        _ = out.items.remove(i);
+                    },
+                    std::none => {},
+                }
+                return std::some(std::ok(move out));
+            }
+            GLT::graph::value& at = args[1];
+            if (at.is_text() || at.is_container() || at.width != 1) { return std::some(std::error(std::string::from("an index must be a number"))); }
+            f64 wanted_at = std::math::floor(at.numbers[0] + 0.5);
+            if (wanted_at < 0.0 || wanted_at >= cast::round<f64>(c.items.length())) {
+                return std::some(std::error(std::format(f"index {GLT::graph::number_text(wanted_at).as_str()} of {c.items.length()} items")));
+            }
+            _ = out.items.remove(cast::truncate<usize>(wanted_at));
+            return std::some(std::ok(move out));
+        }
+        if (!is_map) { return std::some(std::error(std::format(f"{name}() works on a map"))); }
+        return std::some(std::ok(GLT::graph::value::list(if (name == "keys") { c.keys.clone() } else { c.items.clone() })));
+    }
+
+
+    // The functions on whole vectors (dot, cross, normalize, distance, rotate_y); none when `name` isn't one
+    private std::option<std::result<GLT::graph::value, std::string>> vector_call(std::str name, std::span<GLT::graph::value> args) {
+
+        bool known = name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y";
+        if (!known) { return std::none; }
+        usize wanted = if (name == "normalize") { 1 } else { 2 };
+        if (args.length() != wanted) { return std::some(std::error(std::format(f"{name}() takes {wanted} values"))); }
+        GLT::graph::value& a = args[0];
+        if (name == "normalize") {
+            mut f64 sum = 0.0;
+            for (u32 i : 0..a.width) { sum += a.numbers[cast<usize>(i)] * a.numbers[cast<usize>(i)]; }
+            f64 size = std::math::sqrt(sum);
+            mut GLT::graph::value out = a.clone();
+            if (size > 0.0) { for (u32 i : 0..a.width) { out.numbers[cast<usize>(i)] = a.numbers[cast<usize>(i)] / size; } }
+            return std::some(std::ok(move out));
+        }
+        GLT::graph::value& b = args[1];
+        if (name == "rotate_y") {
+            if (a.width != 3 || b.width != 1) { return std::some(std::error(std::string::from("rotate_y(vector of 3, degrees)"))); }
+            f64 c = std::math::cos(std::math::deg_f64(b.numbers[0]));
+            f64 s = std::math::sin(std::math::deg_f64(b.numbers[0]));
+            std::array<f64, 3> turned = [a.numbers[0] * c + a.numbers[2] * s, a.numbers[1], a.numbers[2] * c - a.numbers[0] * s];
+            return std::some(std::ok(GLT::graph::value::vector(turned.as_span())));
+        }
+        if (a.width != b.width) { return std::some(std::error(std::format(f"{name}() of vectors of different sizes"))); }
+        if (name == "cross") {
+            if (a.width != 3) { return std::some(std::error(std::string::from("cross() takes vectors of 3"))); }
+            std::array<f64, 3> out = [a.numbers[1] * b.numbers[2] - a.numbers[2] * b.numbers[1], a.numbers[2] * b.numbers[0] - a.numbers[0] * b.numbers[2],
+                a.numbers[0] * b.numbers[1] - a.numbers[1] * b.numbers[0]];
+            return std::some(std::ok(GLT::graph::value::vector(out.as_span())));
+        }
+        mut f64 sum = 0.0;
+        for (u32 i : 0..a.width) {
+            f64 x = a.numbers[cast<usize>(i)];
+            f64 y = b.numbers[cast<usize>(i)];
+            sum += if (name == "dot") { x * y } else { (x - y) * (x - y) };
+        }
+        return std::some(std::ok(GLT::graph::value::number(if (name == "dot") { sum } else { std::math::sqrt(sum) })));
+    }
+
+
     // `a` (op) `b` part by part; + of texts joins them
     private std::result<GLT::graph::value, std::string> combine(GLT::graph::value& a, GLT::graph::value& b, u8 op) {
+
+        if (a.is_container() || b.is_container()) {
+            return std::error(std::string::from("a list or a map doesn't combine with + - * /: use append(), set() or remove()"));
+        }
 
         if (a.is_text() || b.is_text()) {
             if (op != 43) { return std::error(std::string::from("only + works on texts")); }
@@ -276,8 +465,8 @@ namespace GLT::graph {
     // `a` (sign) `b`: numbers by their first parts (all parts for == and !=), texts by their bytes
     private bool compare(GLT::graph::value& a, GLT::graph::value& b, std::str sign) {
 
-        if (a.is_text() || b.is_text()) {
-            bool same = a.is_text() && b.is_text() && a.text.as_str() == b.text.as_str();
+        if (a.is_text() || b.is_text() || a.is_container() || b.is_container()) {
+            bool same = a.same_as(b);
             return if (sign == "!=") { !same } else { same && (sign == "==" || sign == "<=" || sign == ">=") };
         }
         if (sign == "==" || sign == "!=") {
@@ -294,8 +483,17 @@ namespace GLT::graph {
     // The function `name` of `args`
     private std::result<GLT::graph::value, std::string> call(std::str name, std::span<GLT::graph::value> args) {
 
+        match (GLT::graph::container_call(name, args)) {
+            std::some(r) => return move r,
+            std::none => {},
+        }
         for (GLT::graph::value& a : args) {
+            if (a.is_container() && name != "if") { return std::error(std::format(f"{name}() of a list or a map")); }
             if (a.is_text() && name != "if") { return std::error(std::format(f"{name}() of a text")); }
+        }
+        match (GLT::graph::vector_call(name, args)) {
+            std::some(r) => return move r,
+            std::none => {},
         }
         if (name == "if") {
             if (args.length() != 3) { return std::error(std::string::from("if(condition, then, else)")); }
@@ -362,11 +560,49 @@ namespace GLT::graph {
         }
 
 
-        bool is_text() { return width == 0; }
+        static GLT::graph::value list(std::darray<GLT::graph::value> items) {
+
+            return GLT::graph::value{ .holds = GLT::graph::value_holds::list, .items = move items };
+        }
+
+
+        static GLT::graph::value map(std::darray<GLT::graph::value> keys, std::darray<GLT::graph::value> items) {
+
+            return GLT::graph::value{ .holds = GLT::graph::value_holds::map, .items = move items, .keys = move keys };
+        }
+
+
+        bool is_text() { return width == 0 && holds == GLT::graph::value_holds::one; }
+
+
+        bool is_container() { return holds != GLT::graph::value_holds::one; }
+
+
+        bool same_as(GLT::graph::value& other) {
+
+            if (holds != other.holds || width != other.width) { return false; }
+            if (holds == GLT::graph::value_holds::one) {
+                if (width == 0) { return text.as_str() == other.text.as_str(); }
+                for (u32 i : 0..width) { if (numbers[cast<usize>(i)] != other.numbers[cast<usize>(i)]) { return false; } }
+                return true;
+            }
+            if (items.length() != other.items.length() || keys.length() != other.keys.length()) { return false; }
+            for (usize i : 0..items.length()) { if (!items[i].same_as(other.items[i])) { return false; } }
+            for (usize i : 0..keys.length()) { if (!keys[i].same_as(other.keys[i])) { return false; } }
+            return true;
+        }
+
+
+        std::option<usize> key_index(GLT::graph::value& key) {
+
+            for (usize i : 0..keys.length()) { if (keys[i].same_as(key)) { return std::some(i); } }
+            return std::none;
+        }
 
 
         bool truth() {
 
+            if (holds != GLT::graph::value_holds::one) { return !items.is_empty(); }
             if (width == 0) { return !text.is_empty(); }
             for (u32 i : 0..width) { if (numbers[cast<usize>(i)] != 0.0) { return true; } }
             return false;
@@ -375,6 +611,20 @@ namespace GLT::graph {
 
         std::string to_text() {
 
+            if (holds != GLT::graph::value_holds::one) {
+                bool keyed = holds == GLT::graph::value_holds::map;
+                mut std::string out = std::string::from(if (keyed) { "{" } else { "[" });
+                for (usize i : 0..items.length()) {
+                    if (i > 0) { out.push_str(", "); }
+                    if (keyed) {
+                        out.push_str(keys[i].to_text().as_str());
+                        out.push_str(": ");
+                    }
+                    out.push_str(items[i].to_text().as_str());
+                }
+                out.push_str(if (keyed) { "}" } else { "]" });
+                return out;
+            }
             if (width == 0) { return std::format(f"\"{text.as_str()}\""); }
             if (width == 1) { return GLT::graph::number_text(numbers[0]); }
             mut std::string out = std::string::from("(");
@@ -417,8 +667,8 @@ namespace GLT::graph {
         for (usize i : 0..text.length()) {
             u8 c = text.byte(i);
             if (c == 34) { quoted = !quoted; }
-            if (!quoted && c == 40) { depth += 1; }
-            if (!quoted && c == 41) { depth -= 1; }
+            if (!quoted && (c == 40 || c == 91 || c == 123)) { depth += 1; }
+            if (!quoted && (c == 41 || c == 93 || c == 125)) { depth -= 1; }
             bool digit_next = i + 1 < text.length() && text.byte(i + 1) >= 48 && text.byte(i + 1) <= 57;
             if (!quoted && depth == 0 && c == 44 && digit_next) {
                 out.push_str(text.slice(start, i));
@@ -438,6 +688,13 @@ namespace GLT::graph {
         std::str t = text.trim();
         if (t == "true") { return std::some(GLT::graph::value::number(1.0)); }
         if (t == "false") { return std::some(GLT::graph::value::number(0.0)); }
+        if (t.starts_with("[") || t.starts_with("{")) {
+            // a list or a map of plain values: read as the expressions read them, with no names to look up
+            return match (GLT::graph::evaluate(t, [](std::str name, bool detail) -> std::option<GLT::graph::value> { return std::none; })) {
+                std::ok(v) => std::some(v.clone()),
+                std::error(_) => std::none,
+            };
+        }
         if (t.length() >= 2 && t.starts_with("\"") && t.ends_with("\"")) {
             return std::some(GLT::graph::value::of_text(t.slice(1, t.length() - 1)));
         }

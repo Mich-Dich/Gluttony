@@ -16,6 +16,7 @@ import ui::icons;
 import engine::script::script;
 import engine::procmesh::geometry;
 import engine::procmesh::recipe;
+import engine::procmesh::types;
 import engine::procmesh::world;
 import engine::procmesh::graph;
 import engine::graph::runtime;
@@ -422,6 +423,7 @@ namespace GLT::editor {
         GLT::editor::mesh_preview                   preview = default;
         bool                                        close_request = false;  // its Close button or its tab's ×
         bool                                        show_request = false;   // opened again: its window comes to the front
+        bool                                        save_request = false;   // Ctrl+S while its window has the focus
     }
 
 
@@ -621,6 +623,7 @@ namespace GLT::editor {
         // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost node's edges
         std::option<GLT::procmesh::graph_cache>     cache = std::none;
         std::darray<GLT::graph::node_report>        reports = default;
+        std::darray<GLT::procmesh::node_trace>      traces = default;   // what each node read and gave
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
         std::option<std::shared_ptr<GLT::render::geometry_data>> ghost = std::none;
@@ -639,11 +642,12 @@ namespace GLT::editor {
     }
 
 
-    // A $name a setting of a graph can read, and what it is (the $ list of a setting shows both)
+    // A $name a setting of a graph can read, what it is (the $ list of a setting shows both) and its type's colour
     struct known_name {
 
         std::string                                 name = default;
         std::string                                 about = default;
+        u32                                         color = 0x5fa8ff;
     }
 
 
@@ -716,12 +720,25 @@ namespace GLT::editor {
         bool                                        is_graph = false;
         GLT::procmesh::graph_asset                  graph = default;
         u64                                         picked = 0;
+        // the spline tool: the picked point of the picked spline node and which part of it (0 the point, 1 the end of its
+        // in handle, 2 of its out handle); held while the mouse is down on it, an axis drag (0 x, 1 y, 2 z) with where
+        // the part and the cursor were when it started
+        std::option<usize>                          spline_point = std::none;
+        u8                                          spline_part = 0;
+        bool                                        spline_held = false;
+        std::option<u8>                             spline_axis = std::none;
+        std::math::vec3                             spline_from = default;
+        std::ui::vec2                               spline_cursor = default;
         std::option<GLT::procmesh::graph_cache>     graph_cache = std::some(GLT::procmesh::graph_cache{});
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
         std::darray<GLT::graph::node_report>        reports = default;
+        std::darray<GLT::procmesh::node_trace>      traces = default;
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
         std::option<std::shared_ptr<GLT::render::geometry_data>> ghost_edges = std::none;
+        // the node the cursor rests on and since when (its card of what it read and gave shows after a moment)
+        u64                                         hover_node = 0;
+        f64                                         hover_since = 0.0;
         std::ecs::entity                            ghost = std::ecs::entity::null();
         // the Graph panel: its view, the add menu (where it opens, a link dropped there, the search), why the last edit
         // was refused, undo (the graph's text before each step, the steps undone) and the setting last typed in (one
@@ -737,21 +754,38 @@ namespace GLT::editor {
         // a node's right-click menu (its node, where it opens, opened this frame) and what it asked for that runs with
         // the next frame's edits (duplicate, delete, a comment around it)
         u64                                         node_menu = 0;
+        u64                                         node_menu_pin = 0;      // the pin right-clicked (split, recombine), 0: none
         std::ui::vec2                               node_menu_screen = default;
         bool                                        node_menu_flip = false;
         bool                                        duplicate_next = false;
         bool                                        delete_next = false;
         bool                                        comment_next = false;
-        std::string                                 new_parameter = default;    // the name of the parameter to add
-        std::string                                 new_variable = default;     // the name of the local variable to add
-        usize                                       new_variable_kind = 0;      // geometry, number, integer, truth, vector, text
+        // the nodes moved while the mouse is down: let go inside a comment, they join it
+        std::darray<u64>                            dragged = default;
+        // a parameter's or a local variable's right-click menu in Parameters (its row: k + 1 for parameter k, 100001 + k
+        // for variable k; where it opens; opened this frame) and the row whose type is being changed (the same numbers)
+        u64                                         row_menu = 0;
+        std::ui::rect                               row_menu_at = default;
+        bool                                        row_menu_flip = false;
+        u64                                         retyping = 0;
+        // the name and the type of the parameter and of the local variable to add
+        std::string                                 new_parameter = default;
+        GLT::procmesh::data_type                    new_parameter_type = default;
+        std::string                                 new_variable = default;
+        GLT::procmesh::data_type                    new_variable_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
+        // the list of types (or of names) that is open, the setting typed as an expression in place of its control ("":
+        // none), and the item the arrow keys chose in the add menu and in a field's list of $names
+        u64                                         dropdown = 0;
+        std::string                                 expression_setting = default;
+        usize                                       menu_choice = 0;
+        bool                                        menu_arrowed = false;
+        usize                                       names_choice = 0;
         // the content folder (include nodes read their assets there), what the last build read for each include node,
         // and the procedural mesh assets in the content folder (for an include node's recipe; listed when one is picked)
         std::filesystem::path                       content_root = default;
         std::darray<GLT::procmesh::included_recipe> included = default;
         std::darray<std::string>                    recipe_files = default;
         u64                                         recipe_files_for = 0;
-        usize                                       new_parameter_kind = 0;     // number, integer, truth, vector, text
         std::option<std::string>                    menu_first = std::none; // open the add menu with this search when drawn
         std::string                                 graph_note = default;
         std::darray<std::string>                    undo_steps = default;
@@ -917,7 +951,7 @@ namespace GLT::editor {
         std::ecs::entity                            root = default;
         std::ecs::entity                            helpers = default;
         usize                                       saved_steps = 0;        // the undo history's steps when it was saved
-        bool                                        close_warned = false;
+        u32                                         close_waits = 0;        // frames a close waited for its save
         // asked this frame
         bool                                        save_request = false;
         bool                                        close_request = false;

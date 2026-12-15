@@ -88,6 +88,21 @@ namespace GLT::catalog {
     std::darray<GLT::catalog::plugin_entry> scan(std::filesystem::path& folder);
 
 
+    // The running engine build's stamp: a hash of the size and last change of its executable and of every plugin
+    // next to it, as text. Code built against another engine build may read the engine's types with another layout
+    // (a crash, not an error), so the project's own plugins carry the stamp they were built for in a file next to
+    // them (`<plugin file>.engine`, which the editor writes after each build of them)
+    std::string engine_stamp();
+
+
+    // Whether the plugin file `plugin` was built for this engine build: its `.engine` file holds `engine_stamp()`
+    bool built_for_this_engine(std::filesystem::path& plugin);
+
+
+    // Writes the `.engine` file of the plugin file `plugin`: it was just built for this engine build
+    void mark_built_for_this_engine(std::filesystem::path& plugin);
+
+
     // The index of the plugin `name` in `plugins`
     std::option<usize> find(std::span<GLT::catalog::plugin_entry> plugins, std::str name);
 

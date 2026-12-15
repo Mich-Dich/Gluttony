@@ -8,9 +8,10 @@ Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mes
 | `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal` |
 | `output` | `to_mesh`: geometry to a `GLT::render::mesh_asset` (triangles, a vertex per different point, normal and uv, tangents, a part per `material`) |
 | `recipe` | Generators (`@GLT::procmesh::generator`), nodes (`@GLT::procmesh::node`, `@GLT::procmesh::code`) and their registry (`GLT::game::services.generators`), the context (seed, random streams, step and time budget, cancel, timing marks), `.gpmesh` assets and the Content browser's template |
-| `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), value nodes (Values: `number`, `integer`, `vector`, `split`, `math`, `vector_math`, `vector_measure`, `compare`, `choose`, `random`, `random_vector`), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for_each`, `while`, `branch`, `sequence`, and `input` for included graphs), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
+| `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), each setting and input with a tooltip that says what it is for (`@GLT::procmesh::parameter{ .tooltip }`, `@GLT::procmesh::input{ .tooltip }`), value nodes (Values: `number`, `integer`, `vector`, `math`, `compare`, `choose`, `random`, `random_vector`; Operations: `operation`, one step of arithmetic: add, subtract, multiply, divide, min, max, dot, cross, distance, normalize, length, abs), list nodes (Lists: `list` with its step as `operation`: make, push, insert, get, set, remove, clear, length, contains, find, worked out by `list_value`), curve nodes (Curves: `spline` is a Bezier curve with its own points and their in and out handles, edited as rows in Node details and with x, y and z arrows in the View; `smooth_curve` is a Catmull-Rom curve through an input curve's points), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for`, `for_each`, `while`, `branch`, `sequence`, and `input` for included graphs), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
+| `types` | The types of a graph's values (`data_type`: bool, u8 to i64, f32, f64, string, vec2 to vec4 of a number, in an `array`, `darray`, `hash_map` or `tree_map`, and the kinds of geometry): their names, their colours, what links into what, values made to fit them |
 | `convert` | Graph recipes written as Edax recipes (`graph_to_edax`, `write_edax_recipe`): the editor's *To Edax* |
-| `solid` | Booleans of closed meshes (`boolean`: union, difference, intersection; BSP trees after csg.js) and `volume_of` |
+| `solid` | Booleans of closed meshes (`boolean`: intersect, union, difference; BSP trees after csg.js) and `volume_of` |
 | `sdf` | Signed distance fields (spheres, boxes, capsules, tori, cylinders; smooth union, difference and intersection; moved, turned, scaled; noise) and their meshing (`mesh_sdf`: surface nets) |
 | `graph` | Graph recipes: `.gpgraph` files (`parse_graph`, `write_graph`), running them (`evaluate_graph`: only what the result needs, a cache between runs, worker threads, loops, the node limit), `graph_table` (a graph as a generator), the Content template |
 
@@ -100,7 +101,8 @@ Content › New › *Procedural mesh (graph)* makes a `.gpgraph`: nodes, links a
 run without building anything. A double-click opens it in the Procedural mesh editor, where the Graph panel takes the
 Code panel's place (nodes on a canvas, the add menu on a right click or Space, the white step line and the data links,
 a node's menu on a right click on it with Display, Ghost, Duplicate, Copy, Comment around it and Delete, comments, copy
-and paste, undo) and Parameters shows the graph's parameters, its local variables and the picked node's settings.
+and paste, undo), Parameters shows the graph's parameters and its local variables (each with its type), and Node details
+the picked node's settings.
 
 ```
 // A post with a cap
@@ -109,7 +111,7 @@ procedural_graph {
     display = 3;
 }
 parameter height {
-    kind = number;
+    type = f32;
     value = 1.2;
     min = 0.5;
     max = 3;
@@ -130,7 +132,7 @@ step 1 -> 2;
 step 2 -> 3;
 link 1 -> 2.0;
 link 2 -> 3.0;
-comment 5 at (-40, -60) size (620, 220) color #00000080 "The post";
+comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
 ```
 
 - **The white line** (`step a -> b;`, `step a.1 -> b;` for a node's second step output) is the order things happen,
@@ -138,22 +140,50 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 "The post";
   `set_variable`, the flow nodes); a step node pulls what its inputs and settings need along the data links
   (`link a.2 -> b.i;`: output 2 of `a`). Data nodes (values, `input`) have no step pins and are worked out when pulled,
   once per run for the same values. The run ends at the first `output` node it reaches.
-- **Loops and branches** stay on the canvas. A loop only repeats its body and carries no data of its own: `for_each`
-  has two step outputs, *loop body* (run once per piece) and *completed* (after the last), and the data outputs
-  *element*, *index* and *count*. `while` runs its body again while `condition` holds, at most `limit` times, giving
-  *index*; it works out its settings and its source again before each pass, so a body that changes a local variable
-  the source reads ends it.
+- **Loops and branches** stay on the canvas. A loop only repeats its body and carries no data of its own: `for` runs
+  its *loop body* `count` times and then *completed*, giving *index* and *count*; `for_each` runs it once per piece of
+  its input (`over`: its primitives, its connected parts, its points or its groups), giving the *element* too. `while`
+  runs its body again while `condition` holds, at most `limit` times, giving *index*; it works out its settings and its
+  source again before each pass, so a body that changes a local variable the source reads ends it.
   `branch` takes *true* or *false* by `condition`; `sequence` runs *then 0* to *then 3* in turn. In a loop body
   `$index` (also `$iteration`), `$count` and `$piece` are variables of the settings.
-- **Local variables** (`variable <name> { kind = geometry; value = ...; }`) are the graph's own buffers: not
+- **Types.** A parameter and a local variable have a type as the language has them (`procmesh::types`): `bool`, `u8`
+  to `u64`, `i8` to `i64`, `f32`, `f64`, `string`, a `vec2`, `vec3` or `vec4` of a number (`vec3<f32>`), each alone or
+  in an `array<T, N>`, a `darray<T>`, a `hash_map<K, T>` or a `tree_map<K, T>` (keys: `string` or a whole number); the
+  language has no set. A value is made to fit its type wherever it is set: a `u8` stays within 0 and 255, an `i32` is
+  whole, a `vec3<f32>` has three parts, an array its size, a `tree_map` its keys in order. A list is written
+  `[1, 2, 3]`, a map `{"oak": 2, "pine": 1.5}`; expressions read `$heights[2]` and `$prices["oak"]` and have
+  `count`, `sum`, `contains`, `append`, `set`, `remove`, `keys` and `values` (each gives a new list or map). Every type
+  has a colour of its own (`type_color`) on its pins and links; a link goes into a pin of its type, a number into any
+  number, a list into a list and a map into a map whose items link (`links_into`). On entities a list or a map keeps the
+  default the graph sets (the Inspector doesn't edit them yet).
+- **Local variables** (`variable <name> { type = geometry; value = ...; }`) are the graph's own buffers: not
   parameters, nothing outside sets them, and every run starts them from their start value (empty geometry, or the
-  value written). `set_variable` is a step that sets one (geometry from its `piece` input, a value from its `value`
-  setting) or, with `append`, adds to it (geometry merged, numbers added, texts joined); `get_variable` is a data
-  node that reads it as it is when pulled. A value variable also reads as `$name` in expressions. What a loop
-  collects goes this way: the body appends to a variable, and the step after *completed* reads it.
-- **Comments** (`comment <id> at (x, y) size (w, h) color #RRGGBBAA "text";`) are boxes over nodes: they change
-  nothing in a run. Old graphs with nodes inside nodes (`in <id>`) no longer read; `python3 tools/graph_to_steps.py <files>` (in
-  the repository root) turns them into the white-line form and old math operations into formulas.
+  value written). `set_variable` is a step that sets one: to the geometry linked into it, or to its `value` (a value of
+  the variable's type, written, worked out or linked). `get_variable` is a data node that gives what it holds when
+  pulled. A value variable also reads as `$name` in expressions. What a loop collects goes this way: the body merges
+  the variable with its piece and sets it (a number: `value = $total + 1`, a list: `value = append($heights, 2.5)`), and
+  the step after *completed* reads it. A set node gives what it set on its output too. The variable nodes can name a
+  parameter of the graph as well (`variable = "size";` for `parameter size`): the get node gives the parameter's value,
+  the set node changes what `$size` reads for the rest of the run (*To Edax* doesn't write those yet).
+- **Split pins**: a link can take one part of a vector output (`link 5.0.y -> 7.a;`, `graph_link.part`), and a link into
+  `size.x` sets that part of the setting (its other parts as written or by default). The node's line lists the pins the
+  editor shows as parts (`node 3 box at (0, 0) split (o0, size) {`: output 0 and the setting size). The split node is
+  gone; `tools/graph_to_typed.py` turns old ones into split pins (a length into a math node).
+- **Operation nodes** (`operation`, Operations): one step of arithmetic on `a` and `b` (`operation = multiply;`), worked out
+  as the formula `operation_formula` gives (`operation_value`); what isn't linked is written (b of a multiply or divide
+  is 1 when nothing gives it). Any number or vector goes in; the editor types the pins by what links in. *To Edax*
+  doesn't write operation nodes or split pins yet. `tools/graph_wire.py <files>` turns the `$expressions` of a graph's
+  settings into parameter and operation nodes wired into split pins.
+- **Traces**: a run keeps, per node, what it read and gave (`graph_result.traces`): per run of it (a node in a loop runs
+  once a pass, `where` says which) its settings as worked out, what was linked in (geometry in short: "8 points,
+  6 primitives"), a math node's names and the `$names` its formula reads, then what it gave; the first
+  `trace_passes` (16) runs and how often it ran. The editor shows them when the cursor rests on a node.
+- **Comments** (`comment <id> at (x, y) size (w, h) color #RRGGBBAA holds (3, 4) "text";`) are boxes over nodes: they
+  change nothing in a run. `holds` lists the nodes a comment is around; the editor fits it around them. Old graphs with nodes inside nodes (`in <id>`) no longer read; `python3 tools/graph_to_steps.py <files>` (in
+  the repository root) turns them into the white-line form and old math operations into formulas, and
+  `python3 tools/graph_to_typed.py <files>` turns a white-line graph into the typed form (types for kinds, a merge in
+  front of a set_variable that appended, a `for` for a for_each over a count, formulas for vector_math nodes).
 
 - **Nodes** are node tables of the registry: every operation (`procmesh::nodes`: make, curves, change, join, solids,
   copy, attributes, groups, out; curves are open polylines in a graph) and the game's own. A struct of the game code with
@@ -164,17 +194,22 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 "The post";
 - **Settings** are plain values or expressions (`graph::expression`): `$height * 0.5`, `(0, $height, 0)`,
   `@primitives < 500` (a detail attribute of the first input), `if($winch, 0.4, 0.2)`, `"row_" + $iteration`. A comma
   before a digit (outside brackets and texts) is a decimal point: `0,5` and `,5` are 0.5 (`graph::decimal_commas`).
+  A setting that chooses among a few things is an enum field of its node (a boolean's `operation`: `intersect`, `union`,
+  `difference`; an attribute's `owner`; a for_each's `over`): written as the alternative's name, listed by the editor
+  (`field_info.choices`). A text setting is a name: of something the node makes, or with `@GLT::procmesh::names` of a
+  group or an attribute its input holds, which the editor lists from what the graph's nodes make.
 - **Values** flow too. A node says what it gives (`@GLT::procmesh::node{ .gives = ... }`): geometry (shown apart as
   `curve`, `points` and `field`, all geometry) or a value (`number`, `integer`, `truth`, `vector`, `text`). A value
   node's result is geometry holding its value in the detail attribute `value`, so it is cached and threaded like any
   result; `link 6 -> 7.y;` gives node 6's value to node 7's setting `y` in place of what is written there (converted as
   an expression's would be: a number spreads over a vector, a number rounds into an integer). Values link into settings
   only, geometry into inputs only. A `math` node works out a `formula` (`((x / f) + 0,5) / b`, `max(a, $size)`,
-  `length(v)`): each name it reads is a setting of its own (linked or written), a number unless `types` says otherwise
-  (`"v: vector, n: integer"`; number, integer, truth, vector, text), and it gives a number, a vector or a text as the
-  formula does; `check_formula` tells when the names' kinds don't fit together and which to change, `math_value`
-  works it out. The Values group makes and combines them (`math`, `vector_math`, `compare`,
-  `choose`, `random`, ...); their settings take values too, so they chain. Points without primitives are a list of
+  `length(v)`, `dot(a, b)`, `cross(a, b)`, `normalize(v)`, `distance(a, b)`, `rotate_y(v, degrees)`, `append(list, x)`):
+  each name it reads is a setting of its own (linked or written), an f64 unless `types` gives it another type
+  (`"v: vec3<f32>, n: u32, heights: darray<f32>"`), and it gives what the formula does (`$size.y` reads a part of a vector
+  parameter); `check_formula` tells when the names' types don't fit together and which to change, `math_value`
+  works it out. The Values group makes and combines them (`math`, `compare`, `choose`, `random`, ...); their settings
+  take values too, so they chain. Points without primitives are a list of
   places: `random_points`, `scatter` (on surfaces, with `N`), `points_on_curve` (with `N` along it, for copies that
   follow it), `jitter`, and `curve_through` (a curve through them in order). `props/path.gpgraph` in the tests: a line's
   places jittered into a spline, posts copied along it, their height one random number linked through a vector and
@@ -223,8 +258,8 @@ GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_n
   divide like the expressions, by 0 giving 0) and are turned into the setting's type the way the runtime turns them,
   so the recipe makes the same geometry to the byte.
 - The white line is the order of the statements: for_each and while are loops (`loop_pieces`, `detail_truth`), a
-  branch an if/else, an `output` a return, a local variable a local (`set_variable` an assignment or an
-  `append_to_variable`); data nodes are written where a step first needs
+  branch an if/else, an `output` a return, a local variable a local (`set_variable` an assignment), a `for` a loop
+  over its count; data nodes are written where a step first needs
   them. A math node is its names as locals, then its formula as f64 arithmetic.
 - A value linked to a setting is read from its node's result (`value_part`, `value_text`) and turned into the setting's
   type the same way (`props/path.gpgraph` converted gives the same 300 points and 272 primitives).
@@ -322,7 +357,7 @@ outputs read `N` (normals), `uv`, and the primitive text `material` (the mesh's 
 | Module | What |
 |---|---|
 | `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude, inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
-| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points), `resample`, `resample_by_length`, `frames_along` (no twisting), `curve_of` a primitive; shapes: `polygon`, `sweep` (a profile along a path: caps, taper, twist), `loft` (through sections: a hull through its frames), `revolve` (around y: buoys, bollards, masts), `sphere` |
+| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles), `resample`, `resample_by_length`, `frames_along` (no twisting), `curve_of` a primitive; shapes: `polygon`, `sweep` (a profile along a path: caps, taper, twist), `loft` (through sections: a hull through its frames), `revolve` (around y: buoys, bollards, masts), `sphere` |
 | `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
 | `procmesh::output` | `to_mesh`, sockets |
 

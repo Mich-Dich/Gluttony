@@ -852,7 +852,7 @@ namespace GLT::procmesh {
         mut std::darray<GLT::procmesh::cut_face> originals = default;
         mut GLT::procmesh::bsp_tree ta = GLT::procmesh::tree_of(GLT::procmesh::faces_of(a, mut looks, mut originals));
         mut GLT::procmesh::bsp_tree tb = GLT::procmesh::tree_of(GLT::procmesh::faces_of(b, mut looks, mut originals));
-        if (op == GLT::procmesh::boolean_op::union_of) {
+        if (op == GLT::procmesh::boolean_op::union) {
             GLT::procmesh::clip_tree(mut ta, tb);
             GLT::procmesh::clip_tree(mut tb, ta);
             GLT::procmesh::invert_tree(mut tb);

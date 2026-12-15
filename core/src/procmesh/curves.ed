@@ -209,6 +209,37 @@ namespace GLT::procmesh {
     }
 
 
+    GLT::procmesh::curve bezier(std::span<std::math::vec3> points, std::span<std::math::vec3> handles_in, std::span<std::math::vec3> handles_out,
+        u32 per_segment, bool closed) {
+
+        mut GLT::procmesh::curve out = GLT::procmesh::curve{ .closed = closed };
+        usize n = points.length();
+        if (n == 0) { return out; }
+        if (n == 1) {
+            out.points.push(points[0]);
+            return out;
+        }
+        std::math::vec3 zero = std::math::vec3::make(0.0, 0.0, 0.0);
+        usize segments = if (closed) { n } else { n - 1 };
+        u32 steps = per_segment.max(1);
+        for (usize s : 0..segments) {
+            usize e = (s + 1) % n;
+            std::math::vec3 a = points[s];
+            std::math::vec3 b = a + (if (s < handles_out.length()) { handles_out[s] } else { zero });
+            std::math::vec3 d = points[e];
+            std::math::vec3 c = d + (if (e < handles_in.length()) { handles_in[e] } else { zero });
+            // the segment's points without its end (the next segment starts there)
+            for (u32 k : 0..steps) {
+                f32 t = cast::round<f32>(k) / cast::round<f32>(steps);
+                f32 u = 1.0 - t;
+                out.points.push(a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t));
+            }
+        }
+        if (!closed) { out.points.push(points[n - 1]); }
+        return out;
+    }
+
+
     GLT::procmesh::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed) {
 
         mut GLT::procmesh::curve c = GLT::procmesh::curve{ .closed = closed };

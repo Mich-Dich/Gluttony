@@ -73,6 +73,12 @@ namespace GLT::procmesh {
     // A smooth curve through `through` (Catmull-Rom), `per_segment` points between two of them
     GLT::procmesh::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed);
 
+    // A Bezier curve through `points`: from each point toward the point plus its out handle, into the next one from its
+    // in handle (handles are offsets; a missing one is 0), `per_segment` points from one point to the next; closed, the
+    // last point joins the first
+    GLT::procmesh::curve bezier(std::span<std::math::vec3> points, std::span<std::math::vec3> handles_in, std::span<std::math::vec3> handles_out,
+        u32 per_segment, bool closed);
+
 
     // The curve of primitive `p` of `g` (its points in order; closed when it is a polygon), and a curve as geometry
     // (an open one a polyline, a closed one a polygon)

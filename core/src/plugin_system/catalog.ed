@@ -409,4 +409,60 @@ namespace GLT::catalog {
         return out;
     }
 
+
+
+    // Mixes a file's size and last change into the stamp `h` (FNV-1a over both numbers); a missing file leaves it
+    private u64 stamp_file(u64 h, std::filesystem::path& file) {
+
+        match (std::filesystem::info(file)) {
+            std::ok(i) => {
+                mut u64 out = h;
+                u64 time = cast::truncate<u64>(i.modified.unix_nanoseconds());
+                for (u64 shift : 0..8) { out = (out ^ ((i.size >> (shift * 8)) & 0xff)) *% 0x100000001b3; }
+                for (u64 shift : 0..8) { out = (out ^ ((time >> (shift * 8)) & 0xff)) *% 0x100000001b3; }
+                return out;
+            },
+            std::error(_) => { return h; },
+        }
+    }
+
+
+    std::string engine_stamp() {
+
+        std::filesystem::absolute_path dir = std::filesystem::executable_dir();
+        mut u64 h = 0xcbf29ce484222325;
+        h = stamp_file(h, dir / "engine");
+        h = stamp_file(h, dir / "engine.exe");
+        mut std::darray<std::string> names = default;
+        match (std::filesystem::list(dir / "plugin")) {
+            std::ok(entries) => { for (std::filesystem::entry& e : entries) { if (e.kind == std::filesystem::kind::file) { names.push(e.name.clone()); } } },
+            std::error(_) => {},
+        }
+        names.sort();
+        for (std::string& n : names) { h = stamp_file(h, dir / "plugin" / n.as_str()); }
+        return std::format(f"{h:016x}");
+    }
+
+
+    // The `.engine` file next to the plugin file `plugin`
+    private std::filesystem::path stamp_file_of(std::filesystem::path& plugin) {
+
+        return std::filesystem::path::from(std::format(f"{plugin.as_str()}.engine").as_str());
+    }
+
+
+    bool built_for_this_engine(std::filesystem::path& plugin) {
+
+        return match (std::filesystem::read_text(stamp_file_of(plugin))) {
+            std::ok(text) => text.as_str().trim() == engine_stamp().as_str(),
+            std::error(_) => false,
+        };
+    }
+
+
+    void mark_built_for_this_engine(std::filesystem::path& plugin) {
+
+        _ = std::filesystem::write_text(stamp_file_of(plugin), engine_stamp().as_str());
+    }
+
 }

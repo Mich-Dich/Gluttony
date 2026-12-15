@@ -129,6 +129,7 @@ namespace GLT::script {
         std::string                                 tooltip = default;
         std::string                                 target = default;       // a ref<T>'s script ("": any entity)
         bool                                        handle = false;         // its points are handles in the View
+        std::darray<std::string>                    choices = default;      // an enum's alternatives in order (its kind: integer, their index)
     }
 
 
@@ -419,9 +420,13 @@ namespace GLT::script {
 
     // TEMPLATE DECLARATION ============================================================================================
 
-    // The kind a field of type V is kept as
+    // The kind a field of type V is kept as (an enum: integer, the index of its alternative)
     template<type V>
     compile_time GLT::script::field_kind kind_of();
+
+    // The names of the alternatives of V in order when it is an enum (shown as a list to choose from), else none
+    template<type V>
+    std::darray<std::string> choices_of();
 
     // A value as a field_value called `name`; and back (left as it is when the kinds don't fit)
     template<type V>

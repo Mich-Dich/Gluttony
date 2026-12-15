@@ -4,6 +4,8 @@ import graph::expression;
 import graph::runtime;
 import procmesh::geometry;
 import procmesh::recipe;
+import procmesh::types;
+import procmesh::nodes;
 import asset::templates;
 
 
@@ -19,13 +21,18 @@ import asset::templates;
 // A run follows the white step line from the `start` node, like a visual script: a step node (every geometry operation,
 // include, the flow nodes) runs when the line reaches it and pulls what its inputs and settings are linked to. Data
 // nodes (those that give a value: number, vector, math, ...) have no steps: they are worked out when a step pulls them.
-// A step's result stays for the nodes after it; pulling a step node that hasn't run yet is an error. `for_each` runs
-// its "loop body" line once per piece and then "completed", with the element, index and count as outputs; `while` runs
-// its body while its condition holds; `branch` and `sequence` choose and order lines. A loop only repeats: what it makes
-// is kept in a local variable of the graph (`variable rows { kind = geometry; }`), which set_variable fills (append adds
-// to it) and get_variable reads; every run starts the variables from their start values. The run ends at the `output` node: what is linked into it is what the recipe gives. Each result is
-// kept in a graph_cache by a key of its kind, settings and inputs, so the next run runs only what changed. Every node
-// run counts against `node_limit`.
+// A step's result stays for the nodes after it; pulling a step node that hasn't run yet is an error. `for` runs its
+// "loop body" line `count` times and then "completed", with the index and the count as outputs; `for_each` once per
+// piece of its input, with the element too; `while` runs its body while its condition holds; `branch` and `sequence`
+// choose and order lines. A loop only repeats: what it makes is kept in a local variable of the graph
+// (`variable rows { type = geometry; }`), which set_variable sets and get_variable reads; every run starts the variables
+// from their start values. The run ends at the `output` node: what is linked into it is what the recipe gives. Each
+// result is kept in a graph_cache by a key of its kind, settings and inputs, so the next run runs only what changed.
+// Every node run counts against `node_limit`.
+//
+// Parameters and local variables have a type as the language has them (procmesh::types): `type = f32;`,
+// `type = vec3<f32>;`, `type = darray<f32>;`, `type = hash_map<string, u32>;` (a variable also geometry). A value is made
+// to fit its type wherever it is set. Older files' `kind = number;` reads as f32, `integer` as i32.
 //
 //     // A post with a cap
 //     procedural_graph {
@@ -33,7 +40,7 @@ import asset::templates;
 //         display = 4;
 //     }
 //     parameter height {
-//         kind = number;
+//         type = f32;
 //         value = 1.2;
 //         min = 0.5;
 //         max = 3;
@@ -71,6 +78,9 @@ namespace GLT::procmesh {
     // The extension of a graph recipe
     compile_time std::static_str graph_extension = "gpgraph";
 
+    // How many runs of each node a run's traces keep
+    compile_time usize trace_passes = 16;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -92,12 +102,16 @@ namespace GLT::procmesh {
         std::string                                 label = default;
         std::math::vec2                             at = default;
         std::darray<GLT::procmesh::graph_setting>   settings = default;
+        // the vector pins shown as their parts (`split (o0, size)` on the node's line): "o" and an output's index, or a
+        // setting's name
+        std::darray<std::string>                    split = default;
     }
 
 
     // A link from a node's output (`output`: its index; most nodes have one) to an input of another node (by the
     // input's index), or its value to a setting (by name); links into an input that takes any number come in the order
-    // they are listed
+    // they are listed. `part` takes one part of a vector output (1 x, 2 y, 3 z, 4 w; 0 all of it: `link 5.0.y -> 7.a;`),
+    // and a setting written `size.x` takes the value into that part of the setting (its other parts as written)
     struct graph_link {
 
         u64                                         from = 0;
@@ -105,6 +119,7 @@ namespace GLT::procmesh {
         u64                                         to = 0;
         u32                                         input = 0;
         std::string                                 setting = default;      // "": an input
+        u8                                          part = 0;
     }
 
 
@@ -117,7 +132,8 @@ namespace GLT::procmesh {
     }
 
 
-    // A comment: a box at `at`, `size` big (canvas units), with a text and a colour, drawn under the nodes
+    // A comment: a box at `at`, `size` big (canvas units), with a text and a colour, drawn under the nodes. `holds` are
+    // the nodes it is around (`holds (3, 4, 9)` in the file): the editor fits the box around them when they move
     struct graph_comment {
 
         u64                                         id = 0;
@@ -125,15 +141,16 @@ namespace GLT::procmesh {
         std::math::vec2                             size = std::math::vec2::make(300.0, 200.0);
         std::string                                 text = default;
         std::math::color                            color = std::math::color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.5 };
+        std::darray<u64>                            holds = default;
     }
 
 
-    // A parameter of a graph: its name, kind (number, integer, boolean, vec2, vec3, vec4, text), default as a plain text,
-    // range and tooltip
+    // A parameter of a graph: its name, type (procmesh::types: f32, u8, vec3<f32>, darray<f32>, hash_map<string, u32>, ...;
+    // not geometry), default as a plain text, range and tooltip
     struct graph_parameter {
 
         std::string                                 name = default;
-        GLT::script::field_kind                     kind = GLT::script::field_kind::number;
+        GLT::procmesh::data_type                    value_type = default;
         std::string                                 text = default;
         f32                                         min = 0.0;
         f32                                         max = 0.0;
@@ -143,12 +160,12 @@ namespace GLT::procmesh {
 
 
     // A local variable of a graph: what set_variable puts in and get_variable reads, not set from outside (a loop collects
-    // its pieces in one). Its kind (geometry, or a value: number, integer, truth, vector, text) and, for a value, its start
+    // its pieces in one). Its type (geometry of some kind, or a value's as a parameter's) and, for a value, its start
     // value as a plain text; every run starts from it (geometry: nothing). Settings read a value variable as $name
     struct graph_variable {
 
         std::string                                 name = default;
-        GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+        GLT::procmesh::data_type                    value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
         std::string                                 text = default;
     }
 
@@ -208,8 +225,11 @@ namespace GLT::procmesh {
         std::option<usize> comment_index(u64 id);
         // The local variable called `name`
         std::option<GLT::procmesh::graph_variable> variable(std::str name);
-        // The local variable node `id` (a set_variable or get_variable) names
+        // What the variable node `id` (a set_variable or get_variable) names: a local variable, or a parameter of the graph
+        // as one (its default is where it starts; a set node changes what $name reads for the rest of the run)
         std::option<GLT::procmesh::graph_variable> variable_of(u64 id);
+        // Whether the variable node `id` names a parameter of the graph, not a local variable
+        bool names_parameter(u64 id);
 
         // The text of setting `name` of node `id`, none when it isn't written
         std::option<std::string> setting(u64 id, std::str name);
@@ -218,16 +238,17 @@ namespace GLT::procmesh {
         void set_setting(u64 id, std::str name, std::str text) mut;
 
         // A name of the node for messages and the editor: its label, else its kind with spaces for underscores and its id
-        // ("for each 4"; a start node: "start"; a variable node: "set rows", "rows", its variable's name spaced too)
+        // ("for each 4"; a start node: "start"; a variable node: "set rows", "rows", its variable's name spaced too, a
+        // parameter's as $name: "set $size", "$size"; an operation by what it does: "multiply 14")
         std::string title_of(u64 id);
     }
 
 
-    // A data output of a node: its name and what it gives
+    // A data output of a node: its name and the type of what it gives
     struct node_output {
 
         std::string                                 name = default;
-        GLT::procmesh::value_kind                   kind = GLT::procmesh::value_kind::geometry;
+        GLT::procmesh::data_type                    value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
     }
 
 
@@ -250,13 +271,43 @@ namespace GLT::procmesh {
     }
 
 
-    // What a run of a graph gave: the target's geometry or why not, and what happened at each node
+    // A value a node read or gave in one run of it, as text: a setting as worked out, a value linked in, a value it gave,
+    // or geometry in short ("24 points, 6 primitives")
+    struct trace_value {
+
+        std::string                                 name = default;
+        std::string                                 text = default;
+    }
+
+
+    // One run of a node: where it ran ("each post, pass 2"; "" outside loops), what it read and what it gave
+    struct node_pass {
+
+        std::string                                 where = default;
+        std::darray<GLT::procmesh::trace_value>     read = default;
+        std::darray<GLT::procmesh::trace_value>     gave = default;
+    }
+
+
+    // What a node read and gave in a run, for the editor's hover popup: its first `trace_passes` runs (a node in a loop
+    // runs once a pass; a data node once per different key) and how often it ran
+    struct node_trace {
+
+        u64                                         node = 0;
+        u64                                         runs = 0;
+        std::darray<GLT::procmesh::node_pass>       passes = default;
+    }
+
+
+    // What a run of a graph gave: the target's geometry or why not, what happened at each node, and what each node read
+    // and gave (sorted by node)
     struct graph_result {
 
         std::option<GLT::procmesh::geometry>        made = std::none;
         std::string                                 problem = default;      // why there is no geometry
         u64                                         failed_node = 0;        // the node it stopped at (0: none)
         std::darray<GLT::graph::node_report>        reports = default;
+        std::darray<GLT::procmesh::node_trace>      traces = default;
         u64                                         node_runs = 0;
         f64                                         seconds = 0.0;
     }
@@ -295,19 +346,19 @@ namespace GLT::procmesh {
             mut GLT::procmesh::context& ctx) override;
     }
 
-    // A name a math node's formula reads, and its kind
+    // A name a math node's formula reads (or a $name of the graph), and its type
     struct formula_name {
 
         std::string                                 name = default;
-        GLT::script::field_kind                     kind = GLT::script::field_kind::number;
+        GLT::procmesh::data_type                    value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_f64);
     }
 
 
-    // What a math node's formula gives, and when its names' kinds don't fit together, why (`conflict`) and the name whose
-    // kind to change (`culprit`, "" when no one name is to blame)
+    // The type of what a math node's formula gives, and when its names' types don't fit together, why (`conflict`) and the
+    // name whose type to change (`culprit`, "" when no one name is to blame)
     struct formula_check {
 
-        GLT::procmesh::value_kind                   gives = GLT::procmesh::value_kind::number;
+        GLT::procmesh::data_type                    gives = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_f64);
         std::string                                 conflict = default;
         std::string                                 culprit = default;
     }
@@ -319,36 +370,50 @@ namespace GLT::procmesh {
     // FUNCTION DECLARATION ============================================================================================
 
     // MATH NODES: a math node works out its `formula`. Each name the formula reads (a word that isn't a function, a
-    // $parameter or an @detail) is a setting of the node of its own, a number unless `types` says otherwise
-    // ("x: vector, n: integer"; the kinds are number, integer, truth, vector and text)
+    // $parameter or an @detail) is a setting of the node of its own, an f64 unless `types` says otherwise
+    // ("x: vec3<f32>, n: u32, heights: darray<f32>")
 
-    // The names `formula` reads, in the order they first come, with their kinds from `types`
+    // The names `formula` reads, in the order they first come, with their types from `types`
     std::darray<GLT::procmesh::formula_name> formula_names(std::str formula, std::str types);
     // `formula` as a setting's expression: each of its names read as $__name, commas between digits decimal points
-    // (",5" and "0,5" are 0.5; in a function's parentheses they still part the values)
+    // (",5" and "0,5" are 0.5; in a function's parentheses and in a list they still part the values)
     std::string formula_expression(std::str formula);
-    // `types` with `name` of `kind` (a number isn't written)
-    std::string formula_types_with(std::str types, std::str name, GLT::script::field_kind kind);
-    // The name of a formula name's kind ("number", "integer", "truth", "vector", "text") and back
-    std::static_str formula_kind_name(GLT::script::field_kind kind);
-    std::option<GLT::script::field_kind> formula_kind_of(std::str name);
-    // What `formula` gives with its names of their kinds, and when they don't fit together, why and which name's kind
-    // to change
-    GLT::procmesh::formula_check check_formula(std::str formula, std::str types);
+    // `types` with `name` of `type` (an f64 isn't written)
+    std::string formula_types_with(std::str types, std::str name, GLT::procmesh::data_type& wanted);
+    // The $names of `asset` an expression can read, with their types: its parameters, its value variables, and a loop's
+    // index, iteration, count and piece
+    std::darray<GLT::procmesh::formula_name> graph_names(GLT::procmesh::graph_asset& asset);
+    // What `formula` gives with its names of their types and the graph's $names (`known`: graph_names), and when they
+    // don't fit together, why and which name's type to change
+    GLT::procmesh::formula_check check_formula(std::str formula, std::str types, std::span<GLT::procmesh::formula_name> known);
     // `name` as people read it: underscores as spaces ("for_each" as "for each")
     std::string spaced(std::str name);
     // A text as a text setting writes it (in quotes, its quotes, backslashes and line breaks written \", \\ and \n), and
     // a setting's text as the text it holds (a quoted one without its quotes and escapes, anything else trimmed)
     std::string quoted_text(std::str text);
     std::string text_of_setting(std::str setting);
-    // Geometry holding a value of `kind` (number, integer, truth, vector, text) as a value node gives it, or why `v`
-    // isn't one; and a value kind from geometry back (procmesh::nodes' value results)
-    std::result<GLT::procmesh::geometry, std::string> value_geometry(GLT::procmesh::value_kind kind, GLT::graph::value& v);
-    // `piece` added to `held`, what a variable of `kind` holds, the way set_variable's append adds: geometry merged,
-    // numbers and vectors added, texts joined, truths or-ed (values as value_geometry holds them)
-    GLT::procmesh::geometry append_to_variable(GLT::procmesh::value_kind kind, GLT::procmesh::geometry held, GLT::procmesh::geometry piece);
-    // Whether a variable of `kind` holds geometry (geometry, curves, points, a field) rather than a value
-    bool holds_geometry(GLT::procmesh::value_kind kind);
+    // A value as a result that flows along a link: geometry holding it (its detail attribute "value", and its exact text
+    // as "value_text": a list and a map are kept there only), and the value a result holds (none: it is geometry)
+    GLT::procmesh::geometry value_result(GLT::graph::value& v);
+    std::option<GLT::graph::value> value_in(GLT::procmesh::geometry& g);
+    // `v` made a value of `type` (procmesh::types' fit) as a result, or why it isn't one
+    std::result<GLT::procmesh::geometry, std::string> value_geometry(GLT::procmesh::data_type& wanted, GLT::graph::value& v);
+
+    // The operation operation node `n` does (its `operation` setting by name or number; add when it has none)
+    GLT::procmesh::operation_kind operation_of(GLT::procmesh::graph_node& n);
+
+    // Works out operation node `n`: a and b from what is linked to them (`linked`), else as written (worked out with
+    // `vars`), else 0 (b of a multiply or a divide: 1)
+    std::result<GLT::graph::value, std::string> operation_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
+        std::hash_map<std::string, GLT::graph::value>& linked);
+
+    // What list node `n` does (its `operation` setting by name or number; push when it has none)
+    GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n);
+
+    // Works out list node `n`: its list, index and item from what is linked to them (`linked`), else as written (worked
+    // out with `vars`); why not when the list isn't one or an index is outside it
+    std::result<GLT::graph::value, std::string> list_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
+        std::hash_map<std::string, GLT::graph::value>& linked);
 
     // Works out math node `n`: its names from what is linked to them (`linked`, by name), else their settings (worked out
     // with `vars`), else 0 of their kind
@@ -390,18 +455,16 @@ namespace GLT::procmesh {
     GLT::procmesh::node_shape shape_of(std::str kind, GLT::procmesh::node_table& table);
 
     // Runs `program` along its step line from its start node with `values` (the graph's parameters by name) in `ctx`,
-    // and gives what node `target` made (0: what the output node took; a loop's: its results; a node in a loop body: its
-    // last pass). Results come from and go to `cache`
+    // and gives what node `target` made (0: what the output node took; a node in a loop body: its last pass). Results
+    // come from and go to `cache`
     GLT::procmesh::graph_result evaluate_graph(GLT::procmesh::graph_program& program, std::span<GLT::script::field_value> values,
         u64 target, mut GLT::procmesh::graph_cache& cache, mut GLT::procmesh::context& ctx);
 
     // What a graph written as Edax (procmesh::convert) calls to do what the runtime does: the pieces a for_each runs
-    // over (a wrong `over` fails `ctx`) and their names (a group's, else ""), division and modulo as expressions do them
-    // (by 0: 0), a detail attribute's first number (0 when there is none), whether it says a while goes on, and two
-    // texts joined
-    std::darray<GLT::procmesh::geometry> loop_pieces(GLT::procmesh::geometry& g, std::str over, u32 count, std::str group,
-        mut GLT::procmesh::context& ctx);
-    std::darray<std::string> loop_piece_names(GLT::procmesh::geometry& g, std::str over, u32 count, std::str group);
+    // over and their names (a group's, else ""), division and modulo as expressions do them (by 0: 0), a detail
+    // attribute's first number (0 when there is none), whether it says a while goes on, and two texts joined
+    std::darray<GLT::procmesh::geometry> loop_pieces(GLT::procmesh::geometry& g, GLT::procmesh::loop_over over, std::str group);
+    std::darray<std::string> loop_piece_names(GLT::procmesh::geometry& g, GLT::procmesh::loop_over over, std::str group);
     f64 graph_div(f64 a, f64 b);
     f64 graph_mod(f64 a, f64 b);
     f64 detail_number(GLT::procmesh::geometry& g, std::str name);

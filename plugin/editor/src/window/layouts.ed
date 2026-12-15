@@ -138,6 +138,9 @@ namespace GLT::editor {
         ws.nested.retain([](std::ui::dock::nested_space& n) {
             return n.name.as_str() != GLT::editor::mesh_space && !n.name.as_str().starts_with(GLT::editor::document_space_prefix);
         });
+        // (the dockspaces were counted with the removed ones: no stack of them stays focused)
+        ws.focus = 0;
+        ws.focus_space = 0;
     }
 
 
@@ -216,8 +219,7 @@ namespace GLT::editor {
         if (main.contains(names.window.as_str()) || main.is_closed(names.window.as_str())) { main.remove(names.window.as_str()); }
         std::string window = names.window.clone();
         main.closed.retain([&window](std::ui::dock::closed_window& c) { return c.name.as_str() != window.as_str(); });
-        std::string space = names.space.clone();
-        ws.nested.retain([&space](std::ui::dock::nested_space& n) { return n.name.as_str() != space.as_str(); });
+        _ = ws.remove_nested(names.space.as_str());
         for (std::string& p : names.panels) { ws.restrict(p.as_str(), ""); }
         ws.restrict(names.window.as_str(), "");
     }
@@ -262,18 +264,27 @@ namespace GLT::editor {
     }
 
 
-    std::ui::dock::layout procmesh_document_layout(std::str parameters, std::str view, std::str sheet, std::str code) {
+    std::ui::dock::layout procmesh_document_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details) {
 
-        // the view over the parameters and spreadsheet (tabs of one stack); the graph (or code) beside, three quarters wide
+        // the view over the parameters, the node's details and the spreadsheet (tabs of one stack); the graph (or code)
+        // beside, three quarters wide
+        if (details.is_empty()) {
+            return std::ui::dock::split_x(0.25,
+                std::ui::dock::split_y(0.3, std::ui::dock::tabs([view]), std::ui::dock::tabs([parameters, sheet])),
+                std::ui::dock::tabs([code]));
+        }
         return std::ui::dock::split_x(0.25,
-            std::ui::dock::split_y(0.3, std::ui::dock::tabs([view]), std::ui::dock::tabs([parameters, sheet])),
+            std::ui::dock::split_y(0.3, std::ui::dock::tabs([view]), std::ui::dock::tabs([parameters, details, sheet])),
             std::ui::dock::tabs([code]));
     }
 
 
-    std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code) {
+    std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details) {
 
-        return std::ui::dock::split_x(0.7, std::ui::dock::tabs([view, parameters, sheet]), std::ui::dock::tabs([code]));
+        if (details.is_empty()) {
+            return std::ui::dock::split_x(0.7, std::ui::dock::tabs([view, parameters, sheet]), std::ui::dock::tabs([code]));
+        }
+        return std::ui::dock::split_x(0.7, std::ui::dock::tabs([view, parameters, details, sheet]), std::ui::dock::tabs([code]));
     }
 
 
@@ -461,6 +472,10 @@ namespace GLT::editor {
                 if (w.open()) {
                     if (st.procmesh.open[i].is_graph) { GLT::editor::procmesh_graph(mut w, mut st); } else { GLT::editor::procmesh_code(mut w, mut st); }
                 }
+            }
+            if (names.panels.length() > 4) {
+                mut std::ui::immediate::scope w = space.window(names.panels[4].as_str());
+                if (w.open()) { GLT::editor::procmesh_node_details(mut w, mut st); }
             }
         }
         st.procmesh.active = focused_procmesh;

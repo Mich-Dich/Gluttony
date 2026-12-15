@@ -4,6 +4,7 @@ import graph::runtime;
 import script::script;
 import procmesh::geometry;
 import procmesh::recipe;
+import procmesh::types;
 import procmesh::nodes;
 import procmesh::graph;
 import procmesh::ops;
@@ -87,7 +88,7 @@ void builtin_nodes() {
 }
 
 // A post: a box pushed up at the top, bevelled, with normals
-private compile_time std::static_str post_graph = "// a post\nprocedural_graph {\n    seed = 3;\n}\nparameter height {\n    kind = number;\n    value = 1.5;\n    min = 0.5;\n    max = 4;\n    tooltip = \"How tall (m)\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = (0.3, $height, 0.3);\n    center = (0, $height / 2, 0);\n}\nnode 2 group_normal at (600, 0) called \"top\" {\n    name = \"top\";\n    spread = 10;\n}\nnode 3 extrude at (900, 0) {\n    group = \"top\";\n    distance = $height * 0.1;\n    inset = 0.05;\n    separate = true;\n}\nnode 4 normals at (1200, 0) {\n    cusp = 30;\n}\nnode 5 output at (1500, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
+private compile_time std::static_str post_graph = "// a post\nprocedural_graph {\n    seed = 3;\n}\nparameter height {\n    type = f32;\n    value = 1.5;\n    min = 0.5;\n    max = 4;\n    tooltip = \"How tall (m)\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = (0.3, $height, 0.3);\n    center = (0, $height / 2, 0);\n}\nnode 2 group_normal at (600, 0) called \"top\" {\n    name = \"top\";\n    spread = 10;\n}\nnode 3 extrude at (900, 0) {\n    group = \"top\";\n    distance = $height * 0.1;\n    inset = 0.05;\n    separate = true;\n}\nnode 4 normals at (1200, 0) {\n    cusp = 30;\n}\nnode 5 output at (1500, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
 
 
 // The same post in Edax
@@ -199,7 +200,7 @@ GLT::procmesh::graph_result run_text(std::str text, u64 target, std::option<std:
 
 
 // A grid's four quads, each pushed up by 0.1 more than the one before
-private compile_time std::static_str steps_graph = "procedural_graph {\n    seed = 1;\n}\nvariable steps_results {\n    kind = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 grid at (300, 0) {\n    size = (2, 2);\n    columns = 2;\n    rows = 2;\n}\nnode 2 for_each at (600, 0) called \"steps\" {\n    over = \"primitives\";\n}\nnode 4 extrude at (900, 460) {\n    distance = 0.1 + $iteration * 0.1;\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"steps_results\";\n    append = true;\n}\nnode 6 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"steps_results\";\n}\nstep 2 -> 4;\nstep 4 -> 5;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 6;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 4 -> 5.0;\nlink 8 -> 6.0;\n";
+private compile_time std::static_str steps_graph = "procedural_graph {\n    seed = 1;\n}\nvariable steps_results {\n    type = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 grid at (300, 0) {\n    size = (2, 2);\n    columns = 2;\n    rows = 2;\n}\nnode 2 for_each at (600, 0) called \"steps\" {\n    over = \"primitives\";\n}\nnode 4 extrude at (900, 460) {\n    distance = 0.1 + $iteration * 0.1;\n}\nnode 5 set_variable at (1500, 460) {\n    variable = \"steps_results\";\n}\nnode 6 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"steps_results\";\n}\nnode 9 get_variable at (900, 600) {\n    variable = \"steps_results\";\n}\nnode 10 merge at (1200, 460) {\n}\nstep 2 -> 4;\nstep 4 -> 10;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 6;\nstep 10 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 8 -> 6.0;\nlink 9 -> 10.0;\nlink 4 -> 10.0;\nlink 10 -> 5.0;\n";
 
 
 // Loops: for each piece (the same with workers given), while, the node limit
@@ -229,7 +230,7 @@ void loops() {
     run_time check (spread.node_runs == r.node_runs) else f"and count the same runs ({spread.node_runs}, {r.node_runs})";
 
     // speed: a loop over 1024 quads, each pushed up and chamfered, on one thread and on four
-    std::str many_graph = "procedural_graph {\n    seed = 1;\n}\nvariable loop_2_results {\n    kind = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 grid at (300, 0) {\n    size = (32, 32);\n    columns = 32;\n    rows = 32;\n}\nnode 2 for_each at (600, 0) {\n}\nnode 4 extrude at (900, 460) {\n    distance = 0.2 + ($iteration % 7) * 0.1;\n    inset = 0.1;\n    separate = true;\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"loop_2_results\";\n    append = true;\n}\nnode 6 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"loop_2_results\";\n}\nstep 2 -> 4;\nstep 4 -> 5;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 6;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 4 -> 5.0;\nlink 8 -> 6.0;\n";
+    std::str many_graph = "procedural_graph {\n    seed = 1;\n}\nvariable loop_2_results {\n    type = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 grid at (300, 0) {\n    size = (32, 32);\n    columns = 32;\n    rows = 32;\n}\nnode 2 for_each at (600, 0) {\n}\nnode 4 extrude at (900, 460) {\n    distance = 0.2 + ($iteration % 7) * 0.1;\n    inset = 0.1;\n    separate = true;\n}\nnode 5 set_variable at (1500, 460) {\n    variable = \"loop_2_results\";\n}\nnode 6 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"loop_2_results\";\n}\nnode 9 get_variable at (900, 600) {\n    variable = \"loop_2_results\";\n}\nnode 10 merge at (1200, 460) {\n}\nstep 2 -> 4;\nstep 4 -> 10;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 6;\nstep 10 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 8 -> 6.0;\nlink 9 -> 10.0;\nlink 4 -> 10.0;\nlink 10 -> 5.0;\n";
     std::time::instant one_started = std::time::instant::now();
     GLT::procmesh::graph_result one = run_text(many_graph, 0, std::none);
     f64 one_seconds = one_started.elapsed().as_seconds_f64();
@@ -242,19 +243,19 @@ void loops() {
     std::println(f"graph loop: 1024 pieces, {many_count} primitives, {one.node_runs} node runs: {one_seconds * 1000.0} ms on one thread, {four_seconds * 1000.0} ms on four");
 
     // while: the current geometry three times up by 1
-    std::str feedback_graph = "procedural_graph {\n    seed = 1;\n}\nvariable up_current {\n    kind = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\nnode 3 while at (600, 0) called \"up\" {\n    limit = 3;\n}\nnode 4 transform at (900, 460) {\n    translate = (0, 1, 0);\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"up_current\";\n}\nnode 6 output at (900, 0) {\n}\nnode 7 get_variable at (640, 330) {\n    variable = \"up_current\";\n}\nnode 8 set_variable at (560, -200) {\n    variable = \"up_current\";\n}\nstep 1 -> 2;\nstep 2 -> 8;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 3.1 -> 6;\nstep 8 -> 3;\nlink 2 -> 8.0;\nlink 7 -> 4.0;\nlink 4 -> 5.0;\nlink 7 -> 6.0;\nlink 7 -> 3.0;\n";
+    std::str feedback_graph = "procedural_graph {\n    seed = 1;\n}\nvariable up_current {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\nnode 3 while at (600, 0) called \"up\" {\n    limit = 3;\n}\nnode 4 transform at (900, 460) {\n    translate = (0, 1, 0);\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"up_current\";\n}\nnode 6 output at (900, 0) {\n}\nnode 7 get_variable at (640, 330) {\n    variable = \"up_current\";\n}\nnode 8 set_variable at (560, -200) {\n    variable = \"up_current\";\n}\nstep 1 -> 2;\nstep 2 -> 8;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 3.1 -> 6;\nstep 8 -> 3;\nlink 2 -> 8.0;\nlink 7 -> 4.0;\nlink 4 -> 5.0;\nlink 7 -> 6.0;\nlink 7 -> 3.0;\n";
     GLT::procmesh::geometry raised = run_text(feedback_graph, 0, std::none).made.clone().expect("made");
     run_time check ((raised.bounds().min.y - 2.5).abs() < 1.0e-5 && raised.primitive_count() == 6) else f"moved up three times ({raised.bounds().min.y})";
 
     // while: subdivided until 100 faces or more
-    std::str while_graph = "procedural_graph {\n    seed = 1;\n}\nvariable loop_4_current {\n    kind = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\nnode 3 measure at (600, 0) {\n}\nnode 4 while at (900, 0) {\n    condition = @primitives < 100;\n    limit = 10;\n}\nnode 5 subdivide at (1200, 460) {\n}\nnode 6 measure at (1500, 460) {\n}\nnode 7 set_variable at (1800, 460) {\n    variable = \"loop_4_current\";\n}\nnode 8 output at (1200, 0) {\n}\nnode 9 get_variable at (940, 330) {\n    variable = \"loop_4_current\";\n}\nnode 10 set_variable at (860, -200) {\n    variable = \"loop_4_current\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 10;\nstep 4 -> 5;\nstep 5 -> 6;\nstep 6 -> 7;\nstep 4.1 -> 8;\nstep 10 -> 4;\nlink 2 -> 3.0;\nlink 3 -> 10.0;\nlink 9 -> 5.0;\nlink 5 -> 6.0;\nlink 6 -> 7.0;\nlink 9 -> 8.0;\nlink 9 -> 4.0;\n";
+    std::str while_graph = "procedural_graph {\n    seed = 1;\n}\nvariable loop_4_current {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\nnode 3 measure at (600, 0) {\n}\nnode 4 while at (900, 0) {\n    condition = @primitives < 100;\n    limit = 10;\n}\nnode 5 subdivide at (1200, 460) {\n}\nnode 6 measure at (1500, 460) {\n}\nnode 7 set_variable at (1800, 460) {\n    variable = \"loop_4_current\";\n}\nnode 8 output at (1200, 0) {\n}\nnode 9 get_variable at (940, 330) {\n    variable = \"loop_4_current\";\n}\nnode 10 set_variable at (860, -200) {\n    variable = \"loop_4_current\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 10;\nstep 4 -> 5;\nstep 5 -> 6;\nstep 6 -> 7;\nstep 4.1 -> 8;\nstep 10 -> 4;\nlink 2 -> 3.0;\nlink 3 -> 10.0;\nlink 9 -> 5.0;\nlink 5 -> 6.0;\nlink 6 -> 7.0;\nlink 9 -> 8.0;\nlink 9 -> 4.0;\n";
     GLT::procmesh::graph_result grown = run_text(while_graph, 0, std::none);
     run_time check (grown.problem.is_empty()) else f"the while runs ({grown.problem.as_str()})";
     u32 grown_count = grown.made.clone().expect("made").primitive_count();
     run_time check (grown_count == 384) else f"24, 96, 384 ({grown_count})";
 
     // the node limit stops a loop that runs too often, and says where
-    std::str big_graph = "procedural_graph {\n    seed = 1;\n    node_limit = 500;\n}\nvariable loop_2_results {\n    kind = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n}\nnode 2 for_each at (600, 0) {\n    over = \"count\";\n    count = 1000;\n}\nnode 4 transform at (900, 460) {\n    translate = ($iteration, 0, 0);\n}\nnode 6 set_variable at (1200, 460) {\n    variable = \"loop_2_results\";\n    append = true;\n}\nnode 5 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"loop_2_results\";\n}\nstep 2 -> 4;\nstep 4 -> 6;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 4 -> 6.0;\nlink 8 -> 5.0;\n";
+    std::str big_graph = "procedural_graph {\n    seed = 1;\n    node_limit = 500;\n}\nvariable loop_2_results {\n    type = geometry;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n}\nnode 2 for at (600, 0) {\n    count = 1000;\n}\nnode 4 transform at (900, 460) {\n    translate = ($iteration, 0, 0);\n}\nnode 6 set_variable at (1500, 460) {\n    variable = \"loop_2_results\";\n}\nnode 5 output at (1500, 0) {\n}\nnode 8 get_variable at (640, 330) {\n    variable = \"loop_2_results\";\n}\nnode 9 get_variable at (900, 600) {\n    variable = \"loop_2_results\";\n}\nnode 10 merge at (1200, 460) {\n}\nstep 2 -> 4;\nstep 4 -> 10;\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2.1 -> 5;\nstep 10 -> 6;\nlink 1 -> 4.0;\nlink 8 -> 5.0;\nlink 9 -> 10.0;\nlink 4 -> 10.0;\nlink 10 -> 6.0;\n";
     GLT::procmesh::graph_result stopped = run_text(big_graph, 0, std::none);
     run_time check (stopped.made.is_none() && stopped.problem.as_str().contains("over the limit of 500") && stopped.problem.as_str().contains("pass"))
         else f"stopped at the limit ({stopped.problem.as_str()})";
@@ -439,7 +440,7 @@ void live_in_game() {
 
 
 // A fence along a winding path: points jittered into a spline, posts on it, their size and place from value nodes
-private compile_time std::static_str path_graph = "// A fence along a winding path: a line's places pushed sideways at random make a spline, posts stand along it and a\n// rail runs on top; one random number decides how tall the posts are\nprocedural_graph {\n    seed = 1;\n    display = 13;\n}\nparameter seed {\n    kind = integer;\n    value = 3;\n    min = 0;\n    max = 100;\n    tooltip = \"Another path for another number\";\n}\nparameter spacing {\n    kind = number;\n    value = 0.8;\n    min = 0.3;\n    max = 3;\n    tooltip = \"Between the posts (m)\";\n}\nnode 18 start at (0, 0) {\n}\nnode 1 line at (300, 0) called \"straight\" {\n    from = (-4, 0, 0);\n    to = (4, 0, 0);\n    points = 6;\n}\nnode 2 points_on_curve at (600, 0) called \"stops\" {\n    count = 6;\n}\nnode 3 jitter at (900, 0) called \"wander\" {\n    amount = (0.3, 0, 1.4);\n    seed = $seed;\n}\nnode 4 curve_through at (1200, 0) called \"path\" {\n    per_segment = 10;\n}\nnode 5 points_on_curve at (1500, 0) called \"post places\" {\n    spacing = $spacing;\n}\nnode 6 random at (300, 0) called \"height\" {\n    minimum = 0.8;\n    maximum = 1.3;\n    seed = $seed;\n}\nnode 7 vector at (1760, -200) called \"post size\" {\n    x = 0.08;\n    z = 0.08;\n}\nnode 8 math at (540, 140) called \"half\" {\n    formula = \"a / b\";\n    b = 2;\n}\nnode 9 vector at (1760, -370) called \"post centre\" {\n}\nnode 10 box at (1800, 0) called \"post\" {\n}\nnode 11 copy_to_points at (2100, 0) called \"posts\" {\n}\nnode 12 rectangle at (2400, 0) called \"rail profile\" {\n    size = (0.06, 0.1);\n}\nnode 14 transform at (2700, 0) called \"rail height\" {\n    translate = (0, 0.9, 0);\n}\nnode 15 sweep at (3000, 0) called \"rail\" {\n}\nnode 16 merge at (3300, 0) called \"fence\" {\n}\nnode 17 normals at (3600, 0) {\n    cusp = 30;\n}\nnode 13 output at (3900, 0) {\n}\nstep 18 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 10;\nstep 10 -> 11;\nstep 11 -> 12;\nstep 12 -> 14;\nstep 14 -> 15;\nstep 15 -> 16;\nstep 16 -> 17;\nstep 17 -> 13;\nlink 1 -> 2.0;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\nlink 6 -> 7.y;\nlink 6 -> 8.a;\nlink 8 -> 9.y;\nlink 7 -> 10.size;\nlink 9 -> 10.center;\nlink 10 -> 11.0;\nlink 5 -> 11.1;\nlink 4 -> 14.0;\nlink 12 -> 15.0;\nlink 14 -> 15.1;\nlink 11 -> 16.0;\nlink 15 -> 16.0;\nlink 16 -> 17.0;\nlink 17 -> 13.0;\n";
+private compile_time std::static_str path_graph = "// A fence along a winding path: a line's places pushed sideways at random make a spline, posts stand along it and a\n// rail runs on top; one random number decides how tall the posts are\nprocedural_graph {\n    seed = 1;\n    display = 13;\n}\nparameter seed {\n    type = i32;\n    value = 3;\n    min = 0;\n    max = 100;\n    tooltip = \"Another path for another number\";\n}\nparameter spacing {\n    type = f32;\n    value = 0.8;\n    min = 0.3;\n    max = 3;\n    tooltip = \"Between the posts (m)\";\n}\nnode 18 start at (0, 0) {\n}\nnode 1 line at (300, 0) called \"straight\" {\n    from = (-4, 0, 0);\n    to = (4, 0, 0);\n    points = 6;\n}\nnode 2 points_on_curve at (600, 0) called \"stops\" {\n    count = 6;\n}\nnode 3 jitter at (900, 0) called \"wander\" {\n    amount = (0.3, 0, 1.4);\n    seed = $seed;\n}\nnode 4 curve_through at (1200, 0) called \"path\" {\n    per_segment = 10;\n}\nnode 5 points_on_curve at (1500, 0) called \"post places\" {\n    spacing = $spacing;\n}\nnode 6 random at (300, 0) called \"height\" {\n    minimum = 0.8;\n    maximum = 1.3;\n    seed = $seed;\n}\nnode 7 vector at (1760, -200) called \"post size\" {\n    x = 0.08;\n    z = 0.08;\n}\nnode 8 math at (540, 140) called \"half\" {\n    formula = \"a / b\";\n    b = 2;\n}\nnode 9 vector at (1760, -370) called \"post centre\" {\n}\nnode 10 box at (1800, 0) called \"post\" {\n}\nnode 11 copy_to_points at (2100, 0) called \"posts\" {\n}\nnode 12 rectangle at (2400, 0) called \"rail profile\" {\n    size = (0.06, 0.1);\n}\nnode 14 transform at (2700, 0) called \"rail height\" {\n    translate = (0, 0.9, 0);\n}\nnode 15 sweep at (3000, 0) called \"rail\" {\n}\nnode 16 merge at (3300, 0) called \"fence\" {\n}\nnode 17 normals at (3600, 0) {\n    cusp = 30;\n}\nnode 13 output at (3900, 0) {\n}\nstep 18 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 10;\nstep 10 -> 11;\nstep 11 -> 12;\nstep 12 -> 14;\nstep 14 -> 15;\nstep 15 -> 16;\nstep 16 -> 17;\nstep 17 -> 13;\nlink 1 -> 2.0;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\nlink 6 -> 7.y;\nlink 6 -> 8.a;\nlink 8 -> 9.y;\nlink 7 -> 10.size;\nlink 9 -> 10.center;\nlink 10 -> 11.0;\nlink 5 -> 11.1;\nlink 4 -> 14.0;\nlink 12 -> 15.0;\nlink 14 -> 15.1;\nlink 11 -> 16.0;\nlink 15 -> 16.0;\nlink 16 -> 17.0;\nlink 17 -> 13.0;\n";
 
 
 // Values and points: value nodes linked to settings (read back, written back the same), a number spread over a vector,
@@ -495,17 +496,31 @@ void values_and_points() {
     std::darray<GLT::procmesh::formula_name> names = GLT::procmesh::formula_names("((x/f)+0,5)/b + max(x, $size) + @height", "f: integer");
     run_time check (names.length() == 3 && names[0].name.as_str() == "x" && names[1].name.as_str() == "f" && names[2].name.as_str() == "b")
         else f"the names x, f and b ({names.length()})";
-    run_time check (names[1].kind == GLT::script::field_kind::integer && names[0].kind == GLT::script::field_kind::number) else "f an integer, x a number";
+    run_time check (GLT::procmesh::type_name(names[1].value_type).as_str() == "i64" && GLT::procmesh::type_name(names[0].value_type).as_str() == "f64") else "f an i64 (as older files wrote integer), x an f64";
+    std::darray<GLT::procmesh::formula_name> typed = GLT::procmesh::formula_names("append(heights, at[k]) + n", "heights: darray<f32>, at: hash_map<string, u8>, n: u32");
+    run_time check (typed.length() == 4 && GLT::procmesh::type_name(typed[0].value_type).as_str() == "darray<f32>"
+        && GLT::procmesh::type_name(typed[1].value_type).as_str() == "hash_map<string, u8>" && GLT::procmesh::type_name(typed[3].value_type).as_str() == "u32")
+        else "types with commas of their own read";
     std::string expression = GLT::procmesh::formula_expression("((x/f)+0,5)/b + max(x,5)");
     run_time check (expression.as_str() == "(($__x/$__f)+0.5)/$__b + max($__x,5)") else f"the formula as an expression: {expression.as_str()}";
-    run_time check (GLT::procmesh::formula_types_with("f: integer", "v", GLT::script::field_kind::vec3).as_str() == "f: integer, v: vector") else "a type added";
-    run_time check (GLT::procmesh::formula_types_with("f: integer, v: vector", "f", GLT::script::field_kind::number).as_str() == "v: vector") else "a number isn't written";
-    run_time check (GLT::procmesh::check_formula("length(v) * 2", "v: vector").gives == GLT::procmesh::value_kind::number) else "length of a vector: a number";
-    run_time check (GLT::procmesh::check_formula("v * 2", "v: vector").gives == GLT::procmesh::value_kind::vector) else "a vector times 2: a vector";
-    GLT::procmesh::formula_check clash = GLT::procmesh::check_formula("t + 1", "t: text");
-    GLT::procmesh::formula_check clash2 = GLT::procmesh::check_formula("n.y * 2", "");
-    run_time check (clash2.culprit.as_str() == "n" && clash2.conflict.as_str().contains("vector")) else f"the y of a number: {clash2.conflict.as_str()}";
-    run_time check (!clash.conflict.is_empty() || clash.gives == GLT::procmesh::value_kind::text) else "a text and a number join or clash";
+    GLT::procmesh::data_type vec3 = GLT::procmesh::type_named("vec3<f32>").expect("a type");
+    GLT::procmesh::data_type f64_type = GLT::procmesh::type_named("f64").expect("a type");
+    run_time check (GLT::procmesh::formula_types_with("f: u32", "v", vec3).as_str() == "f: u32, v: vec3<f32>") else "a type added";
+    run_time check (GLT::procmesh::formula_types_with("f: u32, m: hash_map<string, u8>, v: vec3<f32>", "f", f64_type).as_str() == "m: hash_map<string, u8>, v: vec3<f32>") else "an f64 isn't written";
+    mut std::darray<GLT::procmesh::formula_name> known = default;
+    known.push(GLT::procmesh::formula_name{ .name = std::string::from("size"), .value_type = vec3 });
+    known.push(GLT::procmesh::formula_name{ .name = std::string::from("heights"), .value_type = GLT::procmesh::type_named("darray<f32>").expect("a type") });
+    run_time check (GLT::procmesh::type_name(GLT::procmesh::check_formula("length(v) * 2", "v: vec3<f32>", known.as_span()).gives).as_str() == "f64") else "length of a vector: a number";
+    run_time check (GLT::procmesh::check_formula("v * 2", "v: vector", known.as_span()).gives == vec3) else "a vector times 2: a vector";
+    GLT::procmesh::formula_check part = GLT::procmesh::check_formula("$size.y * a", "", known.as_span());
+    run_time check (part.conflict.is_empty() && GLT::procmesh::type_name(part.gives).as_str() == "f64") else f"the y of a vec3 parameter: {part.conflict.as_str()}";
+    GLT::procmesh::formula_check listed = GLT::procmesh::check_formula("append($heights, a)", "", known.as_span());
+    run_time check (listed.conflict.is_empty() && GLT::procmesh::type_name(listed.gives).as_str() == "darray<f64>") else f"a list with one more (of numbers): {listed.conflict.as_str()}";
+    run_time check (GLT::procmesh::check_formula("$heights[7] + m[\"oak\"]", "m: hash_map<string, f32>", known.as_span()).conflict.is_empty()) else "what only a run decides is no conflict";
+    GLT::procmesh::formula_check clash = GLT::procmesh::check_formula("t + 1", "t: string", known.as_span());
+    GLT::procmesh::formula_check clash2 = GLT::procmesh::check_formula("n.y * 2", "", known.as_span());
+    run_time check (clash2.culprit.as_str() == "n" && clash2.conflict.as_str().contains("vec3<f32>")) else f"the y of a number: {clash2.conflict.as_str()}";
+    run_time check (!clash.conflict.is_empty() || GLT::procmesh::type_name(clash.gives).as_str() == "string") else "a text and a number join or clash";
     std::str formula = "procedural_graph {\n    seed = 1;\n}\nnode 4 start at (0, 0) {\n}\nnode 1 number at (0, 0) {\n    value = 3;\n}\nnode 2 math at (0, 120) {\n    formula = \"((x/f)+0,5)/b\";\n    f = 2;\n    b = 4;\n}\nnode 3 math at (0, 240) {\n    formula = \"v * k\";\n    types = \"v: vector\";\n    v = (1, 2, 3);\n    k = 2;\n}\nlink 1 -> 2.x;\n";
     f64 worked = GLT::procmesh::value_part(run_text(formula, 2, std::none).made.clone().expect("a value"), 0);
     run_time check (worked == 0.5) else f"((3 / 2) + 0,5) / 4 = 0.5 ({worked})";
@@ -513,9 +528,9 @@ void values_and_points() {
     run_time check (GLT::procmesh::value_part(scaled, 2) == 6.0) else "(1, 2, 3) * 2";
 
     // local variables: a number a loop adds to (read as $total too) and a text set once
-    std::str counting = "procedural_graph {\n    seed = 1;\n}\nvariable total {\n    kind = number;\n    value = 0.5;\n}\nvariable name {\n    kind = text;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 for_each at (300, 0) {\n    over = \"count\";\n    count = 4;\n}\nnode 3 set_variable at (600, 300) {\n    variable = \"total\";\n    append = true;\n    value = $index + 1;\n}\nnode 4 set_variable at (600, 0) {\n    variable = \"name\";\n    value = \"sum \" + $total;\n}\nnode 5 get_variable at (900, 0) {\n    variable = \"total\";\n}\nnode 6 get_variable at (900, 200) {\n    variable = \"name\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 2.1 -> 4;\n";
+    std::str counting = "procedural_graph {\n    seed = 1;\n}\nvariable total {\n    type = f32;\n    value = 0.5;\n}\nvariable name {\n    type = string;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 for at (300, 0) {\n    count = 4;\n}\nnode 3 set_variable at (600, 300) {\n    variable = \"total\";\n    value = $total + ($index + 1);\n}\nnode 4 set_variable at (600, 0) {\n    variable = \"name\";\n    value = \"sum \" + $total;\n}\nnode 5 get_variable at (900, 0) {\n    variable = \"total\";\n}\nnode 6 get_variable at (900, 200) {\n    variable = \"name\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 2.1 -> 4;\n";
     GLT::procmesh::graph_asset counted = GLT::procmesh::parse_graph(counting).expect("variables read");
-    run_time check (counted.variables.length() == 2 && counted.variables[0].kind == GLT::procmesh::value_kind::number) else "two variables, total a number";
+    run_time check (counted.variables.length() == 2 && GLT::procmesh::type_name(counted.variables[0].value_type).as_str() == "f32") else "two variables, total an f32";
     run_time check (GLT::procmesh::write_graph(GLT::procmesh::parse_graph(GLT::procmesh::write_graph(counted).as_str()).expect("again")) == GLT::procmesh::write_graph(counted))
         else "variables written back the same";
     f64 total = GLT::procmesh::value_part(run_text(counting, 5, std::none).made.clone().expect("a number"), 0);
@@ -527,13 +542,120 @@ void values_and_points() {
     mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
     GLT::procmesh::register_builtin_nodes(mut registry);
     std::string code = GLT::procmesh::graph_to_edax(counted, registry, "counting", GLT::procmesh::convert_settings{}).expect("variables convert").body.clone();
-    run_time check (code.as_str().contains("total = GLT::procmesh::append_to_variable(GLT::procmesh::value_kind::number")) else "an appended value variable written as code";
+    run_time check (code.as_str().contains("total = GLT::procmesh::number_value(") && code.as_str().contains("for (u32 ")) else "a value variable set in a for loop written as code";
+
+    // types: a u8 keeps its range, a list a loop adds to, a map read by its key, a vector's part in a formula
+    std::str typed_graph = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = vec3<f32>;\n    value = (1, 2.5, 3);\n}\nparameter prices {\n    type = hash_map<string, f32>;\n    value = {\"oak\": 2, \"pine\": 1.5};\n}\nvariable small {\n    type = u8;\n    value = 250;\n}\nvariable heights {\n    type = darray<f32>;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 for at (300, 0) {\n    count = 3;\n}\nnode 3 set_variable at (600, 300) {\n    variable = \"heights\";\n    value = append($heights, $index * $size.y);\n}\nnode 4 set_variable at (600, 0) {\n    variable = \"small\";\n    value = $small + 10;\n}\nnode 5 get_variable at (900, 0) {\n    variable = \"small\";\n}\nnode 6 get_variable at (900, 200) {\n    variable = \"heights\";\n}\nnode 7 math at (900, 400) {\n    formula = \"$size.y + $prices[\\\"pine\\\"] + sum(list) + count(list)\";\n    types = \"list: darray<f32>\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 2.1 -> 4;\nlink 6 -> 7.list;\n";
+    GLT::procmesh::graph_asset typed_asset = GLT::procmesh::parse_graph(typed_graph).expect("types read");
+    run_time check (GLT::procmesh::type_name(typed_asset.parameters[1].value_type).as_str() == "hash_map<string, f32>") else "a map parameter";
+    run_time check (GLT::procmesh::write_graph(GLT::procmesh::parse_graph(GLT::procmesh::write_graph(typed_asset).as_str()).expect("again")) == GLT::procmesh::write_graph(typed_asset))
+        else "types written back the same";
+    GLT::graph::value small = GLT::procmesh::value_in(run_text(typed_graph, 5, std::none).made.clone().expect("a value")).expect("a value");
+    run_time check (small.to_text().as_str() == "255") else f"a u8 stops at 255 ({small.to_text().as_str()})";
+    GLT::graph::value heights = GLT::procmesh::value_in(run_text(typed_graph, 6, std::none).made.clone().expect("a list")).expect("a list");
+    run_time check (heights.to_text().as_str() == "[0, 2.5, 5]") else f"the loop's list ({heights.to_text().as_str()})";
+    GLT::procmesh::graph_result summed = run_text(typed_graph, 7, std::none);
+    run_time check (summed.problem.is_empty() && GLT::procmesh::value_part(summed.made.clone().expect("a number"), 0) == 14.5) else f"2.5 + 1.5 + 7.5 + 3 = 14.5 ({summed.problem.as_str()})";
+    // a parameter given from outside is made to fit its type; a list too
+    GLT::procmesh::generator_registry every = test_registry();
+    GLT::procmesh::graph_program program = GLT::procmesh::program_of(typed_asset, every, std::none).expect("nodes");
+    run_time check (program.parameters[0].kind == GLT::script::field_kind::vec3 && program.parameters[1].kind == GLT::script::field_kind::other) else "a vec3 as a vec3 field, a map as its text";
+    std::darray<GLT::script::field_value> defaults = program.defaults();
+    run_time check (GLT::procmesh::value_of_field(defaults[1]).expect("a map").to_text().as_str() == "{\"oak\": 2, \"pine\": 1.5}") else "a map's default";
+
+    // choices: a compare's operation by its name (with or without quotes, as older files wrote it)
+    std::str chosen = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 4 compare at (300, 400) {\n    operation = greater_equal;\n    a = 2;\n    b = 2;\n}\n";
+    // split pins: a part of a vector output linked on (5.0.z), a number linked into one part of a vector setting (v.y)
+    std::str parted = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 vector at (0, 0) split (o0) {\n    x = 1;\n    y = 2;\n    z = 3;\n}\nnode 3 math at (300, 0) {\n    formula = \"a * 10\";\n}\nnode 4 math at (600, 0) split (v) {\n    formula = \"v\";\n    types = \"v: vec3<f32>\";\n    v = (1, 1, 1);\n}\nlink 2.0.z -> 3.a;\nlink 3 -> 4.v.y;\n";
+    GLT::procmesh::graph_asset parted_asset = GLT::procmesh::parse_graph(parted).expect("split pins read");
+    run_time check (parted_asset.links[0].part == 3 && parted_asset.nodes[1].split.length() == 1 && parted_asset.links[1].setting.as_str() == "v.y")
+        else "a link from a part, a node's split pins";
+    run_time check (GLT::procmesh::write_graph(parted_asset).as_str().contains("link 2.0.z -> 3.a;") && GLT::procmesh::write_graph(parted_asset).as_str().contains("split (o0)"))
+        else "split pins written back";
+    GLT::procmesh::graph_result z_run = run_text(parted, 3, std::none);
+    run_time check (z_run.made.is_some()) else f"z of (1, 2, 3) times 10 ({z_run.problem.as_str()})";
+    run_time check (GLT::procmesh::value_part(z_run.made.clone().expect("a value"), 0) == 30.0) else "z of (1, 2, 3) times 10";
+    GLT::procmesh::graph_result v_run = run_text(parted, 4, std::none);
+    run_time check (v_run.made.is_some()) else f"the vector with a part linked ({v_run.problem.as_str()})";
+    std::string joined = GLT::procmesh::value_in(v_run.made.clone().expect("a value")).expect("a vector").to_text();
+    run_time check (joined.as_str() == "(1, 30, 1)") else f"30 into the y of (1, 1, 1) ({joined.as_str()})";
+    // operation nodes: a vector times a number, a length, a b written; what isn't linked of a multiply is 1
+    std::str operated = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 vector at (0, 0) {\n    x = 3;\n    y = 4;\n}\nnode 3 operation at (300, 0) {\n    operation = multiply;\n    b = 2;\n}\nnode 4 operation at (600, 0) {\n    operation = length;\n}\nnode 5 operation at (600, 200) {\n    operation = multiply;\n}\nnode 6 operation at (600, 400) {\n    operation = cross;\n    a = (1, 0, 0);\n    b = (0, 1, 0);\n}\nlink 2 -> 3.a;\nlink 3 -> 4.a;\nlink 2 -> 5.a;\n";
+    GLT::procmesh::graph_result op_run = run_text(operated, 3, std::none);
+    run_time check (op_run.made.is_some()) else f"a multiply ran ({op_run.problem.as_str()})";
+    std::string doubled = GLT::procmesh::value_in(op_run.made.clone().expect("a value")).expect("a vector").to_text();
+    run_time check (doubled.as_str() == "(6, 8, 0)") else f"(3, 4, 0) * 2 ({doubled.as_str()})";
+    run_time check (GLT::procmesh::value_part(run_text(operated, 4, std::none).made.clone().expect("a value"), 0) == 10.0) else "the length of (6, 8, 0)";
+    std::string kept = GLT::procmesh::value_in(run_text(operated, 5, std::none).made.clone().expect("a value")).expect("a vector").to_text();
+    run_time check (kept.as_str() == "(3, 4, 0)") else f"b of a multiply is 1 when nothing gives it ({kept.as_str()})";
+    std::string crossed = GLT::procmesh::value_in(run_text(operated, 6, std::none).made.clone().expect("a value")).expect("a vector").to_text();
+    run_time check (crossed.as_str() == "(0, 0, 1)") else f"x cross y ({crossed.as_str()})";
+    run_time check (GLT::procmesh::value_part(run_text(chosen, 4, std::none).made.clone().expect("a value"), 0) == 1.0) else "2 >= 2";
+    // list nodes: make, push, insert, set, remove, get, length, find, contains, clear; an index outside the list says so
+    std::str list_steps = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 list at (0, 0) {\n    operation = make;\n}\nnode 3 list at (200, 0) {\n    operation = push;\n    item = 3;\n}\nnode 4 list at (400, 0) {\n    operation = push;\n    item = 5;\n}\nnode 5 list at (600, 0) {\n    operation = insert;\n    index = 1;\n    item = 4;\n}\nnode 6 list at (800, 0) {\n    operation = set;\n    index = 0;\n    item = 2;\n}\nnode 7 list at (1000, 0) {\n    operation = remove;\n    index = 2;\n}\nnode 8 list at (1200, 0) {\n    operation = get;\n    index = 1;\n}\nnode 9 list at (1200, 200) {\n    operation = length;\n}\nnode 10 list at (1200, 400) {\n    operation = find;\n    item = 4;\n}\nnode 11 list at (1200, 600) {\n    operation = contains;\n    item = 5;\n}\nnode 12 list at (1200, 800) {\n    operation = clear;\n}\nnode 13 list at (1200, 1000) {\n    operation = get;\n    index = 7;\n}\nlink 2 -> 3.list;\nlink 3 -> 4.list;\nlink 4 -> 5.list;\nlink 5 -> 6.list;\nlink 6 -> 7.list;\nlink 7 -> 8.list;\nlink 7 -> 9.list;\nlink 7 -> 10.list;\nlink 7 -> 11.list;\nlink 7 -> 12.list;\nlink 7 -> 13.list;\n";
+    std::string steps = GLT::procmesh::value_in(run_text(list_steps, 7, std::none).made.clone().expect("a list")).expect("a value").to_text();
+    run_time check (steps.as_str() == "[2, 4]") else f"make, push 3, push 5, insert 4 at 1, set 0 to 2, remove 2 ({steps.as_str()})";
+    run_time check (GLT::procmesh::value_part(run_text(list_steps, 8, std::none).made.clone().expect("a value"), 0) == 4.0) else "get 1 of [2, 4]";
+    run_time check (GLT::procmesh::value_part(run_text(list_steps, 9, std::none).made.clone().expect("a value"), 0) == 2.0) else "the length of [2, 4]";
+    run_time check (GLT::procmesh::value_part(run_text(list_steps, 10, std::none).made.clone().expect("a value"), 0) == 1.0) else "where 4 is";
+    run_time check (GLT::procmesh::value_part(run_text(list_steps, 11, std::none).made.clone().expect("a value"), 0) == 0.0) else "5 was removed";
+    std::string cleared = GLT::procmesh::value_in(run_text(list_steps, 12, std::none).made.clone().expect("a list")).expect("a value").to_text();
+    run_time check (cleared.as_str() == "[]") else f"cleared ({cleared.as_str()})";
+    GLT::procmesh::graph_result outside = run_text(list_steps, 13, std::none);
+    run_time check (outside.made.is_none() && outside.problem.as_str().contains("index 7")) else f"get 7 of two items ({outside.problem.as_str()})";
+    GLT::procmesh::node_table boolean_table = every.find_node("boolean").expect("there is a boolean node").clone();
+    run_time check (boolean_table.parameters[0].choices.length() == 3 && boolean_table.parameters[0].choices[0].as_str() == "intersect"
+        && boolean_table.parameters[0].choices[1].as_str() == "union" && boolean_table.parameters[0].choices[2].as_str() == "difference")
+        else "a boolean's operations to choose from";
+    GLT::procmesh::node_table transform_table = every.find_node("transform").expect("there is a transform node").clone();
+    run_time check (transform_table.parameter_names[transform_table.parameter_names.length() - 1] == GLT::procmesh::names_of::group)
+        else "a transform's group names a group of its input";
+    run_time check (every.find_node("vector_math").is_none() && every.find_node("split").is_none() && every.find_node("for").is_some())
+        else "no vector math, no split, a for";
+
+    // a parameter as a variable: read by a node, set on the line ($size reads the new value after), the set node's output
+    std::str set_parameter = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = f32;\n    value = 2;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 set_variable at (300, 0) {\n    variable = \"size\";\n    value = $size * 3;\n}\nnode 3 get_variable at (600, 200) {\n    variable = \"size\";\n}\nnode 4 math at (600, 400) {\n    formula = \"a + 1\";\n}\nnode 5 math at (600, 600) {\n    formula = \"$size + 0.5\";\n}\nstep 1 -> 2;\nlink 2 -> 4.a;\n";
+    GLT::procmesh::graph_asset set_asset = GLT::procmesh::parse_graph(set_parameter).expect("a parameter's nodes read");
+    run_time check (set_asset.names_parameter(3) && set_asset.title_of(2).as_str() == "set $size" && set_asset.title_of(3).as_str() == "$size")
+        else f"a parameter's nodes named ({set_asset.title_of(2).as_str()}, {set_asset.title_of(3).as_str()})";
+    f64 got_size = GLT::procmesh::value_part(run_text(set_parameter, 3, std::none).made.clone().expect("a number"), 0);
+    run_time check (got_size == 6.0) else f"the parameter read after it was set: 2 * 3 = 6 ({got_size})";
+    GLT::procmesh::graph_result from_set = run_text(set_parameter, 4, std::none);
+    run_time check (from_set.problem.is_empty() && GLT::procmesh::value_part(from_set.made.clone().expect("a number"), 0) == 7.0)
+        else f"the set node gives what it set: 6 + 1 = 7 ({from_set.problem.as_str()})";
+    run_time check (GLT::procmesh::value_part(run_text(set_parameter, 5, std::none).made.clone().expect("a number"), 0) == 6.5) else "$size after the set: 6.5";
+    std::str read_parameter = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = f32;\n    value = 2;\n}\nnode 1 start at (0, 0) {\n}\nnode 3 get_variable at (600, 200) {\n    variable = \"size\";\n}\n";
+    run_time check (GLT::procmesh::value_part(run_text(read_parameter, 3, std::none).made.clone().expect("a number"), 0) == 2.0) else "a parameter nobody set: its value";
+
+    // what each node read and gave: a math node's names, a set node in a loop once per pass
+    mut bool math_traced = false;
+    for (GLT::procmesh::node_trace& t : from_set.traces) {
+        if (t.node != 4 || t.passes.is_empty()) { continue; }
+        GLT::procmesh::node_pass& p = t.passes[0];
+        math_traced = p.read.length() == 1 && p.read[0].name.as_str() == "a" && p.read[0].text.as_str() == "6"
+            && p.gave.length() == 1 && p.gave[0].text.as_str() == "7";
+    }
+    run_time check (math_traced) else "the math node read a = 6 and gave 7";
+    GLT::procmesh::graph_result counted_run = run_text(counting, 5, std::none);
+    mut bool loop_traced = false;
+    for (GLT::procmesh::node_trace& t : counted_run.traces) {
+        if (t.node != 3) { continue; }
+        loop_traced = t.runs == 4 && t.passes.length() == 4 && t.passes[2].where.as_str().ends_with("pass 2") && t.passes[2].gave[0].text.as_str() == "6.5";
+    }
+    run_time check (loop_traced) else "the set node in the loop traced once per pass (0.5 + 1 + 2 + 3 = 6.5 in pass 2)";
+
+    // a comment holds the nodes it is around, written back the same
+    std::str held = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\ncomment 3 at (270, -60) size (260, 180) color #00000080 holds (1, 2) \"Parts\";\n";
+    GLT::procmesh::graph_asset held_asset = GLT::procmesh::parse_graph(held).expect("a comment that holds nodes reads");
+    run_time check (held_asset.comments[0].holds.length() == 2 && held_asset.comments[0].holds[1] == 2 && held_asset.comments[0].text.as_str() == "Parts")
+        else "the comment holds nodes 1 and 2";
+    run_time check (GLT::procmesh::write_graph(held_asset).as_str().contains("holds (1, 2) \"Parts\"")) else "holds written back";
 }
 
 // A step: a box `size` big standing on the ground, its input (if any) moved up onto it
-private compile_time std::static_str step_graph = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    kind = number;\n    value = 1;\n    tooltip = \"How big\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = ($size, $size, $size);\n    center = (0, $size / 2, 0);\n}\nnode 2 input at (560, -200) {\n}\nnode 3 transform at (600, 0) {\n    translate = (0, $size, 0);\n}\nnode 4 merge at (900, 0) {\n}\nnode 5 output at (1200, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 2 -> 3.0;\nlink 1 -> 4.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
+private compile_time std::static_str step_graph = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = f32;\n    value = 1;\n    tooltip = \"How big\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = ($size, $size, $size);\n    center = (0, $size / 2, 0);\n}\nnode 2 input at (560, -200) {\n}\nnode 3 transform at (600, 0) {\n    translate = (0, $size, 0);\n}\nnode 4 merge at (900, 0) {\n}\nnode 5 output at (1200, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 2 -> 3.0;\nlink 1 -> 4.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
 // The step with a default size of 0.5: its file changed
-private compile_time std::static_str step_graph_half = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    kind = number;\n    value = 0.5;\n    tooltip = \"How big\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = ($size, $size, $size);\n    center = (0, $size / 2, 0);\n}\nnode 2 input at (560, -200) {\n}\nnode 3 transform at (600, 0) {\n    translate = (0, $size, 0);\n}\nnode 4 merge at (900, 0) {\n}\nnode 5 output at (1200, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 2 -> 3.0;\nlink 1 -> 4.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
+private compile_time std::static_str step_graph_half = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = f32;\n    value = 0.5;\n    tooltip = \"How big\";\n}\nnode 6 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n    size = ($size, $size, $size);\n    center = (0, $size / 2, 0);\n}\nnode 2 input at (560, -200) {\n}\nnode 3 transform at (600, 0) {\n    translate = (0, $size, 0);\n}\nnode 4 merge at (900, 0) {\n}\nnode 5 output at (1200, 0) {\n}\nstep 6 -> 1;\nstep 1 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nlink 2 -> 3.0;\nlink 1 -> 4.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\n";
 
 
 // Include nodes: another graph made with the parameters set on the node (written, linked, its own default), geometry
@@ -545,7 +667,7 @@ void includes() {
     _ = std::filesystem::create_directories(root / "parts");
     _ = std::filesystem::write_text(root / "parts" / "step.gpgraph", step_graph);
     GLT::procmesh::generator_registry registry = test_registry();
-    std::str outer = "procedural_graph {\n    seed = 1;\n}\nparameter gap {\n    kind = number;\n    value = 2;\n}\nnode 8 start at (-300, 0) {\n}\nnode 1 include at (0, 0) called \"step\" {\n    recipe = \"parts/step.gpgraph\";\n    size = $gap * 1.5;\n}\nnode 2 include at (300, 0) {\n    recipe = \"parts/step.gpgraph\";\n}\nnode 3 number at (560, -220) {\n    value = 0.25;\n}\nnode 4 include at (600, 0) {\n    recipe = \"parts/step.gpgraph\";\n}\nnode 5 box at (900, 0) {\n    size = (0.1, 0.1, 0.1);\n}\nnode 6 include at (1200, 0) {\n    recipe = parts/step.gpgraph;\n    size = 2;\n}\nstep 8 -> 1;\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 3 -> 4.size;\nlink 5 -> 6.0;\n";
+    std::str outer = "procedural_graph {\n    seed = 1;\n}\nparameter gap {\n    type = f32;\n    value = 2;\n}\nnode 8 start at (-300, 0) {\n}\nnode 1 include at (0, 0) called \"step\" {\n    recipe = \"parts/step.gpgraph\";\n    size = $gap * 1.5;\n}\nnode 2 include at (300, 0) {\n    recipe = \"parts/step.gpgraph\";\n}\nnode 3 number at (560, -220) {\n    value = 0.25;\n}\nnode 4 include at (600, 0) {\n    recipe = \"parts/step.gpgraph\";\n}\nnode 5 box at (900, 0) {\n    size = (0.1, 0.1, 0.1);\n}\nnode 6 include at (1200, 0) {\n    recipe = parts/step.gpgraph;\n    size = 2;\n}\nstep 8 -> 1;\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 3 -> 4.size;\nlink 5 -> 6.0;\n";
     GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(outer).expect("it reads");
     GLT::procmesh::graph_program program = GLT::procmesh::program_in(asset, "outer.gpgraph", registry, std::none, root.clone()).expect("its nodes are there");
     run_time check (program.included.length() == 4) else f"each include node read ({program.included.length()})";
@@ -604,7 +726,7 @@ void includes() {
 void shaped_copies() {
 
     // five places along z from -2 to 2; the profile 0.2 at the ends, 1 in the middle
-    std::str shaped = "procedural_graph {\n    seed = 1;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 line at (300, 0) {\n    from = (0, 0, -2);\n    to = (0, 0, 2);\n}\nnode 2 points_on_curve at (600, 0) {\n    count = 5;\n}\nnode 3 polyline at (900, 0) {\n    points = \"(0, 0.2, 0) (0.5, 1, 0) (1, 0.2, 0)\";\n}\nnode 4 ramp_curve at (1200, 0) {\n    name = scale_x;\n    from = -2;\n    to = 2;\n}\nnode 5 box at (1500, 0) {\n    size = (1, 1, 0.1);\n}\nnode 6 copy_to_points at (1800, 0) {\n}\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 3 -> 4.1;\nlink 5 -> 6.0;\nlink 4 -> 6.1;\n";
+    std::str shaped = "procedural_graph {\n    seed = 1;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 line at (300, 0) {\n    from = (0, 0, -2);\n    to = (0, 0, 2);\n}\nnode 2 points_on_curve at (600, 0) {\n    count = 5;\n}\nnode 3 polyline at (900, 0) {\n    points = [(0, 0.2, 0), (0.5, 1, 0), (1, 0.2, 0)];\n}\nnode 4 ramp_curve at (1200, 0) {\n    name = scale_x;\n    from = -2;\n    to = 2;\n}\nnode 5 box at (1500, 0) {\n    size = (1, 1, 0.1);\n}\nnode 6 copy_to_points at (1800, 0) {\n}\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 3 -> 4.1;\nlink 5 -> 6.0;\nlink 4 -> 6.1;\n";
     GLT::procmesh::graph_result ramped = run_text(shaped, 4, std::none);
     run_time check (ramped.problem.is_empty()) else f"ramp_curve: {ramped.problem.as_str()}";
     GLT::procmesh::geometry points = ramped.made.clone().expect("places");
@@ -625,7 +747,7 @@ void shaped_copies() {
     run_time check ((end_width - 0.1).abs() < 1.0e-5) else f"the end copies a fifth as wide ({end_width})";
 
     // a boolean's operation typed without quotes
-    std::str bare = "procedural_graph {\n    seed = 1;\n}\nnode 4 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n}\nnode 2 box at (600, 0) {\n    center = (0.5, 0, 0);\n}\nnode 3 boolean at (900, 0) {\n    operation = intersection;\n}\nstep 4 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nlink 1 -> 3.0;\nlink 2 -> 3.1;\n";
+    std::str bare = "procedural_graph {\n    seed = 1;\n}\nnode 4 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n}\nnode 2 box at (600, 0) {\n    center = (0.5, 0, 0);\n}\nnode 3 boolean at (900, 0) {\n    operation = intersect;\n}\nstep 4 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nlink 1 -> 3.0;\nlink 2 -> 3.1;\n";
     GLT::procmesh::geometry cut = run_text(bare, 3, std::none).made.clone().expect("cut");
     run_time check ((GLT::procmesh::volume_of(cut) - 0.5).abs() < 1.0e-5) else f"an intersection, unquoted ({GLT::procmesh::volume_of(cut)})";
 }

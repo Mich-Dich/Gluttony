@@ -18,8 +18,11 @@ import procmesh::graph;
 // - expressions as Edax arithmetic in f64 (parameters as `this.height`, a loop's $index and $count as locals), turned
 //   into the setting's type the way the graph's runtime turns them, so the result is the same to the byte;
 // - for_each and while as loops (`loop_pieces`), local variables as locals declared before the first step
-//   (set_variable an assignment or `append_to_variable`, get_variable a read), branch as an if, the output node as the
-//   return.
+//   (set_variable an assignment, get_variable a read), branch as an if, the output node as the return. A `for` is a
+//   loop over its count. A setting that is a choice is written as its enum's alternative.
+// - Parameters are fields of their own types (u8, f32, bool, std::string; a vector as std::math's of f32). Lists and maps
+//   (parameters, variables, a math node's names, the functions on them) aren't written yet: the conversion says which
+//   one stops it.
 //
 // What doesn't convert says so: a node read after the loop or branch arm it ran in, an include node, a detail read
 // without an input, texts joined with vectors.

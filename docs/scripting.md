@@ -22,6 +22,13 @@ The editor makes the folder from its templates (`plugin/editor/asset/game_code`)
 `$GLT_EDAXC`) shortly after a file changes; a build that made a new `game.so` is reloaded at once, also during Play. What
 edaxc reports goes to the Console; the status bar shows `code building`, `built` or `failed`.
 
+The project's own plugins carry the engine build they were made for: after each build the editor writes
+`<plugin file>.engine` next to the plugin, a stamp of the engine's executable and its plugins (size and time,
+`GLT::catalog::engine_stamp`). Code built against another engine build may read the engine's types with another
+layout, which crashes instead of failing, so at the start the engine leaves a plugin whose stamp doesn't match alone
+while the editor runs: the editor builds it (edaxc finds it up to date when nothing changed), stamps it and has it
+loaded. Without the editor such a plugin runs with a warning in the log to build it again.
+
 `src/scripts.edh` imports every module of `src/` so that `GLT::script::register_all` in `plugin.ed` sees their classes
 (reflection sees the modules a file imports). The editor writes it before each build; building by hand after adding a
 module, add its import there.

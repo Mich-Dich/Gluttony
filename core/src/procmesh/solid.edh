@@ -27,9 +27,9 @@ namespace GLT::procmesh {
     // Which boolean
     enum boolean_op : u8 {
 
-        union_of = 0,                               // what is inside either
+        intersect = 0,                              // what is inside both
+        union,                                      // what is inside either
         difference,                                 // what is inside the first and not the second
-        intersection,                               // what is inside both
     }
 
     // STATIC VARIABLES ================================================================================================

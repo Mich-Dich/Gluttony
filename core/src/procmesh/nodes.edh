@@ -19,7 +19,9 @@ import procmesh::solid;
 // `get_variable` (a local variable of the graph: what a loop collects), `include` (another procedural mesh asset, its
 // parameters set on the node) and `input` (in an included graph: the geometry handed to the include node).
 //
-// Settings that name an owner ("point", "vertex", "primitive", "detail") are texts.
+// A setting that chooses among a few things is an enum (an owner, a boolean's operation, what a loop runs over): the
+// editor lists them. A text setting is a name: of something the node makes (a group, an attribute, a socket), or with
+// @names of something its input holds, which the editor lists too.
 
 namespace GLT::procmesh {
 
@@ -29,6 +31,7 @@ namespace GLT::procmesh {
     compile_time std::static_str output_node = "output";
     compile_time std::static_str input_node = "input";
     compile_time std::static_str start_node = "start";
+    compile_time std::static_str for_node = "for";
     compile_time std::static_str for_each_node = "for_each";
     compile_time std::static_str while_node = "while";
     compile_time std::static_str set_variable_node = "set_variable";
@@ -37,10 +40,52 @@ namespace GLT::procmesh {
     compile_time std::static_str sequence_node = "sequence";
     compile_time std::static_str include_node = "include";
     compile_time std::static_str math_node_kind = "math";
+    compile_time std::static_str operation_node_kind = "operation";
+    compile_time std::static_str list_node_kind = "list";
 
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
+
+    // What a for_each runs its body for: each primitive of its input, each connected part, each point, or each of its
+    // primitive groups
+    enum loop_over : u8 {
+
+        primitives = 0,
+        parts,
+        points,
+        groups,
+    }
+
+
+    // What an operation node does with a (and b): the common steps of a formula as small nodes
+    enum operation_kind : u8 {
+
+        add = 0,
+        subtract,
+        multiply,
+        divide,
+        min,
+        max,
+        dot,
+        cross,
+        distance,
+        normalize,
+        length,
+        abs,
+    }
+
+
+    // How a compare node compares a to b
+    enum comparison : u8 {
+
+        less = 0,
+        greater,
+        less_equal,
+        greater_equal,
+        equal,
+        not_equal,
+    }
 
     // ---- Make ----
 
@@ -48,7 +93,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "box", .category = "Make", .description = "A box" }
     struct box_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How big the box is along x, y and z (m)" }
         std::math::vec3                             size = std::math::vec3::make(1.0, 1.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
         std::math::vec3                             center = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -59,8 +106,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "grid", .category = "Make", .description = "A grid of quads in XZ" }
     struct grid_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How big the grid is along x and z (m)" }
         std::math::vec2                             size = std::math::vec2::make(1.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "How many quads across x" }
         u32                                         columns = 4;
+        @GLT::procmesh::parameter{ .tooltip = "How many quads across z" }
         u32                                         rows = 4;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -71,11 +121,17 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "tube", .category = "Make", .description = "A tube along Y" }
     struct tube_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "The radius at its bottom (m)" }
         f32                                         bottom = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "The radius at its top (m)" }
         f32                                         top = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How tall it is along y (m)" }
         f32                                         height = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many sides go around it" }
         u32                                         segments = 16;
+        @GLT::procmesh::parameter{ .tooltip = "How many rings of faces from bottom to top" }
         u32                                         rows = 1;
+        @GLT::procmesh::parameter{ .tooltip = "Close its bottom and top with a face each" }
         bool                                        caps = true;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -86,7 +142,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "circle", .category = "Make", .description = "A filled circle in XZ" }
     struct circle_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How far its edge is from its middle (m)" }
         f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How many sides go around it" }
         u32                                         segments = 16;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -97,8 +155,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sphere", .category = "Make", .description = "A sphere" }
     struct sphere_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How far its surface is from its middle (m)" }
         f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How many sides go around it (like a globe's meridians)" }
         u32                                         segments = 16;
+        @GLT::procmesh::parameter{ .tooltip = "How many rings from the bottom pole to the top one (like a globe's parallels)" }
         u32                                         rings = 8;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -109,8 +170,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "line", .category = "Make", .description = "A line from one point to another", .gives = GLT::procmesh::value_kind::curve }
     struct line_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where the line starts" }
         std::math::vec3                             from = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where the line ends" }
         std::math::vec3                             to = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How many points it has from start to end (2: only its ends)" }
         u32                                         points = 2;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -118,11 +182,13 @@ namespace GLT::procmesh {
 
     // ---- Curves ----
 
-    // A polyline through `points`: "(x, y, z) (x, y, z) ..."
+    // A polyline through `points`
     @GLT::procmesh::node{ .name = "polyline", .category = "Curves", .description = "A curve through the points written", .gives = GLT::procmesh::value_kind::curve }
     struct polyline_node {
 
-        std::string                                 points = default;
+        @GLT::procmesh::parameter{ .tooltip = "The curve's points in order; straight lines join them" }
+        std::darray<std::math::vec3>                points = default;
+        @GLT::procmesh::parameter{ .tooltip = "Join the last point back to the first (a loop)" }
         bool                                        closed = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -133,7 +199,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "circle_curve", .category = "Curves", .description = "A closed circle curve in XY", .gives = GLT::procmesh::value_kind::curve }
     struct circle_curve_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How far it is from its middle (m)" }
         f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How many straight pieces make the circle" }
         u32                                         segments = 16;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -144,9 +212,13 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "arc", .category = "Curves", .description = "An arc in XY", .gives = GLT::procmesh::value_kind::curve }
     struct arc_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How far it is from its middle (m)" }
         f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "The angle it starts at (degrees, 0 is +x)" }
         f32                                         from = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The angle it ends at (degrees)" }
         f32                                         to = 90.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many straight pieces make the arc" }
         u32                                         segments = 8;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -157,19 +229,43 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "rectangle", .category = "Curves", .description = "A rectangle curve in XY", .gives = GLT::procmesh::value_kind::curve }
     struct rectangle_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Its width (x) and height (y) (m)" }
         std::math::vec2                             size = std::math::vec2::make(1.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "How deep its corners are cut off (m; 0: sharp corners)" }
         f32                                         corner = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
-    // A smooth curve through the points of its input's first primitive
-    @GLT::procmesh::node{ .name = "spline", .category = "Curves", .description = "A smooth curve through a curve's points", .gives = GLT::procmesh::value_kind::curve }
+    // A smooth curve through the points of its input's first primitive (Catmull-Rom)
+    @GLT::procmesh::node{ .name = "smooth_curve", .category = "Curves", .description = "A smooth curve through a curve's points", .gives = GLT::procmesh::value_kind::curve }
+    struct smooth_curve_node {
+
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curve whose points it goes through" } GLT::procmesh::geometry through = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many points it makes between two points of the input: more is smoother" }
+        u32                                         per_segment = 8;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A Bezier spline through its own points: each point has a handle in and a handle out (offsets from the point; the
+    // curve leaves the point toward its out handle and comes in from its in handle), `per_segment` points from one
+    // point to the next. The editor shows its points and handles in the View with arrows to drag them along x, y and z
+    @GLT::procmesh::node{ .name = "spline", .category = "Curves", .description = "A Bezier curve through points with handles", .gives = GLT::procmesh::value_kind::curve }
     struct spline_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry through = default;
-        u32                                         per_segment = 8;
+        @GLT::procmesh::parameter{ .tooltip = "Where the curve goes through, in order" }
+        std::darray<std::math::vec3>                points = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0)]);
+        @GLT::procmesh::parameter{ .tooltip = "Per point: where the curve comes in from, as an offset from the point (a longer handle bends it more)" }
+        std::darray<std::math::vec3>                handles_in = std::darray<std::math::vec3>::from([std::math::vec3::make(-0.33, 0.0, 0.0), std::math::vec3::make(-0.33, 0.0, 0.0)]);
+        @GLT::procmesh::parameter{ .tooltip = "Per point: where the curve leaves toward, as an offset from the point (a longer handle bends it more)" }
+        std::darray<std::math::vec3>                handles_out = std::darray<std::math::vec3>::from([std::math::vec3::make(0.33, 0.0, 0.0), std::math::vec3::make(0.33, 0.0, 0.0)]);
+        @GLT::procmesh::parameter{ .tooltip = "Join the last point back to the first (a loop)" }
+        bool                                        closed = false;
+        @GLT::procmesh::parameter{ .tooltip = "How many points the curve has between two of your points: more is smoother, fewer is cheaper" }
+        u32                                         per_segment = 16;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -179,8 +275,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "resample", .category = "Curves", .description = "Curves with evenly spaced points", .gives = GLT::procmesh::value_kind::curve }
     struct resample_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry curves = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curves to space out" } GLT::procmesh::geometry curves = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many points each curve gets, evenly spaced" }
         u32                                         count = 16;
+        @GLT::procmesh::parameter{ .tooltip = "When not 0: a point every this many metres in place of count" }
         f32                                         spacing = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -191,7 +289,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "polygon", .category = "Curves", .description = "A filled polygon from a curve" }
     struct polygon_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry outline = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The closed curve whose inside is filled" } GLT::procmesh::geometry outline = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -201,12 +299,17 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sweep", .category = "Curves", .description = "A profile swept along a path" }
     struct sweep_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry profile = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry path = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The cross-section that is moved along the path" } GLT::procmesh::geometry profile = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curve the profile follows" } GLT::procmesh::geometry path = default;
+        @GLT::procmesh::parameter{ .tooltip = "Close the start and the end with a face each (when the profile is closed)" }
         bool                                        caps = false;
+        @GLT::procmesh::parameter{ .tooltip = "Which way is up for the profile at the start (it is carried along the path without twisting)" }
         std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "The profile's size at the end of the path (1 at the start)" }
         f32                                         scale_end = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many degrees the profile turns from the start to the end" }
         f32                                         twist = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         uv_scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -217,9 +320,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "loft", .category = "Curves", .description = "A skin through a row of curves" }
     struct loft_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } std::darray<GLT::procmesh::geometry> sections = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curves to skin, in order (every curve of each input)" } std::darray<GLT::procmesh::geometry> sections = default;
+        @GLT::procmesh::parameter{ .tooltip = "Close the first and the last curve with a face each" }
         bool                                        caps = false;
+        @GLT::procmesh::parameter{ .tooltip = "Join the last curve back to the first" }
         bool                                        loop = false;
+        @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         uv_scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -230,9 +336,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "revolve", .category = "Curves", .description = "A profile turned around Y" }
     struct revolve_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry profile = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curve that is turned around the y axis" } GLT::procmesh::geometry profile = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far it turns (360: all the way around)" }
         f32                                         degrees = 360.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many steps go around" }
         u32                                         segments = 16;
+        @GLT::procmesh::parameter{ .tooltip = "Close the open ends with a face when it doesn't go all the way around" }
         bool                                        caps = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -244,10 +353,15 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "transform", .category = "Change", .description = "Move, turn and scale" }
     struct transform_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to move" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far it moves (m)" }
         std::math::vec3                             translate = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far it turns around x, y and z (degrees)" }
         std::math::vec3                             rotate = default;
+        @GLT::procmesh::parameter{ .tooltip = "How much bigger it gets along x, y and z (1: the same)" }
         std::math::vec3                             scale = std::math::vec3::make(1.0, 1.0, 1.0);
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group moves (empty: all of it)" }
         std::string                                 group = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -258,10 +372,15 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "extrude", .category = "Change", .description = "Push faces out" }
     struct extrude_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry whose faces are pushed" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's faces (empty: all of them)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far the faces go out along their normals (m)" }
         f32                                         distance = 0.2;
+        @GLT::procmesh::parameter{ .tooltip = "How far each pushed face shrinks at its edges (m; with separate)" }
         f32                                         inset = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Push each face on its own (off: faces that touch move as one)" }
         bool                                        separate = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -272,9 +391,13 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "inset", .category = "Change", .description = "Shrink faces inside themselves" }
     struct inset_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry whose faces shrink" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's faces (empty: all of them)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far each face's edge moves inward (m)" }
         f32                                         amount = 0.05;
+        @GLT::procmesh::parameter{ .tooltip = "The group the shrunk faces go into (empty: none)" }
         std::string                                 inner_group = std::string::from("inset_inner");
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -285,8 +408,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "bevel", .category = "Change", .description = "Chamfer the corners" }
     struct bevel_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to chamfer" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group (empty: all of it)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "How wide the cut-off corners are (m)" }
         f32                                         width = 0.05;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -297,7 +423,8 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "subdivide", .category = "Change", .description = "Smooth by subdividing" }
     struct subdivide_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to smooth" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many times it is subdivided: every level makes four faces of one" }
         u32                                         levels = 1;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -308,9 +435,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "mirror", .category = "Change", .description = "Add a mirrored copy" }
     struct mirror_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to mirror" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "A point on the mirror plane" }
         std::math::vec3                             origin = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the mirror plane faces" }
         std::math::vec3                             normal = std::math::vec3::make(1.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Points this close to the plane are joined with their copies (m)" }
         f32                                         weld = 0.001;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -321,7 +451,8 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "fuse", .category = "Change", .description = "Weld close points" }
     struct fuse_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to weld" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Points closer than this become one (m)" }
         f32                                         distance = 0.001;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -332,7 +463,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "reverse", .category = "Change", .description = "Flip faces" }
     struct reverse_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to flip" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's faces (empty: all of them)" }
         std::string                                 group = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -343,7 +476,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "triangulate", .category = "Change", .description = "Split faces into triangles" }
     struct triangulate_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to split" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's faces (empty: all of them)" }
         std::string                                 group = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -354,11 +489,17 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "displace", .category = "Change", .description = "Move points by noise" }
     struct displace_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to roughen" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's points (empty: all of them)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "How big the bumps are (m)" }
         f32                                         size = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How far points move at most (m)" }
         f32                                         amplitude = 0.1;
+        @GLT::procmesh::parameter{ .tooltip = "How many layers of smaller bumps are added on top" }
         u32                                         octaves = 3;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives other bumps" }
         u32                                         seed = 1;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -370,7 +511,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "merge", .category = "Join", .description = "Put geometries together" }
     struct merge_node {
 
-        @GLT::procmesh::input std::darray<GLT::procmesh::geometry> parts = default;
+        @GLT::procmesh::input{ .tooltip = "Everything linked in is put together" } std::darray<GLT::procmesh::geometry> parts = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -380,8 +521,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "delete", .category = "Join", .description = "Take out a group's primitives" }
     struct delete_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to take from" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "The group whose primitives go" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "Keep only that group, take out the rest" }
         bool                                        keep = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -393,8 +537,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "copy_to_points", .category = "Copy", .description = "A copy of a piece at every point" }
     struct copy_to_points_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry piece = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::input{ .tooltip = "What is copied" } GLT::procmesh::geometry piece = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The places it is copied to (their N and up turn the copies)" } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's points (empty: all of them)" }
         std::string                                 group = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -405,9 +551,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "array_along", .category = "Copy", .description = "Copies along a curve" }
     struct array_along_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry piece = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry path = default;
+        @GLT::procmesh::input{ .tooltip = "What is copied" } GLT::procmesh::geometry piece = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curve the copies follow" } GLT::procmesh::geometry path = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far apart the copies are along it (m)" }
         f32                                         spacing = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Which way is up for the copies" }
         std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -419,7 +567,8 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "normals", .category = "Attributes", .description = "Normals" }
     struct normals_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to work out normals for" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Faces meeting at a sharper angle than this keep their own normals: a hard edge (degrees)" }
         f32                                         cusp = 40.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -430,7 +579,8 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "uv_box", .category = "Attributes", .description = "Box-projected UVs" }
     struct uv_box_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to map" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -441,8 +591,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "uv_planar", .category = "Attributes", .description = "Planar UVs" }
     struct uv_planar_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to map" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the texture is projected from" }
         std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -453,9 +605,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "uv_cylinder", .category = "Attributes", .description = "Cylinder UVs" }
     struct uv_cylinder_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to map" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "A point on the cylinder's axis" }
         std::math::vec3                             origin = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the cylinder's axis runs" }
         std::math::vec3                             axis = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -466,8 +621,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "material", .category = "Attributes", .description = "Set the material slot" }
     struct material_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to paint" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group (empty: all of it)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "The material slot it is drawn with" }
         std::string                                 name = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -478,8 +636,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "color", .category = "Attributes", .description = "Colour a group" }
     struct color_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to colour" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group (empty: all of it)" }
         std::string                                 group = default;
+        @GLT::procmesh::parameter{ .tooltip = "The colour (red, green, blue from 0 to 1)" }
         std::math::vec3                             color = std::math::vec3::make(1.0, 1.0, 1.0);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -490,13 +651,20 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "ramp", .category = "Attributes", .description = "A ramp of numbers along a direction" }
     struct ramp_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
-        std::string                                 owner = std::string::from("point");
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "What gets a number: points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
         std::string                                 name = std::string::from("ramp");
+        @GLT::procmesh::parameter{ .tooltip = "Which way the ramp runs" }
         std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it starts (m)" }
         f32                                         from = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it ends (m)" }
         f32                                         to = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "The number at the start" }
         f32                                         low = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The number at the end" }
         f32                                         high = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -508,12 +676,17 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "ramp_curve", .category = "Attributes", .description = "A number attribute shaped by a curve along a direction" }
     struct ramp_curve_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry profile = default;
-        std::string                                 owner = std::string::from("point");
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "A curve in XY: its x (0 to 1) is the place along the direction, its y the number there" } GLT::procmesh::geometry profile = default;
+        @GLT::procmesh::parameter{ .tooltip = "What gets a number: points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
         std::string                                 name = std::string::from("pscale");
+        @GLT::procmesh::parameter{ .tooltip = "Which way the ramp runs" }
         std::math::vec3                             direction = std::math::vec3::make(0.0, 0.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it starts (m)" }
         f32                                         from = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it ends (m)" }
         f32                                         to = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -524,12 +697,18 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "ramp_color", .category = "Attributes", .description = "A ramp of colours along a direction" }
     struct ramp_color_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
-        std::string                                 owner = std::string::from("point");
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the colours" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "What gets a colour: points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the ramp runs" }
         std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it starts (m)" }
         f32                                         from = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Where along the direction it ends (m)" }
         f32                                         to = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "The colour at the start" }
         std::math::vec3                             low = std::math::vec3::make(0.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "The colour at the end" }
         std::math::vec3                             high = std::math::vec3::make(1.0, 1.0, 1.0);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -540,12 +719,18 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "noise", .category = "Attributes", .description = "A number attribute of noise" }
     struct noise_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
-        std::string                                 owner = std::string::from("point");
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "What gets a number: points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
         std::string                                 name = std::string::from("noise");
+        @GLT::procmesh::parameter{ .tooltip = "How big the noise's blobs are (m)" }
         f32                                         size = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "The biggest number it gives" }
         f32                                         amplitude = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many layers of smaller blobs are added on top" }
         u32                                         octaves = 3;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives other noise" }
         u32                                         seed = 1;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -556,9 +741,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "detail", .category = "Attributes", .description = "Set a detail attribute" }
     struct detail_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the attribute" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
         std::string                                 name = std::string::from("value");
+        @GLT::procmesh::parameter{ .tooltip = "What it is set to (a formula works: @primitives < 500)" }
         std::math::vec4                             value = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many numbers it holds (1 to 4)" }
         u32                                         width = 1;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -569,7 +757,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "measure", .category = "Attributes", .description = "Count and measure into detail attributes" }
     struct measure_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to count and measure" } GLT::procmesh::geometry source = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -580,9 +768,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "group_box", .category = "Groups", .description = "Group primitives in a box" }
     struct group_box_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to group" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The group's name" }
         std::string                                 name = std::string::from("box");
+        @GLT::procmesh::parameter{ .tooltip = "The box's lowest corner" }
         std::math::vec3                             min = std::math::vec3::make(-0.5, -0.5, -0.5);
+        @GLT::procmesh::parameter{ .tooltip = "The box's highest corner" }
         std::math::vec3                             max = std::math::vec3::make(0.5, 0.5, 0.5);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -593,9 +784,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "group_normal", .category = "Groups", .description = "Group primitives by facing" }
     struct group_normal_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to group" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The group's name" }
         std::string                                 name = std::string::from("top");
+        @GLT::procmesh::parameter{ .tooltip = "Which way the faces should face" }
         std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How far a face may turn away from that and still be in the group (degrees)" }
         f32                                         spread = 30.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -606,10 +800,14 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "group_every", .category = "Groups", .description = "Group every n-th element" }
     struct group_every_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to group" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The group's name" }
         std::string                                 name = std::string::from("every");
-        std::string                                 owner = std::string::from("primitive");
+        @GLT::procmesh::parameter{ .tooltip = "Points or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::primitive;
+        @GLT::procmesh::parameter{ .tooltip = "Every this many-th one is in the group" }
         u32                                         every = 2;
+        @GLT::procmesh::parameter{ .tooltip = "Which one to start at (0: the first)" }
         u32                                         offset = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -620,11 +818,17 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "group_attribute", .category = "Groups", .description = "Group by an attribute's value" }
     struct group_attribute_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to group" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The group's name" }
         std::string                                 name = std::string::from("picked");
-        std::string                                 owner = std::string::from("point");
+        @GLT::procmesh::parameter{ .tooltip = "Points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::attribute }
+        @GLT::procmesh::parameter{ .tooltip = "The number attribute to look at" }
         std::string                                 attribute = std::string::from("noise");
+        @GLT::procmesh::parameter{ .tooltip = "The smallest value that is in the group" }
         f32                                         low = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The biggest value that is in the group" }
         f32                                         high = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -636,10 +840,14 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "socket", .category = "Out", .description = "A socket" }
     struct socket_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry the socket is added to" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The socket's name (the game finds it by that)" }
         std::string                                 name = std::string::from("socket");
+        @GLT::procmesh::parameter{ .tooltip = "Where it is" }
         std::math::vec3                             at = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way it faces" }
         std::math::vec3                             facing = std::math::vec3::make(0.0, 0.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Which way is up for it" }
         std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -647,13 +855,15 @@ namespace GLT::procmesh {
 
     // ---- Solids ----
 
-    // A boolean of two closed meshes: "union", "difference" (a without b) or "intersection"
+    // A boolean of two closed meshes: what is inside both (intersect), inside either (union) or inside a and not b
+    // (difference)
     @GLT::procmesh::node{ .name = "boolean", .category = "Solids", .description = "Union, difference or intersection of closed meshes" }
     struct boolean_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry a = default;
-        @GLT::procmesh::input GLT::procmesh::geometry b = default;
-        std::string                                 operation = std::string::from("difference");
+        @GLT::procmesh::input{ .tooltip = "The first closed mesh" } GLT::procmesh::geometry a = default;
+        @GLT::procmesh::input{ .tooltip = "The second closed mesh" } GLT::procmesh::geometry b = default;
+        @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b; intersection: only where both are" }
+        GLT::procmesh::boolean_op                   operation = GLT::procmesh::boolean_op::difference;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -663,7 +873,9 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_sphere", .category = "Solids", .description = "A distance field: a sphere", .gives = GLT::procmesh::value_kind::field }
     struct sdf_sphere_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
         std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "How big it is (m)" }
         f32                                         radius = 0.5;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -674,8 +886,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_box", .category = "Solids", .description = "A distance field: a box", .gives = GLT::procmesh::value_kind::field }
     struct sdf_box_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
         std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "Half its size along x, y and z (m)" }
         std::math::vec3                             half = std::math::vec3::make(0.5, 0.5, 0.5);
+        @GLT::procmesh::parameter{ .tooltip = "How round its edges are (m)" }
         f32                                         rounding = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -686,8 +901,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_capsule", .category = "Solids", .description = "A distance field: a capsule", .gives = GLT::procmesh::value_kind::field }
     struct sdf_capsule_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where one end is" }
         std::math::vec3                             from = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where the other end is" }
         std::math::vec3                             to = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How thick it is (m)" }
         f32                                         radius = 0.25;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -698,8 +916,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_torus", .category = "Solids", .description = "A distance field: a torus", .gives = GLT::procmesh::value_kind::field }
     struct sdf_torus_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
         std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far the ring is from the middle (m)" }
         f32                                         major = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How thick the ring is (m)" }
         f32                                         minor = 0.15;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -710,22 +931,28 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_cylinder", .category = "Solids", .description = "A distance field: a cylinder", .gives = GLT::procmesh::value_kind::field }
     struct sdf_cylinder_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
         std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "How big it is around (m)" }
         f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "Half its height along y (m)" }
         f32                                         half_height = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How round its edges are (m)" }
         f32                                         rounding = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
-    // Two fields combined ("union", "difference", "intersection"), blended over `smooth` metres
+    // Two fields combined (intersect, union or difference), blended over `smooth` metres
     @GLT::procmesh::node{ .name = "sdf_combine", .category = "Solids", .description = "Two distance fields combined, smoothly", .gives = GLT::procmesh::value_kind::field }
     struct sdf_combine_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field } GLT::procmesh::geometry a = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field } GLT::procmesh::geometry b = default;
-        std::string                                 operation = std::string::from("union");
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The first distance field" } GLT::procmesh::geometry a = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The second distance field" } GLT::procmesh::geometry b = default;
+        @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b; intersection: only where both are" }
+        GLT::procmesh::boolean_op                   operation = GLT::procmesh::boolean_op::union;
+        @GLT::procmesh::parameter{ .tooltip = "How far the joint is blended (m; 0: a sharp joint)" }
         f32                                         smooth = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -736,9 +963,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_transform", .category = "Solids", .description = "Move, turn and scale a distance field", .gives = GLT::procmesh::value_kind::field }
     struct sdf_transform_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The distance field to move" } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far it moves (m)" }
         std::math::vec3                             translate = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far it turns around x, y and z (degrees)" }
         std::math::vec3                             rotate = default;
+        @GLT::procmesh::parameter{ .tooltip = "How much bigger it gets" }
         f32                                         scale = 1.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -749,10 +979,14 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_noise", .category = "Solids", .description = "Roughen a distance field with noise", .gives = GLT::procmesh::value_kind::field }
     struct sdf_noise_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The distance field to roughen" } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far the surface moves at most (m)" }
         f32                                         amplitude = 0.1;
+        @GLT::procmesh::parameter{ .tooltip = "How big the bumps are (m)" }
         f32                                         size = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How many layers of smaller bumps are added on top" }
         u32                                         octaves = 4;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives other bumps" }
         u32                                         seed = 1;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -763,7 +997,8 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sdf_mesh", .category = "Solids", .description = "A distance field as a mesh" }
     struct sdf_mesh_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The distance field to turn into a mesh" } GLT::procmesh::geometry field = default;
+        @GLT::procmesh::parameter{ .tooltip = "How small the mesh's cells are (m): smaller is finer and slower" }
         f32                                         cell = 0.05;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -775,7 +1010,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "null", .category = "Flow", .description = "Passes its input on" }
     struct null_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "What it passes on" } GLT::procmesh::geometry source = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -793,7 +1028,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "output", .category = "Flow", .description = "What the recipe gives; the run ends here" }
     struct output_node_settings {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "What the recipe gives" } GLT::procmesh::geometry source = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -803,6 +1038,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "input", .category = "Flow", .description = "In an included graph: the geometry handed in" }
     struct input_node_settings {
 
+        @GLT::procmesh::parameter{ .tooltip = "Which of the include node's inputs it reads (0: the first)" }
         u32                                         index = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -816,23 +1052,38 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "include", .category = "Flow", .description = "Another procedural mesh asset, its parameters set here" }
     struct include_node_settings {
 
-        @GLT::procmesh::input std::darray<GLT::procmesh::geometry> sources = default;
+        @GLT::procmesh::input{ .tooltip = "What is handed to the included graph's input nodes" } std::darray<GLT::procmesh::geometry> sources = default;
+        @GLT::procmesh::parameter{ .tooltip = "The procedural mesh asset to include" }
         std::string                                 recipe = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
-    // Its "loop body" step once per piece of its input (`over`: "primitives", "parts" (connected), "points", "groups"
-    // (each primitive group), "count" (`count` times the whole input)), then "completed". Outputs: the piece (element),
-    // its index and how many there are. Settings inside read $index and $count (and $piece, a group's name) of the
-    // innermost loop. What a loop makes is kept with set_variable (append) in a local variable
+    // Its "loop body" step `count` times, then "completed". Outputs: the index of the pass (from 0) and the count. Settings
+    // inside read $index and $count of the innermost loop
+    @GLT::procmesh::node{ .name = "for", .category = "Flow", .description = "Its loop body a number of times, then completed" }
+    struct for_node_settings {
+
+        @GLT::procmesh::parameter{ .tooltip = "How many times the loop body runs" }
+        u32                                         count = 4;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Its "loop body" step once per piece of its input (`over`: its primitives, its connected parts, its points, or its
+    // primitive groups), then "completed". Outputs: the piece (element), its index and how many there are. Settings
+    // inside read $index and $count (and $piece, a group's name) of the innermost loop. What a loop makes is kept in a
+    // local variable (set_variable)
     @GLT::procmesh::node{ .name = "for_each", .category = "Flow", .description = "Its loop body once per piece, then completed" }
     struct for_each_node_settings {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
-        std::string                                 over = std::string::from("primitives");
-        u32                                         count = 4;
+        @GLT::procmesh::input{ .tooltip = "What it runs over" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Its primitives, its connected parts, its points or its groups" }
+        GLT::procmesh::loop_over                    over = GLT::procmesh::loop_over::primitives;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group (empty: all of it)" }
         std::string                                 group = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -845,23 +1096,26 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "while", .category = "Flow", .description = "Its loop body again while its condition holds" }
     struct while_node_settings {
 
-        @GLT::procmesh::input GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "What @details in the condition read" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The loop body runs again while this holds" }
         bool                                        condition = true;
+        @GLT::procmesh::parameter{ .tooltip = "At most this many passes" }
         u32                                         limit = 100;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
-    // Puts something into the graph's local variable `variable`: the geometry linked into `piece` (a geometry variable) or `value`
-    // (a value variable: written, worked out or linked). With `append` it adds to what the variable holds: geometry
-    // merged, numbers and vectors added, texts joined, truths or-ed. Variables start from their start value on every run
-    @GLT::procmesh::node{ .name = "set_variable", .category = "Variables", .description = "Puts geometry or a value into a local variable" }
+    // Sets the graph's local variable `variable`: to the geometry linked into `piece` (a geometry variable), or to `value`
+    // (a value variable: a value of the variable's type, written or linked). Variables start from their start value on
+    // every run
+    @GLT::procmesh::node{ .name = "set_variable", .category = "Variables", .description = "Sets a local variable" }
     struct set_variable_node_settings {
 
-        @GLT::procmesh::input GLT::procmesh::geometry piece = default;
+        @GLT::procmesh::input{ .tooltip = "What the variable is set to" } GLT::procmesh::geometry piece = default;
+        @GLT::procmesh::parameter{ .tooltip = "The local variable or parameter to set" }
         std::string                                 variable = default;
-        bool                                        append = false;
+        @GLT::procmesh::parameter{ .tooltip = "What the variable is set to (when nothing is linked)" }
         std::string                                 value = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -872,6 +1126,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "get_variable", .category = "Variables", .description = "What a local variable holds now" }
     struct get_variable_node_settings {
 
+        @GLT::procmesh::parameter{ .tooltip = "The local variable or parameter to read" }
         std::string                                 variable = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -882,6 +1137,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "branch", .category = "Flow", .description = "Steps on along true or false" }
     struct branch_node_settings {
 
+        @GLT::procmesh::parameter{ .tooltip = "Steps on along true when this holds, else along false" }
         bool                                        condition = true;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -904,6 +1160,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "number", .category = "Values", .description = "A number", .gives = GLT::procmesh::value_kind::number }
     struct number_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "The number" }
         f64                                         value = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -914,6 +1171,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "integer", .category = "Values", .description = "A whole number", .gives = GLT::procmesh::value_kind::integer }
     struct integer_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "The whole number" }
         i64                                         value = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -924,33 +1182,98 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "vector", .category = "Values", .description = "A vector from three numbers", .gives = GLT::procmesh::value_kind::vector }
     struct vector_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Its x part" }
         f64                                         x = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Its y part" }
         f64                                         y = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Its z part" }
         f64                                         z = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
-    // A part of a vector: "x", "y", "z" or "length"
-    @GLT::procmesh::node{ .name = "split", .category = "Values", .description = "A vector's x, y, z or length", .gives = GLT::procmesh::value_kind::number }
-    struct split_node {
+    // One operation on a and b (normalize, length and abs only read a): a small node without a title that shows what it
+    // does. Its a and b take any number or vector (the editor types them by what links in: a multiply takes a vector and a
+    // number too); what isn't linked is written. procmesh::graph works it out as the formula operation_formula gives
+    @GLT::procmesh::node{ .name = "operation", .category = "Operations", .description = "+, -, ×, ÷, min, max, dot, cross, distance, normalize, length, abs", .gives = GLT::procmesh::value_kind::number }
+    struct operation_node {
 
-        std::math::vec3                             vector = default;
-        std::string                                 part = std::string::from("x");
+        @GLT::procmesh::parameter{ .tooltip = "What it works out" }
+        GLT::procmesh::operation_kind               operation = GLT::procmesh::operation_kind::add;
+        @GLT::procmesh::parameter{ .tooltip = "The first value" }
+        std::string                                 a = std::string::from("0");
+        @GLT::procmesh::parameter{ .tooltip = "The second value" }
+        std::string                                 b = std::string::from("0");
 
+        // 0: a graph works it out itself (procmesh::graph's operation_value)
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
 
+    // What a list node does: make an empty list, push an item to its end, insert an item at an index, get or set the item
+    // at an index, remove the item at an index, clear it, how many items it has, whether it contains an item, and the
+    // index of an item (-1: it has none)
+    enum list_kind : u8 {
+
+        make = 0,
+        push,
+        insert,
+        get,
+        set,
+        remove,
+        clear,
+        length,
+        contains,
+        find,
+    }
+
+
+    // One step on a list (a darray) of any type: what it gives is a new list (or its item, length, …); to change a local
+    // variable's list, set the variable to what the node gives. Its list, index and item take what links in (the editor
+    // types them by the list: grey until one links); what isn't linked is written. procmesh::graph works it out
+    // (list_value)
+    @GLT::procmesh::node{ .name = "list", .category = "Lists", .description = "make, push, insert, get, set, remove, clear, length, contains, find", .gives = GLT::procmesh::value_kind::number }
+    struct list_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "What it does with the list" }
+        GLT::procmesh::list_kind                    operation = GLT::procmesh::list_kind::push;
+        @GLT::procmesh::parameter{ .tooltip = "The list it works on" }
+        std::string                                 list = std::string::from("[]");
+        @GLT::procmesh::parameter{ .tooltip = "Which item: 0 is the first" }
+        std::string                                 index = std::string::from("0");
+        @GLT::procmesh::parameter{ .tooltip = "The item it pushes, inserts, sets or looks for" }
+        std::string                                 item = std::string::from("0");
+
+        // 0: a graph works it out itself (procmesh::graph's list_value)
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Whether the list operation `op` reads its setting `name` (list, index, item)
+    bool list_reads(GLT::procmesh::list_kind op, std::str name);
+
+
+    // The formula an operation works out with a and b ("a * b", "length(a)")
+    std::static_str operation_formula(GLT::procmesh::operation_kind op);
+
+    // What an operation node shows in its middle ("+", "×", "dot")
+    std::static_str operation_mark(GLT::procmesh::operation_kind op);
+
+    // Whether the operation reads b too
+    bool operation_takes_b(GLT::procmesh::operation_kind op);
+
+
     // A formula worked out: "((x / f) + 0,5) / b", "max(a, b) * $size", "length(v)". Each name it reads is a setting of
-    // the node of its own (linked or written), a number unless `types` makes it an integer, truth, vector or text
-    // ("v: vector, n: integer"); procmesh::graph's math_value works it out. It gives a number, a vector or a text as the
-    // formula does
+    // the node of its own (linked or written), an f64 unless `types` gives it another type
+    // ("v: vec3<f32>, n: u32, heights: darray<f32>"); procmesh::graph's math_value works it out. It gives what the formula
+    // does: a number, a vector, a text, a list or a map
     @GLT::procmesh::node{ .name = "math", .category = "Values", .description = "A formula: the names in it become its settings", .gives = GLT::procmesh::value_kind::number }
     struct math_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "What it works out: the names in it become its settings" }
         std::string                                 formula = std::string::from("a + b");
+        @GLT::procmesh::parameter{ .tooltip = "The type of each name in the formula" }
         std::string                                 types = default;
 
         // 0: a graph works the formula out itself with the names' values (procmesh::graph's math_value), and a graph
@@ -959,38 +1282,15 @@ namespace GLT::procmesh {
     }
 
 
-    // Arithmetic on vectors: "add", "subtract", "multiply" (part by part), "scale" (a times factor), "cross",
-    // "normalize", "mix" (a to b by factor), "minimum", "maximum", "rotate_y" (a turned factor degrees around y)
-    @GLT::procmesh::node{ .name = "vector_math", .category = "Values", .description = "Arithmetic on vectors", .gives = GLT::procmesh::value_kind::vector }
-    struct vector_math_node {
-
-        std::string                                 operation = std::string::from("add");
-        std::math::vec3                             a = default;
-        std::math::vec3                             b = default;
-        f64                                         factor = 1.0;
-
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
-    }
-
-
-    // A number from vectors: "length" (of a), "distance", "dot"
-    @GLT::procmesh::node{ .name = "vector_measure", .category = "Values", .description = "The length, distance or dot product of vectors", .gives = GLT::procmesh::value_kind::number }
-    struct vector_measure_node {
-
-        std::string                                 operation = std::string::from("length");
-        std::math::vec3                             a = default;
-        std::math::vec3                             b = default;
-
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
-    }
-
-
-    // A comparison: "less", "greater", "less_equal", "greater_equal", "equal", "not_equal"
+    // Whether a is less than b, greater, and so on
     @GLT::procmesh::node{ .name = "compare", .category = "Values", .description = "Whether a number is less, greater or equal", .gives = GLT::procmesh::value_kind::truth }
     struct compare_node {
 
-        std::string                                 operation = std::string::from("less");
+        @GLT::procmesh::parameter{ .tooltip = "Less, greater or equal" }
+        GLT::procmesh::comparison                   operation = GLT::procmesh::comparison::less;
+        @GLT::procmesh::parameter{ .tooltip = "The first number" }
         f64                                         a = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The second number" }
         f64                                         b = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1001,8 +1301,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "choose", .category = "Values", .description = "One of two numbers by a condition", .gives = GLT::procmesh::value_kind::number }
     struct choose_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "Which number it gives" }
         bool                                        condition = true;
+        @GLT::procmesh::parameter{ .tooltip = "What it gives when the condition holds" }
         f64                                         if_true = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "What it gives when it doesn't" }
         f64                                         if_false = 0.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1014,8 +1317,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "random", .category = "Values", .description = "A random number in a range", .gives = GLT::procmesh::value_kind::number }
     struct random_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "The smallest number it can give" }
         f64                                         minimum = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The biggest number it can give" }
         f64                                         maximum = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives another random number" }
         i64                                         seed = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1026,8 +1332,11 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "random_vector", .category = "Values", .description = "A random place in a box", .gives = GLT::procmesh::value_kind::vector }
     struct random_vector_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "The box's lowest corner" }
         std::math::vec3                             minimum = std::math::vec3::make(-1.0, -1.0, -1.0);
+        @GLT::procmesh::parameter{ .tooltip = "The box's highest corner" }
         std::math::vec3                             maximum = std::math::vec3::make(1.0, 1.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives another place" }
         i64                                         seed = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1044,10 +1353,15 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "random_points", .category = "Points", .description = "Random places in a box", .gives = GLT::procmesh::value_kind::points }
     struct random_points_node {
 
+        @GLT::procmesh::parameter{ .tooltip = "How many points" }
         u32                                         count = 20;
+        @GLT::procmesh::parameter{ .tooltip = "The box's middle" }
         std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "How big the box is (0 on an axis: flat there)" }
         std::math::vec3                             size = std::math::vec3::make(4.0, 0.0, 4.0);
+        @GLT::procmesh::parameter{ .tooltip = "No two points closer than this (m; 0: any)" }
         f32                                         spacing = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives other places" }
         i64                                         seed = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1058,8 +1372,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "scatter", .category = "Points", .description = "Random places on surfaces", .gives = GLT::procmesh::value_kind::points }
     struct scatter_node {
 
-        @GLT::procmesh::input GLT::procmesh::geometry surface = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry the points go on" } GLT::procmesh::geometry surface = default;
+        @GLT::procmesh::parameter{ .tooltip = "How many points" }
         u32                                         count = 50;
+        @GLT::procmesh::parameter{ .tooltip = "Another number gives other places" }
         i64                                         seed = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1071,8 +1387,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "points_on_curve", .category = "Points", .description = "Places along a curve", .gives = GLT::procmesh::value_kind::points }
     struct points_on_curve_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve } GLT::procmesh::geometry curve = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curve the points go along" } GLT::procmesh::geometry curve = default;
+        @GLT::procmesh::parameter{ .tooltip = "A point every this many metres" }
         f32                                         spacing = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "When not 0: this many points, evenly spaced, in place of spacing" }
         u32                                         count = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1083,8 +1401,10 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "jitter", .category = "Points", .description = "Points moved a little at random", .gives = GLT::procmesh::value_kind::points }
     struct jitter_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The points to move" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far a point may move along x, y and z (m)" }
         std::math::vec3                             amount = std::math::vec3::make(0.1, 0.0, 0.1);
+        @GLT::procmesh::parameter{ .tooltip = "Another number moves them otherwise" }
         i64                                         seed = 0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1096,9 +1416,12 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "curve_through", .category = "Points", .description = "A curve through points", .gives = GLT::procmesh::value_kind::curve }
     struct curve_through_node {
 
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The points it goes through, in order" } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::parameter{ .tooltip = "A smooth curve (off: straight lines)" }
         bool                                        smooth = true;
+        @GLT::procmesh::parameter{ .tooltip = "Join the last point back to the first" }
         bool                                        closed = false;
+        @GLT::procmesh::parameter{ .tooltip = "How many points it makes between two of the points (when smooth): more is smoother" }
         u32                                         per_segment = 8;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
@@ -1114,18 +1437,12 @@ namespace GLT::procmesh {
     // Adds every node above to `registry`
     void register_builtin_nodes(mut GLT::procmesh::generator_registry& registry);
 
-    // The boolean a setting names ("union", "difference", "intersection"; anything else: difference)
-    GLT::procmesh::boolean_op boolean_named(std::str name);
-
     // A value node's result: geometry holding nothing but its value in the detail attribute "value" (value_attribute)
     GLT::procmesh::geometry number_value(f64 x);
     GLT::procmesh::geometry integer_value(i64 x);
     GLT::procmesh::geometry truth_value(bool x);
     GLT::procmesh::geometry vector_value(std::math::vec3 x);
     GLT::procmesh::geometry text_value(std::str x);
-
-    // The owner a setting names ("point", "vertex", "primitive", "detail"; anything else: point)
-    GLT::procmesh::owner owner_named(std::str name);
 
     // The primitives of `g` that `keep` says, with their points, attributes and groups
     GLT::procmesh::geometry primitive_piece(GLT::procmesh::geometry& g, std::span<bool> keep);

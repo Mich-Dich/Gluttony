@@ -45,7 +45,7 @@ struct boards {
 }
 
 
-private compile_time std::static_str castle_graph = "// a castle of every kind of node\nprocedural_graph {\n    seed = 7;\n}\nparameter size {\n    kind = number;\n    value = 4;\n    min = 1;\n    max = 10;\n    tooltip = \"Its side (m)\";\n}\nparameter lots {\n    kind = integer;\n    value = 3;\n}\nparameter towers {\n    kind = boolean;\n    value = true;\n}\nparameter lift {\n    kind = vec3;\n    value = (0, 0.25, 0);\n}\nparameter stone {\n    kind = text;\n    value = \"test:stone\";\n}\nvariable blocks_results {\n    kind = geometry;\n}\nvariable grow_current {\n    kind = geometry;\n}\nnode 24 start at (-300, 0) {\n}\nnode 1 grid at (0, 0) called \"ground\" {\n    size = ($size, $size);\n    columns = $lots;\n    rows = $lots;\n}\nnode 2 for_each at (300, 0) called \"blocks\" {\n}\nnode 4 extrude at (600, 460) called \"raise\" {\n    distance = 0.2 + ($index % 3) * 0.25 * if($towers, 1, 0.5);\n    inset = min(0.1, $size / 40);\n    separate = true;\n}\nnode 5 set_variable at (900, 460) {\n    variable = \"blocks_results\";\n    append = true;\n}\nnode 8 bevel at (600, 0) called \"trim\" {\n    width = 0.02;\n}\nnode 10 lift at (900, 0) {\n    height = $lift.y;\n    group = \"extrude_front\";\n}\nnode 25 math at (1160, -220) called \"one more\" {\n    formula = \"a + b\";\n    a = $lots;\n    b = 1;\n}\nnode 11 boards at (1200, 0) {\n}\nnode 13 measure at (1500, 0) {\n}\nnode 12 box at (1800, 0) called \"cap\" {\n    size = ($size / 4, 0.1, $size / 4);\n    center = $lift * 4;\n}\nnode 29 measure at (2100, 0) {\n}\nnode 14 while at (2400, 0) called \"grow\" {\n    condition = @size_y < 1.2;\n    limit = 3;\n}\nnode 16 transform at (2700, 460) {\n    translate = (0, 0.1, 0);\n    scale = (1.05, 1, 1.05);\n}\nnode 17 measure at (3000, 460) {\n}\nnode 19 set_variable at (3300, 460) {\n    variable = \"grow_current\";\n}\nnode 20 merge at (2700, 0) {\n}\nnode 21 material at (3000, 0) {\n    name = $stone;\n}\nnode 22 normals at (3300, 0) {\n    cusp = 30;\n}\nnode 26 branch at (3600, 0) called \"towers?\" {\n    condition = $towers;\n}\nnode 23 output at (3900, 0) {\n}\nnode 28 transform at (3900, 300) called \"lower\" {\n    scale = (1, 0.5, 1);\n}\nnode 27 output at (4200, 300) {\n}\nnode 30 get_variable at (340, 330) {\n    variable = \"blocks_results\";\n}\nnode 31 get_variable at (2440, 330) {\n    variable = \"grow_current\";\n}\nnode 32 set_variable at (2360, -200) {\n    variable = \"grow_current\";\n}\nstep 24 -> 1;\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 5;\nstep 2.1 -> 8;\nstep 8 -> 10;\nstep 10 -> 11;\nstep 11 -> 13;\nstep 13 -> 12;\nstep 12 -> 29;\nstep 29 -> 32;\nstep 14 -> 16;\nstep 16 -> 17;\nstep 17 -> 19;\nstep 14.1 -> 20;\nstep 20 -> 21;\nstep 21 -> 22;\nstep 22 -> 26;\nstep 26 -> 23;\nstep 26.1 -> 28;\nstep 28 -> 27;\nstep 32 -> 14;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 4 -> 5.0;\nlink 30 -> 8.0;\nlink 8 -> 10.0;\nlink 10 -> 11.0;\nlink 25 -> 11.count;\nlink 11 -> 13.0;\nlink 12 -> 29.0;\nlink 29 -> 32.0;\nlink 31 -> 16.0;\nlink 16 -> 17.0;\nlink 17 -> 19.0;\nlink 13 -> 20.0;\nlink 31 -> 20.0;\nlink 20 -> 21.0;\nlink 21 -> 22.0;\nlink 22 -> 23.0;\nlink 22 -> 28.0;\nlink 28 -> 27.0;\nlink 31 -> 14.0;\n";
+private compile_time std::static_str castle_graph = "// a castle of every kind of node\nprocedural_graph {\n    seed = 7;\n}\nparameter size {\n    type = f32;\n    value = 4;\n    min = 1;\n    max = 10;\n    tooltip = \"Its side (m)\";\n}\nparameter lots {\n    type = i32;\n    value = 3;\n}\nparameter towers {\n    type = bool;\n    value = true;\n}\nparameter lift {\n    type = vec3<f32>;\n    value = (0, 0.25, 0);\n}\nparameter stone {\n    type = string;\n    value = \"test:stone\";\n}\nvariable blocks_results {\n    type = geometry;\n}\nvariable grow_current {\n    type = geometry;\n}\nnode 24 start at (-300, 0) {\n}\nnode 1 grid at (0, 0) called \"ground\" {\n    size = ($size, $size);\n    columns = $lots;\n    rows = $lots;\n}\nnode 2 for_each at (300, 0) called \"blocks\" {\n}\nnode 4 extrude at (600, 460) called \"raise\" {\n    distance = 0.2 + ($index % 3) * 0.25 * if($towers, 1, 0.5);\n    inset = min(0.1, $size / 40);\n    separate = true;\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"blocks_results\";\n}\nnode 8 bevel at (600, 0) called \"trim\" {\n    width = 0.02;\n}\nnode 10 lift at (900, 0) {\n    height = $lift.y;\n    group = \"extrude_front\";\n}\nnode 25 math at (1160, -220) called \"one more\" {\n    formula = \"a + b\";\n    a = $lots;\n    b = 1;\n}\nnode 11 boards at (1200, 0) {\n}\nnode 13 measure at (1500, 0) {\n}\nnode 12 box at (1800, 0) called \"cap\" {\n    size = ($size / 4, 0.1, $size / 4);\n    center = $lift * 4;\n}\nnode 29 measure at (2100, 0) {\n}\nnode 14 while at (2400, 0) called \"grow\" {\n    condition = @size_y < 1.2;\n    limit = 3;\n}\nnode 16 transform at (2700, 460) {\n    translate = (0, 0.1, 0);\n    scale = (1.05, 1, 1.05);\n}\nnode 17 measure at (3000, 460) {\n}\nnode 19 set_variable at (3300, 460) {\n    variable = \"grow_current\";\n}\nnode 20 merge at (2700, 0) {\n}\nnode 21 material at (3000, 0) {\n    name = $stone;\n}\nnode 22 normals at (3300, 0) {\n    cusp = 30;\n}\nnode 26 branch at (3600, 0) called \"towers?\" {\n    condition = $towers;\n}\nnode 23 output at (3900, 0) {\n}\nnode 28 transform at (3900, 300) called \"lower\" {\n    scale = (1, 0.5, 1);\n}\nnode 27 output at (4200, 300) {\n}\nnode 30 get_variable at (340, 330) {\n    variable = \"blocks_results\";\n}\nnode 31 get_variable at (2440, 330) {\n    variable = \"grow_current\";\n}\nnode 32 set_variable at (2360, -200) {\n    variable = \"grow_current\";\n}\nnode 33 get_variable at (600, 600) {\n    variable = \"blocks_results\";\n}\nnode 34 merge at (900, 460) {\n}\nstep 24 -> 1;\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 34;\nstep 2.1 -> 8;\nstep 8 -> 10;\nstep 10 -> 11;\nstep 11 -> 13;\nstep 13 -> 12;\nstep 12 -> 29;\nstep 29 -> 32;\nstep 14 -> 16;\nstep 16 -> 17;\nstep 17 -> 19;\nstep 14.1 -> 20;\nstep 20 -> 21;\nstep 21 -> 22;\nstep 22 -> 26;\nstep 26 -> 23;\nstep 26.1 -> 28;\nstep 28 -> 27;\nstep 32 -> 14;\nstep 34 -> 5;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 30 -> 8.0;\nlink 8 -> 10.0;\nlink 10 -> 11.0;\nlink 25 -> 11.count;\nlink 11 -> 13.0;\nlink 12 -> 29.0;\nlink 29 -> 32.0;\nlink 31 -> 16.0;\nlink 16 -> 17.0;\nlink 17 -> 19.0;\nlink 13 -> 20.0;\nlink 31 -> 20.0;\nlink 20 -> 21.0;\nlink 21 -> 22.0;\nlink 22 -> 23.0;\nlink 22 -> 28.0;\nlink 28 -> 27.0;\nlink 31 -> 14.0;\nlink 33 -> 34.0;\nlink 4 -> 34.0;\nlink 34 -> 5.0;\n";
 
 
 // <converted> (written by graph_to_edax: run the test, and paste what it prints when the text changed)
@@ -56,9 +56,9 @@ namespace game {
     struct castle {
 
         @GLT::procmesh::parameter{ .min = 1.0, .max = 10.0, .tooltip = "Its side (m)" }
-        f64 size = 4.0;
+        f32 size = 4.0;
 
-        i64 lots = 3;
+        i32 lots = 3;
 
         bool towers = true;
 
@@ -71,7 +71,7 @@ namespace game {
             mut GLT::procmesh::geometry blocks_results = GLT::procmesh::geometry{};
             mut GLT::procmesh::geometry grow_current = GLT::procmesh::geometry{};
             // ground: grid
-            std::math::vec2<f32> ground_size = std::math::vec2::make(cast::round<f32>(this.size), cast::round<f32>(this.size));
+            std::math::vec2<f32> ground_size = std::math::vec2::make(cast::round<f32>(cast<f64>(this.size)), cast::round<f32>(cast<f64>(this.size)));
             u32 ground_columns = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
             u32 ground_rows = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
             GLT::procmesh::geometry ground = GLT::procmesh::run_node(GLT::procmesh::grid_node{
@@ -80,11 +80,9 @@ namespace game {
                 .rows = ground_rows,
             }, mut ctx);
             // blocks: for_each
-            std::string blocks_over = std::string::from("primitives");
-            u32 blocks_count = 4;
             std::string blocks_group = std::string::from("");
             GLT::procmesh::geometry blocks_source = move ground;
-            std::darray<GLT::procmesh::geometry> blocks_pieces = GLT::procmesh::loop_pieces(blocks_source, blocks_over.as_str(), blocks_count, blocks_group.as_str(), mut ctx);
+            std::darray<GLT::procmesh::geometry> blocks_pieces = GLT::procmesh::loop_pieces(blocks_source, GLT::procmesh::loop_over::primitives, blocks_group.as_str());
             f64 blocks_total = cast::round<f64>(blocks_pieces.length());
             GLT::procmesh::geometry blocks_count_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_pieces.length()));
             for (usize blocks_i : 0..blocks_pieces.length()) {
@@ -94,15 +92,22 @@ namespace game {
                 GLT::procmesh::geometry blocks_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_i));
                 // raise: extrude
                 f32 raise_distance = cast::round<f32>((0.2f64 + ((GLT::procmesh::graph_mod(blocks_index, 3.0f64) * 0.25f64) * (if ((this.towers)) { 1.0f64 } else { 0.5f64 }))));
-                f32 raise_inset = cast::round<f32>((0.1f64).min(GLT::procmesh::graph_div(this.size, 40.0f64)));
+                f32 raise_inset = cast::round<f32>((0.1f64).min(GLT::procmesh::graph_div(cast<f64>(this.size), 40.0f64)));
                 GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
                     .source = blocks_element.clone(),
                     .distance = raise_distance,
                     .inset = raise_inset,
                     .separate = true,
                 }, mut ctx);
+                // merge 34
+                mut std::darray<GLT::procmesh::geometry> merge_34_parts = default;
+                merge_34_parts.push(blocks_results.clone());
+                merge_34_parts.push(raise.clone());
+                GLT::procmesh::geometry merge_34 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
+                    .parts = move merge_34_parts,
+                }, mut ctx);
                 // set blocks results: set_variable
-                blocks_results = GLT::procmesh::append_to_variable(GLT::procmesh::value_kind::geometry, std::take(mut blocks_results), raise.clone());
+                blocks_results = merge_34.clone();
             }
             // trim: bevel
             GLT::procmesh::geometry trim = GLT::procmesh::run_node(GLT::procmesh::bevel_node{
@@ -130,7 +135,7 @@ namespace game {
                 .source = move boards_11,
             }, mut ctx);
             // cap: box
-            std::math::vec3<f32> cap_size = std::math::vec3::make(cast::round<f32>(GLT::procmesh::graph_div(this.size, 4.0f64)), cast::round<f32>(0.1f64), cast::round<f32>(GLT::procmesh::graph_div(this.size, 4.0f64)));
+            std::math::vec3<f32> cap_size = std::math::vec3::make(cast::round<f32>(GLT::procmesh::graph_div(cast<f64>(this.size), 4.0f64)), cast::round<f32>(0.1f64), cast::round<f32>(GLT::procmesh::graph_div(cast<f64>(this.size), 4.0f64)));
             std::math::vec3<f32> cap_center = std::math::vec3::make(cast::round<f32>((cast<f64>(this.lift.x) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.y) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.z) * 4.0f64)));
             GLT::procmesh::geometry cap = GLT::procmesh::run_node(GLT::procmesh::box_node{
                 .size = cap_size,
@@ -288,10 +293,16 @@ i32 main() {
     GLT::procmesh::register_all(mut registry);
     GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(castle_graph).expect("it reads");
     mut GLT::procmesh::convert_settings settings = GLT::procmesh::convert_settings{ .engine = std::string{}, .source = std::string::from("castle.gpgraph") };
-    GLT::procmesh::edax_recipe converted = GLT::procmesh::graph_to_edax(asset, registry, "Castle", settings).expect("it converts");
+    GLT::procmesh::edax_recipe converted = match (GLT::procmesh::graph_to_edax(asset, registry, "Castle", settings)) {
+        std::ok(c) => c.clone(),
+        std::error(why) => {
+            std::println(f"the castle doesn't convert: {why.as_str()}");
+            return 1;
+        },
+    };
     run_time check (converted.name.as_str() == "castle" && converted.recipe_text.as_str().contains("generator = \"castle\";")
         && converted.recipe_text.as_str().contains("seed = 7;")) else "the generator's name and the .gpmesh";
-    run_time check (converted.header.as_str().contains("f64 size = 4.0;") && converted.body.as_str().contains("import procmesh::nodes;"))
+    run_time check (converted.header.as_str().contains("f32 size = 4.0;") && converted.body.as_str().contains("import procmesh::nodes;"))
         else "a header and a body";
     match (pasted()) {
         std::some(text) => {

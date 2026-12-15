@@ -33,6 +33,7 @@ namespace GLT::procmesh {
                 .name = std::string::from(f.name),
                 .kind = GLT::script::kind_of<ft>(),
                 .editable = true,
+                .choices = GLT::script::choices_of<ft>(),
             };
             if compile_time (f.has<GLT::procmesh::parameter>()) {
                 GLT::procmesh::parameter about = f.annotation<GLT::procmesh::parameter>().expect("has");
@@ -58,6 +59,7 @@ namespace GLT::procmesh {
                     .name = std::string::from(f.name),
                     .kind = GLT::script::kind_of<ft>(),
                     .editable = true,
+                    .choices = GLT::script::choices_of<ft>(),
                 };
                 if compile_time (f.has<GLT::procmesh::parameter>()) {
                     GLT::procmesh::parameter about = f.annotation<GLT::procmesh::parameter>().expect("has");
@@ -82,6 +84,21 @@ namespace GLT::procmesh {
             if compile_time (!f.has<GLT::procmesh::input>()) {
                 compile_time type ft = f.type;
                 out.push(std::string::from(std::type_name<ft>()));
+            }
+        }
+        return out;
+    }
+
+
+    // What a node struct's settings name (@names), as settings_of lists them
+    private template<type T>
+    std::darray<GLT::procmesh::names_of> setting_names() {
+
+        mut std::darray<GLT::procmesh::names_of> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (!f.has<GLT::procmesh::input>()) {
+                if compile_time (f.has<GLT::procmesh::names>()) { out.push(f.annotation<GLT::procmesh::names>().expect("has").of); }
+                else { out.push(GLT::procmesh::names_of::nothing); }
             }
         }
         return out;
@@ -172,6 +189,48 @@ namespace GLT::procmesh {
     }
 
 
+    // The points of "[(x, y, z), (x, y, z)]" (also as older files wrote them: "(x, y, z) (x, y, z)"); parts that don't read
+    // are left out
+    private std::darray<std::math::vec3> points_written(std::str text) {
+
+        mut std::darray<std::math::vec3> out = default;
+        mut usize at = 0;
+        while (at < text.length()) {
+            if (text.byte(at) != 40) {
+                at += 1;
+                continue;
+            }
+            mut usize end = at;
+            while (end < text.length() && text.byte(end) != 41) { end += 1; }
+            if (end >= text.length()) { break; }
+            mut std::darray<f32> parts = default;
+            for (std::str part : text.slice(at + 1, end).split(',')) {
+                match (part.trim().parse<f32>()) {
+                    std::some(v) => parts.push(v),
+                    std::none => {},
+                }
+            }
+            if (parts.length() == 3) { out.push(std::math::vec3::make(parts[0], parts[1], parts[2])); }
+            at = end + 1;
+        }
+        return out;
+    }
+
+
+    // A whole number's text read, or with `choices` (an enum's alternatives) the index of the one `text` names (with or
+    // without quotes)
+    private std::option<i64> integer_or_choice(std::str text, std::span<std::string> choices) {
+
+        if (choices.is_empty()) { return text.parse<i64>(); }
+        std::str name = if (text.length() >= 2 && text.starts_with("\"") && text.ends_with("\"")) { text.slice(1, text.length() - 1) } else { text };
+        for (usize i : 0..choices.length()) { if (choices[i].as_str() == name) { return std::some(cast::truncate<i64>(i)); } }
+        return match (text.parse<i64>()) {
+            std::some(i) => if (i >= 0 && cast::truncate<usize>(i) < choices.length()) { std::some(i) } else { std::none },
+            std::none => std::none,
+        };
+    }
+
+
     // The folder above `file` that holds a project.edp, none when there is none
     private std::option<std::filesystem::path> project_of(std::str file) {
 
@@ -253,7 +312,7 @@ namespace GLT::procmesh {
                 compile_time type ft = f.type;
                 GLT::procmesh::input marked = f.annotation<GLT::procmesh::input>().expect("has");
                 inputs.push(GLT::procmesh::node_input{ .name = std::string::from(f.name),
-                    .many = std::is_same<ft, std::darray<GLT::procmesh::geometry>>(), .kind = marked.kind });
+                    .many = std::is_same<ft, std::darray<GLT::procmesh::geometry>>(), .kind = marked.kind, .tooltip = std::string::from(marked.tooltip) });
             }
         }
         return GLT::procmesh::node_table{
@@ -266,6 +325,7 @@ namespace GLT::procmesh {
             .color = about.color,
             .type_name = std::string::from(std::type_name<T>()),
             .parameter_types = GLT::procmesh::setting_types<T>(),
+            .parameter_names = GLT::procmesh::setting_names<T>(),
             .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
             .defaults = defaults,
             .build = [](std::span<GLT::script::field_value> values, std::raw_ptr<mut u8> inputs_at, std::raw_ptr<mut u8> context_at)
@@ -458,8 +518,12 @@ namespace GLT::procmesh {
         mut std::darray<GLT::script::field_value> out = default;
         for (GLT::procmesh::recipe_value& given : asset.values) {
             mut std::option<GLT::script::field_kind> kind = std::none;
+            mut std::darray<std::string> choices = default;
             for (GLT::script::field_info& p : table.parameters) {
-                if (p.name.as_str() == given.name.as_str()) { kind = std::some(p.kind); }
+                if (p.name.as_str() == given.name.as_str()) {
+                    kind = std::some(p.kind);
+                    choices = p.choices.clone();
+                }
             }
             std::str n = given.name.as_str();
             std::str t = given.text.as_str().trim();
@@ -476,7 +540,7 @@ namespace GLT::procmesh {
                             std::none => { read = false; },
                         }
                     } else if (k == GLT::script::field_kind::integer) {
-                        match (t.parse<i64>()) {
+                        match (GLT::procmesh::integer_or_choice(t, choices.as_span())) {
                             std::some(v) => out.push(GLT::script::encode<i64>(n, v)),
                             std::none => { read = false; },
                         }
@@ -497,6 +561,8 @@ namespace GLT::procmesh {
                             std::some(v) => out.push(GLT::script::encode<std::math::vec4>(n, std::math::vec4::make(v[0], v[1], v[2], v[3]))),
                             std::none => { read = false; },
                         }
+                    } else if (k == GLT::script::field_kind::vec3_list) {
+                        out.push(GLT::script::encode<std::darray<std::math::vec3>>(n, GLT::procmesh::points_written(t)));
                     } else if (k == GLT::script::field_kind::text) {
                         // quoted as the files write them, or as typed (a name like top)
                         if (t.length() >= 2 && t.starts_with("\"") && t.ends_with("\"")) {
@@ -551,6 +617,18 @@ namespace GLT::procmesh {
             mut std::string x = default;
             GLT::script::decode<std::string>(v, mut x);
             return std::some(std::format(f"\"{x.as_str()}\""));
+        }
+        if (v.kind == GLT::script::field_kind::vec3_list) {
+            mut std::darray<std::math::vec3> points = default;
+            GLT::script::decode<std::darray<std::math::vec3>>(v, mut points);
+            mut std::string out = std::string::from("[");
+            for (usize i : 0..points.length()) {
+                if (i > 0) { out.push_str(", "); }
+                std::math::vec3 p = points[i];
+                out.push_str(std::format(f"({GLT::graph::number_text(cast<f64>(p.x)).as_str()}, {GLT::graph::number_text(cast<f64>(p.y)).as_str()}, {GLT::graph::number_text(cast<f64>(p.z)).as_str()})").as_str());
+            }
+            out.push_str("]");
+            return std::some(move out);
         }
         return std::none;
     }

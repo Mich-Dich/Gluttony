@@ -58,6 +58,7 @@ namespace GLT::editor {
 
     // The panels of the open recipe st.procmesh.active (see the top of this file)
     void procmesh_parameters(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void procmesh_node_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
     void procmesh_view(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
     void procmesh_spreadsheet(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
     void procmesh_code(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
@@ -75,6 +76,9 @@ namespace GLT::editor {
 
     // Whether the recipe changed since it was read or saved
     bool procmesh_dirty(GLT::editor::procmesh_document& d);
+
+    // Writes the open procedural mesh `at` to its file (the editor's note says so); false when it can't be written
+    bool save_procmesh(mut GLT::editor::state& st, usize at);
 
 
     // Stops the recipe's builds and waits for them (it closes)

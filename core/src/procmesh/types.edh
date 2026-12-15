@@ -1,0 +1,159 @@
+import std;
+import script::script;
+import graph::expression;
+import procmesh::recipe;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The types of a graph's values, as the language has them: a graph's parameters, its local variables, the names of a
+// math node and every pin have one. A type is an element (bool, u8 to u64, i8 to i64, f32, f64, string, or a kind of
+// geometry), alone or as a vec2, vec3 or vec4 of it, alone or in a container (array<T, N>, darray<T>, hash_map<K, T>,
+// tree_map<K, T>). It is written as in Edax without the namespaces: "f32", "vec3<f32>", "darray<vec3<f32>>",
+// "hash_map<string, u32>", "array<u8, 4>".
+//
+// A value of a type is a GLT::graph::value made to fit it (fit): whole numbers rounded and kept in their type's range,
+// a bool 0 or 1, a vector of its width, every item of a container of the item's type, an array of its size.
+//
+// Each type has a colour of its own for its pins, its links and the lists types are chosen from; a link goes from an
+// output into a pin of the same type, and from a number into a number of another type (links_into).
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a type is made of ("t_f32" is f32: the alternatives carry the language's names after "t_")
+    enum scalar_type : u8 {
+
+        t_bool = 0,
+        t_u8,
+        t_u16,
+        t_u32,
+        t_u64,
+        t_i8,
+        t_i16,
+        t_i32,
+        t_i64,
+        t_f32,
+        t_f64,
+        t_string,
+        t_geometry,
+        t_curve,                                    // open polylines
+        t_points,                                   // points without primitives
+        t_field,                                    // a distance field
+    }
+
+
+    // One element, or a vector of 2 to 4 of them
+    enum vector_shape : u8 {
+
+        single = 0,
+        vec2,
+        vec3,
+        vec4,
+    }
+
+
+    // What holds the values (the alternatives carry the language's names)
+    enum container_kind : u8 {
+
+        none = 0,
+        array,                                      // `size` values
+        darray,
+        hash_map,                                   // `key` to value, in no order
+        tree_map,                                   // `key` to value, keys in order
+    }
+
+
+    // A type: `shape` of `element`, alone or in `container` (a map's keys are `key`, an array holds `size` values)
+    struct data_type {
+
+        GLT::procmesh::scalar_type                  element = GLT::procmesh::scalar_type::t_f32;
+        GLT::procmesh::vector_shape                 shape = GLT::procmesh::vector_shape::single;
+        GLT::procmesh::container_kind               container = GLT::procmesh::container_kind::none;
+        GLT::procmesh::scalar_type                  key = GLT::procmesh::scalar_type::t_string;
+        u32                                         size = 0;
+
+        bool operator==(GLT::procmesh::data_type& other) = default;
+
+        // The type of one `element`, and of a vector of them
+        static GLT::procmesh::data_type of(GLT::procmesh::scalar_type element);
+        static GLT::procmesh::data_type vector(GLT::procmesh::vector_shape shape, GLT::procmesh::scalar_type element);
+
+        // The type of what the container holds (itself when it is none)
+        GLT::procmesh::data_type item();
+
+        // Whether it is geometry (of any kind, not in a container), a map, a list (an array or a darray)
+        bool is_geometry();
+        bool is_map();
+        bool is_list();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // The elements a value can be made of (bool to string), the kinds of geometry, and the elements a map's key can be
+    // (string and the whole numbers)
+    compile_time std::array<GLT::procmesh::scalar_type, 12> value_scalars = [GLT::procmesh::scalar_type::t_bool,
+        GLT::procmesh::scalar_type::t_u8, GLT::procmesh::scalar_type::t_u16, GLT::procmesh::scalar_type::t_u32, GLT::procmesh::scalar_type::t_u64,
+        GLT::procmesh::scalar_type::t_i8, GLT::procmesh::scalar_type::t_i16, GLT::procmesh::scalar_type::t_i32, GLT::procmesh::scalar_type::t_i64,
+        GLT::procmesh::scalar_type::t_f32, GLT::procmesh::scalar_type::t_f64, GLT::procmesh::scalar_type::t_string];
+    compile_time std::array<GLT::procmesh::scalar_type, 4> geometry_scalars = [GLT::procmesh::scalar_type::t_geometry,
+        GLT::procmesh::scalar_type::t_curve, GLT::procmesh::scalar_type::t_points, GLT::procmesh::scalar_type::t_field];
+    compile_time std::array<GLT::procmesh::scalar_type, 9> key_scalars = [GLT::procmesh::scalar_type::t_string,
+        GLT::procmesh::scalar_type::t_u8, GLT::procmesh::scalar_type::t_u16, GLT::procmesh::scalar_type::t_u32, GLT::procmesh::scalar_type::t_u64,
+        GLT::procmesh::scalar_type::t_i8, GLT::procmesh::scalar_type::t_i16, GLT::procmesh::scalar_type::t_i32, GLT::procmesh::scalar_type::t_i64];
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // An element's name ("f32", "string", "geometry") and back
+    std::string scalar_name(GLT::procmesh::scalar_type s);
+    std::option<GLT::procmesh::scalar_type> scalar_named(std::str name);
+    // Whether an element is a number (u8 to f64), a whole number (u8 to i64), geometry of some kind
+    bool is_number(GLT::procmesh::scalar_type s);
+    bool is_whole(GLT::procmesh::scalar_type s);
+    bool is_geometry_scalar(GLT::procmesh::scalar_type s);
+    // A type's name as it is written ("darray<vec3<f32>>"), read back (Edax's spellings with std:: and std::math:: read
+    // too, "vec3" alone is vec3<f32>; none when it isn't a type of these), and as Edax code ("std::darray<std::math::vec3<f32>>")
+    std::string type_name(GLT::procmesh::data_type& t);
+    std::option<GLT::procmesh::data_type> type_named(std::str name);
+    std::string edax_type(GLT::procmesh::data_type& t);
+
+    // The type a value kind's results have (a number f64, an integer i64, a truth bool, a vector vec3<f32>, a text
+    // string) and the kind of a type's values (a container's: its item's)
+    GLT::procmesh::data_type type_of_kind(GLT::procmesh::value_kind kind);
+    GLT::procmesh::value_kind kind_of_type(GLT::procmesh::data_type& t);
+    // The type of a field of `kind` (a number f64, an integer i64, vec3_list darray<vec3<f32>>) and the field kind a
+    // type's values are kept as (containers and geometry: other, as their text)
+    GLT::procmesh::data_type type_of_field(GLT::script::field_kind kind);
+    GLT::script::field_kind field_of_type(GLT::procmesh::data_type& t);
+
+    // The colour of a type (0xRRGGBB): its element's, a vector's shifted from its shape's; a container has its item's
+    u32 type_color(GLT::procmesh::data_type& t);
+    // Whether an output of type `from` links into a pin of type `to`: the same type, a number into a number, a vector
+    // into a vector of the same width, a list into a list and a map into a map whose items link, any geometry into any
+    // geometry
+    bool links_into(GLT::procmesh::data_type& from, GLT::procmesh::data_type& to);
+
+    // The value a type starts from: 0, false, "", zeros, an empty container (an array: `size` zeros)
+    GLT::graph::value zero_of(GLT::procmesh::data_type& t);
+    // `v` as a value of type `t`, or why it isn't one ("a text where a u8 goes")
+    std::result<GLT::graph::value, std::string> fit(GLT::procmesh::data_type& t, GLT::graph::value& v);
+    // A plain text read as a value of type `t` ("": its zero), and a value of type `t` as its plain text (a bool written
+    // true or false)
+    std::result<GLT::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text);
+    std::string typed_text(GLT::procmesh::data_type& t, GLT::graph::value& v);
+
+    // A value of type `t` as a field's value called `name` (field_of_type's kind) and a field's value back
+    GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, GLT::graph::value& v);
+    std::option<GLT::graph::value> value_of_field(GLT::script::field_value& v);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

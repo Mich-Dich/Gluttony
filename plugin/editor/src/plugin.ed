@@ -2,6 +2,7 @@
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
+import engine::plugin_system::catalog;
 import engine::platform::window_types;
 import engine::platform::window_system;
 import app::keymap;
@@ -1097,7 +1098,7 @@ namespace GLT::editor {
                         busy = true;
                     }
                     match (GLT::editor::poll_code(mut w, st.clock, !busy)) {
-                        std::some(done) => built(w.name.as_str(), done),
+                        std::some(done) => built(w.name.as_str(), w.output, done),
                         std::none => {},
                     }
                     if (w.building) { busy = true; }
@@ -1113,7 +1114,8 @@ namespace GLT::editor {
                 match (GLT::editor::poll_code(mut project_plugins[i], st.clock, !busy)) {
                     std::some(done) => {
                         std::string name = project_plugins[i].name.clone();
-                        built(name.as_str(), done);
+                        std::filesystem::path output = project_plugins[i].output.clone();
+                        built(name.as_str(), output, done);
                     },
                     std::none => {},
                 }
@@ -1128,9 +1130,10 @@ namespace GLT::editor {
         }
 
 
-        // A finished build of the plugin `name` (the game code's or a project plugin's): its output to the Console, a
-        // new file reloaded
-        void built(std::str name, GLT::editor::code_build& done) mut {
+        // A finished build of the plugin `name` (the game code's or a project plugin's) into the file `output`: its
+        // output to the Console, a new file reloaded. A file that was built for another engine build (the engine
+        // didn't load it at the start) is stamped for this one and loaded even when the build found it up to date
+        void built(std::str name, std::filesystem::path& output, GLT::editor::code_build& done) mut {
 
             std::string what = if (name == GLT::editor::game_plugin) { std::string::from("Game code") } else { std::format(f"Plugin {name}") };
             if (name == GLT::editor::game_plugin) {
@@ -1142,7 +1145,9 @@ namespace GLT::editor {
                 if (done.ok) { std::log::debug(f"plugin [{name}]: {line}"); }
                 else { std::log::error(f"plugin [{name}]: {line}"); }
             }
-            if (done.ok && !done.changed) {
+            bool stale = !GLT::catalog::built_for_this_engine(output);
+            if (done.ok) { GLT::catalog::mark_built_for_this_engine(output); }
+            if (done.ok && !done.changed && !stale) {
                 std::log::debug(f"plugin [{name}]: up to date");
             } else if (done.ok) {
                 std::log::info(f"plugin [{name}]: built in [{done.seconds:.1}] s, reloading");
@@ -1858,10 +1863,19 @@ namespace GLT::editor {
                 if (playing) {
                     GLT::editor::notify(mut st, "Stop playing first", true);
                     if (by_tab) { ws.reopen(st.documents[i].names.window.as_str()); }
-                } else if (dirty && !st.documents[i].context.prefab.close_warned) {
-                    st.documents[i].context.prefab.close_warned = true;
+                } else if (dirty && st.documents[i].context.prefab.close_waits < 30) {
+                    // closing saves it first: it shows in the panels and saves, then closes (it stays open when it can't
+                    // be saved within half a second)
+                    if (st.documents[i].context.prefab.close_waits == 0) {
+                        st.active_document = st.documents[i].names.id;
+                        st.prefab.save_request = true;
+                    }
+                    st.documents[i].context.prefab.close_waits += 1;
+                    st.documents[i].context.prefab.close_request = true;
                     if (by_tab) { ws.reopen(st.documents[i].names.window.as_str()); }
-                    std::string text = std::format(f"{st.documents[i].context.prefab.name.as_str()} has unsaved changes: close it again to drop them, Save keeps them");
+                } else if (dirty) {
+                    st.documents[i].context.prefab.close_waits = 0;
+                    std::string text = std::format(f"{st.documents[i].context.prefab.name.as_str()} couldn't be saved: it stays open");
                     GLT::editor::notify(mut st, text.as_str(), true);
                 } else {
                     close_prefab_document(mut ctx, i);
@@ -1935,15 +1949,17 @@ namespace GLT::editor {
                     ws.reopen(st.mesh.open[m].names.window.as_str());
                 }
             }
+            for (usize k : 0..st.mesh.open.length()) {
+                if (std::take(mut st.mesh.open[k].save_request)) { _ = save_mesh_document(mut ctx, k); }
+            }
             mut usize m = st.mesh.open.length();
             while (m > 0) {
                 m -= 1;
                 bool by_tab = GLT::editor::document_window_closed(mut ws, st.mesh.open[m].names);
                 if (!std::take(mut st.mesh.open[m].close_request) && !by_tab) { continue; }
-                if (ctx.services.assets.is_edited(st.mesh.open[m].asset.asset()) && by_tab && !st.mesh.open[m].close_request) {
-                    // closed by its tab with edits: they stay, so does the window
-                    ws.reopen(st.mesh.open[m].names.window.as_str());
-                    GLT::editor::notify(mut st, "The mesh has edits that aren't saved: Save or Undo them first", true);
+                // closing saves it; when it can't be written it stays open
+                if (ctx.services.assets.is_edited(st.mesh.open[m].asset.asset()) && !save_mesh_document(mut ctx, m)) {
+                    if (by_tab) { ws.reopen(st.mesh.open[m].names.window.as_str()); }
                     continue;
                 }
                 release_mesh_preview_of(mut ctx, m);
@@ -1973,12 +1989,15 @@ namespace GLT::editor {
                     names.panels.push(std::format(f"{window.as_str()} · Spreadsheet"));
                     names.panels.push(if (st.procmesh.open[pi].is_graph) { std::format(f"{window.as_str()} · Graph") }
                         else { std::format(f"{window.as_str()} · Code") });
+                    // a graph's picked node has a panel of its own, a tab beside Parameters
+                    if (st.procmesh.open[pi].is_graph) { names.panels.push(std::format(f"{window.as_str()} · Node details")); }
+                    std::string details = if (names.panels.length() > 4) { names.panels[4].clone() } else { std::string{} };
                     std::ui::dock::layout start = if (GLT::editor::env_flag("GLT_EDITOR_PROCMESH_BIG_VIEW")) {
                         GLT::editor::procmesh_view_layout(names.panels[0].as_str(), names.panels[1].as_str(), names.panels[2].as_str(),
-                            names.panels[3].as_str())
+                            names.panels[3].as_str(), details.as_str())
                     } else {
                         GLT::editor::procmesh_document_layout(names.panels[0].as_str(), names.panels[1].as_str(), names.panels[2].as_str(),
-                            names.panels[3].as_str())
+                            names.panels[3].as_str(), details.as_str())
                     };
                     GLT::editor::open_document_windows(mut ws, names, move start, std::ui::icon::bolt);
                     ws.set_icon(names.panels[0].as_str(), std::ui::icon::list);
@@ -1990,6 +2009,10 @@ namespace GLT::editor {
                     ws.set_title(names.panels[1].as_str(), "View");
                     ws.set_title(names.panels[2].as_str(), "Spreadsheet");
                     ws.set_title(names.panels[3].as_str(), if (st.procmesh.open[pi].is_graph) { "Graph" } else { "Code" });
+                    if (names.panels.length() > 4) {
+                        ws.set_icon(names.panels[4].as_str(), std::ui::icon::settings);
+                        ws.set_title(names.panels[4].as_str(), "Node details");
+                    }
                     st.procmesh.open[pi].names = move names;
                     st.procmesh.open[pi].show_request = false;
                 } else if (std::take(mut st.procmesh.open[pi].show_request)) {
@@ -2002,10 +2025,9 @@ namespace GLT::editor {
                 bool by_tab = GLT::editor::document_window_closed(mut ws, st.procmesh.open[pm].names);
                 bool asked = std::take(mut st.procmesh.open[pm].close_request);
                 if (!asked && !by_tab) { continue; }
-                if (by_tab && GLT::editor::procmesh_dirty(st.procmesh.open[pm])) {
-                    // closed by its tab with changes: they stay, so does the window
-                    ws.reopen(st.procmesh.open[pm].names.window.as_str());
-                    GLT::editor::notify(mut st, "The procedural mesh has changes that aren't saved: Save them, or Close in its Parameters", true);
+                // closing saves it; when it can't be written it stays open
+                if (GLT::editor::procmesh_dirty(st.procmesh.open[pm]) && !GLT::editor::save_procmesh(mut st, pm)) {
+                    if (by_tab) { ws.reopen(st.procmesh.open[pm].names.window.as_str()); }
                     continue;
                 }
                 release_procmesh_preview(mut ctx, pm);
@@ -2190,6 +2212,23 @@ namespace GLT::editor {
         }
 
 
+        // Writes the open mesh `m` (Ctrl+S, or closing it with edits); false, with a note, when it can't be written
+        bool save_mesh_document(mut GLT::api::update_context& ctx, usize m) mut {
+
+            match (ctx.services.assets.save(st.mesh.open[m].asset.asset())) {
+                std::ok(_) => {
+                    GLT::editor::notify(mut st, "Mesh saved", false);
+                    return true;
+                },
+                std::error(e) => {
+                    std::string text = std::format(f"Mesh not saved: {e.to_text().as_str()}");
+                    GLT::editor::notify(mut st, text.as_str(), true);
+                    return false;
+                },
+            }
+        }
+
+
         // Closes the open prefab `i`: its view, its session, its windows
         void close_prefab_document(mut GLT::api::update_context& ctx, usize i) mut {
 
@@ -2362,7 +2401,7 @@ namespace GLT::editor {
                                 st.prefab.saved_steps = if (world.has_resource<GLT::edit::history>()) {
                                     world.resource<GLT::edit::history>().done.length()
                                 } else { 0 };
-                                st.prefab.close_warned = false;
+                                st.prefab.close_waits = 0;
                                 GLT::editor::notify(mut st, std::format(f"Saved {st.prefab.path.as_str()}: its instances follow").as_str(), false);
                             },
                             std::error(e) => GLT::editor::notify(mut st, std::format(f"Not saved: {e.to_text().as_str()}").as_str(), true),
@@ -2533,7 +2572,22 @@ namespace GLT::editor {
                         if (std::trace::enabled()) { ws.reopen(GLT::editor::profiler_name); }
                     },
                     GLT::editor::action::save_world => {
-                        if (st.prefab.session.is_some()) {
+                        // the focused document saves itself: a procedural mesh, a mesh, a prefab; else the world
+                        mut bool document = false;
+                        for (usize p : 0..st.procmesh.open.length()) {
+                            if (!document && GLT::editor::document_focused(mut ws, st.procmesh.open[p].names)) {
+                                st.procmesh.open[p].save_request = true;
+                                document = true;
+                            }
+                        }
+                        for (usize m : 0..st.mesh.open.length()) {
+                            if (!document && GLT::editor::document_focused(mut ws, st.mesh.open[m].names)) {
+                                st.mesh.open[m].save_request = true;
+                                document = true;
+                            }
+                        }
+                        if (document) {
+                        } else if (st.prefab.session.is_some()) {
                             st.prefab.save_request = true;
                         } else if (st.world.status.is_empty()) {
                             GLT::editor::notify(mut st, "No world is open: drop a .world from Content on the View", true);
