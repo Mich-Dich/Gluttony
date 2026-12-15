@@ -422,6 +422,10 @@ namespace GLT::procmesh {
     std::result<GLT::graph::value, std::string> vector_of(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
         std::hash_map<std::string, GLT::graph::value>& linked);
 
+    // How many steps sequence node `id` of `asset` shows: its `steps` setting (2 to sequence_most), and never fewer than
+    // its last linked step
+    u32 sequence_count(GLT::procmesh::graph_asset& asset, u64 id);
+
     // What list node `n` does (its `operation` setting by name or number; push when it has none)
     GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n);
 

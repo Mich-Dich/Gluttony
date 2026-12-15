@@ -269,6 +269,95 @@ void makers() {
     GLT::procmesh::geometry gr = GLT::procmesh::grid(std::math::vec2::make(4.0, 2.0), 4, 2);
     run_time check (gr.point_count() == 15 && gr.primitive_count() == 8 && gr.primitive_normal(0).y > 0.99) else "a grid facing up";
 
+    // section: a sphere cut through its middle is one loop at its radius, its normals pointing out, running so that
+    // cross(plane normal, direction) points in behind the surface
+    GLT::procmesh::geometry ball = GLT::procmesh::sphere(1.0, 24, 12);
+    GLT::procmesh::geometry cut = GLT::procmesh::section(ball, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0));
+    GLT::procmesh::handle cut_normals = cut.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+    run_time check (cut.primitive_count() == 1 && cut.is_closed(0) && cut.point_count() >= 20 && cut_normals.valid()) else f"one loop ({cut.primitive_count()}, {cut.point_count()})";
+    mut bool on_ring = true;
+    for (u32 i : 0..cut.point_count()) {
+        std::math::vec3 q = cut.positions[cast<usize>(i)];
+        if (q.x.abs() > 1.0e-4 || std::math::length(q) < 0.97 || std::math::length(q) > 1.0001) { on_ring = false; }
+        if (std::math::dot(cut.get_vec3(cut_normals, i), q) < 0.9) { on_ring = false; }
+    }
+    std::math::vec3 heading = cut.positions[1] - cut.positions[0];
+    run_time check (on_ring && std::math::dot(std::math::cross(std::math::vec3::make(1.0, 0.0, 0.0), heading), cut.positions[0]) < 0.0)
+        else "on the sphere in the plane x = 0, normals out, x of its frames pointing in";
+    // an H beam swept along a cut of a slanted plate, leaning onto it: the beam's outer face lies on the plate
+    // a flat grid's border on the plane x = 1 carried on half a metre: two quads more, flat and facing the same way
+    GLT::procmesh::geometry flat = GLT::procmesh::grid(std::math::vec2::make(2.0, 2.0), 2, 2);
+    GLT::procmesh::geometry carried = GLT::procmesh::extend_border(flat, std::math::vec3::make(1.0, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0), 0.001, 0.5);
+    run_time check (carried.primitive_count() == 6 && (carried.bounds().max.x - 1.5).abs() < 1.0e-5) else f"two quads half a metre past x = 1 ({carried.primitive_count()}, {carried.bounds().max.x})";
+    run_time check ((carried.bounds().max.y - flat.bounds().max.y).abs() < 1.0e-6 && std::math::dot(carried.primitive_normal(5), flat.primitive_normal(0)) > 0.999)
+        else "flat, facing the way the grid faces";
+    run_time check (carried.find_group(GLT::procmesh::owner::primitive, "extend_border").is_some()) else "in their group";
+    // a curve made longer: on the way it runs, or the way it is told
+    mut GLT::procmesh::curve stick = GLT::procmesh::curve{};
+    stick.points.push(std::math::vec3::make(0.0, 0.0, 0.0));
+    stick.points.push(std::math::vec3::make(1.0, 0.0, 0.0));
+    GLT::procmesh::curve longer = GLT::procmesh::extend(stick, 0.5, 1.0, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0));
+    run_time check (longer.points.length() == 4 && std::math::length(longer.points[0] - std::math::vec3::make(-0.5, 0.0, 0.0)) < 1.0e-6
+        && std::math::length(longer.points[3] - std::math::vec3::make(2.0, 0.0, 0.0)) < 1.0e-6) else "half a metre before, a metre after";
+    GLT::procmesh::curve bent = GLT::procmesh::extend(stick, 0.0, 1.0, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, -3.0));
+    run_time check (bent.points.length() == 3 && std::math::length(bent.points[2] - std::math::vec3::make(1.0, 0.0, -1.0)) < 1.0e-6) else "a metre the way it was told";
+    mut GLT::procmesh::curve loop_stick = stick.clone();
+    loop_stick.closed = true;
+    run_time check (GLT::procmesh::extend(loop_stick, 1.0, 1.0, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0)).points.length() == 2) else "a closed curve stays";
+    GLT::procmesh::curve beam = GLT::procmesh::h_beam(0.2, 0.1, 0.02, 0.01, false);
+    run_time check (beam.closed && beam.points.length() == 12) else "an H of 12 corners";
+    GLT::procmesh::curve standing = GLT::procmesh::h_beam(0.2, 0.1, 0.02, 0.01, true);
+    mut f32 standing_area = 0.0;
+    mut u32 on_line = 0;
+    for (usize i : 0..standing.points.length()) {
+        std::math::vec3 corner = standing.points[i];
+        std::math::vec3 next = standing.points[(i + 1) % standing.points.length()];
+        standing_area += (corner.x * next.y - next.x * corner.y) * 0.5;
+        if (corner.x.abs() < 1.0e-6) { on_line += 1; }
+    }
+    run_time check (standing.closed && standing.points.length() == 12 && on_line == 4) else "the turned H stands on x = 0 with both flange ends";
+    run_time check ((standing_area - (2.0 * 0.2 * 0.02 + 0.01 * 0.06)).abs() < 1.0e-6) else f"the turned H's area, counter-clockwise ({standing_area})";
+    std::math::vec3 slant = std::math::normalize(std::math::vec3::make(0.5, 1.0, 0.0));
+    mut GLT::procmesh::geometry plate_slanted = GLT::procmesh::grid(std::math::vec2::make(2.0, 2.0), 4, 4);
+    for (usize i : 0..plate_slanted.positions.length()) {
+        std::math::vec3 q = plate_slanted.positions[i];
+        plate_slanted.positions[i] = std::math::vec3::make(q.x, -q.x * 0.5, q.z);
+    }
+    GLT::procmesh::geometry slice = GLT::procmesh::section(plate_slanted, std::math::vec3::make(0.3, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0));
+    GLT::procmesh::curve rail = GLT::procmesh::curve_of(slice, 0);
+    GLT::procmesh::handle rail_normals = slice.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+    mut std::darray<std::math::vec3> rail_at = default;
+    for (u32 k : 0..slice.size_of(0)) { rail_at.push(slice.get_vec3(rail_normals, slice.point_of(0, k))); }
+    std::math::vec3 forward = std::math::vec3::make(1.0, 0.0, 0.0);
+    std::darray<f32> leans = GLT::procmesh::leans_toward(rail, forward, rail_at.as_span());
+    GLT::procmesh::geometry rib = GLT::procmesh::sweep(beam, rail, GLT::procmesh::sweep_settings{ .up = forward, .lean = leans.clone() });
+    std::math::vec3 on_plate = std::math::vec3::make(0.3, -0.15, 0.0);
+    mut f32 off_plate = 0.0;
+    mut f32 behind = 0.0;
+    for (usize ring : 0..rail.points.length()) {
+        // the profile's corners at x = 0 (0 and 11) on the plate, its far flange (5 and 6) behind it
+        std::array<usize, 2> face = [0, 11];
+        for (usize k : face) { off_plate = off_plate.max(std::math::dot(rib.positions[ring * 12 + k] - on_plate, slant).abs()); }
+        behind = behind.min(std::math::dot(rib.positions[ring * 12 + 5] - on_plate, slant));
+    }
+    run_time check (off_plate < 1.0e-4 && behind < -0.15) else f"the flange on the plate ({off_plate} off), the beam behind it ({behind})";
+
+    // solidify: a grid facing up made 0.2 thick, half above and half below (offset 0); offset 1 all of it above; a
+    // closed box gets no rim
+    GLT::procmesh::geometry plate = GLT::procmesh::grid(std::math::vec2::make(2.0, 2.0), 2, 2);
+    GLT::procmesh::geometry shell = GLT::procmesh::solidify(plate, 0.2, 0.0, true);
+    std::math::aabb<f32> shell_box = shell.bounds();
+    run_time check (shell.point_count() == 18 && shell.primitive_count() == 4 + 4 + 8) else f"9 points twice, 4 quads twice and 8 rim quads ({shell.point_count()}, {shell.primitive_count()})";
+    run_time check ((shell_box.max.y - 0.1).abs() < 1.0e-4 && (shell_box.min.y + 0.1).abs() < 1.0e-4) else f"half on each side ({shell_box.min.y} to {shell_box.max.y})";
+    run_time check (closed_and_consistent(shell) && near(volume_of(shell), 0.8)) else f"a closed slab facing out, 0.8 m³ ({volume_of(shell)})";
+    GLT::procmesh::geometry raised = GLT::procmesh::solidify(plate, 0.2, 1.0, true);
+    std::math::aabb<f32> raised_box = raised.bounds();
+    run_time check ((raised_box.max.y - 0.2).abs() < 1.0e-4 && raised_box.min.y.abs() < 1.0e-4) else f"offset 1: all of it above ({raised_box.min.y} to {raised_box.max.y})";
+    GLT::procmesh::geometry walls = GLT::procmesh::solidify(GLT::procmesh::box(std::math::vec3::make(2.0, 2.0, 2.0)), 0.1, -1.0, true);
+    run_time check (walls.point_count() == 16 && walls.primitive_count() == 12 && near(volume_of(walls), 8.0 - 1.8 * 1.8 * 1.8)) else f"a box's walls 0.1 thick inward (even), no rim ({walls.primitive_count()}, {volume_of(walls)})";
+    GLT::procmesh::geometry thin = GLT::procmesh::solidify(GLT::procmesh::box(std::math::vec3::make(2.0, 2.0, 2.0)), 0.1, -1.0, false);
+    run_time check (volume_of(thin) < volume_of(walls) - 0.1) else f"not even: thinner at the corners ({volume_of(thin)})";
+
     GLT::procmesh::geometry t = GLT::procmesh::tube(1.0, 1.0, 2.0, 32, 3, true);
     run_time check (t.primitive_count() == 32 * 3 + 2 && closed_and_consistent(t)) else "a capped tube is closed";
     f32 cylinder = volume_of(t);

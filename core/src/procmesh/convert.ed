@@ -866,7 +866,7 @@ namespace GLT::procmesh {
                 return std::ok(ended_true && ended_false);
             } else if (kind == GLT::procmesh::sequence_node) {
                 w.out.push_str(std::format(f"{indent}// {GLT::procmesh::edax_name(asset.title_of(id).as_str()).as_str()}: sequence\n").as_str());
-                for (u32 k : 0..4) {
+                for (u32 k : 0..GLT::procmesh::sequence_most) {
                     if (GLT::procmesh::write_line(mut w, asset, tables, asset.step_from(id, k), vars, indent)?) { return std::ok(true); }
                 }
                 return std::ok(false);

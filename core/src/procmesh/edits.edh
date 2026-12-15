@@ -53,6 +53,25 @@ namespace GLT::procmesh {
     GLT::procmesh::geometry subdivide(GLT::procmesh::geometry& g, u32 levels);
 
 
+    // THICKNESS -------------------------------------------------------------------------------------------------------
+
+    // The polygons of `g` made a shell `thickness` thick (Blender's solidify): each point goes along its normal (the
+    // area-weighted average of its polygons' normals) to an outer and an inner copy; the inner polygons face the other
+    // way and quads join the two along the open borders. `offset` (-1 to 1) says where the shell lies: 0 half on each
+    // side of the surface, 1 all of it on the side the polygons face, -1 all on the other side. Polylines stay as they
+    // are; the new primitives go in the groups solidify_outer, solidify_inner and solidify_rim, normals ("N") are left
+    // to be worked out again. `even` keeps the thickness the same where the surface bends: a point goes further the more
+    // its polygons lean away from its normal (a box's corner as far as its faces need; Blender's even thickness)
+    GLT::procmesh::geometry solidify(GLT::procmesh::geometry& g, f32 thickness, f32 offset, bool even);
+
+
+    // `g` with its open borders that lie on a plane (through `origin`, facing `normal`; both ends of an edge closer to it
+    // than `tolerance`) made longer straight on: a row of quads `distance` wide along them, each point going the way
+    // the surface runs out over the border there (in the plane of its polygons, square to the border, the average of
+    // its border edges'). A half hull's middle seam (keel and stem) carried past the middle, so a solidify and a cut
+    // at the plane give a clean edge to mirror; the new quads go in the group extend_border
+    GLT::procmesh::geometry extend_border(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 normal, f32 tolerance, f32 distance);
+
     // COPIES ----------------------------------------------------------------------------------------------------------
 
     // A copy of `piece` at every point of `points` in `group` ("" all), turned and sized by its attributes (see the top

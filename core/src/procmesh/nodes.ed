@@ -204,6 +204,19 @@ namespace GLT::procmesh {
     }
 
 
+    struct extend_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};
+            for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(curves)) {
+                out.append(GLT::procmesh::curve_geometry(GLT::procmesh::extend(c, start, end, start_toward, end_toward)));
+            }
+            return out;
+        }
+    }
+
+
     struct polygon_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -220,8 +233,35 @@ namespace GLT::procmesh {
 
             GLT::procmesh::curve shape = GLT::procmesh::first_curve(profile);
             GLT::procmesh::curve along = GLT::procmesh::first_curve(path);
+            // leaning onto the surface the path was cut from: its points' normals
+            mut std::darray<f32> leans = default;
+            GLT::procmesh::handle normals = path.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+            if (follow_surface && normals.valid() && path.primitive_count() > 0) {
+                mut std::darray<std::math::vec3> at = default;
+                for (u32 k : 0..path.size_of(0)) { at.push(path.get_vec3(normals, path.point_of(0, k))); }
+                leans = GLT::procmesh::leans_toward(along, up, at.as_span());
+            }
             return GLT::procmesh::sweep(shape, along, GLT::procmesh::sweep_settings{ .caps = caps, .up = up, .scale_end = scale_end,
-                .twist = twist, .uv_scale = uv_scale });
+                .twist = twist, .uv_scale = uv_scale, .lean = move leans });
+        }
+    }
+
+
+    struct section_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return GLT::procmesh::section(source, origin, normal);
+        }
+    }
+
+
+    struct h_beam_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            GLT::procmesh::curve c = GLT::procmesh::h_beam(size.x, size.y, flange, web, turned);
+            return GLT::procmesh::curve_geometry(c);
         }
     }
 
@@ -286,6 +326,24 @@ namespace GLT::procmesh {
             mut GLT::procmesh::geometry g = std::take(mut source);
             GLT::procmesh::transform(mut g, std::math::mat4x3::trs(translate, turn, scale), this.group.as_str());
             return g;
+        }
+    }
+
+
+    struct extend_border_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return GLT::procmesh::extend_border(source, origin, normal, tolerance, distance);
+        }
+    }
+
+
+    struct solidify_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return GLT::procmesh::solidify(source, thickness, offset, even);
         }
     }
 
@@ -1157,13 +1215,18 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::spline_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::spline_point_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::resample_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::extend_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::polygon_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sweep_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::section_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::h_beam_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::loft_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::network_surface_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::revolve_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::transform_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::extrude_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::solidify_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::extend_border_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::inset_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::bevel_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::subdivide_node>());

@@ -8,7 +8,7 @@ Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mes
 | `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal` |
 | `output` | `to_mesh`: geometry to a `GLT::render::mesh_asset` (triangles, a vertex per different point, normal and uv, tangents, a part per `material`) |
 | `recipe` | Generators (`@GLT::procmesh::generator`), nodes (`@GLT::procmesh::node`, `@GLT::procmesh::code`) and their registry (`GLT::game::services.generators`), the context (seed, random streams, step and time budget, cancel, timing marks), `.gpmesh` assets and the Content browser's template |
-| `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), each setting and input with a tooltip that says what it is for (`@GLT::procmesh::parameter{ .tooltip }`, `@GLT::procmesh::input{ .tooltip }`), value nodes (Values: `number`, `integer`, `vector`, `math`, `compare`, `choose`, `random`, `random_vector`; Operations: `operation`, one step of arithmetic: add, subtract, multiply, divide, min, max, dot, cross, distance, normalize, length, abs), a `vector` node of any vec2, vec3 or vec4 of a number (its `type` setting, worked out by `vector_of`), list nodes (Lists: `list` with its step as `operation`: make, push, insert, get, set, remove, clear, length, contains, find, worked out by `list_value`; its `type` names what the list holds, so a make gives a new empty list of it that pushes after it add to, `list_holds`), curve nodes (Curves: `spline` is a Bezier curve through its `points`, a `darray<spline_point>` written on it or linked in, edited as rows in Node details and with x, y and z arrows in the View; `spline_point` makes one point to push onto such a list (its handles not set, (0, 0, 0), flow on their own through the points around it: `flowing`); `network_surface` is a surface through two lists of curves crossing each other, its *stringers* and *ribs* (the outer ones closing the network: each stringer meets every rib, and each cell between two neighbouring stringers and two neighbouring ribs is a Coons patch of the four pieces of curve around it, `along` and `across` points per cell); `smooth_curve` is a Catmull-Rom curve through an input curve's points), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for`, `for_each`, `while`, `branch`, `sequence`, `input` for included graphs, and `reroute`, a dot a link or the step line passes through, joined past before a run by `without_reroutes`), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
+| `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), each setting and input with a tooltip that says what it is for (`@GLT::procmesh::parameter{ .tooltip }`, `@GLT::procmesh::input{ .tooltip }`), value nodes (Values: `number`, `integer`, `vector`, `math`, `compare`, `choose`, `random`, `random_vector`; Operations: `operation`, one step of arithmetic: add, subtract, multiply, divide, min, max, dot, cross, distance, normalize, length, abs), a `vector` node of any vec2, vec3 or vec4 of a number (its `type` setting, worked out by `vector_of`), list nodes (Lists: `list` with its step as `operation`: make, push, insert, get, set, remove, clear, length, contains, find, worked out by `list_value`; its `type` names what the list holds, so a make gives a new empty list of it that pushes after it add to, `list_holds`), curve nodes (Curves: `spline` is a Bezier curve through its `points`, a `darray<spline_point>` written on it or linked in, edited as rows in Node details and with x, y and z arrows in the View; `spline_point` makes one point to push onto such a list (its handles not set, (0, 0, 0), flow on their own through the points around it: `flowing`); `network_surface` is a surface through two lists of curves crossing each other, its *stringers* and *ribs* (the outer ones closing the network: each stringer meets every rib, and each cell between two neighbouring stringers and two neighbouring ribs is a Coons patch of the four pieces of curve around it, `along` and `across` points per cell); `smooth_curve` is a Catmull-Rom curve through an input curve's points; `extend` makes curves longer in a straight line at their start and end (on the way they run there, or along `start_toward` / `end_toward`); `transform` moves curves too and they stay curves; `section` cuts a surface with a plane into curves that carry the surface's normals; `h_beam` is the profile of an H beam), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for`, `for_each`, `while`, `branch`, `sequence`, `input` for included graphs, and `reroute`, a dot a link or the step line passes through, joined past before a run by `without_reroutes`), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
 | `types` | The types of a graph's values (`data_type`: bool, u8 to i64, f32, f64, string, `spline_point` (a struct, written as a map of its fields; split into its fields like a vector into its parts: `part_names`, `part_type`, `part_index`), vec2 to vec4 of a number, in an `array`, `darray`, `hash_map` or `tree_map`, and the kinds of geometry): their names, their colours, what links into what, values made to fit them |
 | `convert` | Graph recipes written as Edax recipes (`graph_to_edax`, `write_edax_recipe`): the editor's *To Edax* |
 | `solid` | Booleans of closed meshes (`boolean`: intersect, union, difference; BSP trees after csg.js) and `volume_of` |
@@ -145,7 +145,7 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
   its input (`over`: its primitives, its connected parts, its points or its groups), giving the *element* too. `while`
   runs its body again while `condition` holds, at most `limit` times, giving *index*; it works out its settings and its
   source again before each pass, so a body that changes a local variable the source reads ends it.
-  `branch` takes *true* or *false* by `condition`; `sequence` runs *then 0* to *then 3* in turn. In a loop body
+  `branch` takes *true* or *false* by `condition`; `sequence` runs *then 0*, *then 1*, … in turn, each to its end before the next starts (its `steps`, 2 to 5; never fewer than its last linked step, `sequence_count`). In a loop body
   `$index` (also `$iteration`), `$count` and `$piece` are variables of the settings.
 - **Types.** A parameter and a local variable have a type as the language has them (`procmesh::types`): `bool`, `u8`
   to `u64`, `i8` to `i64`, `f32`, `f64`, `string`, a `vec2`, `vec3` or `vec4` of a number (`vec3<f32>`), each alone or
@@ -356,8 +356,8 @@ outputs read `N` (normals), `uv`, and the primitive text `material` (the mesh's 
 
 | Module | What |
 |---|---|
-| `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude, inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
-| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles, `spline_through` spline points: `spline_point` with its handles, `collinear` and `equal_magnitude`, held together by `held_together`, handles not set flowing naturally by `flowing`), `resample`, `resample_by_length`, `frames_along` (no twisting), `curve_of` a primitive; shapes: `polygon`, `sweep` (a profile along a path: caps, taper, twist), `loft` (through sections: a hull through its frames), `network_surface` (through stringers and ribs crossing each other: Coons patches between them), `revolve` (around y: buoys, bollards, masts), `sphere` |
+| `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude (and in `procmesh::edits`: `solidify`, a surface made a shell, `thickness`, `offset` -1 to 1 for where it lies, `even` thickness; `extend_border`, a surface's open borders on a plane carried straight on past it along the surface, so a half hull's keel and stem go past the middle and a solidify cut at the plane mirrors without a seam), inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
+| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles, `spline_through` spline points: `spline_point` with its handles, `collinear` and `equal_magnitude`, held together by `held_together`, handles not set flowing naturally by `flowing`), `resample`, `resample_by_length`, `extend` (made longer in a straight line at its ends, on the way it runs or a direction given), `transformed`, `frames_along` (no twisting), `curve_of` a primitive, `section` (a surface cut by a plane: curves with the surface's normals as `N`), `leans_toward` (how far a sweep leans its profile at each point so it lies on a surface); shapes: `polygon`, `h_beam` (an H beam's profile, flat on the surface or `turned` to stand on it; its node takes the depth and width as one `size`), `sweep` (a profile along a path: caps, taper, twist, `lean`), `loft` (through sections: a hull through its frames), `network_surface` (through stringers and ribs crossing each other: Coons patches between them), `revolve` (around y: buoys, bollards, masts), `sphere` |
 | `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
 | `procmesh::output` | `to_mesh`, sockets |
 
@@ -373,11 +373,40 @@ GLT::procmesh::geometry posts = GLT::procmesh::array_along(post, keel, 0.8, std:
 GLT::procmesh::geometry hull = GLT::procmesh::subdivide(GLT::procmesh::loft(frames.as_span(), true, false, 1.0), 2);
 ```
 
+A rib that follows a hull: `section` cuts the hull at a plane and gives each piece as a curve whose points carry the
+hull's normal there as `N`, turned so the profile's x points away from the side the hull faces (inward for a hull
+facing out). `leans_toward` works out, from those normals and the sweep's frames, how far to lean the profile at each
+point (its x moves by `lean` times its y) so the profile's line x = 0 lies on the hull, and `sweep_settings.lean`
+takes that list; the `sweep` node's `follow_surface` does the same with the path's `N`. Seen along the cut's normal the
+beam stays square to it, while across it the beam follows the hull as it curves. Everything the nodes use is public,
+so a script can build its own beam the same way, or change the lean list or the profile first:
+
+```
+GLT::procmesh::geometry cut = GLT::procmesh::section(hull, std::math::vec3::make(7.0, 0.0, 0.0), std::math::vec3::unit_x());
+GLT::procmesh::curve path = GLT::procmesh::curve_of(cut, 0);
+GLT::procmesh::handle n = cut.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+mut std::darray<std::math::vec3> normals = default;
+for (u32 p : 0..cut.point_count()) { normals.push(cut.get_vec3(n, p)); }
+GLT::procmesh::geometry rib = GLT::procmesh::sweep(GLT::procmesh::h_beam(0.18, 0.12, 0.02, 0.015, false), path,
+    GLT::procmesh::sweep_settings{ .up = std::math::vec3::unit_x(), .caps = true,
+        .lean = GLT::procmesh::leans_toward(path, std::math::vec3::unit_x(), normals.as_span()) });
+```
+
+The sweep's `up` should be the cut's normal, so the beam's web lies in the cut plane. `h_beam(height, width, flange,
+web, turned)` reaches from x = 0 to `height`: not turned, one flange lies flat on the surface at x = 0 and the web
+stands up from it; turned, the H is turned by 90 degrees, both flanges stand on the surface with their ends and the web
+runs across between them, so from inside the hull you look into the H. A script can make any other profile
+(a T, an L, a channel) as a closed `curve` in the XY plane and sweep it the same way.
+
 ## Solids and distance fields
 
 `boolean(a, b, op)` cuts two closed meshes against each other: `union_of`, `difference` (a without b) and
-`intersection`. Each input has to be one closed shape facing out: two boxes merged into one geometry overlap and aren't
-one, so join them with a union first. Kept are positions, texture coordinates, materials and colours; faces the other
+`intersection`. Each input has to be closed and face out. For a union each is one shape: two boxes merged into one
+geometry overlap and aren't one, so join them with a union first. For a difference or an intersection the first input
+may be many closed shapes merged, even overlapping: each connected part (primitives sharing points) is cut on its own
+and the results put together, so a hull's shell with its ribs through it is cut at the middle by one box. An open part (a surface such as a floor) is only trimmed: kept outside the second for a difference, inside it for an intersection. A face that
+can't be in the result where it lies (one of the second outside the first's bounds; for an intersection also one of the
+first outside the second's) is dropped, a sliver the cutting tree got wrong between faces that are nearly in one plane. Kept are positions, texture coordinates, materials and colours; faces the other
 shape only passes by come out whole; flat faces that bend inwards (a loft's cap through a curve with a dent) are cut
 into triangles first, since the cutting tree needs convex faces. The cut faces are sealed afterwards: corners closer than a millionth of the size
 are welded, a corner is put into every edge that a neighbour has one on (no T-junctions), and the pieces of one

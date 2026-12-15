@@ -1525,7 +1525,7 @@ namespace GLT::procmesh {
             } else if (kind == GLT::procmesh::sequence_node) {
                 GLT::procmesh::spend(mut rs, asset, id, st, mut ctx)?;
                 GLT::procmesh::add_report(mut rs, id, 0.0, false, "");
-                for (u32 k : 0..4) {
+                for (u32 k : 0..GLT::procmesh::sequence_most) {
                     if (st.ended) { break; }
                     GLT::procmesh::run_line(program, asset.step_from(id, k), mut st, mut rs, mut cache, mut ctx)?;
                 }
@@ -3148,6 +3148,23 @@ namespace GLT::procmesh {
     }
 
 
+    u32 sequence_count(GLT::procmesh::graph_asset& asset, u64 id) {
+
+        mut u32 count = 2;
+        match (asset.index_of(id)) {
+            std::some(i) => {
+                std::string text = GLT::procmesh::text_of_setting(GLT::procmesh::setting_text_of(asset.nodes[i], "steps").value_or(std::string{}).as_str());
+                count = text.as_str().parse<u32>().value_or(2).clamp(2, GLT::procmesh::sequence_most);
+            },
+            std::none => {},
+        }
+        for (u32 k : 0..GLT::procmesh::sequence_most) {
+            if (asset.step_from(id, k).is_some()) { count = count.max(k + 1); }
+        }
+        return count;
+    }
+
+
     GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n) {
 
         std::string text = GLT::procmesh::text_of_setting(GLT::procmesh::setting_text_of(n, "operation").value_or(std::string{}).as_str());
@@ -3356,7 +3373,7 @@ namespace GLT::procmesh {
             out.step_outs.push(std::string::from("true"));
             out.step_outs.push(std::string::from("false"));
         } else if (kind == GLT::procmesh::sequence_node) {
-            for (u32 k : 0..4) { out.step_outs.push(std::format(f"then {k}")); }
+            for (u32 k : 0..GLT::procmesh::sequence_most) { out.step_outs.push(std::format(f"then {k}")); }
         } else if (kind == GLT::procmesh::set_variable_node) {
             // what it set (the editor knows the type from the variable)
             out.step_outs.push(std::string{});

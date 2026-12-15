@@ -38,7 +38,12 @@ namespace GLT::procmesh {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // `a` op `b`
+    // `a` op `b`, both closed meshes. For a difference or an intersection each connected part of `a` (primitives
+    // sharing points) is cut on its own and the results put together, so `a` may be many solids merged, even
+    // overlapping (a shell with ribs through it); a union takes `a` as one solid. An open part of `a` (a surface: a floor,
+    // a sail) is only trimmed, kept where it is outside `b` for a difference and inside it for an intersection. A face the result can't hold where it
+    // lies (one of `b` outside `a`'s bounds, for an intersection one of `a` outside `b`'s) is dropped: a sliver the cut
+    // got wrong between faces that are nearly in one plane
     GLT::procmesh::geometry boolean(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b, GLT::procmesh::boolean_op op);
 
     // The volume a closed mesh holds (negative when it faces inwards)

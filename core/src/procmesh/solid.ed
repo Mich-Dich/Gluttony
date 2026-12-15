@@ -191,7 +191,8 @@ namespace GLT::procmesh {
 
 
     // The faces of `g`'s closed primitives, their looks added to `looks`
-    private std::darray<GLT::procmesh::cut_face> faces_of(GLT::procmesh::geometry& g, mut std::darray<GLT::procmesh::cut_look>& looks,
+    // `only`: the primitives taken (empty: all of them)
+    private std::darray<GLT::procmesh::cut_face> faces_of(GLT::procmesh::geometry& g, std::span<bool> only, mut std::darray<GLT::procmesh::cut_look>& looks,
         mut std::darray<GLT::procmesh::cut_face>& originals) {
 
         GLT::procmesh::handle vertex_uv = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name);
@@ -201,6 +202,7 @@ namespace GLT::procmesh {
         mut std::darray<GLT::procmesh::cut_face> out = default;
         for (u32 p : 0..g.primitive_count()) {
             if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            if (only.length() > 0 && !only[cast<usize>(p)]) { continue; }
             mut std::darray<GLT::procmesh::cut_corner> corners = default;
             for (u32 i : 0..g.size_of(p)) {
                 u32 v = g.first_vertex(p) + i;
@@ -846,12 +848,11 @@ namespace GLT::procmesh {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    GLT::procmesh::geometry boolean(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b, GLT::procmesh::boolean_op op) {
+    // The faces of `fa` op `fb`, each a closed solid
+    private std::darray<GLT::procmesh::cut_face> csg(std::darray<GLT::procmesh::cut_face> fa, std::darray<GLT::procmesh::cut_face> fb, GLT::procmesh::boolean_op op) {
 
-        mut std::darray<GLT::procmesh::cut_look> looks = default;
-        mut std::darray<GLT::procmesh::cut_face> originals = default;
-        mut GLT::procmesh::bsp_tree ta = GLT::procmesh::tree_of(GLT::procmesh::faces_of(a, mut looks, mut originals));
-        mut GLT::procmesh::bsp_tree tb = GLT::procmesh::tree_of(GLT::procmesh::faces_of(b, mut looks, mut originals));
+        mut GLT::procmesh::bsp_tree ta = GLT::procmesh::tree_of(move fa);
+        mut GLT::procmesh::bsp_tree tb = GLT::procmesh::tree_of(move fb);
         if (op == GLT::procmesh::boolean_op::union) {
             GLT::procmesh::clip_tree(mut ta, tb);
             GLT::procmesh::clip_tree(mut tb, ta);
@@ -877,7 +878,122 @@ namespace GLT::procmesh {
             GLT::procmesh::build_tree(mut ta, 0, GLT::procmesh::faces_in(tb));
             GLT::procmesh::invert_tree(mut ta);
         }
-        std::darray<GLT::procmesh::cut_face> cut = GLT::procmesh::faces_in(ta);
+        return GLT::procmesh::faces_in(ta);
+    }
+
+
+    // The faces of a difference or an intersection kept only where they can be: a face from `b` (origin below `from_a`)
+    // inside `a`'s bounds, and for an intersection a face from `a` inside `b`'s; a face elsewhere is one the tree got
+    // wrong (a sliver of nearly flat faces), dropped
+    private std::darray<GLT::procmesh::cut_face> within(std::darray<GLT::procmesh::cut_face> faces, u32 from_a, std::math::aabb<f32> a_box,
+        std::math::aabb<f32> b_box, GLT::procmesh::boolean_op op) {
+
+        f32 slack = (std::math::length(a_box.max - a_box.min) + std::math::length(b_box.max - b_box.min)) * 1.0e-4 + 1.0e-4;
+        mut std::darray<GLT::procmesh::cut_face> out = default;
+        for (GLT::procmesh::cut_face& f : faces) {
+            mut std::math::vec3 middle = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (GLT::procmesh::cut_corner& c : f.corners) { middle = middle + std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z)); }
+            middle = middle * (1.0 / cast::round<f32>(f.corners.length().max(1)));
+            std::math::aabb<f32> must = if (f.origin < from_a) { a_box } else { b_box };
+            bool checked = f.origin < from_a || op == GLT::procmesh::boolean_op::intersect;
+            bool inside = middle.x >= must.min.x - slack && middle.y >= must.min.y - slack && middle.z >= must.min.z - slack
+                && middle.x <= must.max.x + slack && middle.y <= must.max.y + slack && middle.z <= must.max.z + slack;
+            if (!checked || inside) { out.push(f.clone()); }
+        }
+        return out;
+    }
+
+
+    // The root of `p` in a union-find, the path made short on the way
+    private u32 part_root(mut std::darray<u32>& root, u32 p) {
+
+        mut u32 at = p;
+        while (root[cast<usize>(at)] != at) { at = root[cast<usize>(at)]; }
+        mut u32 walk = p;
+        while (root[cast<usize>(walk)] != at) {
+            u32 next = root[cast<usize>(walk)];
+            root[cast<usize>(walk)] = at;
+            walk = next;
+        }
+        return at;
+    }
+
+
+    // Which connected part each primitive of `g` is in (primitives sharing a point are one part), and how many parts
+    private (std::darray<u32>, u32) parts_of(GLT::procmesh::geometry& g) {
+
+        mut std::darray<u32> root = default;
+        for (u32 p : 0..g.point_count()) { root.push(p); }
+        for (u32 prim : 0..g.primitive_count()) {
+            if (g.size_of(prim) == 0) { continue; }
+            u32 first = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
+            for (u32 i : 1..g.size_of(prim)) {
+                u32 other = GLT::procmesh::part_root(mut root, g.point_of(prim, i));
+                if (other != first) { root[cast<usize>(other)] = first; }
+            }
+        }
+        mut std::darray<u32> index_of_root = default;
+        for (u32 p : 0..g.point_count()) { index_of_root.push(0xffffffff); }
+        mut std::darray<u32> part = default;
+        mut u32 count = 0;
+        for (u32 prim : 0..g.primitive_count()) {
+            if (g.size_of(prim) == 0) {
+                part.push(0);
+                continue;
+            }
+            u32 r = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
+            if (index_of_root[cast<usize>(r)] == 0xffffffff) {
+                index_of_root[cast<usize>(r)] = count;
+                count += 1;
+            }
+            part.push(index_of_root[cast<usize>(r)]);
+        }
+        return (move part, count);
+    }
+
+
+    GLT::procmesh::geometry boolean(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b, GLT::procmesh::boolean_op op) {
+
+        mut std::darray<GLT::procmesh::cut_look> looks = default;
+        mut std::darray<GLT::procmesh::cut_face> originals = default;
+        std::darray<bool> all = default;
+        std::darray<GLT::procmesh::cut_face> fb = GLT::procmesh::faces_of(b, all.as_span(), mut looks, mut originals);
+        u32 from_a = cast::truncate<u32>(originals.length());
+        std::math::aabb<f32> b_box = b.bounds();
+        mut std::darray<GLT::procmesh::cut_face> cut = default;
+        (std::darray<u32> part, u32 parts) = GLT::procmesh::parts_of(a);
+        // which parts are open (a polygon edge without a neighbour)
+        mut std::darray<bool> open = default;
+        for (u32 k : 0..parts) { open.push(false); }
+        GLT::procmesh::edges e = GLT::procmesh::edges_of(a);
+        for (u32 v : 0..a.vertex_count()) {
+            u32 prim = e.primitive_of[cast<usize>(v)];
+            if (a.is_closed(prim) && e.twin[cast<usize>(v)] == 0xffffffff) { open[cast<usize>(part[cast<usize>(prim)])] = true; }
+        }
+        if (op == GLT::procmesh::boolean_op::union) {
+            cut = GLT::procmesh::csg(GLT::procmesh::faces_of(a, all.as_span(), mut looks, mut originals), fb.clone(), op);
+        } else {
+            // the first's parts each on its own (a difference or an intersection of a part touches no other part)
+            for (u32 k : 0..parts) {
+                mut std::darray<bool> only = default;
+                for (u32 q : part) { only.push(q == k); }
+                std::darray<GLT::procmesh::cut_face> fa = GLT::procmesh::faces_of(a, only.as_span(), mut looks, mut originals);
+                if (fa.length() == 0) { continue; }
+                mut std::math::aabb<f32> a_box = std::math::aabb<f32>::empty();
+                for (GLT::procmesh::cut_face& f : fa) {
+                    for (GLT::procmesh::cut_corner& c : f.corners) { a_box = std::math::merge(a_box, std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z))); }
+                }
+                if (open[cast<usize>(k)]) {
+                    // an open surface is only trimmed: kept where it is outside the second (difference) or inside it
+                    mut GLT::procmesh::bsp_tree tb = GLT::procmesh::tree_of(fb.clone());
+                    if (op == GLT::procmesh::boolean_op::intersect) { GLT::procmesh::invert_tree(mut tb); }
+                    for (GLT::procmesh::cut_face& f : GLT::procmesh::clip_faces(tb, 0, fa)) { cut.push(f.clone()); }
+                    continue;
+                }
+                std::darray<GLT::procmesh::cut_face> made = GLT::procmesh::csg(move fa, fb.clone(), op);
+                for (GLT::procmesh::cut_face& f : GLT::procmesh::within(move made, from_a, a_box, b_box, op)) { cut.push(f.clone()); }
+            }
+        }
         std::darray<GLT::procmesh::cut_face> whole = GLT::procmesh::whole_again(cut.as_span(), originals.as_span());
         std::darray<GLT::procmesh::cut_face> faces = GLT::procmesh::sealed(whole.as_span());
         bool uv = a.find_any(GLT::procmesh::uv_name).valid() || b.find_any(GLT::procmesh::uv_name).valid();

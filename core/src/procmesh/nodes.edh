@@ -39,6 +39,9 @@ namespace GLT::procmesh {
     compile_time std::static_str get_variable_node = "get_variable";
     compile_time std::static_str branch_node = "branch";
     compile_time std::static_str sequence_node = "sequence";
+
+    // The most steps a sequence node has
+    compile_time u32 sequence_most = 5;
     compile_time std::static_str include_node = "include";
     compile_time std::static_str math_node_kind = "math";
     compile_time std::static_str operation_node_kind = "operation";
@@ -286,6 +289,24 @@ namespace GLT::procmesh {
     }
 
 
+    // Its input's curves made longer in a straight line at their ends (curves' extend)
+    @GLT::procmesh::node{ .name = "extend", .category = "Curves", .description = "Curves made longer in a straight line at their ends", .gives = GLT::procmesh::value_kind::curve }
+    struct extend_node {
+
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "The curves to make longer (closed ones stay as they are)" } GLT::procmesh::geometry curves = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "How far each curve goes on before its first point (m)" }
+        f32                                         start = 0.0;
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "How far each curve goes on after its last point (m)" }
+        f32                                         end = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the start goes on, away from the curve (0, 0, 0: the way the curve runs there)" }
+        std::math::vec3                             start_toward = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the end goes on (0, 0, 0: the way the curve runs there)" }
+        std::math::vec3                             end_toward = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // A filled polygon from its input's first curve
     @GLT::procmesh::node{ .name = "polygon", .category = "Curves", .description = "A filled polygon from a curve" }
     struct polygon_node {
@@ -312,6 +333,39 @@ namespace GLT::procmesh {
         f32                                         twist = 0.0;
         @GLT::procmesh::parameter{ .tooltip = "How many metres one texture repeat covers" }
         f32                                         uv_scale = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Lean the profile at every point so its line x = 0 lies on the surface the path was cut from (the path's point normals \"N\", as a section gives them: curves' leans_toward and sweep_settings.lean)" }
+        bool                                        follow_surface = false;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Where a surface crosses a plane: a curve for each piece, with the surface's normals ("N") at its points
+    @GLT::procmesh::node{ .name = "section", .category = "Curves", .description = "The curves where a plane cuts a surface", .gives = GLT::procmesh::value_kind::curve }
+    struct section_node {
+
+        @GLT::procmesh::input{ .tooltip = "The surface to cut (its polygons)" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "A point on the cutting plane" }
+        std::math::vec3                             origin = std::math::vec3::make(0.0, 0.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Which way the cutting plane faces (a sweep with this as up keeps its profile in the plane)" }
+        std::math::vec3                             normal = std::math::vec3::make(1.0, 0.0, 0.0);
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // An H beam's cross-section, a profile for sweep: from x = 0 (the outer face of one flange) to x = size.x
+    @GLT::procmesh::node{ .name = "h_beam", .category = "Curves", .description = "An H beam's cross-section to sweep", .gives = GLT::procmesh::value_kind::curve }
+    struct h_beam_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "How big the beam is (m): x how deep, from the outer face of one flange to the other's; y how wide the flanges are" }
+        std::math::vec2                             size = std::math::vec2::make(0.2, 0.1);
+        @GLT::procmesh::parameter{ .tooltip = "How thick each flange is (m)" }
+        f32                                         flange = 0.015;
+        @GLT::procmesh::parameter{ .tooltip = "How thick the web between the flanges is (m)" }
+        f32                                         web = 0.01;
+        @GLT::procmesh::parameter{ .tooltip = "Turn the H by 90 degrees: off, one flange lies flat on the surface the beam is swept along and the web stands up from it; on, both flanges stand on the surface with their ends and the web runs across between them, so from the surface's side you look into the H" }
+        bool                                        turned = false;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -374,7 +428,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "transform", .category = "Change", .description = "Move, turn and scale" }
     struct transform_node {
 
-        @GLT::procmesh::input{ .tooltip = "The geometry to move" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry to move (curves too: they stay curves)" } GLT::procmesh::geometry source = default;
         @GLT::procmesh::parameter{ .tooltip = "How far it moves (m)" }
         std::math::vec3                             translate = default;
         @GLT::procmesh::parameter{ .tooltip = "How far it turns around x, y and z (degrees)" }
@@ -384,6 +438,40 @@ namespace GLT::procmesh {
         @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
         @GLT::procmesh::parameter{ .tooltip = "Only this group moves (empty: all of it)" }
         std::string                                 group = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Open borders on a plane made longer straight on along the surface (edits' extend_border)
+    @GLT::procmesh::node{ .name = "extend_border", .category = "Change", .description = "Carry a surface's open borders on a plane straight on past it" }
+    struct extend_border_node {
+
+        @GLT::procmesh::input{ .tooltip = "The surface whose open borders on the plane are made longer" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "A point on the plane (the middle of a half hull: (0, 0, 0))" }
+        std::math::vec3                             origin = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way the plane faces (the middle of a half hull: (0, 0, 1))" }
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 0.0, 1.0);
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "How close to the plane both ends of a border edge are for it to be made longer (m)" }
+        f32                                         tolerance = 0.001;
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "How far the surface goes on past the border, the way it runs there (m)" }
+        f32                                         distance = 1.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A surface made a solid shell (groups solidify_outer, solidify_inner, solidify_rim)
+    @GLT::procmesh::node{ .name = "solidify", .category = "Change", .description = "Give a surface a thickness" }
+    struct solidify_node {
+
+        @GLT::procmesh::input{ .tooltip = "The surface to make solid (its polygons)" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How thick the shell is (m)" }
+        f32                                         thickness = 0.05;
+        @GLT::procmesh::parameter{ .min = -1.0, .max = 1.0, .step = 0.05, .tooltip = "Where the shell lies: 0 half on each side of the surface, 1 all of it on the side the faces face, -1 all of it on the other side" }
+        f32                                         offset = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Keep the thickness the same where the surface bends (off: corners get thinner)" }
+        bool                                        even = true;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -881,7 +969,7 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "boolean", .category = "Solids", .description = "Union, difference or intersection of closed meshes" }
     struct boolean_node {
 
-        @GLT::procmesh::input{ .tooltip = "The first closed mesh" } GLT::procmesh::geometry a = default;
+        @GLT::procmesh::input{ .tooltip = "The first closed mesh (for a difference or an intersection it may be many closed meshes merged: each is cut on its own)" } GLT::procmesh::geometry a = default;
         @GLT::procmesh::input{ .tooltip = "The second closed mesh" } GLT::procmesh::geometry b = default;
         @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b; intersection: only where both are" }
         GLT::procmesh::boolean_op                   operation = GLT::procmesh::boolean_op::difference;
@@ -1176,9 +1264,13 @@ namespace GLT::procmesh {
     }
 
 
-    // Its steps "then 0" to "then 3" one after another
+    // Its steps "then 0", "then 1", … one after another: each runs to its end before the next one starts (as many as
+    // `steps` says, 2 to sequence_most; never fewer than its last linked one)
     @GLT::procmesh::node{ .name = "sequence", .category = "Flow", .description = "Its steps one after another" }
     struct sequence_node_settings {
+
+        @GLT::procmesh::parameter{ .min = 2.0, .max = 5.0, .step = 1.0, .tooltip = "How many steps it has: each runs to its end, then the next one starts" }
+        u32                                         steps = 2;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }

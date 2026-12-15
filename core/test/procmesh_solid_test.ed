@@ -228,9 +228,41 @@ void concave_faces() {
     run_time check (open_edges(cut) == 0) else f"closed ({open_edges(cut)} open edges)";
 }
 
+// Many solids merged, overlapping, cut by a box: each is cut on its own (a shell with ribs through it, cut at a plane)
+void merged_parts() {
+
+    mut GLT::procmesh::geometry merged = cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0));
+    merged.append(cube(1.0, std::math::vec3::make(0.5, 0.0, 0.0)));
+    merged.append(cube(0.5, std::math::vec3::make(3.0, 0.0, 0.0)));
+    GLT::procmesh::geometry left = cube(8.0, std::math::vec3::make(0.0, 0.0, -4.0));
+    GLT::procmesh::geometry d = GLT::procmesh::boolean(merged, left, GLT::procmesh::boolean_op::difference);
+    run_time check (near(GLT::procmesh::volume_of(d), 0.5 + 0.5 + 0.0625, 1.0e-5)) else f"each part keeps its half in front of z = 0 ({GLT::procmesh::volume_of(d)})";
+    run_time check (d.bounds().min.z > -1.0e-4 && d.bounds().max.z < 0.5001) else f"nothing of the box is left ({d.bounds().min.z})";
+    GLT::procmesh::geometry i = GLT::procmesh::boolean(merged, left, GLT::procmesh::boolean_op::intersect);
+    run_time check (near(GLT::procmesh::volume_of(i), 0.5 + 0.5 + 0.0625, 1.0e-5) && i.bounds().max.z < 1.0e-4) else f"and the halves behind it ({GLT::procmesh::volume_of(i)})";
+    // an open surface is only trimmed: a 4 by 4 floor through a unit cube keeps 1 inside it, 15 outside, no cube faces
+    GLT::procmesh::geometry floor = GLT::procmesh::grid(std::math::vec2::make(4.0, 4.0), 8, 8);
+    GLT::procmesh::geometry unit = cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0));
+    std::array<GLT::procmesh::boolean_op, 2> trims = [GLT::procmesh::boolean_op::intersect, GLT::procmesh::boolean_op::difference];
+    std::array<f32, 2> areas = [1.0, 15.0];
+    for (usize k : 0..2) {
+        GLT::procmesh::geometry trimmed = GLT::procmesh::boolean(floor, unit, trims[k]);
+        mut f32 area = 0.0;
+        mut bool flat = true;
+        for (u32 p : 0..trimmed.primitive_count()) {
+            area += trimmed.primitive_area(p);
+            if (trimmed.primitive_normal(p).y.abs() < 0.999) { flat = false; }
+        }
+        run_time check ((area - areas[k]).abs() < 1.0e-3 && flat) else f"the floor trimmed ({area}, flat {flat})";
+    }
+    GLT::procmesh::geometry u = GLT::procmesh::boolean(cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0)), cube(1.0, std::math::vec3::make(0.5, 0.0, 0.0)), GLT::procmesh::boolean_op::union);
+    run_time check (near(GLT::procmesh::volume_of(u), 1.5, 1.0e-5)) else "a union as before";
+}
+
 i32 main() {
 
     booleans();
+    merged_parts();
     sealed_for_bevel();
     concave_faces();
     fields();

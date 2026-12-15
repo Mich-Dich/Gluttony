@@ -445,6 +445,137 @@ namespace GLT::procmesh {
     }
 
 
+    GLT::procmesh::geometry extend_border(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 normal, f32 tolerance, f32 distance) {
+
+        mut GLT::procmesh::geometry out = g.clone();
+        std::math::vec3 facing = if (std::math::length(normal) > 1.0e-9) { std::math::normalize(normal) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
+        GLT::procmesh::edges e = GLT::procmesh::edges_of(g);
+        // the border edges on the plane, and which way each of their points goes
+        mut std::darray<std::math::vec3> way = default;
+        for (u32 p : 0..g.point_count()) { way.push(std::math::vec3::make(0.0, 0.0, 0.0)); }
+        mut std::darray<(u32, u32)> border = default;
+        for (u32 v : 0..g.vertex_count()) {
+            usize vi = cast<usize>(v);
+            u32 prim = e.primitive_of[vi];
+            if (!g.is_closed(prim) || e.twin[vi] != 0xffffffff) { continue; }
+            u32 a = g.vertex_points[vi];
+            u32 b = g.vertex_points[cast<usize>(e.next[vi])];
+            std::math::vec3 pa = g.positions[cast<usize>(a)];
+            std::math::vec3 pb = g.positions[cast<usize>(b)];
+            if (std::math::dot(pa - origin, facing).abs() > tolerance || std::math::dot(pb - origin, facing).abs() > tolerance) { continue; }
+            // out over the border: the polygon runs a to b with its inside on the left
+            std::math::vec3 over = std::math::cross(pb - pa, g.primitive_normal(prim));
+            way[cast<usize>(a)] = way[cast<usize>(a)] + over;
+            way[cast<usize>(b)] = way[cast<usize>(b)] + over;
+            border.push((a, b));
+        }
+        if (border.length() == 0 || distance <= 0.0) { return out; }
+        // a new point beyond every point of those edges
+        mut std::darray<u32> beyond = default;
+        for (u32 p : 0..g.point_count()) {
+            std::math::vec3 w = way[cast<usize>(p)];
+            beyond.push(if (std::math::length(w) > 1.0e-12) { out.add_point(g.positions[cast<usize>(p)] + std::math::normalize(w) * distance) } else { 0xffffffff });
+        }
+        u32 group = out.add_group(GLT::procmesh::owner::primitive, "extend_border");
+        for ((u32 a, u32 b) : border) {
+            std::array<u32, 4> quad = [b, a, beyond[cast<usize>(a)], beyond[cast<usize>(b)]];
+            u32 made = out.add_polygon(quad.as_span());
+            out.set_in_group(group, made, true);
+        }
+        return out;
+    }
+
+
+    GLT::procmesh::geometry solidify(GLT::procmesh::geometry& g, f32 thickness, f32 offset, bool even) {
+
+        u32 count = g.point_count();
+        std::math::vec3 zero = std::math::vec3::make(0.0, 0.0, 0.0);
+        // each point's normal: its polygons' normals weighted by their areas
+        mut std::darray<std::math::vec3> normals = default;
+        for (u32 i : 0..count) { normals.push(zero); }
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            std::math::vec3 face = g.primitive_normal(p) * g.primitive_area(p);
+            for (u32 k : 0..g.size_of(p)) {
+                usize at = cast<usize>(g.point_of(p, k));
+                normals[at] = normals[at] + face;
+            }
+        }
+        // how much further each point goes for an even thickness: one over the mean of how much its polygons face along
+        // its normal (at most 4 times as far)
+        mut std::darray<f32> further = default;
+        mut std::darray<f32> facing = default;
+        mut std::darray<f32> faces = default;
+        for (u32 i : 0..count) {
+            further.push(1.0);
+            facing.push(0.0);
+            faces.push(0.0);
+        }
+        if (even) {
+            for (u32 p : 0..g.primitive_count()) {
+                if (!g.is_closed(p)) { continue; }
+                std::math::vec3 face = g.primitive_normal(p);
+                for (u32 k : 0..g.size_of(p)) {
+                    usize at = cast<usize>(g.point_of(p, k));
+                    f32 long = std::math::length(normals[at]);
+                    if (long < 1.0e-12) { continue; }
+                    facing[at] = facing[at] + std::math::dot(normals[at] / long, face);
+                    faces[at] = faces[at] + 1.0;
+                }
+            }
+            for (usize i : 0..further.length()) {
+                if (faces[i] > 0.0) { further[i] = (faces[i] / facing[i].max(0.25 * faces[i])).min(4.0); }
+            }
+        }
+        f32 side = offset.clamp(-1.0, 1.0);
+        f32 out_reach = thickness * (1.0 + side) * 0.5;
+        f32 in_reach = thickness * (1.0 - side) * 0.5;
+        mut GLT::procmesh::geometry outer = g.clone();
+        mut GLT::procmesh::geometry inner = g.clone();
+        for (u32 i : 0..count) {
+            usize at = cast<usize>(i);
+            f32 long = std::math::length(normals[at]);
+            if (long < 1.0e-12) { continue; }
+            std::math::vec3 along = normals[at] / long * further[at];
+            outer.positions[at] = outer.positions[at] + along * out_reach;
+            inner.positions[at] = inner.positions[at] - along * in_reach;
+        }
+        GLT::procmesh::reverse(mut inner, "");
+        u32 outer_count = outer.primitive_count();
+        mut GLT::procmesh::geometry out = move outer;
+        out.append(inner);
+        u32 joined = out.primitive_count();
+
+        // the rim: a quad along every open border edge, from the outer edge back over the inner one
+        GLT::procmesh::edges e = GLT::procmesh::edges_of(g);
+        for (u32 v : 0..g.vertex_count()) {
+            usize vi = cast<usize>(v);
+            if (!g.is_closed(e.primitive_of[vi]) || e.twin[vi] != 0xffffffff) { continue; }
+            u32 a = g.vertex_points[vi];
+            u32 b = g.vertex_points[cast<usize>(e.next[vi])];
+            std::array<u32, 4> rim = [b, a, a + count, b + count];
+            _ = out.add_polygon(rim.as_span());
+        }
+
+        // which part each primitive is; the inner copies of polylines go
+        u32 outer_group = out.add_group(GLT::procmesh::owner::primitive, "solidify_outer");
+        u32 inner_group = out.add_group(GLT::procmesh::owner::primitive, "solidify_inner");
+        u32 rim_group = out.add_group(GLT::procmesh::owner::primitive, "solidify_rim");
+        mut std::darray<bool> keep = default;
+        for (u32 p : 0..out.primitive_count()) {
+            bool polygon = out.is_closed(p);
+            if (p < outer_count) { if (polygon) { out.set_in_group(outer_group, p, true); } }
+            else if (p < joined) { if (polygon) { out.set_in_group(inner_group, p, true); } }
+            else { out.set_in_group(rim_group, p, true); }
+            keep.push(p < outer_count || polygon);
+        }
+        out.keep_primitives(keep.as_span());
+        out.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+        out.remove_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name);
+        return out;
+    }
+
+
     GLT::procmesh::geometry copy_to_points(GLT::procmesh::geometry& piece, GLT::procmesh::geometry& points, std::str group) {
 
         mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};

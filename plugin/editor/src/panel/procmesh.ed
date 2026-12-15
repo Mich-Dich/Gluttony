@@ -1814,6 +1814,11 @@ namespace GLT::editor {
         return match (GLT::editor::node_table_of(d, id)) {
             std::some(t) => {
                 mut GLT::procmesh::node_shape shape = GLT::procmesh::shape_of(t.name.as_str(), t);
+                // a sequence shows as many steps as it has
+                if (t.name.as_str() == GLT::procmesh::sequence_node) {
+                    usize shown = cast<usize>(GLT::procmesh::sequence_count(d.graph, id));
+                    while (shape.step_outs.length() > shown) { _ = shape.step_outs.pop(); }
+                }
                 if (t.name.as_str() == GLT::procmesh::math_node_kind && !shape.outputs.is_empty()) {
                     (std::string formula, std::string types) = GLT::editor::formula_of(d, id);
                     std::darray<GLT::procmesh::formula_name> known = GLT::procmesh::graph_names(d.graph);

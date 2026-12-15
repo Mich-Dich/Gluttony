@@ -84,7 +84,7 @@ void builtin_nodes() {
     run_time check (registry.nodes().length() >= 50) else f"the nodes ({registry.nodes().length()})";
     GLT::procmesh::node_table sweep = registry.find_node("sweep").expect("sweep").clone();
     run_time check (sweep.inputs.length() == 2 && sweep.inputs[0].name.as_str() == "profile" && !sweep.inputs[0].many) else "sweep's inputs";
-    run_time check (sweep.parameters.length() == 5) else f"sweep's settings ({sweep.parameters.length()})";
+    run_time check (sweep.parameters.length() == 6) else f"sweep's settings ({sweep.parameters.length()})";
     run_time check (registry.find_node("merge").expect("merge").inputs[0].many) else "merge takes any number";
 }
 
@@ -592,6 +592,15 @@ void values_and_points() {
     std::string crossed = GLT::procmesh::value_in(run_text(operated, 6, std::none).made.clone().expect("a value")).expect("a vector").to_text();
     run_time check (crossed.as_str() == "(0, 0, 1)") else f"x cross y ({crossed.as_str()})";
     run_time check (GLT::procmesh::value_part(run_text(chosen, 4, std::none).made.clone().expect("a value"), 0) == 1.0) else "2 >= 2";
+    // a sequence runs its steps one after another, each to its end: up, then across, then the output sees both
+    std::str in_turn = "procedural_graph {\n    seed = 1;\n}\nvariable shape {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (200, 0) {\n}\nnode 3 set_variable at (400, 0) {\n    variable = \"shape\";\n}\nnode 4 sequence at (600, 0) {\n    steps = 3;\n}\nnode 5 get_variable at (600, 200) {\n    variable = \"shape\";\n}\nnode 6 transform at (800, 0) {\n    translate = (0, 1, 0);\n}\nnode 7 set_variable at (1000, 0) {\n    variable = \"shape\";\n}\nnode 8 transform at (800, 200) {\n    translate = (1, 0, 0);\n}\nnode 9 set_variable at (1000, 200) {\n    variable = \"shape\";\n}\nnode 10 output at (800, 400) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 6;\nstep 6 -> 7;\nstep 4.1 -> 8;\nstep 8 -> 9;\nstep 4.2 -> 10;\nlink 2 -> 3.0;\nlink 5 -> 6.0;\nlink 6 -> 7.0;\nlink 5 -> 8.0;\nlink 8 -> 9.0;\nlink 5 -> 10.0;\n";
+    GLT::procmesh::graph_result turns = run_text(in_turn, 0, std::none);
+    std::math::vec3 moved = turns.made.clone().expect("geometry").bounds().center();
+    std::math::vec3 still = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0)).bounds().center();
+    run_time check (std::math::length(moved - still - std::math::vec3::make(1.0, 1.0, 0.0)) < 1.0e-4) else f"up, then across ({moved.x}, {moved.y}, {moved.z})";
+    GLT::procmesh::graph_asset sequenced = GLT::procmesh::parse_graph("procedural_graph {\n    seed = 1;\n}\nnode 1 sequence at (0, 0) {\n    steps = 3;\n}\nnode 2 null at (200, 0) {\n}\nstep 1.4 -> 2;\n").expect("it reads");
+    run_time check (GLT::procmesh::sequence_count(sequenced, 1) == 5) else f"a step linked at 4 shows 5 ({GLT::procmesh::sequence_count(sequenced, 1)})";
+
     // a vector node of any type: a vec2<i32> rounds its parts and has no z
     std::str typed_vector = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 vector at (0, 0) {\n    type = vec2<i32>;\n    x = 2.6;\n    y = -1;\n    z = 9;\n}\nnode 3 vector at (0, 200) {\n    type = vec4<f64>;\n    w = 0.5;\n}\n";
     std::string pair = GLT::procmesh::value_in(run_text(typed_vector, 2, std::none).made.clone().expect("a vector")).expect("a value").to_text();
