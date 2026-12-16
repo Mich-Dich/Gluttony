@@ -52,6 +52,29 @@ namespace GLT::physics {
         mesh,                                                       // the triangles of the entity's geometry (still)
         convex_hull,                                                // around the points of the entity's geometry
         height_field,                                               // the entity's height_field (still)
+        compound,                                                   // the pieces of the entity's collider_parts
+    }
+
+
+    // What one piece of a compound collider is
+    enum piece_kind : u8 {
+
+        box,                                                        // center and half_extent
+        convex_hull,                                                // around its points
+        mesh,                                                       // its triangles (a compound with one is still)
+    }
+
+
+    // One piece of a compound collider, in the entity's space before scaling (the collider's offset moves it too)
+    struct collider_piece {
+
+        GLT::physics::piece_kind                    kind = GLT::physics::piece_kind::convex_hull;
+        std::math::vec3                             center = default;       // box
+        std::math::vec3                             half_extent = default;  // box
+        std::darray<std::math::vec3>                points = default;       // convex_hull, mesh
+        std::darray<u32>                            indices = default;      // mesh: three points per triangle
+
+        bool operator==(GLT::physics::collider_piece& other) = default;
     }
 
 
@@ -207,6 +230,19 @@ namespace GLT::physics {
         std::darray<f32>                            heights = default;     // m
 
         bool operator==(GLT::physics::height_field& other) = default;
+    }
+
+
+    // The pieces of a `compound` collider: boxes, convex hulls and triangle meshes as one shape (a boat's hull plates,
+    // floors and railings). Made by code (a procedural mesh's collider nodes, GLT::procmesh::collider_parts_of), so
+    // the Inspector only shows how many there are. With a mesh among them the body is still
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.collider_parts" }
+    struct collider_parts {
+
+        std::darray<GLT::physics::collider_piece>   pieces = default;
+
+        bool operator==(GLT::physics::collider_parts& other) = default;
     }
 
 

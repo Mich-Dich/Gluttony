@@ -18,7 +18,10 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
 - **Colliders:** box, sphere, capsule, cylinder, the triangles of the entity's geometry (`mesh`, always still), the
   convex hull around its points (`convex_hull`, can move: a boat's hull) or the heights of its
   `GLT::physics::height_field` component (`height_field`, always still: terrain, a sea floor; `side` x `side` heights,
-  `spacing` meters apart, made by code). The transform's scale scales the shape; `offset` moves it. Friction,
+  `spacing` meters apart, made by code), or the pieces of its `GLT::physics::collider_parts` component (`compound`:
+  boxes, convex hulls and triangle meshes as one shape, made by code such as a procedural mesh's collider nodes; it can
+  move unless a piece is a mesh; pieces Jolt can't make, a hull of points on one plane, are left out with a warning).
+  The transform's scale scales the shape; `offset` moves it. Friction,
   restitution, a layer (below 16; all layers collide) and `sensor` for trigger volumes.
 - **Rigid bodies:** `dynamic` (moved by the simulation; its transform is written each step, in its region's frame),
   `kinematic` (follows its transform and pushes what is in the way) or `still`. Mass (0: from the volume),

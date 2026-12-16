@@ -8,7 +8,8 @@ import engine::render::scene;
 
 // A procedural terrain: heights from layered noise (rolling hills, sharp ridges, fine detail), a mesh with normals and
 // colours (sand, rock on the steep parts, weed in patches) and the same heights for the physics (a height field
-// collider). The same field always makes the same terrain
+// collider). It can rise into an island in its middle: a dome with a wandering coast and hills, sloping down to the sea
+// floor around it. The same field always makes the same terrain
 
 namespace terrain {
 
@@ -90,6 +91,23 @@ namespace terrain {
         @std::ui::range{ .min = 0.0, .max = 0.5 }
         @std::ui::tooltip{ .text = "How much of the square (from its edge inwards) slopes down to the edge height (0: none)" }
         f32                                         edge_width = 0.2;
+        @std::ui::group{ .name = "Island" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "How far an island's coast is from the middle (0: no island)" }
+        f32                                         island_radius = 0.0;
+        @std::ui::group{ .name = "Island" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high the island's top rises, from the entity" }
+        f32                                         island_height = 4.0;
+        @std::ui::group{ .name = "Island" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How far the coast wanders in and out (bays and headlands)" }
+        f32                                         coast_wander = 0.35;
+        @std::ui::group{ .name = "Island" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the relief shows on the island as hills" }
+        f32                                         island_hills = 0.5;
         @std::ui::group{ .name = "Look" }
         std::math::vec3                             sand_color = std::math::vec3::make(0.78, 0.68, 0.48);
         @std::ui::group{ .name = "Look" }

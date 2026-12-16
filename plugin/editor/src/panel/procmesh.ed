@@ -9,6 +9,10 @@ import engine::procmesh::curves;
 import engine::procmesh::recipe;
 import engine::procmesh::types;
 import engine::procmesh::output;
+import engine::procmesh::collider;
+import engine::procmesh::solid;
+import engine::procmesh::ops;
+import engine::physics::body;
 import engine::procmesh::component;
 import engine::procmesh::world;
 import engine::procmesh::graph;
@@ -1736,7 +1740,8 @@ namespace GLT::editor {
                         std::error(why) => { out.mesh_problem = why.clone(); },
                     }
                     f32 radius = std::math::length(g.bounds().extents()).max(0.001);
-                    out.edges = std::some(GLT::editor::procmesh_edges(g, radius * 0.0015));
+                    out.edges = std::some(GLT::editor::procmesh_edges(GLT::procmesh::without_colliders(g), radius * 0.0015));
+                    out.colliders = GLT::editor::collider_lines(g);
                     out.made = std::ok(move g);
                 },
                 std::none => {},
@@ -3194,7 +3199,7 @@ namespace GLT::editor {
         f32 reach = std::math::length(away);
         if (reach < 1.0e-6) { return; }
         preview.pivot = std::some(pivot);
-        preview.distance = (reach / radius).clamp(0.02, 400.0);
+        preview.distance = (reach / radius).clamp(0.00002, 400.0);
         preview.pitch = cast<f32>(std::math::asin((away.y / reach).clamp(-1.0, 1.0))).clamp(-1.5, 1.5);
         preview.yaw = cast<f32>(std::math::atan2(away.x, away.z));
     }
@@ -3942,7 +3947,8 @@ namespace GLT::editor {
                         std::error(why) => { out.mesh_problem = why.clone(); },
                     }
                     f32 radius = std::math::length(g.bounds().extents()).max(0.001);
-                    out.edges = std::some(GLT::editor::procmesh_edges(g, radius * 0.0015));
+                    out.edges = std::some(GLT::editor::procmesh_edges(GLT::procmesh::without_colliders(g), radius * 0.0015));
+                    out.colliders = GLT::editor::collider_lines(g);
                 },
                 std::error(_) => {},
             }
@@ -4011,12 +4017,13 @@ namespace GLT::editor {
                     mut u64 triangles = 0;
                     for (u32 p : 0..g.primitive_count()) {
                         u32 n = g.size_of(p);
-                        if (g.is_closed(p) && n >= 3) { triangles += cast<u64>(n - 2); }
+                        if (g.is_closed(p) && n >= 3 && !GLT::procmesh::is_collider(g, p)) { triangles += cast<u64>(n - 2); }
                     }
                     d.triangles = triangles;
                     d.result = std::some(move g);
                     d.mesh = std::take(mut r.mesh);
                     d.edges = std::take(mut r.edges);
+                    d.colliders = std::take(mut r.colliders);
                     d.queries = std::take(mut r.queries);
                     d.query_count = r.query_count;
                     d.error = std::take(mut r.mesh_problem);
@@ -4120,7 +4127,11 @@ namespace GLT::editor {
                     std::some(g) => GLT::procmesh::sockets_of(g),
                     std::none => std::darray<GLT::procmesh::socket>{},
                 };
-                match (GLT::procmesh::write_baked(mut services.assets, own.as_str(), m.clone(), sockets.as_span())) {
+                std::darray<GLT::physics::collider_piece> colliders = match (st.procmesh.open[at].result) {
+                    std::some(g) => GLT::procmesh::colliders_of(g),
+                    std::none => std::darray<GLT::physics::collider_piece>{},
+                };
+                match (GLT::procmesh::write_baked(mut services.assets, own.as_str(), m.clone(), sockets.as_span(), colliders.as_span())) {
                     std::ok(_) => { baked += 1; },
                     std::error(why) => { problem = move why; },
                 }
@@ -4602,6 +4613,12 @@ namespace GLT::editor {
             if (GLT::editor::chip(mut bar, t, edges, "Edges", d.show_wire, std::hash("procmesh edges"))) {
                 d.show_wire = !d.show_wire;
             }
+            if (d.colliders.is_some()) {
+                std::ui::rect pieces = bar.allocate(std::ui::vec2{ .x = (82.0 * k).round(), .y = chip_height });
+                if (GLT::editor::chip(mut bar, t, pieces, "Colliders", d.show_colliders, std::hash("procmesh colliders"))) {
+                    d.show_colliders = !d.show_colliders;
+                }
+            }
             if (d.looks) {
                 std::ui::rect asked = bar.allocate(std::ui::vec2{ .x = (78.0 * k).round(), .y = chip_height });
                 if (GLT::editor::chip(mut bar, t, asked, "Queries", d.show_queries, std::hash("procmesh queries"))) {
@@ -4673,7 +4690,7 @@ namespace GLT::editor {
             view.panning = false;
         }
         if (over.state.hovered && w.ctx.in.scroll != 0.0) {
-            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.4, 400.0);
+            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.00002, 400.0);
         }
         f32 radius = (6.0 * k).round();
         mut std::ui::painter p = w.painter();
@@ -6116,6 +6133,7 @@ namespace GLT::editor {
         if (!world.alive(d.preview.camera)) {
             GLT::editor::make_preview_world(mut world, mut d.preview);
             d.wire = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
+            d.collider_wire = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
             d.scene = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
             d.asked = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
             d.ghost = world.spawn(GLT::render::transform{}, GLT::render::material{}, GLT::render::hidden{});
@@ -6151,6 +6169,10 @@ namespace GLT::editor {
                 std::some(e) => { world.add(d.wire, GLT::render::geometry{ .data = e.clone() }); },
                 std::none => {},
             }
+            match (d.colliders) {
+                std::some(e) => { world.add(d.collider_wire, GLT::render::geometry{ .data = e.clone() }); },
+                std::none => {},
+            }
             match (d.queries) {
                 std::some(q) => { world.add(d.asked, GLT::render::geometry{ .data = q.clone() }); },
                 std::none => {},
@@ -6182,6 +6204,7 @@ namespace GLT::editor {
         if (d.scene_shown != GLT::procmesh::test_scene_kind::none) { d.preview.show_ground = false; }
         GLT::editor::show_in_preview(mut world, d.preview.mesh, d.mesh.is_some());
         GLT::editor::show_in_preview(mut world, d.wire, d.show_wire && d.edges.is_some());
+        GLT::editor::show_in_preview(mut world, d.collider_wire, d.show_colliders && d.colliders.is_some());
         // without a mesh (only curves or points) the camera frames the result's points
         mut std::option<GLT::render::mesh_bounds> points_bounds = std::none;
         match (d.result) {
@@ -6303,6 +6326,52 @@ namespace GLT::editor {
             }
         }
         return out;
+    }
+
+
+    std::option<std::shared_ptr<GLT::render::geometry_data>> collider_lines(GLT::procmesh::geometry& g) {
+
+        std::darray<GLT::physics::collider_piece> pieces = GLT::procmesh::colliders_of(g);
+        if (pieces.is_empty()) { return std::none; }
+        mut std::darray<std::math::vec3> lines = default;
+        for (GLT::physics::collider_piece& piece : pieces) {
+            match (piece.kind) {
+                GLT::physics::piece_kind::box => {
+                    std::math::vec3 lo = piece.center - piece.half_extent;
+                    std::math::vec3 hi = piece.center + piece.half_extent;
+                    for (u32 axis : 0..3) {
+                        for (u32 k : 0..4) {
+                            std::array<f32, 3> a = [lo.x, lo.y, lo.z];
+                            std::array<f32, 3> b = [hi.x, hi.y, hi.z];
+                            mut std::array<f32, 3> from = a;
+                            u32 other1 = (axis + 1) % 3;
+                            u32 other2 = (axis + 2) % 3;
+                            if ((k & 1) != 0) { from[cast<usize>(other1)] = b[cast<usize>(other1)]; }
+                            if ((k & 2) != 0) { from[cast<usize>(other2)] = b[cast<usize>(other2)]; }
+                            mut std::array<f32, 3> to = from;
+                            to[cast<usize>(axis)] = b[cast<usize>(axis)];
+                            lines.push(std::math::vec3::make(from[0], from[1], from[2]));
+                            lines.push(std::math::vec3::make(to[0], to[1], to[2]));
+                        }
+                    }
+                },
+                GLT::physics::piece_kind::convex_hull => {
+                    // its faces' outlines, not the triangles they are made of
+                    mut GLT::procmesh::geometry hull = GLT::procmesh::convex_hull(piece.points.as_span());
+                    GLT::procmesh::merge_flat(mut hull, 0.5, true);
+                    for (std::math::vec3 p : GLT::editor::edge_points(hull)) { lines.push(p); }
+                },
+                GLT::physics::piece_kind::mesh => {
+                    for (usize t : 0..(piece.indices.length() / 3)) {
+                        for (usize k : 0..3) {
+                            lines.push(piece.points[cast<usize>(piece.indices[t * 3 + k])]);
+                            lines.push(piece.points[cast<usize>(piece.indices[t * 3 + (k + 1) % 3])]);
+                        }
+                    }
+                },
+            }
+        }
+        return std::some(GLT::editor::colored_lines(lines.as_span(), std::math::vec4::make(1.0, 0.55, 0.1, 1.0)));
     }
 
 

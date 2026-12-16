@@ -5,7 +5,8 @@ Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mes
 | Module | What it has |
 |---|---|
 | `geometry` | `GLT::procmesh::geometry`: points, vertices, primitives (polygons, open polylines) and the detail, attributes on any of them (numbers 1 to 4 wide, integers, texts) and groups of points or primitives; edges found on demand (`edges_of`) |
-| `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal` |
+| `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal`; `parts_of` (the connected part of each primitive), `merge_flat` (flat neighbours joined), `ray_hit` |
+| `collider` | Collider pieces in a recipe (`mark_collider`, `colliders_of`, `without_colliders`, `collider_parts_of`): see *Colliders* under *On entities* |
 | `output` | `to_mesh`: geometry to a `GLT::render::mesh_asset` (triangles, a vertex per different point, normal and uv, tangents, a part per `material`) |
 | `recipe` | Generators (`@GLT::procmesh::generator`), nodes (`@GLT::procmesh::node`, `@GLT::procmesh::code`) and their registry (`GLT::game::services.generators`), the context (seed, random streams, step and time budget, cancel, timing marks), `.gpmesh` assets and the Content browser's template |
 | `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), each setting and input with a tooltip that says what it is for (`@GLT::procmesh::parameter{ .tooltip }`, `@GLT::procmesh::input{ .tooltip }`), value nodes (Values: `number`, `integer`, `vector`, `math`, `compare`, `choose`, `random`, `random_vector`; Operations: `operation`, one step of arithmetic: add, subtract, multiply, divide, min, max, dot, cross, distance, normalize, length, abs), a `vector` node of any vec2, vec3 or vec4 of a number (its `type` setting, worked out by `vector_of`), list nodes (Lists: `list` with its step as `operation`: make, push, insert, get, set, remove, clear, length, contains, find, worked out by `list_value`; its `type` names what the list holds, so a make gives a new empty list of it that pushes after it add to, `list_holds`), curve nodes (Curves: `spline` is a Bezier curve through its `points`, a `darray<spline_point>` written on it or linked in, edited as rows in Node details and with x, y and z arrows in the View; `spline_point` makes one point to push onto such a list (its handles not set, (0, 0, 0), flow on their own through the points around it: `flowing`); `network_surface` is a surface through two lists of curves crossing each other, its *stringers* and *ribs* (the outer ones closing the network: each stringer meets every rib, and each cell between two neighbouring stringers and two neighbouring ribs is a Coons patch of the four pieces of curve around it, `along` and `across` points per cell); `smooth_curve` is a Catmull-Rom curve through an input curve's points; `extend` makes curves longer in a straight line at their start and end (on the way they run there, or along `start_toward` / `end_toward`); `transform` moves curves too and they stay curves; `section` cuts a surface with a plane into curves that carry the surface's normals; `h_beam` is the profile of an H beam), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for`, `for_each`, `while`, `branch`, `sequence`, `input` for included graphs, and `reroute`, a dot a link or the step line passes through, joined past before a run by `without_reroutes`), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
@@ -230,6 +231,7 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
 - **switch** (Flow) is the visual `match`: one step in, its *value* (an item's name, linked or picked on the node) and a step out per item of its *asset* enum, in the enum's order (at most `switch_most`, 8). A value that isn't an item fails the node with why. The program reads every switch node's enum when it is built (`graph_program.enums`).
 - **Output variables**: a local variable with `output = true;` is a result of the graph besides its geometry (`graph_result.results`, unset ones zero or empty). An include node of that graph gives each one as an output after its geometry, in the order the variables are written (`included_recipe.outputs`), cached with it: a diesel engine gives where its shaft starts.
 - **ray_hit** (Values) is where a ray from `origin` along `direction` meets its input geometry (the `nth` place, no farther than `reach`; with `normal`: the normal of the polygon met), a vec3 for other nodes' settings; it fails when the ray meets nothing. `ray_hit(geometry, origin, direction, reach, nth)` in `procmesh::ops` does the same for Edax recipes.
+- **Sequences** have 2 to 5 steps (`sequence_most`): a sequence in a step of another one gives more.
 - **Ghosts** the editor draws over the result: `ghost = (…)` in the `procedural_graph` block, `ghost_on_top = true;` to draw them through the geometry.
 - **Texts** in settings may be written with or without quotes (`operation = intersection`).
 - **for_each** pieces (`over`: primitives, parts, points, groups, count) are cached by their content: a piece that
@@ -284,7 +286,7 @@ recipe makes:
 | `overrides` | parameters set on this entity in place of the recipe's (name and text, as in the `.gpmesh`) |
 | `seed` | 0 takes the recipe's |
 | `levels` | levels of detail made by the mesh processor (the mesh_optimizer plugin) |
-| `collision` | *none* leaves the collider alone; *box* (around the mesh), *convex hull*, *mesh* (its triangles, still bodies) set the entity's `GLT::physics::collider` shape |
+| `collision` | *none* leaves the collider alone; *box* (around the mesh), *convex hull*, *mesh* (its triangles, still bodies) set the entity's `GLT::physics::collider` shape; *recipe* takes the recipe's own collider pieces (a compound, below; without any its hull) |
 
 - The mesh is a resident asset `procmesh:<key>` built on a worker thread; the key is the hash of the generator, the
   seed, the values set and `levels`, so entities whose values come out the same share one mesh. It is built again when
@@ -297,6 +299,23 @@ recipe makes:
   `.gmesh` files next to the recipe, the sockets beside each in a `.sockets` text file (`bake_variants`,
   `write_baked`). Entities that build *baked* load those and build nothing. Bake again after the code changed: a baked
   file isn't rebuilt by itself.
+- **Colliders**: `GLT::procmesh::mark_collider(mut g, kind, cell)` in a recipe (the *collider* node, Out) makes polygons
+  collider pieces: they stay in the geometry through merges, transforms, includes and booleans (a boolean keeps the
+  marks, and what b adds to a marked part is marked too), are not drawn (`to_mesh` leaves them out) and become the
+  entity's compound collider when its `collision` is *recipe* (`GLT::physics::collider_parts`, shape *compound*). Each
+  connected part (as it was when marked; it keeps its own id, `collider_part`) is one piece of `kind`: the box around it
+  (as it ends up), its convex hull (for moving bodies, a boat) or its triangles (a body with one is still). With `cell`
+  > 0 its polygons are cut along a grid that size first and every cell is a piece: a curved plate becomes nearly flat
+  hulls. A hull fills every hole and opening of what it is made of, so for what people walk in and through (decks,
+  floors with stair holes, walls with doors, a skin) give `thickness` instead: every polygon becomes plates of its own,
+  cut into convex pieces and pushed that far behind it (< 0: the way it faces); holes, doors and openings stay open. Cut
+  holes before marking (a hull is made of a whole marked part). A mirrored or copied part keeps its marks and is a piece
+  of its own. Make them from simpler copies: the *simplify* node (Edit, `merge_flat`) joins neighbouring polygons
+  (normals within `angle` degrees, points off the plane no more than that angle bends, the same attributes) into one
+  and drops the points where an outline goes straight; a few degrees joins a gently curved skin into few plates. The
+  editor's View draws the pieces in orange (*Colliders*). Code gives an entity a collider from any geometry with
+  `collider_parts_of(g, kind)` (its marked pieces, or every part as `kind`). Baking writes them beside the mesh
+  (`<mesh>.colliders`: `box` centre and half extent, `hull` points, `mesh` points `|` indices; `read_colliders`).
 - **Materials**: a `material` text that names a material (with a `:`, as `storm_keeper:boat_deck`, or a `.gmat` or
   `.gminst` path) fills that slot of the entity's `GLT::render::material` (add the component; slots with other names
   stay as they are), so a recipe can paint its parts with materials the game adds by `material_library.add_instance`.

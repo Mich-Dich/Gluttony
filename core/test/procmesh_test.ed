@@ -2,6 +2,7 @@ import std;
 import procmesh::geometry;
 import procmesh::ops;
 import procmesh::output;
+import procmesh::collider;
 import procmesh::recipe;
 import script::script;
 import asset::templates;
@@ -75,6 +76,11 @@ struct test_post {
         GLT::procmesh::transform(mut g, std::math::mat4x3::translation(std::math::vec3::make(0.0, height * 0.5, 0.0)), "");
         GLT::procmesh::normals(mut g, 30.0);
         GLT::procmesh::set_material(mut g, "", "test:post_wood");
+        // a foot plate that only collides (not drawn)
+        mut GLT::procmesh::geometry foot = GLT::procmesh::box(std::math::vec3::make(1.0, 0.2, 1.0));
+        GLT::procmesh::transform(mut foot, std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.1, 0.0)), "");
+        GLT::procmesh::mark_collider(mut foot, GLT::physics::piece_kind::box, 0.0, 0.0);
+        g.append(foot);
         _ = GLT::procmesh::add_socket(mut g, "lamp", std::math::vec3::make(0.0, height, 0.0), std::math::vec3::unit_z(),
             std::math::vec3::unit_y());
         return g;
@@ -726,8 +732,12 @@ void on_entities() {
         std::ecs::entity c = world.spawn(GLT::render::transform{}, tall.clone());
         std::ecs::entity lamp = world.spawn(GLT::render::transform{}, GLT::procmesh::mesh_socket{ .name = std::string::from("lamp") });
         world.set_parent(lamp, a);
-        bool built = passes_until(mut world, mut generators, mut assets, mut cache, [a, b, c](std::ecs::world& w) {
-            return !shown_mesh(w, a).is_empty() && !shown_mesh(w, b).is_empty() && !shown_mesh(w, c).is_empty();
+        mut GLT::procmesh::procedural_mesh pieces = post.clone();
+        pieces.collision = GLT::procmesh::collision_kind::recipe;
+        std::ecs::entity footed = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(4.0, 0.0, 0.0)) },
+            move pieces);
+        bool built = passes_until(mut world, mut generators, mut assets, mut cache, [a, b, c, footed](std::ecs::world& w) {
+            return !shown_mesh(w, a).is_empty() && !shown_mesh(w, b).is_empty() && !shown_mesh(w, c).is_empty() && !shown_mesh(w, footed).is_empty();
         });
         run_time check (built) else "the posts get their meshes";
         std::string a_mesh = shown_mesh(world, a);
@@ -741,7 +751,10 @@ void on_entities() {
         run_time check ((made.bounds.box.max.y - 2.0).abs() < 0.001) else f"its height ({made.bounds.box.max.y})";
         GLT::physics::collider box = world.get<GLT::physics::collider>(a);
         run_time check (box.shape == GLT::physics::shape_kind::box && (box.half_extent.y - 1.0).abs() < 0.001
-            && (box.offset.y - 1.0).abs() < 0.001) else "a box collider around it";
+            && (box.offset.y - 1.0).abs() < 0.001) else "a box collider around it (the foot plate isn't drawn)";
+        run_time check (world.get<GLT::physics::collider>(footed).shape == GLT::physics::shape_kind::compound && world.has<GLT::physics::collider_parts>(footed)
+            && world.get<GLT::physics::collider_parts>(footed).pieces.length() == 1
+            && (world.get<GLT::physics::collider_parts>(footed).pieces[0].half_extent.y - 0.1).abs() < 0.001) else "the recipe's collider: the foot plate";
         run_time check (world.has<GLT::render::material>(a) && world.get<GLT::render::material>(a).for_slot(0) == "test:post_wood")
             else "the slot named like a material is drawn with it";
         run_time check (world.has<GLT::render::follow_parent>(lamp)
@@ -764,6 +777,9 @@ void on_entities() {
         std::string file = GLT::procmesh::baked_path("props/post.gpmesh", key);
         run_time check (std::filesystem::exists(root / file.as_str()) && std::filesystem::exists(root / std::format(f"{file.as_str()}.sockets").as_str()))
             else f"{file.as_str()} written with its sockets";
+        std::darray<GLT::physics::collider_piece> baked_pieces = GLT::procmesh::read_colliders(assets, file.as_str());
+        run_time check (baked_pieces.length() == 1 && baked_pieces[0].kind == GLT::physics::piece_kind::box
+            && (baked_pieces[0].half_extent.x - 0.5).abs() < 0.001) else "and its collider pieces";
         mut GLT::procmesh::procedural_mesh from_file = post.clone();
         from_file.when = GLT::procmesh::build_when::baked;
         std::ecs::entity d = world.spawn(GLT::render::transform{}, move from_file);

@@ -1793,7 +1793,7 @@ namespace GLT::editor {
             view.dragging = false;
         }
         if (over.state.hovered && w.ctx.in.scroll != 0.0) {
-            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.4, 400.0);
+            view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.00002, 400.0);
         }
         f32 radius = (6.0 * k).round();
         mut std::ui::painter p = w.painter();
@@ -2044,7 +2044,8 @@ namespace GLT::editor {
             preview.pitch.sin(), preview.pitch.cos() * preview.yaw.cos()) * reach;
         world.get_mut<GLT::render::transform>(preview.camera).world = GLT::editor::looking(eye, center);
         mut GLT::render::camera& lens = world.get_mut<GLT::render::camera>(preview.camera);
-        lens.near = (reach * 0.01).max(radius * 0.002);
+        // close up the near plane comes as close as the camera does (down to 0.1 mm)
+        lens.near = (reach * 0.01).max(0.0001);
         lens.far = reach + radius * 12.0 + std::math::length(center - middle);
     }
 

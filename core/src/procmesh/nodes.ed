@@ -6,6 +6,8 @@ import procmesh::curves;
 import procmesh::edits;
 import procmesh::output;
 import procmesh::solid;
+import procmesh::collider;
+import physics::body;
 import procmesh::sdf;
 import procmesh::types;
 import graph::expression;
@@ -690,6 +692,28 @@ namespace GLT::procmesh {
     }
 
 
+    struct collider_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::mark_collider(mut g, shape, cell, thickness);
+            return g;
+        }
+    }
+
+
+    struct simplify_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::merge_flat(mut g, angle, straight);
+            return g;
+        }
+    }
+
+
     struct boolean_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -1290,6 +1314,8 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::boolean_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::convex_hull_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::ray_hit_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::collider_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::simplify_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_sphere_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_box_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_capsule_node>());

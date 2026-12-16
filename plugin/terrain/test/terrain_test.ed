@@ -2,12 +2,18 @@
 import std;
 import engine::render::scene;
 import field;
+import ground;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::graph;
+import engine::procmesh::nodes;
 
 
 
 // The terrain plugin without a window: the heights (within the relief, the same for the same seed, others for
 // another), the mesh (a vertex per sample, two triangles per cell, normals facing up and matching the slopes) and the
-// heights the collider gets. `edaxc test` in plugin/terrain runs it
+// heights the collider gets, an island rising in the middle and the procedural mesh node "terrain" (the same ground
+// as geometry, in a graph). `edaxc test` in plugin/terrain runs it
 
 void heights() {
 
@@ -67,10 +73,64 @@ void mesh() {
 }
 
 
+void island() {
+
+    terrain::field f = terrain::field{ .size = 256.0, .resolution = 128, .height = -7.0, .relief = 1.5, .edge_width = 0.0,
+        .island_radius = 30.0, .island_height = 4.0 };
+    run_time check (terrain::height_at(f, 0.0, 0.0) > 3.0) else "the island's top above the sea";
+    run_time check (terrain::height_at(f, 100.0, 0.0) < -4.0 && terrain::height_at(f, 0.0, -100.0) < -4.0) else "the sea floor around it";
+    // somewhere between its middle and far out the ground meets the sea: the coast, near the island's radius
+    mut f32 coast = 0.0;
+    for (u32 i : 0..120) {
+        f32 x = cast::round<f32>(i);
+        if (terrain::height_at(f, x, 0.0) < 0.0) { coast = x; break; }
+    }
+    std::println(f"coast {coast} m out");
+    run_time check (coast > 30.0 * 0.5 && coast < 30.0 * 1.6) else "the coast near the island's radius";
+    terrain::field none = terrain::field{ .size = 256.0, .resolution = 128, .height = -7.0, .relief = 1.5, .edge_width = 0.0 };
+    run_time check (terrain::height_at(none, 100.0, 0.0) == terrain::height_at(f, 100.0, 0.0)) else "far out the ground as without it";
+    run_time check (!terrain::same_shape(f, none)) else "another shape";
+}
+
+
+void ground() {
+
+    // the node's geometry: a point per sample at the terrain's height, a quad per cell facing up
+    terrain::ground_node node = terrain::ground_node{ .size = 64.0, .resolution = 32, .height = -7.0, .relief = 1.5, .edge_width = 0.0,
+        .island_radius = 12.0 };
+    terrain::field f = terrain::field_of(node);
+    GLT::procmesh::geometry g = terrain::ground_of(f);
+    run_time check (g.point_count() == 32 * 32 && g.primitive_count() == 31 * 31) else "a point per sample, a quad per cell";
+    std::array<u32, 4> picks = [0, 17, 500, 1023];
+    for (u32 p : picks) {
+        std::math::vec3 at = g.positions[cast<usize>(p)];
+        run_time check ((at.y - terrain::height_at(f, at.x, at.z)).abs() < 0.001) else "at the terrain's height";
+    }
+    run_time check (g.primitive_normal(0).y > 0.0) else "facing up";
+
+    // in a graph, as the plugin registers it
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    GLT::procmesh::register_all(mut registry);
+    std::str text = "procedural_graph {\n    seed = 1;\n    display = 3;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 terrain at (300, 0) {\n    size = 64;\n    resolution = 32;\n    island_radius = 12;\n}\nnode 3 output at (600, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nlink 2 -> 3.0;\n";
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(text).expect("it reads");
+    GLT::procmesh::graph_program program = GLT::procmesh::program_of(asset, registry, std::none).expect("the terrain node is there");
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    auto values = program.defaults();
+    mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, values.as_span(), 3, mut cache, mut ctx);
+    std::string problem = r.problem.clone();
+    GLT::procmesh::geometry made = std::take(mut r.made).expect(problem.as_str());
+    run_time check (made.point_count() == 32 * 32) else "the graph's ground";
+}
+
+
 i32 main() {
 
     heights();
     mesh();
+    island();
+    ground();
     std::println("terrain: all passed");
     return 0;
 }

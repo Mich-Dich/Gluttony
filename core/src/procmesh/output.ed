@@ -4,6 +4,7 @@ import render::mesh;
 import render::shapes;
 import procmesh::geometry;
 import procmesh::ops;
+import procmesh::collider;
 
 
 
@@ -42,9 +43,9 @@ namespace GLT::procmesh {
             std::none => {},
         }
         mut GLT::procmesh::geometry g = source.clone();
-        // only polygons, as triangles
+        // only polygons, as triangles (not collider pieces)
         mut std::darray<bool> polygons = default;
-        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3); }
+        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3 && !GLT::procmesh::is_collider(g, p)); }
         g.keep_primitives(polygons.as_span());
         if (g.primitive_count() == 0) { return std::error(std::string::from("there are no polygons")); }
         if (!g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name).valid() && !g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name).valid()) {

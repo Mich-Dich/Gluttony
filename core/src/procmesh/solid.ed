@@ -2,6 +2,8 @@
 import std;
 import procmesh::geometry;
 import procmesh::ops;
+import procmesh::collider;
+import physics::body;
 
 
 
@@ -71,12 +73,16 @@ namespace GLT::procmesh {
     }
 
 
-    // What a face looks like: its material slot and colour
+    // What a face looks like: its material slot and colour, and whether it is a collider piece (its shape, -1: not one,
+    // and cell)
     private struct cut_look {
 
         std::string                                 material = default;
         bool                                        colored = false;
         std::math::vec3                             color = default;
+        i32                                         collider_shape = -1;
+        i32                                         collider_cell = 0;
+        i32                                         collider_part = 0;
     }
 
     // A shape that cuts: its faces, open (a surface) or closed, its bounds
@@ -221,6 +227,9 @@ namespace GLT::procmesh {
         GLT::procmesh::handle point_uv = g.find(GLT::procmesh::owner::point, GLT::procmesh::uv_name);
         GLT::procmesh::handle material = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
         GLT::procmesh::handle color = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::color_name);
+        GLT::procmesh::handle shape = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name);
+        GLT::procmesh::handle cell = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name);
+        GLT::procmesh::handle part_of = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name);
         mut std::darray<GLT::procmesh::cut_face> out = default;
         for (u32 p : 0..g.primitive_count()) {
             if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
@@ -268,12 +277,16 @@ namespace GLT::procmesh {
                 .material = if (material.valid()) { std::string::from(g.get_text(material, p)) } else { std::string{} },
                 .colored = color.valid(),
                 .color = if (color.valid()) { g.get_vec3(color, p) } else { std::math::vec3::make(1.0, 1.0, 1.0) },
+                .collider_shape = if (GLT::procmesh::is_collider(g, p)) { if (shape.valid()) { g.get_i32(shape, p) } else { 1 } } else { -1 },
+                .collider_cell = if (cell.valid()) { g.get_i32(cell, p) } else { 0 },
+                .collider_part = if (part_of.valid()) { g.get_i32(part_of, p) } else { 0 },
             };
             mut u32 index = cast::truncate<u32>(looks.length());
             for (usize k : 0..looks.length()) {
                 GLT::procmesh::cut_look& l = looks[k];
                 if (l.material.as_str() == look.material.as_str() && l.colored == look.colored && l.color.x == look.color.x
-                    && l.color.y == look.color.y && l.color.z == look.color.z) { index = cast::truncate<u32>(k); }
+                    && l.color.y == look.color.y && l.color.z == look.color.z && l.collider_shape == look.collider_shape
+                    && l.collider_cell == look.collider_cell && l.collider_part == look.collider_part) { index = cast::truncate<u32>(k); }
             }
             if (cast<usize>(index) == looks.length()) { looks.push(move look); }
             for (std::darray<GLT::procmesh::cut_corner>& piece : pieces) {
@@ -346,6 +359,7 @@ namespace GLT::procmesh {
             if (placed[o]) { continue; }
             placed[o] = true;
             mut GLT::procmesh::cut_face back = originals[o].clone();
+            back.look = f.look;
             if (turned[o]) { GLT::procmesh::flip_face(mut back); }
             out.push(move back);
         }
@@ -828,6 +842,20 @@ namespace GLT::procmesh {
     }
 
 
+    // The index of `look` in `looks` (added when it isn't there)
+    private u32 look_index(mut std::darray<GLT::procmesh::cut_look>& looks, GLT::procmesh::cut_look look) {
+
+        for (usize k : 0..looks.length()) {
+            GLT::procmesh::cut_look& l = looks[k];
+            if (l.material.as_str() == look.material.as_str() && l.colored == look.colored && l.color.x == look.color.x
+                && l.color.y == look.color.y && l.color.z == look.color.z && l.collider_shape == look.collider_shape
+                && l.collider_cell == look.collider_cell && l.collider_part == look.collider_part) { return cast::truncate<u32>(k); }
+        }
+        looks.push(move look);
+        return cast::truncate<u32>(looks.length() - 1);
+    }
+
+
     // The faces as geometry: a polygon each, uv, material and colour where the shapes had them, points fused
     private GLT::procmesh::geometry geometry_of(std::span<GLT::procmesh::cut_face> faces, std::span<GLT::procmesh::cut_look> looks, bool uv, bool materials,
         bool colors) {
@@ -841,6 +869,19 @@ namespace GLT::procmesh {
             else { GLT::procmesh::handle{} };
         GLT::procmesh::handle color_at = if (colors) { g.add_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::color_name, 3, white.as_span()) }
             else { GLT::procmesh::handle{} };
+        // collider pieces stay collider pieces
+        mut bool colliders = false;
+        for (GLT::procmesh::cut_look& l : looks) { if (l.collider_shape >= 0) { colliders = true; } }
+        mut u32 collider_group = 0;
+        mut GLT::procmesh::handle shape_at = GLT::procmesh::handle{};
+        mut GLT::procmesh::handle cell_at = GLT::procmesh::handle{};
+        mut GLT::procmesh::handle part_at = GLT::procmesh::handle{};
+        if (colliders) {
+            collider_group = g.add_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+            shape_at = g.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name, 0);
+            cell_at = g.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name, 0);
+            part_at = g.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name, 0);
+        }
         mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
         for (GLT::procmesh::cut_face& f : faces) {
             mut std::darray<u32> points = default;
@@ -858,6 +899,12 @@ namespace GLT::procmesh {
             GLT::procmesh::cut_look& look = looks[cast<usize>(f.look)];
             if (materials) { g.set_text(material_at, prim, look.material.as_str()); }
             if (colors) { g.set_vec3(color_at, prim, look.color); }
+            if (colliders && look.collider_shape >= 0) {
+                g.set_in_group(collider_group, prim, true);
+                g.set_i32(shape_at, prim, look.collider_shape);
+                g.set_i32(cell_at, prim, look.collider_cell);
+                g.set_i32(part_at, prim, look.collider_part);
+            }
         }
         if (g.point_count() > 0) {
             f32 size = std::math::length(box.max - box.min);
@@ -924,54 +971,6 @@ namespace GLT::procmesh {
             if (!checked || inside) { out.push(f.clone()); }
         }
         return out;
-    }
-
-
-    // The root of `p` in a union-find, the path made short on the way
-    private u32 part_root(mut std::darray<u32>& root, u32 p) {
-
-        mut u32 at = p;
-        while (root[cast<usize>(at)] != at) { at = root[cast<usize>(at)]; }
-        mut u32 walk = p;
-        while (root[cast<usize>(walk)] != at) {
-            u32 next = root[cast<usize>(walk)];
-            root[cast<usize>(walk)] = at;
-            walk = next;
-        }
-        return at;
-    }
-
-
-    // Which connected part each primitive of `g` is in (primitives sharing a point are one part), and how many parts
-    private (std::darray<u32>, u32) parts_of(GLT::procmesh::geometry& g) {
-
-        mut std::darray<u32> root = default;
-        for (u32 p : 0..g.point_count()) { root.push(p); }
-        for (u32 prim : 0..g.primitive_count()) {
-            if (g.size_of(prim) == 0) { continue; }
-            u32 first = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
-            for (u32 i : 1..g.size_of(prim)) {
-                u32 other = GLT::procmesh::part_root(mut root, g.point_of(prim, i));
-                if (other != first) { root[cast<usize>(other)] = first; }
-            }
-        }
-        mut std::darray<u32> index_of_root = default;
-        for (u32 p : 0..g.point_count()) { index_of_root.push(0xffffffff); }
-        mut std::darray<u32> part = default;
-        mut u32 count = 0;
-        for (u32 prim : 0..g.primitive_count()) {
-            if (g.size_of(prim) == 0) {
-                part.push(0);
-                continue;
-            }
-            u32 r = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
-            if (index_of_root[cast<usize>(r)] == 0xffffffff) {
-                index_of_root[cast<usize>(r)] = count;
-                count += 1;
-            }
-            part.push(index_of_root[cast<usize>(r)]);
-        }
-        return (move part, count);
     }
 
 
@@ -1355,7 +1354,21 @@ namespace GLT::procmesh {
             for (u32 q : part) { only.push(q == k); }
             std::darray<GLT::procmesh::cut_face> fa = GLT::procmesh::marked_faces(a, only.as_span(), false, mut looks, mut originals, mut from_b);
             if (fa.is_empty()) { continue; }
-            for (GLT::procmesh::cut_face& f : GLT::procmesh::cut_part(move fa, open[cast<usize>(k)], cutters.as_span(), op, from_b.as_span())) { cut.push(f.clone()); }
+            // the faces b gives a collider part close it as more of the collider
+            i32 shape = looks[cast<usize>(fa[0].look)].collider_shape;
+            i32 cell = looks[cast<usize>(fa[0].look)].collider_cell;
+            i32 owner = looks[cast<usize>(fa[0].look)].collider_part;
+            for (GLT::procmesh::cut_face& f : GLT::procmesh::cut_part(move fa, open[cast<usize>(k)], cutters.as_span(), op, from_b.as_span())) {
+                mut GLT::procmesh::cut_face kept = f.clone();
+                if (shape >= 0 && from_b[cast<usize>(f.origin)] && looks[cast<usize>(f.look)].collider_shape < 0) {
+                    mut GLT::procmesh::cut_look as_collider = looks[cast<usize>(f.look)].clone();
+                    as_collider.collider_shape = shape;
+                    as_collider.collider_cell = cell;
+                    as_collider.collider_part = owner;
+                    kept.look = GLT::procmesh::look_index(mut looks, move as_collider);
+                }
+                cut.push(move kept);
+            }
         }
         return GLT::procmesh::finished(cut.as_span(), originals.as_span(), looks.as_span(), a, b);
     }

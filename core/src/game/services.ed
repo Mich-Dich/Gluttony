@@ -206,6 +206,26 @@ namespace GLT::game {
                 s.muted(f"{h.side} x {h.side} heights, {h.spacing} m apart (made by code)");
                 return std::ui::edit{};
             });
+            GLT::inspect::register_managed_component_with<GLT::physics::collider_parts>(mut out.inspectors, [](
+                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+
+                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                if (!world.has<GLT::physics::collider_parts>(e)) { return std::ui::edit{}; }
+                GLT::physics::collider_parts& parts = world.get<GLT::physics::collider_parts>(e);
+                mut usize boxes = 0;
+                mut usize hulls = 0;
+                mut usize meshes = 0;
+                for (GLT::physics::collider_piece& p : parts.pieces) {
+                    match (p.kind) {
+                        GLT::physics::piece_kind::box => { boxes += 1; },
+                        GLT::physics::piece_kind::convex_hull => { hulls += 1; },
+                        GLT::physics::piece_kind::mesh => { meshes += 1; },
+                    }
+                }
+                s.muted(f"{boxes} boxes, {hulls} convex hulls, {meshes} meshes (made by code)");
+                return std::ui::edit{};
+            });
             GLT::inspect::register_managed_component_with<GLT::render::geometry>(mut out.inspectors, [](
                 std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
 

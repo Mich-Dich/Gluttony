@@ -620,6 +620,7 @@ namespace GLT::editor {
         std::result<GLT::procmesh::geometry, std::string> made;
         std::option<GLT::render::mesh_asset>        mesh = std::none;
         std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> colliders = std::none; // its collider pieces as lines
         std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;  // what its world queries did, as lines
         u64                                         query_count = 0;
         bool                                        cancelled = false;
@@ -685,6 +686,7 @@ namespace GLT::editor {
         std::option<GLT::procmesh::geometry>        result = std::none;
         std::option<GLT::render::mesh_asset>        mesh = std::none;
         std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> colliders = std::none; // its collider pieces as lines
         std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;   // its world queries as lines
         u64                                         query_count = 0;
         std::string                                 error = default;
@@ -712,12 +714,14 @@ namespace GLT::editor {
         std::string                                 layout_seen = default;  // its layout by part when last looked at
         GLT::editor::mesh_preview                   preview = default;
         std::ecs::entity                            wire = std::ecs::entity::null();
+        std::ecs::entity                            collider_wire = std::ecs::entity::null();   // the collider pieces' lines
         std::ecs::entity                            scene = std::ecs::entity::null();   // the test world's lines
         std::ecs::entity                            asked = std::ecs::entity::null();   // the queries' lines
         GLT::procmesh::test_scene_kind              scene_shown = GLT::procmesh::test_scene_kind::none;
         bool                                        show_queries = true;
         u64                                         preview_result = 0;     // the result the preview's world shows
         bool                                        show_wire = true;
+        bool                                        show_colliders = true;  // the View draws the collider pieces
         GLT::editor::procmesh_sheet                 sheet = GLT::editor::procmesh_sheet::points;
         bool                                        close_request = false;
         bool                                        show_request = false;

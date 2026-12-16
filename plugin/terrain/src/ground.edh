@@ -1,0 +1,76 @@
+
+import std;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::ops;
+import field;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The terrain as a procedural mesh node, so a procedural mesh can be made to fit the ground it will stand on: a graph
+// shoots rays at it, scatters on it or shows it faintly (a ghost) while what it makes is placed on top. The plugin
+// registers it with the generators when it starts (GLT::procmesh::register_all)
+
+namespace terrain {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The ground a terrain::field with the same settings makes, as a grid of quads around the origin (a point per
+    // sample, so the heights are exactly the terrain's), with its normals; it has no colours, material or collider
+    // (the terrain draws and collides itself)
+    @GLT::procmesh::node{ .name = "terrain", .category = "Make", .description = "The ground of a terrain field" }
+    struct ground_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "The side of the square (m)" }
+        f32                                         size = 512.0;
+        @GLT::procmesh::parameter{ .tooltip = "Samples across (a multiple of 8, 16 to 2048)" }
+        u32                                         resolution = 256;
+        @GLT::procmesh::parameter{ .tooltip = "The ground's middle height (m)" }
+        f32                                         height = -5.5;
+        @GLT::procmesh::parameter{ .tooltip = "How far the hills rise and the valleys sink from the middle (m)" }
+        f32                                         relief = 3.5;
+        @GLT::procmesh::parameter{ .tooltip = "How wide the largest hills are (m)" }
+        f32                                         feature_size = 160.0;
+        @GLT::procmesh::parameter{ .tooltip = "Layers of noise, each half the size of the one before (1 to 10)" }
+        u32                                         octaves = 6;
+        @GLT::procmesh::parameter{ .tooltip = "How strong the smaller layers are: more is rougher (0.2 to 0.8)" }
+        f32                                         roughness = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "How much of the relief is sharp ridges instead of rolling hills (0 to 1)" }
+        f32                                         ridges = 0.35;
+        @GLT::procmesh::parameter{ .tooltip = "How much the valleys flatten into sandy plains (0 to 1)" }
+        f32                                         plains = 0.4;
+        @GLT::procmesh::parameter{ .tooltip = "Another number makes another terrain" }
+        u32                                         seed = 1;
+        @GLT::procmesh::parameter{ .tooltip = "The height the ground slopes down to at the square's edge (m)" }
+        f32                                         edge_height = -30.0;
+        @GLT::procmesh::parameter{ .tooltip = "How much of the square (from its edge inwards) slopes down to the edge height (0 to 0.5)" }
+        f32                                         edge_width = 0.2;
+        @GLT::procmesh::parameter{ .tooltip = "How far an island's coast is from the middle (m; 0: no island)" }
+        f32                                         island_radius = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "How high the island's top rises (m)" }
+        f32                                         island_height = 4.0;
+        @GLT::procmesh::parameter{ .tooltip = "How far the coast wanders in and out (0 to 1)" }
+        f32                                         coast_wander = 0.35;
+        @GLT::procmesh::parameter{ .tooltip = "How much of the relief shows on the island as hills (0 to 1)" }
+        f32                                         island_hills = 0.5;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The field `node`'s settings describe (its look and physics left as they are by default)
+    terrain::field field_of(terrain::ground_node& node);
+
+    // The ground of `f` as procedural geometry: a point per sample, a quad per cell, normals from the faces
+    GLT::procmesh::geometry ground_of(terrain::field& f);
+
+}

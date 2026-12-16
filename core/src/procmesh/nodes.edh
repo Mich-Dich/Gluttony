@@ -1,4 +1,5 @@
 import std;
+import physics::body;
 import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::solid;
@@ -966,6 +967,36 @@ namespace GLT::procmesh {
     }
 
     // ---- Solids ----
+
+    // Makes its input's polygons collider pieces (collider's mark_collider): not drawn, the entity's compound collider
+    @GLT::procmesh::node{ .name = "collider", .category = "Out", .description = "Polygons that become the collider, not drawn" }
+    struct collider_node {
+
+        @GLT::procmesh::input{ .tooltip = "What collides: polygons, best simple ones (simplify first); merge it into what the graph outputs" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Each piece as the box around it, its convex hull (moving bodies: a boat) or its triangles (still bodies only)" }
+        GLT::physics::piece_kind                    shape = GLT::physics::piece_kind::convex_hull;
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "Cuts each connected part into pieces in a grid of cells this big (m; 0: a piece per part), so a curved plate becomes nearly flat hulls" }
+        f32                                         cell = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Not 0: every polygon becomes a plate this thick behind it (m; below 0: the way it faces), cut into convex pieces, so holes, doors and openings stay open (shape and cell aside)" }
+        f32                                         thickness = 0.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Neighbouring polygons in one plane joined into one (ops' merge_flat): fewer, simpler polygons for colliders
+    @GLT::procmesh::node{ .name = "simplify", .category = "Edit", .description = "Joins flat neighbouring polygons into one" }
+    struct simplify_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry to make simpler" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 45.0, .tooltip = "How far two polygons' normals may differ to count as one plane (degrees)" }
+        f32                                         angle = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Drops the points where an outline goes on straight" }
+        bool                                        straight = true;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
 
     // A boolean of two shapes: what is inside both (intersect), inside either (union) or inside a and not b (difference);
     // an open b (a surface) cuts like a knife, b may be made convex hulls (solid's boolean, boolean_hulls)

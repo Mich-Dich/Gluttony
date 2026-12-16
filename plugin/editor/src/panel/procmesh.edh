@@ -100,6 +100,10 @@ namespace GLT::editor {
     // Lines through `points` (pairs) in one colour, and the lines of a recipe's world queries coloured by kind (terrain
     // green, rays orange, near blue, light yellow, water light blue)
     std::shared_ptr<GLT::render::geometry_data> colored_lines(std::span<std::math::vec3> points, std::math::vec4 color);
+
+
+    // The collider pieces of `g` as orange lines: a box's edges, a hull's edges, a mesh's triangles; none without pieces
+    std::option<std::shared_ptr<GLT::render::geometry_data>> collider_lines(GLT::procmesh::geometry& g);
     std::shared_ptr<GLT::render::geometry_data> query_lines(std::span<GLT::procmesh::query_trace> traces);
 
 

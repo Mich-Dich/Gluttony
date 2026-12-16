@@ -119,6 +119,15 @@ namespace GLT::procmesh {
     // Sets the primitive attribute "material" of `group` to `name` (the material slot the outputs give them)
     void set_material(mut GLT::procmesh::geometry& g, std::str group, std::str name);
 
+    // Which connected part each primitive of `g` is in (primitives sharing a point are one part), and how many parts
+    (std::darray<u32>, u32) parts_of(GLT::procmesh::geometry& g);
+
+    // Joins neighbouring polygons that lie in one plane (normals within `angle` degrees of the first one's, points off its
+    // plane no more than that angle bends over the way, the same primitive attributes and groups) into one polygon each, and with `straight` drops the points where their outline goes on straight. A
+    // flat region with a hole or touching itself at a point stays as it was. Outlines may then meet with T-junctions:
+    // for colliders and simpler copies, not for drawing smooth
+    void merge_flat(mut GLT::procmesh::geometry& g, f32 angle, bool straight);
+
     // The `nth` place (1: the nearest) where the ray from `origin` along `direction` meets a polygon of `g` (either side,
     // concave ones too), no farther than `reach` (0: any distance); none when it meets fewer
     std::option<GLT::procmesh::ray_hit_result> ray_hit(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 direction,

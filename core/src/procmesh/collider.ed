@@ -1,0 +1,423 @@
+import std;
+import physics::body;
+import procmesh::geometry;
+import procmesh::ops;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // `poly` cut by the plane where `axis` is `at`: what is below it and what is above it (either may be empty)
+    private (std::darray<std::math::vec3>, std::darray<std::math::vec3>) split_at(std::span<std::math::vec3> poly, u32 axis, f32 at) {
+
+        mut std::darray<std::math::vec3> below = default;
+        mut std::darray<std::math::vec3> above = default;
+        usize n = poly.length();
+        for (usize k : 0..n) {
+            std::math::vec3 a = poly[k];
+            std::math::vec3 b = poly[(k + 1) % n];
+            f32 da = a[cast<usize>(axis)] - at;
+            f32 db = b[cast<usize>(axis)] - at;
+            if (da <= 0.0) { below.push(a); }
+            if (da >= 0.0) { above.push(a); }
+            if ((da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0)) {
+                std::math::vec3 cross = a + (b - a) * (da / (da - db));
+                below.push(cross);
+                above.push(cross);
+            }
+        }
+        return (move below, move above);
+    }
+
+
+    // Whether the polygon `poly` (2D, counter-clockwise) bends nowhere inwards
+    private bool convex_2d(std::span<std::math::vec2> poly) {
+
+        usize n = poly.length();
+        if (n < 3) { return false; }
+        for (usize k : 0..n) {
+            std::math::vec2 a = poly[k];
+            std::math::vec2 b = poly[(k + 1) % n];
+            std::math::vec2 c = poly[(k + 2) % n];
+            f32 turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if (turn < -1.0e-7) { return false; }
+        }
+        return true;
+    }
+
+
+    // The polygon `poly` (2D, counter-clockwise, simple) as convex pieces, each a list of indices into it: ears clipped,
+    // then neighbouring pieces joined while they stay convex (Hertel and Mehlhorn)
+    private std::darray<std::darray<u32>> convex_pieces(std::span<std::math::vec2> poly) {
+
+        mut std::darray<std::darray<u32>> pieces = default;
+        usize n = poly.length();
+        if (GLT::procmesh::convex_2d(poly)) {
+            mut std::darray<u32> all = default;
+            for (usize k : 0..n) { all.push(cast::truncate<u32>(k)); }
+            pieces.push(move all);
+            return pieces;
+        }
+        // ear clipping
+        mut std::darray<u32> left = default;
+        for (usize k : 0..n) { left.push(cast::truncate<u32>(k)); }
+        mut usize guard = 0;
+        while (left.length() > 3 && guard < n * n + 10) {
+            guard += 1;
+            mut bool clipped = false;
+            usize m = left.length();
+            for (usize k : 0..m) {
+                std::math::vec2 a = poly[cast<usize>(left[(k + m - 1) % m])];
+                std::math::vec2 b = poly[cast<usize>(left[k])];
+                std::math::vec2 c = poly[cast<usize>(left[(k + 1) % m])];
+                f32 turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+                if (turn <= 1.0e-9) { continue; }
+                mut bool inside = false;
+                for (u32 j : left) {
+                    if (j == left[(k + m - 1) % m] || j == left[k] || j == left[(k + 1) % m]) { continue; }
+                    std::math::vec2 p = poly[cast<usize>(j)];
+                    f32 s1 = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+                    f32 s2 = (c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x);
+                    f32 s3 = (a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x);
+                    // (a point on the ear's edge doesn't stop it: long outlines have many in a line)
+                    f32 edge = 1.0e-9;
+                    if (s1 > edge && s2 > edge && s3 > edge) { inside = true; }
+                }
+                if (inside) { continue; }
+                pieces.push(std::darray<u32>::from([left[(k + m - 1) % m], left[k], left[(k + 1) % m]]));
+                _ = left.remove(k);
+                clipped = true;
+                break;
+            }
+            if (!clipped) { break; }
+        }
+        if (left.length() > 3) {
+            // what couldn't be clipped (an outline touching itself) as thin triangles of its own, never as one piece
+            // that would cover what lies between
+            for (usize k : 1..(left.length() - 1)) {
+                mut std::darray<std::math::vec2> tri = default;
+                tri.push(poly[cast<usize>(left[0])]);
+                tri.push(poly[cast<usize>(left[k])]);
+                tri.push(poly[cast<usize>(left[k + 1])]);
+                if (GLT::procmesh::convex_2d(tri.as_span())) { pieces.push(std::darray<u32>::from([left[0], left[k], left[k + 1]])); }
+            }
+        } else if (left.length() == 3) {
+            pieces.push(move left);
+        }
+        // join neighbours while the joined piece stays convex
+        mut bool joined = true;
+        while (joined) {
+            joined = false;
+            for (usize i : 0..pieces.length()) {
+                if (joined) { break; }
+                for (usize j : (i + 1)..pieces.length()) {
+                    if (joined) { break; }
+                    usize ni = pieces[i].length();
+                    usize nj = pieces[j].length();
+                    for (usize a : 0..ni) {
+                        if (joined) { break; }
+                        u32 p0 = pieces[i][a];
+                        u32 p1 = pieces[i][(a + 1) % ni];
+                        for (usize b : 0..nj) {
+                            if (pieces[j][b] != p1 || pieces[j][(b + 1) % nj] != p0) { continue; }
+                            // i from p1 round to p0, then j from p0 round to p1 (without the shared edge twice)
+                            mut std::darray<u32> merged = default;
+                            for (usize k : 0..ni) { merged.push(pieces[i][(a + 1 + k) % ni]); }
+                            for (usize k : 2..nj) { merged.push(pieces[j][(b + k) % nj]); }
+                            mut std::darray<std::math::vec2> at = default;
+                            for (u32 q : merged) { at.push(poly[cast<usize>(q)]); }
+                            if (GLT::procmesh::convex_2d(at.as_span())) {
+                                pieces[i] = move merged;
+                                _ = pieces.remove(j);
+                                joined = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return pieces;
+    }
+
+
+    // A plate under the face `face` (3D points), `thickness` behind it, as a closed prism of polygons in `out`
+    private void add_plate(mut GLT::procmesh::geometry& out, std::span<std::math::vec3> face, std::math::vec3 normal, f32 thickness, i32 id,
+        u32 group, GLT::procmesh::handle shape, GLT::procmesh::handle cells, GLT::procmesh::handle owner) {
+
+        usize n = face.length();
+        std::math::vec3 back = normal * (-thickness);
+        mut std::darray<u32> top = default;
+        mut std::darray<u32> bottom = default;
+        for (std::math::vec3 q : face) { top.push(out.add_point(q)); }
+        for (std::math::vec3 q : face) { bottom.push(out.add_point(q + back)); }
+        mut std::darray<std::darray<u32>> faces = default;
+        faces.push(top.clone());
+        mut std::darray<u32> under = default;
+        for (usize k : 0..n) { under.push(bottom[n - 1 - k]); }
+        faces.push(move under);
+        for (usize k : 0..n) {
+            usize j = (k + 1) % n;
+            faces.push(std::darray<u32>::from([top[j], top[k], bottom[k], bottom[j]]));
+        }
+        for (std::darray<u32>& f : faces) {
+            u32 prim = out.add_polygon(f.as_span());
+            out.set_in_group(group, prim, true);
+            out.set_i32(shape, prim, cast<i32>(cast<u8>(GLT::physics::piece_kind::convex_hull)));
+            out.set_i32(cells, prim, 0);
+            out.set_i32(owner, prim, id);
+        }
+    }
+
+
+    void mark_collider(mut GLT::procmesh::geometry& g, GLT::physics::piece_kind kind, f32 cell, f32 thickness) {
+
+        mut std::darray<bool> polygons = default;
+        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3); }
+        g.keep_primitives(polygons.as_span());
+        // each part its own id, from where it is (so parts of different marks differ)
+        (std::darray<u32> part, u32 parts) = GLT::procmesh::parts_of(g);
+        mut std::darray<std::math::aabb<f32>> boxes = default;
+        for (u32 k : 0..parts) { boxes.push(std::math::aabb<f32>::empty()); }
+        for (u32 p : 0..g.primitive_count()) {
+            for (u32 i : 0..g.size_of(p)) { boxes[cast<usize>(part[cast<usize>(p)])] = std::math::merge(boxes[cast<usize>(part[cast<usize>(p)])], g.positions[cast<usize>(g.point_of(p, i))]); }
+        }
+        mut std::darray<i32> ids = default;
+        for (u32 k : 0..parts) {
+            mut u64 key = 14695981039346656037;
+            std::math::aabb<f32> b = boxes[cast<usize>(k)];
+            std::array<f32, 6> sides = [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z];
+            for (f32 v : sides) { key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(v) })) *% 1099511628211; }
+            key = (key ^ cast<u64>(k)) *% 1099511628211;
+            key = (key ^ cast<u64>(g.primitive_count())) *% 1099511628211;
+            ids.push(cast::truncate<i32>(cast::truncate<u32>(key >> 33)));
+        }
+        // the polygons, cut along the grid, as a geometry of their own: positions and the marks
+        mut GLT::procmesh::geometry out = default;
+        u32 group = out.add_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+        GLT::procmesh::handle shape = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name, 0);
+        GLT::procmesh::handle cells = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name, 0);
+        GLT::procmesh::handle owner = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name, 0);
+        if (thickness != 0.0) {
+            // a plate per polygon: its convex pieces pushed behind it
+            for (u32 p : 0..g.primitive_count()) {
+                std::math::vec3 normal = g.primitive_normal(p);
+                if (std::math::length(normal) < 0.5) { continue; }
+                std::math::vec3 u = std::math::normalize_or_zero(std::math::cross(normal, if (normal.y.abs() < 0.9) { std::math::vec3::unit_y() } else { std::math::vec3::unit_x() }));
+                std::math::vec3 v = std::math::cross(normal, u);
+                mut std::darray<std::math::vec3> corners = default;
+                mut std::darray<std::math::vec2> flat = default;
+                for (u32 i : 0..g.size_of(p)) {
+                    std::math::vec3 q = g.positions[cast<usize>(g.point_of(p, i))];
+                    if (corners.length() > 0 && std::math::length(corners[corners.length() - 1] - q) < 1.0e-6) { continue; }
+                    corners.push(q);
+                    flat.push(std::math::vec2::make(std::math::dot(q, u), std::math::dot(q, v)));
+                }
+                if (corners.length() < 3) { continue; }
+                std::darray<std::darray<u32>> pieces = GLT::procmesh::convex_pieces(flat.as_span());
+                for (usize k : 0..pieces.length()) {
+                    mut std::darray<std::math::vec3> face = default;
+                    for (u32 i : pieces[k]) { face.push(corners[cast<usize>(i)]); }
+                    mut u64 key = 14695981039346656037;
+                    key = (key ^ cast<u64>(cast::truncate<u32>(ids[cast<usize>(part[cast<usize>(p)])]))) *% 1099511628211;
+                    key = (key ^ cast<u64>(p)) *% 1099511628211;
+                    key = (key ^ cast<u64>(k)) *% 1099511628211;
+                    GLT::procmesh::add_plate(mut out, face.as_span(), normal, thickness, cast::truncate<i32>(cast::truncate<u32>(key >> 33)),
+                        group, shape, cells, owner);
+                }
+            }
+            g = move out;
+            return;
+        }
+        for (u32 p : 0..g.primitive_count()) {
+            mut std::darray<std::math::vec3> whole = default;
+            for (u32 i : 0..g.size_of(p)) { whole.push(g.positions[cast<usize>(g.point_of(p, i))]); }
+            mut std::darray<std::darray<std::math::vec3>> pieces = default;
+            pieces.push(move whole);
+            if (cell > 0.0) {
+                for (u32 axis : 0..3) {
+                    mut std::darray<std::darray<std::math::vec3>> next = default;
+                    for (std::darray<std::math::vec3>& piece : pieces) {
+                        mut f32 low = 1.0e30;
+                        mut f32 high = -1.0e30;
+                        for (std::math::vec3 q : piece) {
+                            low = low.min(q[cast<usize>(axis)]);
+                            high = high.max(q[cast<usize>(axis)]);
+                        }
+                        mut std::darray<std::math::vec3> rest = piece.clone();
+                        mut f32 line = ((low / cell).floor() + 1.0) * cell;
+                        while (line < high - cell * 0.0001) {
+                            (std::darray<std::math::vec3> under, std::darray<std::math::vec3> over) = GLT::procmesh::split_at(rest.as_span(), axis, line);
+                            if (under.length() >= 3) { next.push(move under); }
+                            rest = move over;
+                            line += cell;
+                        }
+                        if (rest.length() >= 3) { next.push(move rest); }
+                    }
+                    pieces = move next;
+                }
+            }
+            for (std::darray<std::math::vec3>& piece : pieces) {
+                mut std::darray<u32> points = default;
+                mut std::math::vec3 middle = std::math::vec3::zero();
+                for (std::math::vec3 q : piece) {
+                    points.push(out.add_point(q));
+                    middle = middle + q;
+                }
+                middle = middle * (1.0 / cast::round<f32>(piece.length()));
+                u32 prim = out.add_polygon(points.as_span());
+                out.set_in_group(group, prim, true);
+                out.set_i32(shape, prim, cast<i32>(cast<u8>(kind)));
+                out.set_i32(owner, prim, ids[cast<usize>(part[cast<usize>(p)])]);
+                mut i32 at = 0;
+                if (cell > 0.0) {
+                    i32 x = cast::truncate<i32>((middle.x / cell).floor()) & 1023;
+                    i32 y = cast::truncate<i32>((middle.y / cell).floor()) & 1023;
+                    i32 z = cast::truncate<i32>((middle.z / cell).floor()) & 1023;
+                    at = 1 + ((x << 20) | (y << 10) | z);
+                }
+                out.set_i32(cells, prim, at);
+            }
+        }
+        // the pieces' polygons joined again where they meet (each part stays connected)
+        if (out.point_count() > 0) {
+            std::math::aabb<f32> all = out.bounds();
+            _ = GLT::procmesh::fuse(mut out, (std::math::length(all.max - all.min) * 1.0e-6).max(1.0e-7));
+        }
+        g = move out;
+    }
+
+
+    bool is_collider(GLT::procmesh::geometry& g, u32 p) {
+
+        return match (g.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group)) {
+            std::some(group) => g.in_group(group, p),
+            std::none => false,
+        };
+    }
+
+
+    std::darray<GLT::physics::collider_piece> colliders_of(GLT::procmesh::geometry& g) {
+
+        mut std::darray<GLT::physics::collider_piece> out = default;
+        std::option<u32> group = g.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+        if (group.is_none()) { return out; }
+        u32 marked = group.expect("found");
+        GLT::procmesh::handle shape = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name);
+        GLT::procmesh::handle cells = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name);
+        GLT::procmesh::handle owner = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name);
+        // the part each polygon was marked as, and its connected part now (a mirrored or copied part keeps its id but is a
+        // piece of its own)
+        (std::darray<u32> part, u32 part_count) = GLT::procmesh::parts_of(g);
+        // a piece per part, shape and cell, in the order their first polygons come
+        mut std::hash_map<u64, usize> piece_of = default;
+        mut std::darray<std::darray<u32>> polygons_of = default;
+        mut std::darray<u8> kinds = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.in_group(marked, p) || !g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            i32 kind = if (shape.valid()) { g.get_i32(shape, p) } else { 1 };
+            i32 at = if (cells.valid()) { g.get_i32(cells, p) } else { 0 };
+            u32 whose = if (owner.valid()) { cast::truncate<u32>(g.get_i32(owner, p)) } else { 0 };
+            mut u64 key = 14695981039346656037;
+            key = (key ^ cast<u64>(whose)) *% 1099511628211;
+            key = (key ^ cast<u64>(part[cast<usize>(p)])) *% 1099511628211;
+            key = (key ^ cast<u64>(cast::truncate<u32>(at))) *% 1099511628211;
+            key = (key ^ cast<u64>(cast::truncate<u32>(kind) & 3)) *% 1099511628211;
+            usize index = match (piece_of.get(key)) {
+                std::some(i) => i,
+                std::none => {
+                    usize i = polygons_of.length();
+                    _ = piece_of.insert(key, i);
+                    polygons_of.push(std::darray<u32>{});
+                    kinds.push(cast::truncate<u8>(cast::truncate<u32>(kind.clamp(0, 2))));
+                    i
+                },
+            };
+            polygons_of[index].push(p);
+        }
+        for (usize i : 0..polygons_of.length()) {
+            GLT::physics::piece_kind kind = if (kinds[i] == 0) { GLT::physics::piece_kind::box }
+                else if (kinds[i] == 2) { GLT::physics::piece_kind::mesh } else { GLT::physics::piece_kind::convex_hull };
+            mut GLT::physics::collider_piece piece = GLT::physics::collider_piece{ .kind = kind };
+            // the piece's points, each place once (in the order its polygons use them)
+            mut std::hash_map<u64, u32> local = default;
+            mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+            for (u32 p : polygons_of[i]) {
+                mut std::darray<u32> corners = default;
+                for (u32 k : 0..g.size_of(p)) {
+                    std::math::vec3 at = g.positions[cast<usize>(g.point_of(p, k))];
+                    u64 place = (cast<u64>(unsafe { cast::reinterpret<u32>(at.x) }) *% 73856093) ^ (cast<u64>(unsafe { cast::reinterpret<u32>(at.y) }) *% 19349663)
+                        ^ (cast<u64>(unsafe { cast::reinterpret<u32>(at.z) }) *% 83492791);
+                    u32 index = match (local.get(place)) {
+                        std::some(found) => found,
+                        std::none => {
+                            u32 added = cast::truncate<u32>(piece.points.length());
+                            _ = local.insert(place, added);
+                            piece.points.push(at);
+                            box = std::math::merge(box, at);
+                            added
+                        },
+                    };
+                    corners.push(index);
+                }
+                if (kind == GLT::physics::piece_kind::mesh) {
+                    // a fan per polygon (collider polygons are made flat and simple)
+                    for (usize k : 1..(corners.length() - 1)) {
+                        piece.indices.push(corners[0]);
+                        piece.indices.push(corners[k]);
+                        piece.indices.push(corners[k + 1]);
+                    }
+                }
+            }
+            if (kind == GLT::physics::piece_kind::box) {
+                piece.center = (box.min + box.max) * 0.5;
+                piece.half_extent = (box.max - box.min) * 0.5;
+                piece.points.clear();
+            }
+            out.push(move piece);
+        }
+        return out;
+    }
+
+
+    GLT::procmesh::geometry without_colliders(GLT::procmesh::geometry& g) {
+
+        mut GLT::procmesh::geometry out = g.clone();
+        std::option<u32> group = out.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+        if (group.is_none()) { return out; }
+        u32 marked = group.expect("found");
+        mut std::darray<bool> keep = default;
+        for (u32 p : 0..out.primitive_count()) { keep.push(!out.in_group(marked, p)); }
+        out.keep_primitives(keep.as_span());
+        return out;
+    }
+
+
+    GLT::physics::collider_parts collider_parts_of(GLT::procmesh::geometry& g, GLT::physics::piece_kind kind) {
+
+        std::darray<GLT::physics::collider_piece> marked = GLT::procmesh::colliders_of(g);
+        if (!marked.is_empty()) { return GLT::physics::collider_parts{ .pieces = move marked }; }
+        mut GLT::procmesh::geometry all = g.clone();
+        GLT::procmesh::mark_collider(mut all, kind, 0.0, 0.0);
+        return GLT::physics::collider_parts{ .pieces = GLT::procmesh::colliders_of(all) };
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

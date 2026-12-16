@@ -620,6 +620,232 @@ namespace GLT::procmesh {
     }
 
 
+    // The root of `p` in a union-find, the path made short on the way
+    private u32 part_root(mut std::darray<u32>& root, u32 p) {
+
+        mut u32 at = p;
+        while (root[cast<usize>(at)] != at) { at = root[cast<usize>(at)]; }
+        mut u32 walk = p;
+        while (root[cast<usize>(walk)] != at) {
+            u32 next = root[cast<usize>(walk)];
+            root[cast<usize>(walk)] = at;
+            walk = next;
+        }
+        return at;
+    }
+
+
+    (std::darray<u32>, u32) parts_of(GLT::procmesh::geometry& g) {
+
+        mut std::darray<u32> root = default;
+        for (u32 p : 0..g.point_count()) { root.push(p); }
+        for (u32 prim : 0..g.primitive_count()) {
+            if (g.size_of(prim) == 0) { continue; }
+            u32 first = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
+            for (u32 i : 1..g.size_of(prim)) {
+                u32 other = GLT::procmesh::part_root(mut root, g.point_of(prim, i));
+                if (other != first) { root[cast<usize>(other)] = first; }
+            }
+        }
+        mut std::darray<u32> index_of_root = default;
+        for (u32 p : 0..g.point_count()) { index_of_root.push(0xffffffff); }
+        mut std::darray<u32> part = default;
+        mut u32 count = 0;
+        for (u32 prim : 0..g.primitive_count()) {
+            if (g.size_of(prim) == 0) {
+                part.push(0);
+                continue;
+            }
+            u32 r = GLT::procmesh::part_root(mut root, g.point_of(prim, 0));
+            if (index_of_root[cast<usize>(r)] == 0xffffffff) {
+                index_of_root[cast<usize>(r)] = count;
+                count += 1;
+            }
+            part.push(index_of_root[cast<usize>(r)]);
+        }
+        return (move part, count);
+    }
+
+
+    // Whether primitives `a` and `b` of `g` have the same primitive attributes and groups
+    private bool alike(GLT::procmesh::geometry& g, u32 a, u32 b) {
+
+        for (GLT::procmesh::attribute& at : g.attributes) {
+            if (at.owner != GLT::procmesh::owner::primitive) { continue; }
+            if (at.kind == GLT::procmesh::attribute_kind::number) {
+                for (u32 k : 0..at.width) {
+                    if (at.numbers[cast<usize>(a * at.width + k)] != at.numbers[cast<usize>(b * at.width + k)]) { return false; }
+                }
+            } else if (at.integers[cast<usize>(a)] != at.integers[cast<usize>(b)]) {
+                return false;
+            }
+        }
+        for (u32 k : 0..cast::truncate<u32>(g.groups.length())) {
+            if (g.groups[cast<usize>(k)].owner != GLT::procmesh::owner::primitive) { continue; }
+            if (g.in_group(k, a) != g.in_group(k, b)) { return false; }
+        }
+        return true;
+    }
+
+
+    void merge_flat(mut GLT::procmesh::geometry& g, f32 angle, bool straight) {
+
+        u32 count = g.primitive_count();
+        if (count == 0) { return; }
+        f32 cos_most = (angle.max(0.0) * 0.017453292).cos();
+        std::math::aabb<f32> all = g.bounds();
+        f32 near = (std::math::length(all.max - all.min) * 0.00001).max(0.000001);
+        // the polygons along each edge
+        mut std::hash_map<u64, std::darray<u32>> along = default;
+        for (u32 p : 0..count) {
+            if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            u32 n = g.size_of(p);
+            for (u32 k : 0..n) {
+                u32 a = g.point_of(p, k);
+                u32 b = g.point_of(p, (k + 1) % n);
+                u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
+                match (along.get_mut(key)) {
+                    std::some(list) => list.push(p),
+                    std::none => { _ = along.insert(key, std::darray<u32>::from([p])); },
+                }
+            }
+        }
+        // regions grown from each polygon over edges shared by two polygons of its plane
+        mut std::darray<i64> region = default;
+        for (u32 p : 0..count) { region.push(-1); }
+        mut std::darray<std::darray<u32>> regions = default;
+        for (u32 seed : 0..count) {
+            if (region[cast<usize>(seed)] >= 0 || !g.is_closed(seed) || g.size_of(seed) < 3) { continue; }
+            std::math::vec3 normal = g.primitive_normal(seed);
+            std::math::vec3 middle = g.primitive_center(seed);
+            f32 plane = std::math::dot(normal, middle);
+            f32 bend = (angle.max(0.0) * 0.017453292).tan();
+            i64 id = cast::truncate<i64>(regions.length());
+            mut std::darray<u32> members = std::darray<u32>::from([seed]);
+            region[cast<usize>(seed)] = id;
+            mut usize next = 0;
+            while (next < members.length()) {
+                u32 p = members[next];
+                next += 1;
+                u32 n = g.size_of(p);
+                for (u32 k : 0..n) {
+                    u32 a = g.point_of(p, k);
+                    u32 b = g.point_of(p, (k + 1) % n);
+                    u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
+                    std::darray<u32>& sharing = along.get(key).expect("an edge");
+                    if (sharing.length() != 2) { continue; }
+                    u32 q = if (sharing[0] == p) { sharing[1] } else { sharing[0] };
+                    if (region[cast<usize>(q)] >= 0) { continue; }
+                    std::math::vec3 qn = g.primitive_normal(q);
+                    if (std::math::dot(qn, normal) < cos_most) { continue; }
+                    mut bool on_plane = true;
+                    for (u32 j : 0..g.size_of(q)) {
+                        // off the plane at most as far as the angle lets a surface bend over the way from the first face
+                        std::math::vec3 at = g.positions[cast<usize>(g.point_of(q, j))];
+                        f32 allowed = (std::math::length(at - middle) * bend).max(near.max(0.0001));
+                        if ((std::math::dot(normal, at) - plane).abs() > allowed) { on_plane = false; }
+                    }
+                    if (!on_plane || !GLT::procmesh::alike(g, seed, q)) { continue; }
+                    region[cast<usize>(q)] = id;
+                    members.push(q);
+                }
+            }
+            regions.push(move members);
+        }
+        // each region's outline: the edges of its polygons no other polygon of it has, followed around
+        mut std::darray<u32> vertex_from = default;
+        mut std::darray<u32> starts = default;
+        mut std::darray<u8> closed = default;
+        mut std::darray<u32> primitive_from = default;
+        mut std::darray<bool> done = default;
+        for (u32 p : 0..count) { done.push(false); }
+        for (std::darray<u32>& members : regions) {
+            if (members.length() < 2) { continue; }
+            mut std::hash_map<u64, u32> inside = default;           // edge → how often the region has it
+            for (u32 p : members) {
+                u32 n = g.size_of(p);
+                for (u32 k : 0..n) {
+                    u32 a = g.point_of(p, k);
+                    u32 b = g.point_of(p, (k + 1) % n);
+                    u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
+                    u32 seen = inside.get(key).value_or(0);
+                    _ = inside.insert(key, seen + 1);
+                }
+            }
+            mut std::hash_map<u32, u32> next_of = default;          // outline point → the one after it
+            mut std::hash_map<u32, u32> vertex_at = default;        // outline point → a vertex of it (its attributes)
+            mut bool simple = true;
+            mut u32 first = 0;
+            mut u32 edges = 0;
+            for (u32 p : members) {
+                u32 n = g.size_of(p);
+                for (u32 k : 0..n) {
+                    u32 a = g.point_of(p, k);
+                    u32 b = g.point_of(p, (k + 1) % n);
+                    u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
+                    if (inside.get(key).expect("counted") != 1) { continue; }
+                    if (next_of.get(a).is_some()) { simple = false; }
+                    _ = next_of.insert(a, b);
+                    _ = vertex_at.insert(a, g.first_vertex(p) + k);
+                    first = a;
+                    edges += 1;
+                }
+            }
+            if (!simple || edges < 3) { continue; }
+            mut std::darray<u32> outline = default;
+            mut u32 at = first;
+            while (outline.length() <= cast<usize>(edges)) {
+                outline.push(at);
+                match (next_of.get(at)) {
+                    std::some(b) => { at = b; },
+                    std::none => { simple = false; break; },
+                }
+                if (at == first) { break; }
+            }
+            // one loop through every outline edge (no hole)
+            if (!simple || at != first || outline.length() != cast<usize>(edges)) { continue; }
+            if (straight) {
+                mut std::darray<u32> kept = default;
+                usize n = outline.length();
+                for (usize k : 0..n) {
+                    std::math::vec3 before = g.positions[cast<usize>(outline[(k + n - 1) % n])];
+                    std::math::vec3 here = g.positions[cast<usize>(outline[k])];
+                    std::math::vec3 after = g.positions[cast<usize>(outline[(k + 1) % n])];
+                    std::math::vec3 d1 = std::math::normalize_or_zero(here - before);
+                    std::math::vec3 d2 = std::math::normalize_or_zero(after - here);
+                    if (std::math::dot(d1, d2) < 0.99995) { kept.push(outline[k]); }
+                }
+                if (kept.length() >= 3) { outline = move kept; }
+            }
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            for (u32 point : outline) { vertex_from.push(vertex_at.get(point).expect("an outline point")); }
+            closed.push(1);
+            primitive_from.push(members[0]);
+            for (u32 p : members) { done[cast<usize>(p)] = true; }
+        }
+        if (starts.is_empty()) { return; }
+        // the polygons that weren't joined stay as they are, before the joined ones
+        mut std::darray<u32> all_from = default;
+        mut std::darray<u32> all_starts = default;
+        mut std::darray<u8> all_closed = default;
+        mut std::darray<u32> all_primitives = default;
+        for (u32 p : 0..count) {
+            if (done[cast<usize>(p)]) { continue; }
+            all_starts.push(cast::truncate<u32>(all_from.length()));
+            for (u32 k : 0..g.size_of(p)) { all_from.push(g.first_vertex(p) + k); }
+            all_closed.push(if (g.is_closed(p)) { 1 } else { 0 });
+            all_primitives.push(p);
+        }
+        u32 base = cast::truncate<u32>(all_from.length());
+        for (u32 v : vertex_from) { all_from.push(v); }
+        for (u32 s : starts) { all_starts.push(base + s); }
+        for (u8 c : closed) { all_closed.push(c); }
+        for (u32 p : primitive_from) { all_primitives.push(p); }
+        g.rebuild_primitives(all_from.as_span(), all_starts.as_span(), all_closed.as_span(), all_primitives.as_span());
+        g.remove_unused_points();
+    }
+
+
     std::option<GLT::procmesh::ray_hit_result> ray_hit(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 direction,
         f32 reach, u32 nth) {
 

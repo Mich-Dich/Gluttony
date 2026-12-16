@@ -77,6 +77,7 @@ namespace GLT::procmesh {
         box,                                        // a box around the mesh
         convex_hull,                                // around the mesh's points
         mesh,                                       // its triangles (still bodies only)
+        recipe,                                     // the pieces its collider nodes made (a compound), else its hull
     }
 
 
@@ -90,6 +91,7 @@ namespace GLT::procmesh {
         u64                                         recipe_version = 0;     // the recipe file's version it was built with
         u64                                         version = 0;            // counts its builds (entities follow it)
         std::darray<GLT::procmesh::socket>          sockets = default;
+        std::darray<GLT::physics::collider_piece>   colliders = default;    // the pieces of its collider polygons
         GLT::render::mesh_bounds                    bounds = default;
         std::darray<std::string>                    slots = default;        // its mesh's material slots, by name
         std::string                                 problem = default;      // why the last build failed ("" when it didn't)
@@ -108,6 +110,7 @@ namespace GLT::procmesh {
         u64                                         recipe_version = 0;
         std::result<GLT::render::mesh_asset, std::string> made;
         std::darray<GLT::procmesh::socket>          sockets = default;
+        std::darray<GLT::physics::collider_piece>   colliders = default;
         std::darray<std::math::aabb<f32>>           reads = default;
         u64                                         content = 0;
     }
@@ -198,10 +201,10 @@ namespace GLT::procmesh {
     std::string baked_path(std::str recipe_path, u64 key);
 
 
-    // Writes `mesh` as the content's .gmesh at `path` (replacing what is there) and `sockets` beside it
-    // (<path>.sockets); the mesh's id
+    // Writes `mesh` as the content's .gmesh at `path` (replacing what is there), `sockets` beside it (<path>.sockets) and
+    // the collider pieces `colliders` (<path>.colliders); the mesh's id
     std::result<std::uuid, std::string> write_baked(mut std::asset::registry& assets, std::str path,
-        GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets);
+        GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets, std::span<GLT::physics::collider_piece> colliders);
 
 
     // Bakes every ready variant of the recipe at `recipe_path` (the ones the entities use); how many
@@ -215,6 +218,18 @@ namespace GLT::procmesh {
 
     // The sockets written beside a baked mesh at `path`; none when there is no such file
     std::darray<GLT::procmesh::socket> read_sockets(std::asset::registry& assets, std::str path);
+
+
+    // The collider pieces written beside a baked mesh at `path`; none when there is no such file
+    std::darray<GLT::physics::collider_piece> read_colliders(std::asset::registry& assets, std::str path);
+
+
+    // A collider piece as a line of a .colliders file (box: its centre and half extent; hull: its points; mesh: its
+    // points, then its indices after a '|') and back
+    std::string collider_line(GLT::physics::collider_piece& piece);
+
+
+    std::option<GLT::physics::collider_piece> collider_of_line(std::str line);
 
 
     // The world's changes since the last pass in boxes, kept track of in its world_watch (the first call takes stock

@@ -499,6 +499,68 @@ void interpolated() {
 }
 
 
+void compound_pieces() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+
+    // a still floor of two pieces: a box and a triangle mesh (a mesh piece keeps it still)
+    mut GLT::physics::collider_parts floor = default;
+    floor.pieces.push(GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::box, .center = std::math::vec3::make(-2.0, -0.5, 0.0),
+        .half_extent = std::math::vec3::make(2.0, 0.5, 4.0) });
+    mut GLT::physics::collider_piece sheet = GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::mesh };
+    sheet.points.push(std::math::vec3::make(0.0, 0.0, -4.0));
+    sheet.points.push(std::math::vec3::make(0.0, 0.0, 4.0));
+    sheet.points.push(std::math::vec3::make(4.0, 0.0, 4.0));
+    sheet.points.push(std::math::vec3::make(4.0, 0.0, -4.0));
+    std::array<u32, 6> corners = [0, 1, 2, 0, 2, 3];
+    for (u32 i : corners) { sheet.indices.push(i); }
+    floor.pieces.push(move sheet);
+    std::ecs::entity ground = world.spawn(GLT::render::transform{},
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::compound }, move floor, GLT::physics::rigid_body{});
+    // a dynamic body of two convex hulls (a plate and a post on it), falling onto the mesh half
+    mut GLT::physics::collider_parts shape = default;
+    mut GLT::physics::collider_piece plate = GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::convex_hull };
+    mut GLT::physics::collider_piece post = GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::convex_hull };
+    std::array<f32, 2> sides = [-0.5, 0.5];
+    for (f32 x : sides) {
+        for (f32 z : sides) {
+            plate.points.push(std::math::vec3::make(x, 0.0, z));
+            plate.points.push(std::math::vec3::make(x, 0.1, z));
+            post.points.push(std::math::vec3::make(x * 0.2, 0.1, z * 0.2));
+            post.points.push(std::math::vec3::make(x * 0.2, 1.0, z * 0.2));
+        }
+    }
+    shape.pieces.push(move plate);
+    shape.pieces.push(move post);
+    std::ecs::entity thing = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(2.0, 2.0, 0.0)) },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::compound }, move shape, GLT::physics::rigid_body{});
+    run(mut sim, mut world, mut events, 3.0);
+    run_time check (sim.has_body(ground) && sim.has_body(thing)) else "both have bodies";
+    run_time check ((height_of(world, ground)).abs() < 0.001) else "a mesh piece keeps the ground still (its rigid body is dynamic)";
+    f32 y = height_of(world, thing);
+    std::println(f"the compound rests at {y}");
+    run_time check (y.abs() < 0.05) else "it rests on the mesh piece";
+    std::option<GLT::physics::hit> on_box = sim.cast_ray(GLT::physics::ray{
+        .origin = std::math::vec3<f64>::make(-2.0, 10.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0)
+    });
+    run_time check (on_box.is_some() && on_box.expect("a hit").point.y.abs() < 0.01) else "the box piece is there too";
+
+    // new pieces: the body is made again (the box is taken away: the ray goes through)
+    world.get_mut<GLT::physics::collider_parts>(ground).pieces.remove(0);
+    world.update();
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    std::option<GLT::physics::hit> gone = sim.cast_ray(GLT::physics::ray{
+        .origin = std::math::vec3<f64>::make(-2.0, 10.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0)
+    });
+    run_time check (gone.is_none()) else "the box piece is gone";
+}
+
+
 i32 main() {
 
     falls_and_rests();
@@ -507,6 +569,7 @@ i32 main() {
     step_hooks();
     mass_properties();
     hull_and_height_field();
+    compound_pieces();
     joints();
     interpolated();
     std::println("physics: all passed");

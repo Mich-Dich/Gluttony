@@ -149,6 +149,64 @@ namespace physics_plugin {
 
 
     // The heights of `h` told apart from others (FNV-1a style, a 32-bit word at a time: the size and the heights' bits)
+    // The pieces of a compound collider as one shape; pieces Jolt can't make (a hull of points on one plane) are left out
+    private std::result<jolt::shape, jolt::error> parts_shape(GLT::physics::collider_parts& parts, std::math::vec3 offset,
+        std::math::vec3 scale) {
+
+        mut std::darray<jolt::shape> made = default;
+        mut std::darray<std::math::vec3> places = default;
+        mut usize skipped = 0;
+        for (GLT::physics::collider_piece& piece : parts.pieces) {
+            mut std::darray<std::math::vec3> points = default;
+            for (std::math::vec3 p : piece.points) { points.push((p + offset) * scale); }
+            std::result<jolt::shape, jolt::error> one = match (piece.kind) {
+                GLT::physics::piece_kind::box => {
+                    std::math::vec3 half = std::math::max(piece.half_extent * scale, 0.005);
+                    f32 smallest = half.x.min(half.y).min(half.z);
+                    jolt::shape::make(jolt::box{ .half_extent = half, .convex_radius = (smallest * 0.5).min(0.05) })
+                },
+                GLT::physics::piece_kind::convex_hull => jolt::shape::make(jolt::convex_hull{ .points = points.as_span() }),
+                GLT::physics::piece_kind::mesh => jolt::shape::make(jolt::mesh{ .vertices = points.as_span(), .indices = piece.indices.as_span() }),
+            };
+            match (move one) {
+                std::ok(s) => {
+                    made.push(move s);
+                    places.push(if (piece.kind == GLT::physics::piece_kind::box) { (piece.center + offset) * scale } else { std::math::vec3::zero() });
+                },
+                std::error(_) => { skipped += 1; },
+            }
+        }
+        if (skipped > 0) { std::log::warn(f"physics: {skipped} of {parts.pieces.length()} collider pieces left out (too flat or too few points)"); }
+        if (made.is_empty()) { return std::error(jolt::error{ .message = std::string::from("the collider_parts have no piece") }); }
+        mut std::darray<jolt::part> joined = default;
+        for (usize i : 0..made.length()) {
+            joined.push(jolt::part{ .shape = made[i], .position = places[i], .rotation = std::math::quat::identity() });
+        }
+        return jolt::shape::make(jolt::compound{ .parts = joined.as_span() });
+    }
+
+
+    // A key of a compound collider's pieces (they changed when it differs)
+    private u64 parts_key(GLT::physics::collider_parts& parts) {
+
+        mut u64 key = 14695981039346656037;
+        for (GLT::physics::collider_piece& piece : parts.pieces) {
+            key = (key ^ cast<u64>(cast<u8>(piece.kind))) *% 1099511628211;
+            std::array<f32, 6> box = [piece.center.x, piece.center.y, piece.center.z, piece.half_extent.x, piece.half_extent.y, piece.half_extent.z];
+            for (f32 v : box) {
+                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(v) })) *% 1099511628211;
+            }
+            for (std::math::vec3 p : piece.points) {
+                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.x) })) *% 1099511628211;
+                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.y) })) *% 1099511628211;
+                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.z) })) *% 1099511628211;
+            }
+            for (u32 i : piece.indices) { key = (key ^ cast<u64>(i)) *% 1099511628211; }
+        }
+        return key | 1;
+    }
+
+
     private u64 heights_key(GLT::physics::height_field& h) {
 
         mut u64 key = 14695981039346656037;
@@ -257,7 +315,7 @@ namespace physics_plugin {
 
     std::result<jolt::shape, jolt::error> shape_of(GLT::physics::collider& c, std::math::vec3 scale,
         std::option<GLT::render::geometry_data&> geometry, std::option<GLT::physics::height_field&> heights,
-        std::option<GLT::physics::rigid_body&> rigid) {
+        std::option<GLT::physics::collider_parts&> parts, std::option<GLT::physics::rigid_body&> rigid) {
 
         f32 across = scale.x.max(scale.z);
         f32 most = across.max(scale.y);
@@ -294,8 +352,12 @@ namespace physics_plugin {
                 std::some(g) => physics_plugin::hull_shape(g, c.offset, scale)?,
                 std::none => return std::error(jolt::error{ .message = std::string::from("the entity has no geometry") }),
             },
+            GLT::physics::shape_kind::compound => match (parts) {
+                std::some(p) => physics_plugin::parts_shape(p, c.offset, scale)?,
+                std::none => return std::error(jolt::error{ .message = std::string::from("the entity has no collider_parts") }),
+            },
         };
-        bool moved = std::math::length(c.offset) != 0.0 && c.shape != GLT::physics::shape_kind::convex_hull;
+        bool moved = std::math::length(c.offset) != 0.0 && c.shape != GLT::physics::shape_kind::convex_hull && c.shape != GLT::physics::shape_kind::compound;
         jolt::shape placed = if (moved) { base.moved(c.offset * scale, std::math::quat::identity())? } else { move base };
         std::math::vec3 shift = match (rigid) {
             std::some(r) => r.center_of_mass_offset * scale,
@@ -592,6 +654,11 @@ namespace physics_plugin {
             std::ecs::filter changed = std::ecs::filter::make().changed<GLT::physics::height_field>().since(heights_tick.max(1) - 1);
             world.each(changed, [mut &reshaped](std::ecs::entity e, GLT::physics::height_field& h) { _ = reshaped.insert(e, true); });
             heights_tick = world.tick();
+            // compound colliders whose pieces changed since the last pass
+            mut std::hash_map<std::ecs::entity, bool> regrouped = default;
+            std::ecs::filter pieces_changed = std::ecs::filter::make().changed<GLT::physics::collider_parts>().since(parts_tick.max(1) - 1);
+            world.each(pieces_changed, [mut &regrouped](std::ecs::entity e, GLT::physics::collider_parts& p) { _ = regrouped.insert(e, true); });
+            parts_tick = world.tick();
 
             mut bool added = false;
             for (std::ecs::entity e : colliding) {
@@ -616,7 +683,8 @@ namespace physics_plugin {
                         bool from_points = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::convex_hull;
                         bool rebuilt = record.collider != c || !physics_plugin::same_rigid(record.rigid, rigid) ||
                             std::math::length(record.scale - at.scale) > 0.0001 || (from_points && record.geometry != geometry) ||
-                            (c.shape == GLT::physics::shape_kind::height_field && heights_changed(world, e, record.heights, reshaped));
+                            (c.shape == GLT::physics::shape_kind::height_field && heights_changed(world, e, record.heights, reshaped)) ||
+                            (c.shape == GLT::physics::shape_kind::compound && parts_changed(world, e, record.parts, regrouped));
                         if (rebuilt) {
                             GLT::physics::velocity kept = GLT::physics::velocity{
                                 .linear = physics.linear_velocity(record.body),
@@ -654,6 +722,17 @@ namespace physics_plugin {
         }
 
 
+        // Whether `e`'s collider pieces differ from those its body was made from (`made`: their key, 0 without)
+        bool parts_changed(std::ecs::world& world, std::ecs::entity e, u64 made,
+            std::hash_map<std::ecs::entity, bool>& regrouped) {
+
+            match (world.find<GLT::physics::collider_parts>(e)) {
+                std::some(p) => return made == 0 || (regrouped.contains(e) && physics_plugin::parts_key(p) != made),
+                std::none => return made != 0,
+            }
+        }
+
+
         // The body of `e` made again from its components (none: it has no body, e.g. a mesh without geometry yet)
         void build(mut std::ecs::world& world, std::ecs::entity e, std::option<GLT::physics::velocity> velocity_from) mut {
 
@@ -674,12 +753,27 @@ namespace physics_plugin {
                 std::some(h) => if (c.shape == GLT::physics::shape_kind::height_field) { physics_plugin::heights_key(h) } else { 0 },
                 std::none => 0,
             };
+            std::option<GLT::physics::collider_parts&> parts = world.find<GLT::physics::collider_parts>(e);
+            u64 parts_key = match (parts) {
+                std::some(p) => if (c.shape == GLT::physics::shape_kind::compound) { physics_plugin::parts_key(p) } else { 0 },
+                std::none => 0,
+            };
+            mut bool with_mesh = false;
+            match (parts) {
+                std::some(p) => {
+                    for (GLT::physics::collider_piece& piece : p.pieces) {
+                        if (piece.kind == GLT::physics::piece_kind::mesh) { with_mesh = true; }
+                    }
+                },
+                std::none => {},
+            }
             std::option<GLT::physics::rigid_body&> moving = world.find<GLT::physics::rigid_body>(e);
-            jolt::shape shape = match (physics_plugin::shape_of(c, at.scale, geometry, heights, moving)) {
+            jolt::shape shape = match (physics_plugin::shape_of(c, at.scale, geometry, heights, parts, moving)) {
                 std::ok(s) => move s,
                 std::error(err) => {
                     // a mesh whose geometry isn't there yet comes later; anything else is a mistake
-                    if (c.shape != GLT::physics::shape_kind::mesh && c.shape != GLT::physics::shape_kind::convex_hull) {
+                    if (c.shape != GLT::physics::shape_kind::mesh && c.shape != GLT::physics::shape_kind::convex_hull &&
+                        !(c.shape == GLT::physics::shape_kind::compound && parts.is_none())) {
                         std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
                     }
                     return;
@@ -687,7 +781,8 @@ namespace physics_plugin {
             };
             jolt::motion motion = physics_plugin::motion_of(rigid);
             // meshes and height fields are only for still bodies in Jolt
-            bool only_still = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::height_field;
+            bool only_still = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::height_field ||
+                (c.shape == GLT::physics::shape_kind::compound && with_mesh);
             jolt::motion made = if (only_still) { jolt::motion::still } else { motion };
             GLT::physics::rigid_body r = rigid.clone().value_or(GLT::physics::rigid_body{});
             GLT::physics::velocity v = velocity_from.value_or(GLT::physics::velocity{});
@@ -727,7 +822,8 @@ namespace physics_plugin {
                 .placed = placed,
                 .previous = placed,
                 .geometry = key,
-                .heights = heights_key
+                .heights = heights_key,
+                .parts = parts_key
             });
         }
 
@@ -1019,6 +1115,7 @@ namespace physics_plugin {
         bool                                                            running_pass = false;
         u32                                                             taken = 0;            // steps of this pass
         u32                                                             heights_tick = 0;     // the world's tick at the last pass
+        u32                                                             parts_tick = 0;       // the same for collider_parts
     }
 
     // CLASS PUBLIC ====================================================================================================

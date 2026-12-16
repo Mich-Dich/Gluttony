@@ -28,7 +28,18 @@ namespace terrain {
         f32 ridged = folded * folded * 2.0 - 1.0;
         mut f32 shape = hills + (ridged - hills) * f.ridges.clamp(0.0, 1.0);
         if (shape < 0.0) { shape *= 1.0 - 0.75 * f.plains.clamp(0.0, 1.0); }
-        f32 ground = f.height + f.relief * shape;
+        mut f32 ground = f.height + f.relief * shape;
+
+        // an island: a dome whose coast (where it meets the entity's height) wanders in and out, with the relief on it as
+        // hills that fade out towards the coast
+        if (f.island_radius > 0.0) {
+            std::math::vec2 at = std::math::vec2::make(x, z);
+            f32 wobble = terrain::layered(at / (f.island_radius * 0.8), 3, 0.5, f.seed +% 211);
+            f32 reach = f.island_radius * (1.0 + f.coast_wander.clamp(0.0, 1.0) * 0.6 * wobble);
+            f32 s = std::math::length(at) / reach.max(1.0);
+            f32 bumps = (ground - f.height) * f.island_hills.clamp(0.0, 1.0) * (1.0 - s).clamp(0.0, 1.0);
+            ground = ground.max(f.island_height * (1.0 - s * s) + bumps);
+        }
 
         // towards the edge the ground slopes down, so the square ends in deep water and not at a cliff
         f32 width = f.edge_width.clamp(0.0, 0.5);
@@ -128,7 +139,9 @@ namespace terrain {
 
         return a.size == b.size && a.resolution == b.resolution && a.height == b.height && a.relief == b.relief &&
             a.feature_size == b.feature_size && a.octaves == b.octaves && a.roughness == b.roughness && a.ridges == b.ridges &&
-            a.plains == b.plains && a.seed == b.seed && a.edge_height == b.edge_height && a.edge_width == b.edge_width;
+            a.plains == b.plains && a.seed == b.seed && a.edge_height == b.edge_height && a.edge_width == b.edge_width &&
+            a.island_radius == b.island_radius && a.island_height == b.island_height && a.coast_wander == b.coast_wander &&
+            a.island_hills == b.island_hills;
     }
 
 }

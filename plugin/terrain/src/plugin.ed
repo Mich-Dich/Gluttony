@@ -6,6 +6,8 @@ import engine::render::material;
 import engine::physics::body;
 import engine::inspect::registry;
 import field;
+import ground;
+import engine::procmesh::recipe;
 
 
 
@@ -13,7 +15,8 @@ import field;
 
 // The terrain plugin, an extension: an entity with a terrain::field ("Field" in the Inspector) and a transform gets the
 // field's mesh (drawn with the standard material, coloured by its vertices) and, with `collide`, a still height field
-// collider from the same heights, made again whenever the field changes. Like the water plugin it builds in the
+// collider from the same heights, made again whenever the field changes. Procedural meshes get the node "terrain"
+// (ground.edh), the same ground as geometry, to fit what they make onto it. Like the water plugin it builds in the
 // engine's plugin folder or in a project's (README.md).
 //
 // GLT_TERRAIN_DEMO=1 gives a session's world without a terrain::field one (a test hook)
@@ -87,6 +90,7 @@ namespace terrain {
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
             GLT::inspect::register_component<terrain::field>(mut ctx.services.inspectors);
+            GLT::procmesh::register_all(mut ctx.services.generators);
             demo = match (std::env::variable("GLT_TERRAIN_DEMO")) {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,

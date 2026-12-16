@@ -10,8 +10,8 @@ import procmesh::geometry;
 // outside) are kept: the algorithm of csg.js by Evan Wallace (MIT, licenses/LICENSE-csg-js.txt), written anew in Edax.
 //
 // The shapes should be closed (every edge shared by two faces) and face outwards; open ones give holes where they
-// don't close. Kept are the positions, the texture coordinates (uv, vertex or point) and each primitive's material and
-// colour (Cd); a face the other shape only passes by comes out whole, the pieces of a cut one are convex polygons, points
+// don't close. Kept are the positions, the texture coordinates (uv, vertex or point), each primitive's material and
+// colour (Cd) and whether it is a collider piece (procmesh::collider); a face the other shape only passes by comes out whole, the pieces of a cut one are convex polygons, points
 // in the same place are fused. Cuts leave T-junctions (a point of
 // one face lying on an edge of another): the mesh is closed in volume but not edge by edge. Normals come after
 // (procmesh::ops normals).

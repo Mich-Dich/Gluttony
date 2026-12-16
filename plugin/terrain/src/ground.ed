@@ -1,0 +1,65 @@
+
+import std;
+import engine::procmesh::geometry;
+import engine::procmesh::recipe;
+import engine::procmesh::ops;
+import field;
+
+
+
+namespace terrain {
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct ground_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return terrain::ground_of(terrain::field_of(this));
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    terrain::field field_of(terrain::ground_node& node) {
+
+        return terrain::field{
+            .size = node.size,
+            .resolution = node.resolution,
+            .height = node.height,
+            .relief = node.relief,
+            .feature_size = node.feature_size,
+            .octaves = node.octaves,
+            .roughness = node.roughness,
+            .ridges = node.ridges,
+            .plains = node.plains,
+            .seed = node.seed,
+            .edge_height = node.edge_height,
+            .edge_width = node.edge_width,
+            .island_radius = node.island_radius,
+            .island_height = node.island_height,
+            .coast_wander = node.coast_wander,
+            .island_hills = node.island_hills,
+        };
+    }
+
+
+    GLT::procmesh::geometry ground_of(terrain::field& f) {
+
+        terrain::heights h = terrain::heights_of(f);
+        u32 cells = h.side - 1;
+        f32 side = h.spacing * cast::round<f32>(cells);
+        mut GLT::procmesh::geometry g = GLT::procmesh::grid(std::math::vec2::make(side, side), cells, cells);
+        f32 start = -side * 0.5;
+        usize n = cast<usize>(h.side);
+        for (usize p : 0..g.positions.length()) {
+            std::math::vec3 at = g.positions[p];
+            usize x = cast::truncate<usize>(std::math::floor((at.x - start) / h.spacing + 0.5)).min(n - 1);
+            usize z = cast::truncate<usize>(std::math::floor((at.z - start) / h.spacing + 0.5)).min(n - 1);
+            g.positions[p] = std::math::vec3::make(at.x, h.values[z * n + x], at.z);
+        }
+        GLT::procmesh::normals(mut g, 180.0);
+        return g;
+    }
+
+}

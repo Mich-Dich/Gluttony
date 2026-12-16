@@ -37,6 +37,7 @@ namespace physics_plugin {
         jolt::placement                             previous = default;  // the body before the last step
         u64                                         geometry = 0;        // a mesh or hull collider's geometry when made
         u64                                         heights = 0;         // a height field collider's heights when made
+        u64                                         parts = 0;           // a compound collider's pieces when made
         bool                                        between = false;     // its transform shows it between two steps
     }
 
@@ -80,10 +81,10 @@ namespace physics_plugin {
     physics_plugin::entity_place place_of(std::ecs::world& world, std::ecs::entity e);
 
     // The shape of `c` for an entity scaled by `scale`: a mesh or hull collider takes the points of `geometry`, a
-    // height field collider `heights`; `rigid` moves its center of mass
+    // height field collider `heights`, a compound collider the pieces of `parts`; `rigid` moves its center of mass
     std::result<jolt::shape, jolt::error> shape_of(GLT::physics::collider& c, std::math::vec3 scale,
         std::option<GLT::render::geometry_data&> geometry, std::option<GLT::physics::height_field&> heights,
-        std::option<GLT::physics::rigid_body&> rigid);
+        std::option<GLT::physics::collider_parts&> parts, std::option<GLT::physics::rigid_body&> rigid);
 
     // TEMPLATE DECLARATION ============================================================================================
 

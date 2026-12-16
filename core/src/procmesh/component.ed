@@ -10,6 +10,7 @@ import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::nodes;
 import procmesh::output;
+import procmesh::collider;
 import procmesh::world;
 import procmesh::graph;
 
@@ -235,6 +236,7 @@ namespace GLT::procmesh {
                         v.ready = true;
                         v.version = version;
                         v.sockets = std::take(mut r.sockets);
+                        v.colliders = std::take(mut r.colliders);
                         v.bounds = bounds;
                         v.slots = move slot_names;
                         v.content = r.content;
@@ -350,6 +352,7 @@ namespace GLT::procmesh {
             match (made) {
                 std::ok(g) => {
                     out.sockets = GLT::procmesh::sockets_of(g);
+                    out.colliders = GLT::procmesh::colliders_of(g);
                     out.made = match (GLT::procmesh::to_mesh(g)) {
                         std::ok(mesh) => match (lods) {
                             std::some(x) => match ((*x.inner).build_lods(*mesh.data, GLT::render::lod_settings{})) {
@@ -428,6 +431,22 @@ namespace GLT::procmesh {
                 },
                 GLT::physics::shape_kind::mesh => std::math::aabb<f32>::empty(),
                 GLT::physics::shape_kind::convex_hull => std::math::aabb<f32>::empty(),
+                GLT::physics::shape_kind::compound => match (world.find<GLT::physics::collider_parts>(e)) {
+                    std::some(parts) => {
+                        mut std::math::aabb<f32> all = std::math::aabb<f32>::empty();
+                        for (GLT::physics::collider_piece& piece : parts.pieces) {
+                            if (piece.kind == GLT::physics::piece_kind::box) {
+                                all = GLT::procmesh::merged_box(all, std::math::aabb<f32>{ .min = c.offset + piece.center - piece.half_extent,
+                                    .max = c.offset + piece.center + piece.half_extent });
+                            }
+                            for (std::math::vec3 q : piece.points) {
+                                all = GLT::procmesh::merged_box(all, std::math::aabb<f32>{ .min = c.offset + q, .max = c.offset + q });
+                            }
+                        }
+                        all
+                    },
+                    std::none => std::math::aabb<f32>::empty(),
+                },
                 _ => std::math::aabb<f32>{ .min = c.offset - r, .max = c.offset + r },
             };
             if (!local.is_empty()) { box = GLT::procmesh::merged_box(box, GLT::procmesh::placed_box_of(place, local)); }
@@ -490,9 +509,25 @@ namespace GLT::procmesh {
     }
 
 
-    // The entity `e` given what it shows: the mesh at `path`, its collider for `bounds`, its children at `sockets`
+    // Whether two lists of collider pieces are the same
+    private bool same_pieces(std::span<GLT::physics::collider_piece> a, std::span<GLT::physics::collider_piece> b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) {
+            if (a[i].kind != b[i].kind || !(a[i].center == b[i].center) || !(a[i].half_extent == b[i].half_extent)
+                || a[i].points.length() != b[i].points.length() || a[i].indices.length() != b[i].indices.length()) { return false; }
+            for (usize k : 0..a[i].points.length()) { if (!(a[i].points[k] == b[i].points[k])) { return false; } }
+            for (usize k : 0..a[i].indices.length()) { if (a[i].indices[k] != b[i].indices[k]) { return false; } }
+        }
+        return true;
+    }
+
+
+    // The entity `e` given what it shows: the mesh at `path`, its collider for `bounds` (or of `colliders`), its children
+    // at `sockets`
     private void apply_to(mut std::ecs::world& world, std::ecs::entity e, GLT::procmesh::procedural_mesh& p, std::str path,
-        GLT::render::mesh_bounds bounds, std::span<GLT::procmesh::socket> sockets, std::span<std::string> slots, bool fresh) {
+        GLT::render::mesh_bounds bounds, std::span<GLT::procmesh::socket> sockets, std::span<GLT::physics::collider_piece> colliders,
+        std::span<std::string> slots, bool fresh) {
 
         // set again when `fresh` even when it names the same mesh: a world saved with it names a resident mesh that
         // wasn't there when it was loaded, so the entity's geometry is made now
@@ -530,6 +565,19 @@ namespace GLT::procmesh {
                 GLT::procmesh::collision_kind::convex_hull => {
                     c.shape = GLT::physics::shape_kind::convex_hull;
                     c.offset = std::math::vec3::make(0.0, 0.0, 0.0);
+                },
+                GLT::procmesh::collision_kind::recipe => {
+                    // the recipe's pieces; a recipe without collider nodes gives its hull
+                    c.shape = if (colliders.is_empty()) { GLT::physics::shape_kind::convex_hull } else { GLT::physics::shape_kind::compound };
+                    c.offset = std::math::vec3::make(0.0, 0.0, 0.0);
+                    if (!colliders.is_empty()) {
+                        GLT::physics::collider_parts parts = GLT::physics::collider_parts{ .pieces = std::darray<GLT::physics::collider_piece>::from(colliders) };
+                        bool kept_pieces = match (world.find<GLT::physics::collider_parts>(e)) {
+                            std::some(had) => GLT::procmesh::same_pieces(had.pieces.as_span(), colliders),
+                            std::none => false,
+                        };
+                        if (!kept_pieces) { world.add(e, move parts); }
+                    }
                 },
                 _ => {
                     c.shape = GLT::physics::shape_kind::mesh;
@@ -745,7 +793,8 @@ namespace GLT::procmesh {
                         std::error(_) => GLT::render::mesh_bounds{},
                     };
                     std::darray<GLT::procmesh::socket> sockets = GLT::procmesh::read_sockets(assets, baked.as_str());
-                    GLT::procmesh::apply_to(mut world, e, p, baked.as_str(), bounds, sockets.as_span(), slot_names.as_span(), true);
+                    std::darray<GLT::physics::collider_piece> colliders = GLT::procmesh::read_colliders(assets, baked.as_str());
+                    GLT::procmesh::apply_to(mut world, e, p, baked.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(), true);
                     state.applied = 1;
                 }
             } else if (state.problem.is_empty() || state.looks) {
@@ -771,10 +820,11 @@ namespace GLT::procmesh {
                             std::string shown = v.path.clone();
                             GLT::render::mesh_bounds bounds = v.bounds;
                             std::darray<GLT::procmesh::socket> sockets = v.sockets.clone();
+                            std::darray<GLT::physics::collider_piece> colliders = v.colliders.clone();
                             std::darray<std::string> slot_names = v.slots.clone();
                             if (v.unchanged) { state.settle = 0; }
                             state.applied = v.version;
-                            GLT::procmesh::apply_to(mut world, e, p, shown.as_str(), bounds, sockets.as_span(), slot_names.as_span(), fresh);
+                            GLT::procmesh::apply_to(mut world, e, p, shown.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(), fresh);
                         }
                         if (state.problem.is_empty() || !v.problem.is_empty()) { state.problem = v.problem.clone(); }
                     },
@@ -943,7 +993,7 @@ namespace GLT::procmesh {
 
 
     std::result<std::uuid, std::string> write_baked(mut std::asset::registry& assets, std::str path,
-        GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets) {
+        GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets, std::span<GLT::physics::collider_piece> colliders) {
 
         if (GLT::procmesh::modified_in(assets, path) != 0) {
             match (assets.remove(path)) {
@@ -973,6 +1023,20 @@ namespace GLT::procmesh {
                 std::error(_) => return std::error(std::format(f"{path}.sockets can't be written")),
             }
         }
+        std::filesystem::path pieces = assets.root() / std::format(f"{path}.colliders").as_str();
+        if (colliders.is_empty()) {
+            if (std::filesystem::exists(pieces)) { _ = std::filesystem::remove(pieces); }
+        } else {
+            mut std::string text = std::string::from("// the collider pieces of the baked mesh beside this file: box centre half_extent, hull points, mesh points | indices\n");
+            for (GLT::physics::collider_piece& piece : colliders) {
+                text.push_str(GLT::procmesh::collider_line(piece).as_str());
+                text.push_str("\n");
+            }
+            match (std::filesystem::write_text(pieces, text.as_str())) {
+                std::ok(_) => {},
+                std::error(_) => return std::error(std::format(f"{path}.colliders can't be written")),
+            }
+        }
         return std::ok(r.asset());
     }
 
@@ -988,6 +1052,7 @@ namespace GLT::procmesh {
         for (u64 key : keys) {
             std::string resident = cache.variants[key].path.clone();
             std::darray<GLT::procmesh::socket> sockets = cache.variants[key].sockets.clone();
+            std::darray<GLT::physics::collider_piece> colliders = cache.variants[key].colliders.clone();
             GLT::render::mesh_asset mesh = match (assets.load<GLT::render::mesh_asset>(resident.as_str())) {
                 std::ok(r) => match (assets.get(r)) {
                     std::some(a) => a.clone(),
@@ -996,10 +1061,90 @@ namespace GLT::procmesh {
                 std::error(_) => continue,
             };
             std::string path = GLT::procmesh::baked_path(recipe_path, key);
-            _ = GLT::procmesh::write_baked(mut assets, path.as_str(), move mesh, sockets.as_span())?;
+            _ = GLT::procmesh::write_baked(mut assets, path.as_str(), move mesh, sockets.as_span(), colliders.as_span())?;
             baked += 1;
         }
         return std::ok(baked);
+    }
+
+
+    std::darray<GLT::physics::collider_piece> read_colliders(std::asset::registry& assets, std::str path) {
+
+        mut std::darray<GLT::physics::collider_piece> out = default;
+        std::string text = match (std::filesystem::read_text(assets.root() / std::format(f"{path}.colliders").as_str())) {
+            std::ok(t) => move t,
+            std::error(_) => return out,
+        };
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            if (line.is_empty() || line.starts_with("//")) { continue; }
+            match (GLT::procmesh::collider_of_line(line)) {
+                std::some(piece) => out.push(move piece),
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+
+    std::string collider_line(GLT::physics::collider_piece& piece) {
+
+        mut std::string out = default;
+        match (piece.kind) {
+            GLT::physics::piece_kind::box => {
+                out.push_str(std::format(f"box {piece.center.x} {piece.center.y} {piece.center.z} {piece.half_extent.x} {piece.half_extent.y} {piece.half_extent.z}").as_str());
+                return out;
+            },
+            GLT::physics::piece_kind::convex_hull => out.push_str("hull"),
+            GLT::physics::piece_kind::mesh => out.push_str("mesh"),
+        }
+        for (std::math::vec3 p : piece.points) { out.push_str(std::format(f" {p.x} {p.y} {p.z}").as_str()); }
+        if (piece.kind == GLT::physics::piece_kind::mesh) {
+            out.push_str(" |");
+            for (u32 i : piece.indices) { out.push_str(std::format(f" {i}").as_str()); }
+        }
+        return out;
+    }
+
+
+    std::option<GLT::physics::collider_piece> collider_of_line(std::str line) {
+
+        mut std::darray<std::str> words = default;
+        for (std::str w : line.split(' ')) { if (!w.is_empty()) { words.push(w); } }
+        if (words.is_empty()) { return std::none; }
+        mut GLT::physics::collider_piece piece = GLT::physics::collider_piece{};
+        mut std::darray<f32> numbers = default;
+        mut bool indices = false;
+        for (usize k : 1..words.length()) {
+            if (words[k] == "|") {
+                indices = true;
+                continue;
+            }
+            if (indices) {
+                match (words[k].parse<u32>()) {
+                    std::some(i) => piece.indices.push(i),
+                    std::none => return std::none,
+                }
+            } else {
+                match (words[k].parse<f32>()) {
+                    std::some(v) => numbers.push(v),
+                    std::none => return std::none,
+                }
+            }
+        }
+        if (words[0] == "box") {
+            if (numbers.length() != 6) { return std::none; }
+            piece.kind = GLT::physics::piece_kind::box;
+            piece.center = std::math::vec3::make(numbers[0], numbers[1], numbers[2]);
+            piece.half_extent = std::math::vec3::make(numbers[3], numbers[4], numbers[5]);
+            return std::some(move piece);
+        }
+        if (numbers.length() % 3 != 0) { return std::none; }
+        piece.kind = if (words[0] == "mesh") { GLT::physics::piece_kind::mesh } else if (words[0] == "hull") { GLT::physics::piece_kind::convex_hull } else { return std::none; };
+        for (usize k : 0..(numbers.length() / 3)) {
+            piece.points.push(std::math::vec3::make(numbers[k * 3], numbers[k * 3 + 1], numbers[k * 3 + 2]));
+        }
+        return std::some(move piece);
     }
 
 
