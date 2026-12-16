@@ -259,9 +259,105 @@ void merged_parts() {
     run_time check (near(GLT::procmesh::volume_of(u), 1.5, 1.0e-5)) else "a union as before";
 }
 
+// A box of `size` around `center`
+GLT::procmesh::geometry block(std::math::vec3 size, std::math::vec3 center) {
+
+    mut GLT::procmesh::geometry g = GLT::procmesh::box(size);
+    GLT::procmesh::transform(mut g, std::math::mat4x3::translation(center), "");
+    return g;
+}
+
+
+// The area of all faces
+f64 area_of(GLT::procmesh::geometry& g) {
+
+    mut f64 sum = 0.0;
+    for (u32 p : 0..g.primitive_count()) { sum += cast<f64>(g.primitive_area(p)); }
+    return sum;
+}
+
+
+// Convex hulls, and cutting with the hulls of what meets each part
+void hulls() {
+
+    // a unit cube's corners and points inside it: the hull is the cube
+    mut std::darray<std::math::vec3> points = default;
+    for (usize c : 0..8) {
+        points.push(std::math::vec3::make(if (c & 1 == 0) { -0.5 } else { 0.5 }, if (c & 2 == 0) { -0.5 } else { 0.5 }, if (c & 4 == 0) { -0.5 } else { 0.5 }));
+    }
+    points.push(std::math::vec3::make(0.1, 0.2, -0.3));
+    points.push(std::math::vec3::make(-0.2, 0.0, 0.25));
+    GLT::procmesh::geometry hull = GLT::procmesh::convex_hull(points.as_span());
+    run_time check (near(GLT::procmesh::volume_of(hull), 1.0, 1.0e-5) && hull.point_count() == 8) else f"the hull of a cube's corners ({GLT::procmesh::volume_of(hull)}, {hull.point_count()})";
+    mut std::darray<std::math::vec3> flat = default;
+    for (usize c : 0..4) { flat.push(std::math::vec3::make(cast::round<f32>(c & 1), 0.0, cast::round<f32>(c / 2))); }
+    run_time check (GLT::procmesh::convex_hull(flat.as_span()).primitive_count() == 0) else "points in a plane hold nothing";
+
+    // a beam crossed by another: it loses just the crossing (0.08 - 0.008)
+    GLT::procmesh::geometry beam = block(std::math::vec3::make(2.0, 0.2, 0.2), std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::geometry across = block(std::math::vec3::make(0.2, 0.2, 2.0), std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::geometry crossed = GLT::procmesh::boolean_hulls(beam, across, GLT::procmesh::boolean_op::difference, 0.0);
+    run_time check (near(GLT::procmesh::volume_of(crossed), 0.072, 1.0e-4)) else f"a beam less the crossing ({GLT::procmesh::volume_of(crossed)})";
+    // and both cut each other: each loses the crossing
+    mut GLT::procmesh::geometry both = crossed.clone();
+    both.append(GLT::procmesh::boolean_hulls(across, beam, GLT::procmesh::boolean_op::difference, 0.0));
+    run_time check (near(GLT::procmesh::volume_of(both), 0.144, 1.0e-4)) else f"two beams that cut each other ({GLT::procmesh::volume_of(both)})";
+
+    // a thin square pipe through a thick beam: a hole (0.16 - 0.004)
+    GLT::procmesh::geometry thick = block(std::math::vec3::make(1.0, 0.4, 0.4), std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::geometry pipe = block(std::math::vec3::make(0.1, 2.0, 0.1), std::math::vec3::make(0.0, 0.0, 0.0));
+    run_time check (near(GLT::procmesh::volume_of(GLT::procmesh::boolean_hulls(thick, pipe, GLT::procmesh::boolean_op::difference, 0.0)), 0.156, 1.0e-4))
+        else "a pipe through a beam leaves a hole";
+
+    // a U channel crossing a beam takes what it holds, not only its walls (0.16 - 0.024; plain: 0.16 - 0.008)
+    GLT::procmesh::geometry wide = block(std::math::vec3::make(2.0, 0.4, 0.2), std::math::vec3::make(0.0, 0.0, 0.0));
+    GLT::procmesh::geometry left = block(std::math::vec3::make(0.05, 0.6, 1.0), std::math::vec3::make(-0.125, 0.0, 0.0));
+    GLT::procmesh::geometry right = block(std::math::vec3::make(0.05, 0.6, 1.0), std::math::vec3::make(0.125, 0.0, 0.0));
+    GLT::procmesh::geometry bottom = block(std::math::vec3::make(0.3, 0.05, 1.0), std::math::vec3::make(0.0, -0.275, 0.0));
+    GLT::procmesh::geometry u = GLT::procmesh::boolean(GLT::procmesh::boolean(left, bottom, GLT::procmesh::boolean_op::union), right, GLT::procmesh::boolean_op::union);
+    run_time check (near(GLT::procmesh::volume_of(GLT::procmesh::boolean_hulls(wide, u, GLT::procmesh::boolean_op::difference, 0.0)), 0.136, 1.0e-4))
+        else f"a U takes what it holds ({GLT::procmesh::volume_of(GLT::procmesh::boolean_hulls(wide, u, GLT::procmesh::boolean_op::difference, 0.0))})";
+    run_time check (near(GLT::procmesh::volume_of(GLT::procmesh::boolean(wide, u, GLT::procmesh::boolean_op::difference)), 0.152, 1.0e-4)) else "without hulls only its walls";
+}
+
+
+// A surface cuts like a knife
+void knives() {
+
+    // a floor through a cube at y = 0, facing up: a difference keeps what is above it, an intersection what is below
+    GLT::procmesh::geometry unit = cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0));
+    std::array<f32, 2> sizes = [4.0, 0.5];
+    for (f32 size : sizes) {
+        GLT::procmesh::geometry knife = GLT::procmesh::grid(std::math::vec2::make(size, size), 2, 2);
+        GLT::procmesh::geometry above = GLT::procmesh::boolean(unit, knife, GLT::procmesh::boolean_op::difference);
+        run_time check (above.bounds().min.y > -1.0e-5 && above.bounds().max.y > 0.499 && near(area_of(above), 3.0, 1.0e-4))
+            else f"above the floor of {size} (it goes on where it ends): the top and the sides' upper halves ({above.bounds().min.y}, {area_of(above)})";
+        GLT::procmesh::geometry below = GLT::procmesh::boolean(unit, knife, GLT::procmesh::boolean_op::intersect);
+        run_time check (below.bounds().max.y < 1.0e-5 && near(area_of(below), 3.0, 1.0e-4)) else f"below the floor of {size} ({below.bounds().max.y})";
+    }
+    // a bent surface: two halves of a roof, a box cut under it keeps only what is under both
+    mut GLT::procmesh::geometry roof = GLT::procmesh::geometry{};
+    std::array<std::math::vec3, 6> corners = [std::math::vec3::make(-2.0, 0.0, -2.0), std::math::vec3::make(0.0, 0.5, -2.0), std::math::vec3::make(2.0, 0.0, -2.0),
+        std::math::vec3::make(-2.0, 0.0, 2.0), std::math::vec3::make(0.0, 0.5, 2.0), std::math::vec3::make(2.0, 0.0, 2.0)];
+    for (std::math::vec3 c : corners) { _ = roof.add_point(c); }
+    std::array<u32, 4> one = [0, 3, 4, 1];
+    std::array<u32, 4> two = [1, 4, 5, 2];
+    _ = roof.add_polygon(one.as_span());
+    _ = roof.add_polygon(two.as_span());
+    GLT::procmesh::geometry under = GLT::procmesh::boolean(cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0)), roof, GLT::procmesh::boolean_op::intersect);
+    mut bool all_under = true;
+    for (std::math::vec3 p : under.positions) {
+        f32 roof_y = 0.5 - p.x.abs() * 0.25;
+        if (p.y > roof_y + 1.0e-4) { all_under = false; }
+    }
+    run_time check (all_under && under.bounds().max.y > 0.37) else f"under the roof ({under.bounds().max.y})";
+}
+
 i32 main() {
 
     booleans();
+    hulls();
+    knives();
     merged_parts();
     sealed_for_bevel();
     concave_faces();

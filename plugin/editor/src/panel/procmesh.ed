@@ -3022,13 +3022,38 @@ namespace GLT::editor {
     private GLT::editor::preview_lens lens_of(GLT::editor::mesh_preview& preview, std::ui::rect area) {
 
         f32 radius = preview.placed.sphere.radius.max(0.001);
-        std::math::vec3 center = preview.placed.sphere.center;
+        std::math::vec3 center = preview.pivot.value_or(preview.placed.sphere.center);
         std::math::vec3 eye = center + std::math::vec3::make(preview.pitch.cos() * preview.yaw.sin(),
             preview.pitch.sin(), preview.pitch.cos() * preview.yaw.cos()) * (radius * preview.distance);
         std::math::vec3 forward = std::math::normalize(center - eye);
         std::math::vec3 right = std::math::normalize(std::math::cross(forward, std::math::vec3::make(0.0, 1.0, 0.0)));
         return GLT::editor::preview_lens{ .eye = eye, .right = right, .up = std::math::cross(right, forward), .forward = forward,
             .focal = 1.0 / 0.34906585f32.tan(), .area = area };
+    }
+
+
+    // The ray from the View's camera through `cursor` (in the image area)
+    private std::math::ray<f32> ray_through(GLT::editor::preview_lens& lens, std::ui::vec2 cursor) {
+
+        f32 aspect = lens.area.width / lens.area.height.max(1.0);
+        f32 x = ((cursor.x - lens.area.x) / lens.area.width.max(1.0)) * 2.0 - 1.0;
+        f32 y = 1.0 - ((cursor.y - lens.area.y) / lens.area.height.max(1.0)) * 2.0;
+        std::math::vec3 way = lens.forward + lens.right * (x * aspect / lens.focal) + lens.up * (y / lens.focal);
+        return std::math::ray<f32>::make(lens.eye, std::math::normalize(way));
+    }
+
+
+    // The orbit of `preview` turned to look at `pivot` from where its camera is now (the same eye, a new centre)
+    private void turn_to(mut GLT::editor::mesh_preview& preview, GLT::editor::preview_lens& lens, std::math::vec3 pivot) {
+
+        f32 radius = preview.placed.sphere.radius.max(0.001);
+        std::math::vec3 away = lens.eye - pivot;
+        f32 reach = std::math::length(away);
+        if (reach < 1.0e-6) { return; }
+        preview.pivot = std::some(pivot);
+        preview.distance = (reach / radius).clamp(0.02, 400.0);
+        preview.pitch = cast<f32>(std::math::asin((away.y / reach).clamp(-1.0, 1.0))).clamp(-1.5, 1.5);
+        preview.yaw = cast<f32>(std::math::atan2(away.x, away.z));
     }
 
 
@@ -4409,11 +4434,13 @@ namespace GLT::editor {
                 d.preview.yaw = 0.6;
                 d.preview.pitch = 0.35;
                 d.preview.distance = 2.6;
+                d.preview.pivot = std::none;
             }
         }
         std::ui::styled::gap(mut w, 6.0);
 
-        // the preview: drag to turn around the result, the wheel to come closer
+        // the preview: drag to turn around the pivot, a click on the mesh makes the point clicked the pivot, a middle
+        // drag moves the pivot across the view, the wheel comes closer
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(120.0) });
         d.preview.wanted = std::windowing::size{
             .width = cast::truncate<u32>((r.width * pixel_scale).round().max(1.0)),
@@ -4425,11 +4452,42 @@ namespace GLT::editor {
             if (view.dragging) {
                 view.yaw -= (over.cursor.x - view.drag_at.x) * 0.008;
                 view.pitch = (view.pitch + (over.cursor.y - view.drag_at.y) * 0.008).clamp(-1.5, 1.5);
+                view.dragged += (over.cursor.x - view.drag_at.x).abs() + (over.cursor.y - view.drag_at.y).abs();
+            } else {
+                view.dragged = 0.0;
             }
             view.dragging = true;
             view.drag_at = over.cursor;
         } else {
             view.dragging = false;
+        }
+        if (over.clicked && !tool_held && view.dragged < 4.0) {
+            // a click: the point of the mesh under the cursor becomes the pivot (nothing hit: it stays)
+            GLT::editor::preview_lens lens = GLT::editor::lens_of(view, r);
+            std::math::ray<f32> ray = GLT::editor::ray_through(lens, over.cursor);
+            match (d.mesh) {
+                std::some(m) => match (GLT::render::ray_hit(*m.data, ray)) {
+                    std::some(hit) => GLT::editor::turn_to(mut view, lens, ray.at(hit)),
+                    std::none => {},
+                },
+                std::none => {},
+            }
+        }
+        if (over.state.hovered && w.ctx.in.middle_pressed) {
+            view.panning = true;
+            view.pan_at = over.cursor;
+        }
+        if (view.panning && w.ctx.in.middle_down) {
+            // the pivot slides on the plane through it facing the camera, the mesh following the cursor
+            GLT::editor::preview_lens lens = GLT::editor::lens_of(view, r);
+            f32 radius_world = view.placed.sphere.radius.max(0.001);
+            f32 per_pixel = 2.0 * radius_world * view.distance / (lens.focal * r.height.max(1.0));
+            std::math::vec3 pivot = view.pivot.value_or(view.placed.sphere.center);
+            view.pivot = std::some(pivot - lens.right * ((over.cursor.x - view.pan_at.x) * per_pixel)
+                + lens.up * ((over.cursor.y - view.pan_at.y) * per_pixel));
+            view.pan_at = over.cursor;
+        } else {
+            view.panning = false;
         }
         if (over.state.hovered && w.ctx.in.scroll != 0.0) {
             view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.4, 400.0);

@@ -1770,6 +1770,7 @@ namespace GLT::editor {
                 st.mesh.preview.yaw = 0.6;
                 st.mesh.preview.pitch = 0.35;
                 st.mesh.preview.distance = 2.6;
+                st.mesh.preview.pivot = std::none;
             }
         }
         std::ui::styled::gap(mut w, 6.0);
@@ -2023,11 +2024,12 @@ namespace GLT::editor {
     void place_preview(mut std::ecs::world& world, mut GLT::editor::mesh_preview& preview, GLT::render::mesh_bounds bounds) {
 
         f32 radius = bounds.sphere.radius.max(0.001);
-        std::math::vec3 center = bounds.sphere.center;
+        std::math::vec3 middle = bounds.sphere.center;
+        std::math::vec3 center = preview.pivot.value_or(middle);
         if (!(bounds.box == preview.placed.box) || !(bounds.sphere == preview.placed.sphere)) {
             // the ground just under the mesh, wide around it; the bounds' lines around it
             f32 side = radius * 8.0;
-            std::math::vec3 floor = std::math::vec3::make(center.x, bounds.box.min.y - radius * 0.002, center.z);
+            std::math::vec3 floor = std::math::vec3::make(middle.x, bounds.box.min.y - radius * 0.002, middle.z);
             world.get_mut<GLT::render::transform>(preview.ground).world = std::math::mat4x3::trs(floor,
                 std::math::quat::identity(), std::math::vec3::make(side, 1.0, side));
             world.add(preview.bounds, GLT::render::geometry{ .data = GLT::editor::box_lines(bounds.box) });
@@ -2043,7 +2045,7 @@ namespace GLT::editor {
         world.get_mut<GLT::render::transform>(preview.camera).world = GLT::editor::looking(eye, center);
         mut GLT::render::camera& lens = world.get_mut<GLT::render::camera>(preview.camera);
         lens.near = (reach * 0.01).max(radius * 0.002);
-        lens.far = reach + radius * 12.0;
+        lens.far = reach + radius * 12.0 + std::math::length(center - middle);
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

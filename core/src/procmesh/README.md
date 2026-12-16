@@ -11,7 +11,7 @@ Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mes
 | `nodes` | Every operation as a node of graph recipes (`register_builtin_nodes`), each setting and input with a tooltip that says what it is for (`@GLT::procmesh::parameter{ .tooltip }`, `@GLT::procmesh::input{ .tooltip }`), value nodes (Values: `number`, `integer`, `vector`, `math`, `compare`, `choose`, `random`, `random_vector`; Operations: `operation`, one step of arithmetic: add, subtract, multiply, divide, min, max, dot, cross, distance, normalize, length, abs), a `vector` node of any vec2, vec3 or vec4 of a number (its `type` setting, worked out by `vector_of`), list nodes (Lists: `list` with its step as `operation`: make, push, insert, get, set, remove, clear, length, contains, find, worked out by `list_value`; its `type` names what the list holds, so a make gives a new empty list of it that pushes after it add to, `list_holds`), curve nodes (Curves: `spline` is a Bezier curve through its `points`, a `darray<spline_point>` written on it or linked in, edited as rows in Node details and with x, y and z arrows in the View; `spline_point` makes one point to push onto such a list (its handles not set, (0, 0, 0), flow on their own through the points around it: `flowing`); `network_surface` is a surface through two lists of curves crossing each other, its *stringers* and *ribs* (the outer ones closing the network: each stringer meets every rib, and each cell between two neighbouring stringers and two neighbouring ribs is a Coons patch of the four pieces of curve around it, `along` and `across` points per cell); `smooth_curve` is a Catmull-Rom curve through an input curve's points; `extend` makes curves longer in a straight line at their start and end (on the way they run there, or along `start_toward` / `end_toward`); `transform` moves curves too and they stay curves; `section` cuts a surface with a plane into curves that carry the surface's normals; `h_beam` is the profile of an H beam), point nodes (Points: `random_points`, `scatter`, `points_on_curve`, `jitter`, `curve_through`), the flow nodes of the white line (`start`, `output`, `for`, `for_each`, `while`, `branch`, `sequence`, `input` for included graphs, and `reroute`, a dot a link or the step line passes through, joined past before a run by `without_reroutes`), and the local variable nodes (Variables: `set_variable`, `get_variable`) |
 | `types` | The types of a graph's values (`data_type`: bool, u8 to i64, f32, f64, string, `spline_point` (a struct, written as a map of its fields; split into its fields like a vector into its parts: `part_names`, `part_type`, `part_index`), vec2 to vec4 of a number, in an `array`, `darray`, `hash_map` or `tree_map`, and the kinds of geometry): their names, their colours, what links into what, values made to fit them |
 | `convert` | Graph recipes written as Edax recipes (`graph_to_edax`, `write_edax_recipe`): the editor's *To Edax* |
-| `solid` | Booleans of closed meshes (`boolean`: intersect, union, difference; BSP trees after csg.js) and `volume_of` |
+| `solid` | Booleans (`boolean`: intersect, union, difference of closed meshes, surfaces cutting like knives; `boolean_hulls` with the convex hulls of what meets; BSP trees after csg.js), `convex_hull` and `volume_of` |
 | `sdf` | Signed distance fields (spheres, boxes, capsules, tori, cylinders; smooth union, difference and intersection; moved, turned, scaled; noise) and their meshing (`mesh_sdf`: surface nets) |
 | `graph` | Graph recipes: `.gpgraph` files (`parse_graph`, `write_graph`), running them (`evaluate_graph`: only what the result needs, a cache between runs, worker threads, loops, the node limit), `graph_table` (a graph as a generator), the Content template |
 
@@ -400,11 +400,22 @@ runs across between them, so from inside the hull you look into the H. A script 
 
 ## Solids and distance fields
 
-`boolean(a, b, op)` cuts two closed meshes against each other: `union_of`, `difference` (a without b) and
-`intersection`. Each input has to be closed and face out. For a union each is one shape: two boxes merged into one
-geometry overlap and aren't one, so join them with a union first. For a difference or an intersection the first input
-may be many closed shapes merged, even overlapping: each connected part (primitives sharing points) is cut on its own
-and the results put together, so a hull's shell with its ribs through it is cut at the middle by one box. An open part (a surface such as a floor) is only trimmed: kept outside the second for a difference, inside it for an intersection. A face that
+`boolean(a, b, op)` cuts two shapes against each other: `union_of`, `difference` (a without b) and `intersection`.
+Closed meshes facing out are solids. For a union each input is one shape: two boxes merged into one geometry overlap
+and aren't one, so join them with a union first. For a difference or an intersection both inputs may be many shapes
+merged, even overlapping: each connected part (primitives sharing points) of the first is cut on its own, and the
+second's parts cut it one after another (a difference) or each keep what is inside them (an intersection). An open part
+of the first (a surface such as a floor) is only trimmed. An open part of the second (a hull's skin, a floor, a plane)
+cuts like a knife: a difference throws away what lies behind it (the side its faces face away from, as the inside of a
+solid lies behind its faces) and an intersection keeps only that; beyond where it ends it is as if it went on, the
+nearest of its faces deciding the side. So ribs poking through a floor are cut off by an intersection with the floor
+(facing up: below is behind), beams poking out of a hull by an intersection with its skin (facing out), and a half hull
+is cut at the middle by a plane facing +z. A solid a knife cut isn't closed again there. `boolean_hulls(a, b, op,
+margin)` cuts with convex hulls instead (`hull_cutters`): for each part of the first, of each part of the second only
+the bit inside the part's bounds (grown by `margin`), as its convex hull. A floor beam crossing a rib loses just where
+they meet, a pipe through a beam leaves a hole, a U channel around it takes what it holds, and two ribs can cut each
+other (each the other's second). `convex_hull(points)` is the closed convex mesh around points (the `convex_hull` node
+of a geometry's points); the `boolean` node's `hulls` and `margin` choose `boolean_hulls`. A face that
 can't be in the result where it lies (one of the second outside the first's bounds; for an intersection also one of the
 first outside the second's) is dropped, a sliver the cutting tree got wrong between faces that are nearly in one plane. Kept are positions, texture coordinates, materials and colours; faces the other
 shape only passes by come out whole; flat faces that bend inwards (a loft's cap through a curve with a dent) are cut

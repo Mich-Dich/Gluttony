@@ -964,15 +964,29 @@ namespace GLT::procmesh {
 
     // ---- Solids ----
 
-    // A boolean of two closed meshes: what is inside both (intersect), inside either (union) or inside a and not b
-    // (difference)
-    @GLT::procmesh::node{ .name = "boolean", .category = "Solids", .description = "Union, difference or intersection of closed meshes" }
+    // A boolean of two shapes: what is inside both (intersect), inside either (union) or inside a and not b (difference);
+    // an open b (a surface) cuts like a knife, b may be made convex hulls (solid's boolean, boolean_hulls)
+    @GLT::procmesh::node{ .name = "boolean", .category = "Solids", .description = "Union, difference or intersection of meshes; a surface cuts like a knife" }
     struct boolean_node {
 
-        @GLT::procmesh::input{ .tooltip = "The first closed mesh (for a difference or an intersection it may be many closed meshes merged: each is cut on its own)" } GLT::procmesh::geometry a = default;
-        @GLT::procmesh::input{ .tooltip = "The second closed mesh" } GLT::procmesh::geometry b = default;
-        @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b; intersection: only where both are" }
+        @GLT::procmesh::input{ .tooltip = "The first shape: closed meshes, or surfaces to trim (for a difference or an intersection many merged: each is cut on its own)" } GLT::procmesh::geometry a = default;
+        @GLT::procmesh::input{ .tooltip = "The second: closed meshes (many merged: a difference cuts each away), or a surface (a hull's skin, a floor, a plane) that cuts like a knife" } GLT::procmesh::geometry b = default;
+        @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b (a surface: without what lies behind it, the side its faces face away from); intersection: only where both are (a surface: only what lies behind it)" }
         GLT::procmesh::boolean_op                   operation = GLT::procmesh::boolean_op::difference;
+        @GLT::procmesh::parameter{ .tooltip = "Cut with convex hulls: of each part of b, only the bit inside each part of a's bounds, as its convex hull (a beam meeting another loses just where they meet, a pipe through it makes a hole, a U around it takes what it holds)" }
+        bool                                        hulls = false;
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "With hulls: how far around each part of a its bounds reach for b (m)" }
+        f32                                         margin = 0.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The convex hull of a geometry's points (solid's convex_hull)
+    @GLT::procmesh::node{ .name = "convex_hull", .category = "Solids", .description = "The closed convex shape around a geometry's points" }
+    struct convex_hull_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry whose points the hull wraps" } GLT::procmesh::geometry source = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }

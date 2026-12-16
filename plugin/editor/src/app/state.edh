@@ -515,7 +515,9 @@ namespace GLT::editor {
         // the mesh the world shows ("" none) and the bounds the ground and the camera were placed for
         std::string                                 shown = default;
         GLT::render::mesh_bounds                    placed = default;
-        // the orbit: angles in radians, the distance in bounding sphere radii
+        // the orbit: what it turns around (none: the bounds' centre; a click on the mesh or a middle drag sets it), angles
+        // in radians, the distance in bounding sphere radii
+        std::option<std::math::vec3>                pivot = std::none;
         f32                                         yaw = 0.6;
         f32                                         pitch = 0.35;
         f32                                         distance = 2.6;
@@ -527,6 +529,11 @@ namespace GLT::editor {
         // a drag over the preview turns the camera: where the cursor was last frame
         bool                                        dragging = false;
         std::ui::vec2                               drag_at = default;
+        // how far the cursor went since the button went down (a click picks a new pivot, a drag turns)
+        f32                                         dragged = 0.0;
+        // a middle drag moves the pivot: where the cursor was last frame
+        bool                                        panning = false;
+        std::ui::vec2                               pan_at = default;
         // the window was drawn this frame (it wants the preview); it asks for none while the renderer can't draw one
         bool                                        drawn = false;
         bool                                        failed = false;

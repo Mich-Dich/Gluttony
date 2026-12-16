@@ -694,7 +694,17 @@ namespace GLT::procmesh {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
+            if (hulls) { return GLT::procmesh::boolean_hulls(a, b, operation, margin); }
             return GLT::procmesh::boolean(a, b, operation);
+        }
+    }
+
+
+    struct convex_hull_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return GLT::procmesh::convex_hull(source.positions.as_span());
         }
     }
 
@@ -1257,6 +1267,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_attribute_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::socket_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::boolean_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::convex_hull_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_sphere_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_box_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_capsule_node>());
