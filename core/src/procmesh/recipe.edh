@@ -145,6 +145,7 @@ namespace GLT::procmesh {
         nothing = 0,
         group,                                      // one of its groups ("": all of it)
         attribute,                                  // one of its attributes
+        enum_item,                                  // one of the items of the enum asset the node's `asset` setting names
     }
 
 

@@ -30,6 +30,15 @@ namespace GLT::procmesh {
         std::static_str                             side_group = "extrude_side";   // the walls made between ("": none)
     }
 
+    // Where a ray meets a geometry (ray_hit)
+    struct ray_hit_result {
+
+        std::math::vec3                             point = default;
+        std::math::vec3                             normal = default;       // of the polygon met, the way it faces
+        f32                                         distance = 0.0;         // from the ray's origin
+        u32                                         primitive = 0;          // the polygon met
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -109,6 +118,11 @@ namespace GLT::procmesh {
 
     // Sets the primitive attribute "material" of `group` to `name` (the material slot the outputs give them)
     void set_material(mut GLT::procmesh::geometry& g, std::str group, std::str name);
+
+    // The `nth` place (1: the nearest) where the ray from `origin` along `direction` meets a polygon of `g` (either side,
+    // concave ones too), no farther than `reach` (0: any distance); none when it meets fewer
+    std::option<GLT::procmesh::ray_hit_result> ray_hit(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 direction,
+        f32 reach, u32 nth);
 
     // Puts the primitives whose centre is inside `box` into the primitive group `name` (made when missing); how many
     u32 group_by_box(mut GLT::procmesh::geometry& g, std::str name, std::math::aabb<f32> box);

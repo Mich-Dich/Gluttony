@@ -844,6 +844,96 @@ void many_ghosts() {
 }
 
 
+// Enum assets, switch nodes stepping on by an enum value, output variables coming out of include nodes
+void enums_and_results() {
+
+    // the text of an enum asset, read and written again
+    std::str text = "// Propulsion\nitem diesel \"Diesel engines\";\nitem electric;\nitem sail;\n";
+    GLT::procmesh::enum_asset read = GLT::procmesh::parse_enum(text).expect("it reads");
+    run_time check (read.items.length() == 3 && read.items[0].name.as_str() == "diesel" && read.items[0].tooltip.as_str() == "Diesel engines"
+        && read.items[1].tooltip.is_empty()) else "three items, the first with what it means";
+    run_time check (GLT::procmesh::enum_text(read).as_str() == text) else f"written as read: {GLT::procmesh::enum_text(read).as_str()}";
+    run_time check (GLT::procmesh::parse_enum("item a;\nitem a;\n").is_error() && GLT::procmesh::parse_enum("item 2fast;\n").is_error()
+        && GLT::procmesh::parse_enum("// nothing\n").is_error()) else "twice, not a word, no item: refused";
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-procmesh-enum-{stamp}").as_str();
+    _ = std::filesystem::create_directories(root / "parts");
+    _ = std::filesystem::write_text(root / "parts" / "propulsion.genum", text);
+    // a graph that gives a box of the size asked for and, as its output variable, where its top is
+    std::str part = "procedural_graph {\n    seed = 1;\n}\nparameter size {\n    type = f32;\n    value = 1;\n}\nvariable top {\n    type = vec3<f32>;\n    output = true;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n    size = ($size, $size, $size);\n}\nnode 3 math at (300, 200) {\n    formula = \"$size / 2\";\n}\nnode 4 vector at (500, 200) {\n}\nnode 5 set_variable at (600, 0) {\n    variable = \"top\";\n}\nnode 6 output at (900, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 5;\nstep 5 -> 6;\nlink 2 -> 6.0;\nlink 3 -> 4.y;\nlink 4 -> 5.value;\n";
+    std::string part_text = std::string::from(part);
+    _ = std::filesystem::write_text(root / "parts" / "block.gpgraph", part_text.as_str());
+    GLT::procmesh::graph_asset part_asset = GLT::procmesh::parse_graph(part_text.as_str()).expect("the part reads");
+    run_time check (part_asset.variables[0].output && GLT::procmesh::write_graph(part_asset).as_str().contains("output = true;")) else "an output variable, written back";
+
+    // the outer graph: a string parameter of the enum, a switch on it; along electric a block of 2 whose top places a sphere
+    std::str outer = "procedural_graph {\n    seed = 1;\n}\nparameter drive {\n    type = string;\n    value = electric;\n    enum = \"parts/propulsion.genum\";\n}\nvariable made {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 switch at (200, 0) {\n    asset = \"parts/propulsion.genum\";\n}\nnode 3 get_variable at (100, 200) {\n    variable = \"drive\";\n}\nnode 4 box at (400, -200) {\n    size = (5, 5, 5);\n}\nnode 5 include at (400, 0) {\n    recipe = \"parts/block.gpgraph\";\n    size = 2;\n}\nnode 6 sphere at (700, 0) {\n    radius = 0.25;\n}\nnode 12 transform at (850, 0) {\n}\nnode 7 merge at (1000, 0) {\n}\nnode 8 set_variable at (1300, 0) {\n    variable = \"made\";\n}\nnode 9 output at (1600, 0) {\n}\nnode 10 get_variable at (1300, 200) {\n    variable = \"made\";\n}\nnode 11 set_variable at (700, -200) {\n    variable = \"made\";\n}\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 11;\nstep 11 -> 9;\nstep 2.1 -> 5;\nstep 5 -> 6;\nstep 6 -> 12;\nstep 12 -> 7;\nstep 7 -> 8;\nstep 8 -> 9;\nlink 3 -> 2.value;\nlink 4 -> 11.0;\nlink 5.1 -> 12.translate;\nlink 6 -> 12.0;\nlink 5 -> 7.0;\nlink 12 -> 7.0;\nlink 7 -> 8.0;\nlink 10 -> 9.0;\n";
+    GLT::procmesh::generator_registry registry = test_registry();
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(outer).expect("it reads");
+    run_time check (asset.parameters[0].enum_path.as_str() == "parts/propulsion.genum" && GLT::procmesh::write_graph(asset).as_str().contains("enum = \"parts/propulsion.genum\";"))
+        else "an enum parameter, written back";
+    GLT::procmesh::graph_program program = GLT::procmesh::program_in(asset, "outer.gpgraph", registry, std::none, root.clone()).expect("its nodes are there");
+    run_time check (program.enums.length() == 1 && program.enums[0].items.length() == 3 && program.included[0].outputs.length() == 1)
+        else "the switch's items and the include's output read with the program";
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    std::darray<GLT::script::field_value> values = program.defaults();
+    GLT::procmesh::graph_result electric = GLT::procmesh::evaluate_graph(program, values.as_span(), 0, mut cache, mut ctx);
+    run_time check (electric.problem.is_empty()) else f"electric runs: {electric.problem.as_str()}";
+    GLT::procmesh::geometry made = electric.made.clone().expect("made");
+    run_time check ((made.bounds().max.y - 1.25).abs() < 1.0e-4 && (made.bounds().max.x - 1.0).abs() < 1.0e-4)
+        else f"the block of 2 and the sphere on its top, placed by the included graph's output ({made.bounds().max.x}, {made.bounds().max.y})";
+    // diesel: the other step
+    mut std::darray<GLT::script::field_value> diesel = default;
+    diesel.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), GLT::graph::value::of_text("diesel")));
+    mut GLT::procmesh::graph_cache cache2 = GLT::procmesh::graph_cache{};
+    GLT::procmesh::graph_result first = GLT::procmesh::evaluate_graph(program, diesel.as_span(), 0, mut cache2, mut ctx);
+    run_time check (first.problem.is_empty() && (first.made.clone().expect("made").bounds().max.x - 2.5).abs() < 1.0e-4) else f"diesel steps along its own step: {first.problem.as_str()}";
+    // an item it hasn't got
+    mut std::darray<GLT::script::field_value> wrong = default;
+    wrong.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), GLT::graph::value::of_text("steam")));
+    GLT::procmesh::graph_result none = GLT::procmesh::evaluate_graph(program, wrong.as_span(), 0, mut cache2, mut ctx);
+    run_time check (none.problem.as_str().contains("isn't an item of parts/propulsion.genum") && none.failed_node == 2) else f"an item it hasn't got: {none.problem.as_str()}";
+}
+
+
+void rays_and_ghosts() {
+
+    // a ray down onto a 2 m box from above meets its top, then (the second place) its bottom
+    GLT::procmesh::geometry cube = GLT::procmesh::box(std::math::vec3::make(2.0, 2.0, 2.0));
+    std::option<GLT::procmesh::ray_hit_result> top = GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -3.0, 0.0), 0.0, 1);
+    run_time check (top.is_some()) else "the ray meets the box";
+    GLT::procmesh::ray_hit_result first = top.expect("met");
+    run_time check ((first.point.y - 1.0).abs() < 0.0001 && (first.distance - 4.0).abs() < 0.0001 && first.normal.y.abs() > 0.99) else "its top first";
+    GLT::procmesh::ray_hit_result second = GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 2).expect("met twice");
+    run_time check ((second.point.y + 1.0).abs() < 0.0001) else "its bottom second";
+    run_time check (GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 3.0, 1).is_none()) else "out of reach";
+    run_time check (GLT::procmesh::ray_hit(cube, std::math::vec3::make(5.0, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 1).is_none()) else "beside it";
+
+    // the node in a graph: a box read by a variable, the ray's point moves a sphere
+    std::str text = "procedural_graph {\n    seed = 1;\n    ghost = 2;\n    ghost_on_top = true;\n}\nvariable target {\n    type = geometry;\n}\n"
+        "node 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n    size = (2, 2, 2);\n}\nnode 3 set_variable at (600, 0) {\n    variable = \"target\";\n}\n"
+        "node 4 get_variable at (600, 200) {\n    variable = \"target\";\n}\nnode 5 ray_hit at (900, 200) {\n    origin = (0, 0, 9);\n    direction = (0, 0, -1);\n}\n"
+        "node 6 sphere at (900, 0) {\n    radius = 0.1;\n}\nnode 7 transform at (1200, 0) {\n}\nnode 8 output at (1500, 0) {\n}\n"
+        "step 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 6;\nstep 6 -> 7;\nstep 7 -> 8;\nlink 2 -> 3.0;\nlink 4 -> 5.0;\nlink 6 -> 7.0;\nlink 5 -> 7.translate;\nlink 7 -> 8.0;\n";
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(text).expect("it reads");
+    run_time check (asset.ghosts_on_top && asset.ghosts.length() == 1) else "ghosts drawn on top are read";
+    GLT::procmesh::graph_asset again = GLT::procmesh::parse_graph(GLT::procmesh::write_graph(asset).as_str()).expect("it reads again");
+    run_time check (again.ghosts_on_top) else "and written";
+    GLT::procmesh::generator_registry registry = test_registry();
+    GLT::procmesh::graph_program program = GLT::procmesh::program_of(asset, registry, std::none).expect("its nodes are there");
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    std::darray<GLT::script::field_value> values = program.defaults();
+    mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, values.as_span(), 8, mut cache, mut ctx);
+    std::string problem = r.problem.clone();
+    GLT::procmesh::geometry made = std::take(mut r.made).expect(problem.as_str());
+    std::math::aabb<f32> b = made.bounds();
+    run_time check ((b.min.z + b.max.z) / 2.0 > 0.99 && (b.min.z + b.max.z) / 2.0 < 1.01) else "the sphere sits where the ray met the box's side";
+}
+
+
 i32 main() {
 
     expressions();
@@ -860,6 +950,8 @@ i32 main() {
     reroutes_and_spline_lists();
     many_ghosts();
     split_spline_points();
+    enums_and_results();
+    rays_and_ghosts();
     std::println("procmesh_graph_test: passed");
     return 0;
 }

@@ -288,6 +288,52 @@ namespace GLT::editor {
     }
 
 
+    // `text` with every `from` written as `to`
+    private std::string replaced(std::str text, std::str from, std::str to) {
+
+        mut std::string out = default;
+        mut std::str rest = text;
+        while (true) {
+            match (rest.find(from)) {
+                std::some(i) => {
+                    out.push_str(rest.slice(0, i));
+                    out.push_str(to);
+                    rest = rest.slice(i + from.length(), rest.length());
+                },
+                std::none => {
+                    out.push_str(rest);
+                    break;
+                },
+            }
+        }
+        return out;
+    }
+
+
+    std::string layout_by_part(std::str text, std::span<std::string> panels) {
+
+        mut std::string out = std::string::from(text);
+        for (usize k : 0..panels.length()) {
+            std::string name = std::format(f"\"{panels[k].as_str()}\"");
+            std::string part = std::format(f"\"@panel{k}\"");
+            out = GLT::editor::replaced(out.as_str(), name.as_str(), part.as_str());
+        }
+        return out;
+    }
+
+
+    std::string layout_by_name(std::str text, std::span<std::string> panels) {
+
+        mut std::string out = std::string::from(text);
+        for (usize k : 0..panels.length()) {
+            std::string part = std::format(f"\"@panel{k}\"");
+            std::string name = std::format(f"\"{panels[k].as_str()}\"");
+            out = GLT::editor::replaced(out.as_str(), part.as_str(), name.as_str());
+        }
+        return out;
+    }
+
+
     bool document_focused_main(mut std::ui::dock::workspace& ws) {
 
         std::string focused = ws.focused_window();

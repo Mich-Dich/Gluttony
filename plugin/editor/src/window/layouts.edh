@@ -79,6 +79,14 @@ namespace GLT::editor {
     // parameters, the node details and the spreadsheet as tabs behind it, the graph (or code) right
     std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details);
 
+
+    // A document's layout as text with its panels' names written as their place among `panels` ("@panel0" the first),
+    // so it fits every window of its kind; `layout_by_name` writes the names of another window's panels back in
+    std::string layout_by_part(std::str text, std::span<std::string> panels);
+
+
+    std::string layout_by_name(std::str text, std::span<std::string> panels);
+
     // The window of the document that has the focus (the stack last pressed in): the window itself or a panel of it
     bool document_focused(mut std::ui::dock::workspace& ws, GLT::editor::document_names& names);
 

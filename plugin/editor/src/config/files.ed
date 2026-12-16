@@ -214,6 +214,22 @@ namespace GLT::editor {
         return GLT::editor::write_config("editor.layout", ws.to_text().as_str());
     }
 
+
+    std::string load_procmesh_layout(bool graph) {
+
+        std::str file = if (graph) { "procmesh_graph.layout" } else { "procmesh_code.layout" };
+        return match (std::filesystem::read_text(GLT::editor::config_dir() / file)) {
+            std::ok(text) => text,
+            std::error(_) => std::string{},
+        };
+    }
+
+
+    std::result<void, std::io_error> save_procmesh_layout(bool graph, std::str text) {
+
+        return GLT::editor::write_config(if (graph) { "procmesh_graph.layout" } else { "procmesh_code.layout" }, text);
+    }
+
     // CLASS IMPLEMENTATION ============================================================================================
 
     // CLASS PUBLIC ====================================================================================================

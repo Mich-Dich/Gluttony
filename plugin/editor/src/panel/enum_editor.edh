@@ -1,0 +1,33 @@
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The window of an enum asset (.genum): its items, each a word and what it means, added, renamed, moved and removed, then
+// saved. Enum parameters and switch nodes of procedural meshes list them.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the enum asset at `file` (absolute; `path` content-relative) in its window
+    void open_enum(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // The open enum asset's window over the editor (nothing when none is open); Escape or Close closes it
+    void enum_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, std::ui::vec2 size);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

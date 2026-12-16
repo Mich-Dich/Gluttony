@@ -93,6 +93,10 @@ namespace GLT::editor {
     std::shared_ptr<GLT::render::geometry_data> procmesh_edges(GLT::procmesh::geometry& g, f32 lift);
 
 
+    // The ends of every edge of `g` (two points per edge, each edge once), for debug lines
+    std::darray<std::math::vec3> edge_points(GLT::procmesh::geometry& g);
+
+
     // Lines through `points` (pairs) in one colour, and the lines of a recipe's world queries coloured by kind (terrain
     // green, rays orange, near blue, light yellow, water light blue)
     std::shared_ptr<GLT::render::geometry_data> colored_lines(std::span<std::math::vec3> points, std::math::vec4 color);

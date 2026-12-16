@@ -226,6 +226,11 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
   program. The node's key mixes in its file's text, so a changed asset runs again; the editor builds open graphs that
   include a saved asset again, and entities rebuild when an included file changes (`variant_cache` stamps a graph with
   its includes' times). *To Edax* stops at an include node.
+- **Enums** are assets (`.genum`, *Enum* in Content's new menu): a list of items, one per line (`item diesel "Diesel engines, each turning a propeller";`, the text after the name is its meaning; `#` lines are comments). Item names are words (letters, digits, `_`), each once. `parse_enum` reads one, `enum_text` writes it. A string parameter with `enum = "boat/propulsion.genum";` takes only that enum's items (Parameters shows a list of them).
+- **switch** (Flow) is the visual `match`: one step in, its *value* (an item's name, linked or picked on the node) and a step out per item of its *asset* enum, in the enum's order (at most `switch_most`, 8). A value that isn't an item fails the node with why. The program reads every switch node's enum when it is built (`graph_program.enums`).
+- **Output variables**: a local variable with `output = true;` is a result of the graph besides its geometry (`graph_result.results`, unset ones zero or empty). An include node of that graph gives each one as an output after its geometry, in the order the variables are written (`included_recipe.outputs`), cached with it: a diesel engine gives where its shaft starts.
+- **ray_hit** (Values) is where a ray from `origin` along `direction` meets its input geometry (the `nth` place, no farther than `reach`; with `normal`: the normal of the polygon met), a vec3 for other nodes' settings; it fails when the ray meets nothing. `ray_hit(geometry, origin, direction, reach, nth)` in `procmesh::ops` does the same for Edax recipes.
+- **Ghosts** the editor draws over the result: `ghost = (…)` in the `procedural_graph` block, `ghost_on_top = true;` to draw them through the geometry.
 - **Texts** in settings may be written with or without quotes (`operation = intersection`).
 - **for_each** pieces (`over`: primitives, parts, points, groups, count) are cached by their content: a piece that
   didn't change doesn't run again.

@@ -700,6 +700,21 @@ namespace GLT::procmesh {
     }
 
 
+    struct ray_hit_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            return match (GLT::procmesh::ray_hit(source, origin, direction, reach, nth)) {
+                std::some(h) => GLT::procmesh::vector_value(if (normal) { h.normal } else { h.point }),
+                std::none => {
+                    ctx.fail(std::format(f"the ray meets {if (nth > 1) { "too few places of" } else { "nothing of" }} the geometry").as_str());
+                    GLT::procmesh::vector_value(origin)
+                },
+            };
+        }
+    }
+
+
     struct convex_hull_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -906,6 +921,12 @@ namespace GLT::procmesh {
 
 
     struct sequence_node_settings {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+    }
+
+
+    struct switch_node_settings {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
     }
@@ -1268,6 +1289,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::socket_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::boolean_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::convex_hull_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::ray_hit_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_sphere_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_box_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_capsule_node>());
@@ -1305,6 +1327,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::get_variable_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::branch_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sequence_node_settings>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::switch_node_settings>());
     }
 
 

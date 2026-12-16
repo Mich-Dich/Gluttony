@@ -1,0 +1,210 @@
+import std;
+import app::state;
+import engine::procmesh::graph;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `typed` as an item's name: small letters, digits and _, spaces as _ ("" when nothing is left)
+    private std::string item_word(std::str typed) {
+
+        std::string small = std::ui::lower(typed.trim());
+        mut std::string out = default;
+        for (usize i : 0..small.length()) {
+            u8 c = small.as_str().byte(i);
+            bool letter = (c >= 97 && c <= 122) || c == 95;
+            bool digit = c >= 48 && c <= 57;
+            if (c == 32) { out.push_str("_"); }
+            else if (letter || (digit && !out.is_empty())) { out.push_str(small.as_str().slice(i, i + 1)); }
+        }
+        return out;
+    }
+
+
+    // Whether another item than `except` has the name `name`
+    private bool item_taken(GLT::editor::enum_document& doc, std::str name, usize except) {
+
+        for (usize k : 0..doc.asset.items.length()) {
+            if (k != except && doc.asset.items[k].name.as_str() == name) { return true; }
+        }
+        return false;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_enum(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        mut GLT::editor::enum_document doc = GLT::editor::enum_document{ .file = std::string::from(file), .path = std::string::from(path) };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => match (GLT::procmesh::parse_enum(text.as_str())) {
+                std::ok(read) => { doc.asset = move read; },
+                std::error(p) => { doc.problem = std::format(f"line {p.line}: {p.message.as_str()}"); },
+            },
+            std::error(_) => { doc.problem = std::string::from("it can't be read"); },
+        }
+        st.enum_open = std::some(move doc);
+    }
+
+
+    void enum_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, std::ui::vec2 size) {
+
+        if (st.enum_open.is_none()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut GLT::editor::enum_document doc = (std::take(mut st.enum_open)).expect("an enum");
+        mut bool close = st.input.escape;
+
+        // the editor behind it dimmed: the window has the mouse
+        {
+            std::ui::rect all = std::ui::rect{ .width = size.x, .height = size.y };
+            mut std::ui::immediate::scope back = f.panel(std::hash("enum backdrop"), all, 1000000000, 0.0, false);
+            _ = back.interact(std::hash("enum backdrop"), all);
+            mut std::ui::painter p = back.painter();
+            p.list.fill(all, t.base.with_alpha(0.6), 0.0);
+        }
+        f32 width = (620.0 * k).round().min(size.x - 40.0);
+        f32 height = (520.0 * k).round().min(size.y - 40.0);
+        std::ui::rect area = std::ui::rect{ .x = ((size.x - width) * 0.5).round(), .y = ((size.y - height) * 0.5).round(),
+            .width = width, .height = height };
+        mut std::ui::immediate::scope w = f.panel(std::hash("enum window"), area, 1000000001, (16.0 * k).round());
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::outline(mut p, area, t.line_strong, (8.0 * k).round(), 1.0);
+        }
+        w.heading(std::format(f"Enum: {doc.path.as_str()}{if (doc.dirty) { " (changed)" } else { "" }}").as_str());
+        w.muted(f"Its items are what an enum parameter can be and the steps of a switch node, in this order (a switch steps on by the first 8). An item is a word: letters, digits and _.");
+        if (!doc.problem.is_empty()) { w.text(f"{doc.problem.as_str()}"); }
+        std::ui::styled::gap(mut w, 6.0);
+
+        // each item: its name, what it means, up, down, remove
+        mut std::option<usize> remove = std::none;
+        mut std::option<usize> up = std::none;
+        mut std::option<usize> down = std::none;
+        f32 name_width = (170.0 * k).round();
+        f32 icon_width = (28.0 * k).round();
+        f32 meaning_width = (w.available_width() - name_width - icon_width * 3.0 - 32.0).max(80.0);
+        for (usize i : 0..doc.asset.items.length()) {
+            mut std::ui::immediate::scope item = w.id(i);
+            mut std::ui::immediate::scope row = item.row();
+            mut std::string name = doc.asset.items[i].name.clone();
+            if (row.width(std::ui::px(name_width)).input_text("", mut name)) {
+                std::string word = GLT::editor::item_word(name.as_str());
+                if (!word.is_empty() && !GLT::editor::item_taken(doc, word.as_str(), i)) {
+                    doc.asset.items[i].name = move word;
+                    doc.dirty = true;
+                }
+            }
+            row.tooltip("The item's name: what an enum parameter holds and a switch's step is called");
+            mut std::string meaning = doc.asset.items[i].tooltip.clone();
+            row.placeholder("what it means");
+            if (row.width(std::ui::px(meaning_width)).input_text("", mut meaning)) {
+                doc.asset.items[i].tooltip = move meaning;
+                doc.dirty = true;
+            }
+            if (row.icon_button(std::ui::icon::chevron_up, "Move it up")) { up = std::some(i); }
+            if (row.icon_button(std::ui::icon::chevron_down, "Move it down")) { down = std::some(i); }
+            if (row.icon_button(std::ui::icon::trash, "Remove it (an enum keeps one item at least)")) { remove = std::some(i); }
+        }
+        match (remove) {
+            std::some(i) => {
+                if (doc.asset.items.length() > 1) {
+                    _ = doc.asset.items.remove(i);
+                    doc.dirty = true;
+                }
+            },
+            std::none => {},
+        }
+        match (up) {
+            std::some(i) => {
+                if (i > 0) {
+                    GLT::procmesh::enum_item moved = doc.asset.items.remove(i);
+                    doc.asset.items.insert(i - 1, move moved);
+                    doc.dirty = true;
+                }
+            },
+            std::none => {},
+        }
+        match (down) {
+            std::some(i) => {
+                if (i + 1 < doc.asset.items.length()) {
+                    GLT::procmesh::enum_item moved = doc.asset.items.remove(i);
+                    doc.asset.items.insert(i + 1, move moved);
+                    doc.dirty = true;
+                }
+            },
+            std::none => {},
+        }
+
+        // a new item
+        std::ui::styled::gap(mut w, 6.0);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.placeholder("new item");
+            _ = row.width(std::ui::px(name_width)).input_text("", mut doc.new_item);
+            if (row.button("Add")) {
+                mut std::string word = GLT::editor::item_word(doc.new_item.as_str());
+                if (word.is_empty()) { word = std::string::from("item"); }
+                std::string base = word.clone();
+                mut u32 n = 2;
+                while (GLT::editor::item_taken(doc, word.as_str(), 0xffffffffffffffff)) {
+                    word = std::format(f"{base.as_str()}_{n}");
+                    n += 1;
+                }
+                doc.asset.items.push(GLT::procmesh::enum_item{ .name = move word });
+                doc.new_item = std::string{};
+                doc.dirty = true;
+            }
+            row.tooltip("Adds an item at the end");
+        }
+
+        // save, close
+        std::ui::styled::gap(mut w, 10.0);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            if (row.button("Save")) {
+                match (std::filesystem::write_text(std::filesystem::path::from(doc.file.as_str()), GLT::procmesh::enum_text(doc.asset).as_str())) {
+                    std::ok(_) => {
+                        doc.dirty = false;
+                        doc.problem = std::string{};
+                        GLT::editor::notify(mut st, std::format(f"Saved {doc.path.as_str()}").as_str(), false);
+                    },
+                    std::error(_) => { doc.problem = std::string::from("it can't be written"); },
+                }
+            }
+            row.tooltip("Writes the items to the file (procedural meshes read them again when they build)");
+            if (row.button("Close")) { close = true; }
+            row.tooltip(if (doc.dirty) { "Closes it; what isn't saved is lost" } else { "Closes it" });
+        }
+        if (!close) { st.enum_open = std::some(move doc); }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

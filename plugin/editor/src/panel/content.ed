@@ -9,6 +9,7 @@ import ui::skin;
 import ui::widgets;
 import panel::material_editor;
 import panel::mesh;
+import panel::enum_editor;
 import panel::procmesh;
 import engine::render::scene;
 import panel::import_window;
@@ -533,6 +534,7 @@ namespace GLT::editor {
         if (extension == "gmesh") { return std::ui::icon::cube; }
         if (extension == "gpmesh") { return std::ui::icon::bolt; }
         if (extension == "gpgraph") { return std::ui::icon::layout; }
+        if (extension == "genum") { return std::ui::icon::list; }
         if (extension == "gprefab") { return std::ui::icon::layers; }
         if (extension == "gmat" || extension == "gminst") { return std::ui::icon::layers; }
         return std::ui::icon::file;
@@ -1334,7 +1336,7 @@ namespace GLT::editor {
                         std::string rel = st.content.relative(path.as_str());
                         bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
                             || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
-                            || path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph");
+                            || path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph") || path.as_str().ends_with(".genum");
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
                         } else if (path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")) {
@@ -1347,6 +1349,8 @@ namespace GLT::editor {
                             st.world.open_request = path.clone();
                         } else if (path.as_str().ends_with(".gprefab")) {
                             st.prefab_open = rel.clone();
+                        } else if (path.as_str().ends_with(".genum")) {
+                            GLT::editor::open_enum(mut st, path.as_str(), rel.as_str());
                         } else if (!asset_file) {
                             std::darray<std::asset::import_choice> ways =
                                 assets.imports_for(std::filesystem::path::from(path.as_str()));

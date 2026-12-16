@@ -634,6 +634,7 @@ namespace GLT::editor {
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
         std::option<std::shared_ptr<GLT::render::geometry_data>> ghost = std::none;
+        std::darray<std::math::vec3>                ghost_pairs = default;  // the ghosts' edges' ends, two per edge
     }
 
 
@@ -708,6 +709,7 @@ namespace GLT::editor {
         GLT::editor::procmesh_code_file             code_file = GLT::editor::procmesh_code_file::body;
         // the windows, the preview and its world's entity of edges, what the panels show
         GLT::editor::document_names                 names = default;
+        std::string                                 layout_seen = default;  // its layout by part when last looked at
         GLT::editor::mesh_preview                   preview = default;
         std::ecs::entity                            wire = std::ecs::entity::null();
         std::ecs::entity                            scene = std::ecs::entity::null();   // the test world's lines
@@ -743,6 +745,9 @@ namespace GLT::editor {
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
         std::option<std::shared_ptr<GLT::render::geometry_data>> ghost_edges = std::none;
+        std::darray<std::math::vec3>                ghost_pairs = default;  // the same as debug lines' ends (through geometry)
+        bool                                        ghost_on_top_shown = false; // the debug lines are set
+        bool                                        ghost_lines_shown = false;  // and hold the latest ghosts
         // the node the cursor rests on and since when (its card of what it read and gave shows after a moment)
         u64                                         hover_node = 0;
         f64                                         hover_since = 0.0;
@@ -793,6 +798,12 @@ namespace GLT::editor {
         std::darray<GLT::procmesh::included_recipe> included = default;
         std::darray<std::string>                    recipe_files = default;
         u64                                         recipe_files_for = 0;
+        // the enum asset each switch node uses, as the last build read it, and the enum assets in the content folder (for a
+        // switch node's or a parameter's enum; listed when one is picked)
+        std::darray<GLT::procmesh::enum_read>       enums = default;
+        std::darray<std::string>                    enum_files = default;
+        u64                                         enum_files_for = 0;
+        bool                                        enum_files_read = false;   // listed for the parameters already
         std::option<std::string>                    menu_first = std::none; // open the add menu with this search when drawn
         std::string                                 graph_note = default;
         std::darray<std::string>                    undo_steps = default;
@@ -835,6 +846,11 @@ namespace GLT::editor {
         GLT::graph::graph_look                      look = default;
         u64                                         look_version = 0;
         std::string                                 clipboard = default;    // nodes copied from a graph (a graph's text)
+        // the layout the user last gave a graph's window and an Edax recipe's (by part, `layout_by_part`), read once
+        std::string                                 graph_layout = default;
+        std::string                                 code_layout = default;
+        bool                                        layouts_read = false;
+        bool                                        layouts_dirty = false;  // changed since written
     }
 
 
@@ -985,6 +1001,19 @@ namespace GLT::editor {
     }
 
 
+    // An enum asset open in its window: where it is (absolute, and content-relative as shown), its items as edited, whether
+    // they differ from the file, and why the file couldn't be read or written ("" when it could)
+    struct enum_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        GLT::procmesh::enum_asset                   asset = default;
+        bool                                        dirty = false;
+        std::string                                 problem = default;
+        std::string                                 new_item = default;
+    }
+
+
     struct state {
 
         std::ui::styled::settings                   look = default;
@@ -1070,6 +1099,8 @@ namespace GLT::editor {
         u64                                         active_document = 0;
         u64                                         next_document = 1;
         std::string                                 prefab_open = default;  // a .gprefab to open (content-relative), asked this frame
+        // the enum asset open in its window (none: closed)
+        std::option<GLT::editor::enum_document>     enum_open = std::none;
         GLT::editor::editor_input                   input = default;
     }
 

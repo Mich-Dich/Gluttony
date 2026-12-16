@@ -42,6 +42,9 @@ namespace GLT::procmesh {
 
     // The most steps a sequence node has
     compile_time u32 sequence_most = 5;
+    compile_time std::static_str switch_node = "switch";
+    // The most items a switch node steps on by (an enum asset may have more; those it can't step on by)
+    compile_time u32 switch_most = 8;
     compile_time std::static_str include_node = "include";
     compile_time std::static_str math_node_kind = "math";
     compile_time std::static_str operation_node_kind = "operation";
@@ -982,6 +985,26 @@ namespace GLT::procmesh {
     }
 
 
+    // Where a ray first (or `nth`) meets a geometry (ops' ray_hit): the point; it fails when the ray meets nothing
+    @GLT::procmesh::node{ .name = "ray_hit", .category = "Values", .description = "Where a ray from a point meets a geometry", .gives = GLT::procmesh::value_kind::vector }
+    struct ray_hit_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry the ray is shot at" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where the ray starts" }
+        std::math::vec3                             origin = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way it goes (any length)" }
+        std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
+        @GLT::procmesh::parameter{ .min = 0.0, .tooltip = "How far it reaches (m; 0: any distance)" }
+        f32                                         reach = 0.0;
+        @GLT::procmesh::parameter{ .min = 1.0, .tooltip = "Which place it meets: 1 the nearest, 2 the next, …" }
+        u32                                         nth = 1;
+        @GLT::procmesh::parameter{ .tooltip = "Give the normal of the polygon met instead of the point" }
+        bool                                        normal = false;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // The convex hull of a geometry's points (solid's convex_hull)
     @GLT::procmesh::node{ .name = "convex_hull", .category = "Solids", .description = "The closed convex shape around a geometry's points" }
     struct convex_hull_node {
@@ -1285,6 +1308,21 @@ namespace GLT::procmesh {
 
         @GLT::procmesh::parameter{ .min = 2.0, .max = 5.0, .step = 1.0, .tooltip = "How many steps it has: each runs to its end, then the next one starts" }
         u32                                         steps = 2;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+    // Steps on along the step named after the item `value` is: one step per item of the enum asset `asset` (a content
+    // path to a .genum; at most switch_most), the visual form of a match. Link a string into `value` (an enum
+    // parameter) or pick an item on the node
+    @GLT::procmesh::node{ .name = "switch", .category = "Flow", .description = "Steps on along the item an enum value is" }
+    struct switch_node_settings {
+
+        @GLT::procmesh::parameter{ .tooltip = "The enum asset whose items it steps on by (a .genum in Content)" }
+        std::string                                 asset = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::enum_item }
+        @GLT::procmesh::parameter{ .tooltip = "Which item it steps on along: link an enum parameter into it, or pick one" }
+        std::string                                 value = default;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }

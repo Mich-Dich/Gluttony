@@ -79,6 +79,7 @@ namespace GLT::procmesh {
 
     // The extension of a graph recipe
     compile_time std::static_str graph_extension = "gpgraph";
+    compile_time std::static_str enum_extension = "genum";
 
     // How many runs of each node a run's traces keep
     compile_time usize trace_passes = 16;
@@ -160,6 +161,8 @@ namespace GLT::procmesh {
         f32                                         max = 0.0;
         f32                                         step = 0.0;
         std::string                                 tooltip = default;
+        // a string parameter whose value is one of an enum asset's items: the asset's content path ("" any text)
+        std::string                                 enum_path = default;
     }
 
 
@@ -171,6 +174,9 @@ namespace GLT::procmesh {
         std::string                                 name = default;
         GLT::procmesh::data_type                    value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
         std::string                                 text = default;
+        // what it holds when the run ends is one of the graph's results: an include node gives it as an output (after its
+        // geometry, in the order the output variables come)
+        bool                                        output = false;
     }
 
 
@@ -182,6 +188,7 @@ namespace GLT::procmesh {
         u64                                         node_limit = GLT::graph::default_node_limit;
         u64                                         display = 0;            // the node the editor shows
         std::darray<u64>                            ghosts = default;       // the nodes the editor draws faintly over it
+        bool                                        ghosts_on_top = false;  // the ghosts show through the result too
         std::darray<GLT::procmesh::graph_parameter> parameters = default;
         std::darray<GLT::procmesh::graph_variable>  variables = default;
         std::darray<GLT::procmesh::graph_node>      nodes = default;
@@ -314,6 +321,8 @@ namespace GLT::procmesh {
         std::darray<GLT::procmesh::node_trace>      traces = default;
         u64                                         node_runs = 0;
         f64                                         seconds = 0.0;
+        // what the output variables held when the run ended, in their order (a value as a value node's geometry)
+        std::darray<GLT::procmesh::geometry>        results = default;
     }
 
 
@@ -329,6 +338,37 @@ namespace GLT::procmesh {
         std::darray<GLT::script::field_info>        parameters = default;
         u64                                         key = 0;
         std::string                                 problem = default;
+        // an included graph: its program (its results come out of the include node) and its output variables
+        std::option<std::shared_ptr<GLT::procmesh::graph_program>> graph = std::none;
+        std::darray<GLT::procmesh::graph_variable>  outputs = default;
+    }
+
+
+    // One item of an enum asset: its name (a word: letters, digits, _) and what it means
+    struct enum_item {
+
+        std::string                                 name = default;
+        std::string                                 tooltip = default;
+    }
+
+
+    // An enum asset (.genum): a project's own list of choices, which string parameters and switch nodes of graphs use.
+    // Its text: comment lines, then a line per item, `item diesel;` or `item diesel "What it means";`
+    struct enum_asset {
+
+        std::string                                 header = default;       // its comment lines, as written
+        std::darray<GLT::procmesh::enum_item>       items = default;
+    }
+
+
+    // The enum asset a switch node uses, read when its program was made (program_in): its items' names; `problem` when it
+    // couldn't be read
+    struct enum_read {
+
+        u64                                         node = 0;
+        std::string                                 path = default;
+        std::darray<std::string>                    items = default;
+        std::string                                 problem = default;
     }
 
 
@@ -340,6 +380,7 @@ namespace GLT::procmesh {
         std::darray<GLT::procmesh::node_table>      tables = default;
         std::darray<GLT::script::field_info>        parameters = default;
         std::darray<GLT::procmesh::included_recipe> included = default;
+        std::darray<GLT::procmesh::enum_read>       enums = default;
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
         // the reroute nodes of the graph it was made of, each with the node whose result it passes on (0: none); `asset`
         // has its links joined past them (without_reroutes)
@@ -425,6 +466,14 @@ namespace GLT::procmesh {
     // How many steps sequence node `id` of `asset` shows: its `steps` setting (2 to sequence_most), and never fewer than
     // its last linked step
     u32 sequence_count(GLT::procmesh::graph_asset& asset, u64 id);
+
+    // The content path of the enum asset switch node `id` of `asset` uses ("" none)
+    std::string switch_path(GLT::procmesh::graph_asset& asset, u64 id);
+
+    // An enum asset's text read (where it went wrong otherwise: no item, an item that isn't a word or comes twice) and
+    // written
+    std::result<GLT::procmesh::enum_asset, GLT::procmesh::recipe_problem> parse_enum(std::str text);
+    std::string enum_text(GLT::procmesh::enum_asset& asset);
 
     // What list node `n` does (its `operation` setting by name or number; push when it has none)
     GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n);

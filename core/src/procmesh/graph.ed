@@ -834,7 +834,7 @@ namespace GLT::procmesh {
     // to its inputs
     private std::result<GLT::procmesh::geometry, std::string> run_include(GLT::procmesh::graph_program& program, GLT::procmesh::graph_node& n,
         std::span<GLT::script::field_value> settings, mut std::darray<std::darray<GLT::procmesh::keyed>>& inputs, std::str title,
-        mut GLT::procmesh::context& ctx) {
+        mut GLT::procmesh::context& ctx, mut std::darray<GLT::procmesh::geometry>& results) {
 
         GLT::procmesh::included_recipe& r = match (GLT::procmesh::included_of(program, n.id)) {
             std::some(x) => x,
@@ -849,6 +849,22 @@ namespace GLT::procmesh {
         mut std::darray<GLT::procmesh::geometry> given = default;
         for (mut std::darray<GLT::procmesh::keyed>& linked : inputs.as_mut_span()) {
             for (mut GLT::procmesh::keyed& k : linked.as_mut_span()) { given.push(std::take(mut k.geometry)); }
+        }
+        // a graph: run here, so its results come out too
+        match (r.graph) {
+            std::some(inner) => {
+                mut GLT::procmesh::graph_cache inner_cache = GLT::procmesh::graph_cache{};
+                GLT::procmesh::graph_result got = GLT::procmesh::evaluate_in(*inner, values.as_span(), given.as_span(), 0, mut inner_cache, mut ctx);
+                if (ctx.stopped != GLT::procmesh::stop_reason::none) { return std::error(std::format(f"{title} ({r.path.as_str()}): {ctx.message.as_str()}")); }
+                if (!got.problem.is_empty()) { return std::error(std::format(f"{title} ({r.path.as_str()}): {got.problem.as_str()}")); }
+                for (GLT::procmesh::geometry& value : got.results) { results.push(value.clone()); }
+                GLT::procmesh::geometry g = got.made.clone().value_or(GLT::procmesh::geometry{});
+                return match (g.problem()) {
+                    std::some(p) => std::error(std::format(f"{title} ({r.path.as_str()}) made geometry out of step: {p.as_str()}")),
+                    std::none => std::ok(move g),
+                };
+            },
+            std::none => {},
         }
         std::result<GLT::procmesh::geometry, std::string> made = match (table.program) {
             std::some(p) => {
@@ -1299,6 +1315,20 @@ namespace GLT::procmesh {
             match (cache.results.get(key)) {
                 std::some(g) => {
                     _ = st.outputs.insert(GLT::procmesh::pin_of(id, 0), GLT::procmesh::keyed{ .geometry = g.clone(), .key = key });
+                    if (including) {
+                        // an included graph's results were kept under keys of their own
+                        usize count = match (GLT::procmesh::included_of(program, id)) {
+                            std::some(r) => r.outputs.length(),
+                            std::none => 0,
+                        };
+                        for (usize k : 0..count) {
+                            u64 rkey = GLT::graph::mix(key, cast<u64>(k + 1));
+                            match (cache.results.get(rkey)) {
+                                std::some(v) => { _ = st.outputs.insert(GLT::procmesh::pin_of(id, cast::truncate<u32>(k + 1)), GLT::procmesh::keyed{ .geometry = v.clone(), .key = rkey }); },
+                                std::none => {},
+                            }
+                        }
+                    }
                     GLT::procmesh::add_report(mut rs, id, 0.0, true, "");
                     GLT::procmesh::trace(mut rs, st, id, read.clone(), std::darray<GLT::procmesh::trace_value>::from([GLT::procmesh::traced_geometry("result (kept)", g)]));
                     return std::ok();
@@ -1309,8 +1339,9 @@ namespace GLT::procmesh {
         GLT::procmesh::spend(mut rs, asset, id, st, mut ctx)?;
         std::time::instant started = std::time::instant::now();
         std::string title = asset.title_of(id);
+        mut std::darray<GLT::procmesh::geometry> results = default;
         std::result<GLT::procmesh::geometry, std::string> made = if (including) {
-            GLT::procmesh::run_include(program, n, values.as_span(), mut got.inputs, title.as_str(), mut ctx)
+            GLT::procmesh::run_include(program, n, values.as_span(), mut got.inputs, title.as_str(), mut ctx, mut results)
         } else {
             GLT::procmesh::build_table(program, t, values.as_span(), mut got.inputs, title.as_str(), mut ctx)
         };
@@ -1321,6 +1352,11 @@ namespace GLT::procmesh {
                 GLT::procmesh::trace(mut rs, st, id, read.clone(), std::darray<GLT::procmesh::trace_value>::from([GLT::procmesh::traced_geometry("result", g)]));
                 if (rs.use_cache) { cache.results.put(key, g.clone()); }
                 _ = st.outputs.insert(GLT::procmesh::pin_of(id, 0), GLT::procmesh::keyed{ .geometry = g.clone(), .key = key });
+                for (usize k : 0..results.length()) {
+                    u64 rkey = GLT::graph::mix(key, cast<u64>(k + 1));
+                    if (rs.use_cache) { cache.results.put(rkey, results[k].clone()); }
+                    _ = st.outputs.insert(GLT::procmesh::pin_of(id, cast::truncate<u32>(k + 1)), GLT::procmesh::keyed{ .geometry = results[k].clone(), .key = rkey });
+                }
                 return std::ok();
             },
             std::error(why) => {
@@ -1522,6 +1558,31 @@ namespace GLT::procmesh {
                 GLT::procmesh::set_settings<GLT::procmesh::branch_node_settings>(mut branch, values.as_span());
                 GLT::procmesh::add_report(mut rs, id, 0.0, false, "");
                 at = asset.step_from(id, if (branch.condition) { 0 } else { 1 });
+            } else if (kind == GLT::procmesh::switch_node) {
+                mut GLT::procmesh::gathered got = GLT::procmesh::gathered{};
+                std::darray<GLT::script::field_value> values = GLT::procmesh::settings_now(program, idx, mut st, mut rs, mut cache, mut ctx, mut got)?;
+                GLT::procmesh::spend(mut rs, asset, id, st, mut ctx)?;
+                mut GLT::procmesh::switch_node_settings now = GLT::procmesh::switch_node_settings{};
+                GLT::procmesh::set_settings<GLT::procmesh::switch_node_settings>(mut now, values.as_span());
+                mut std::option<usize> which = std::none;
+                mut std::string problem = std::string::from("the enum assets weren't read (made without the content folder)");
+                for (GLT::procmesh::enum_read& e : program.enums) {
+                    if (e.node != id) { continue; }
+                    problem = e.problem.clone();
+                    for (usize k : 0..e.items.length()) { if (e.items[k].as_str() == now.value.as_str()) { which = std::some(k); } }
+                    if (problem.is_empty() && which.is_none()) {
+                        problem = std::format(f"\"{now.value.as_str()}\" isn't an item of {e.path.as_str()}");
+                    }
+                }
+                usize k = match (which) {
+                    std::some(x) => x,
+                    std::none => return std::error(GLT::procmesh::failed_at(mut rs, asset, id, problem.as_str())),
+                };
+                if (k >= cast<usize>(GLT::procmesh::switch_most)) {
+                    return std::error(GLT::procmesh::failed_at(mut rs, asset, id, std::format(f"\"{now.value.as_str()}\" is item {k + 1}: a switch steps on by the first {GLT::procmesh::switch_most} only").as_str()));
+                }
+                GLT::procmesh::add_report(mut rs, id, 0.0, false, "");
+                at = asset.step_from(id, cast::truncate<u32>(k));
             } else if (kind == GLT::procmesh::sequence_node) {
                 GLT::procmesh::spend(mut rs, asset, id, st, mut ctx)?;
                 GLT::procmesh::add_report(mut rs, id, 0.0, false, "");
@@ -2162,6 +2223,8 @@ namespace GLT::procmesh {
                         std::none => return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"ghost = {value} isn't a node or a list of nodes in brackets") }),
                     }
                 }
+            } else if (block.as_str() == "graph" && key == "ghost_on_top") {
+                out.ghosts_on_top = value == "true";
             } else if (block.as_str() == "graph") {
                 std::option<u64> number = value.parse<u64>();
                 if (number.is_none()) { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"{key} = {value} isn't a whole number") }); }
@@ -2189,6 +2252,7 @@ namespace GLT::procmesh {
                 else if (key == "max") { p.max = value.parse<f32>().value_or(0.0); }
                 else if (key == "step") { p.step = value.parse<f32>().value_or(0.0); }
                 else if (key == "tooltip") { p.tooltip = if (value.starts_with("\"")) { GLT::procmesh::unescaped(value) } else { std::string::from(value) }; }
+                else if (key == "enum") { p.enum_path = if (value.starts_with("\"")) { GLT::procmesh::unescaped(value) } else { std::string::from(value) }; }
                 else { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"a parameter has no {key}") }); }
             } else if (block.as_str() == "variable") {
                 mut GLT::procmesh::graph_variable& v = out.variables[cast::truncate<usize>(current - 1)];
@@ -2202,6 +2266,7 @@ namespace GLT::procmesh {
                         },
                     };
                 } else if (key == "value") { v.text = std::string::from(value); }
+                else if (key == "output") { v.output = value == "true"; }
                 else { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"a variable has no {key}") }); }
             } else {
                 mut GLT::procmesh::graph_node& n = out.nodes[cast::truncate<usize>(current - 1)];
@@ -2231,6 +2296,7 @@ namespace GLT::procmesh {
             }
             out.push_str(");\n");
         }
+        if (asset.ghosts_on_top) { out.push_str("    ghost_on_top = true;\n"); }
         out.push_str("}\n");
         for (GLT::procmesh::graph_parameter& p : asset.parameters) {
             out.push_str(std::format(f"parameter {p.name.as_str()} {{\n    type = {GLT::procmesh::type_name(p.value_type).as_str()};\n    value = {p.text.as_str()};\n").as_str());
@@ -2239,11 +2305,13 @@ namespace GLT::procmesh {
             }
             if (p.step != 0.0) { out.push_str(std::format(f"    step = {GLT::graph::number_text(cast<f64>(p.step)).as_str()};\n").as_str()); }
             if (!p.tooltip.is_empty()) { out.push_str(std::format(f"    tooltip = {GLT::procmesh::escaped(p.tooltip.as_str()).as_str()};\n").as_str()); }
+            if (!p.enum_path.is_empty()) { out.push_str(std::format(f"    enum = {GLT::procmesh::escaped(p.enum_path.as_str()).as_str()};\n").as_str()); }
             out.push_str("}\n");
         }
         for (GLT::procmesh::graph_variable& v : asset.variables) {
             out.push_str(std::format(f"variable {v.name.as_str()} {{\n    type = {GLT::procmesh::type_name(v.value_type).as_str()};\n").as_str());
             if (!v.text.is_empty()) { out.push_str(std::format(f"    value = {v.text.as_str()};\n").as_str()); }
+            if (v.output) { out.push_str("    output = true;\n"); }
             out.push_str("}\n");
         }
         for (GLT::procmesh::graph_node& n : asset.nodes) {
@@ -2410,6 +2478,8 @@ namespace GLT::procmesh {
                                             GLT::procmesh::generator_table t = GLT::procmesh::table_of_program(p.clone(), path);
                                             r.parameters = t.parameters.clone();
                                             r.table = std::some(t.clone());
+                                            for (GLT::procmesh::graph_variable& v : inner.variables) { if (v.output) { r.outputs.push(v.clone()); } }
+                                            r.graph = std::some(std::shared_ptr<GLT::procmesh::graph_program>::make(p.clone()));
                                         },
                                     }
                                 },
@@ -2434,6 +2504,22 @@ namespace GLT::procmesh {
                 }
             }
             out.included.push(move r);
+        }
+        for (GLT::procmesh::graph_node& n : asset.nodes) {
+            if (n.kind.as_str() != GLT::procmesh::switch_node) { continue; }
+            mut GLT::procmesh::enum_read e = GLT::procmesh::enum_read{ .node = n.id, .path = GLT::procmesh::switch_path(asset, n.id) };
+            if (e.path.is_empty()) {
+                e.problem = std::string::from("it names no enum asset: pick one in its asset setting");
+            } else {
+                match (std::filesystem::read_text(root / e.path.as_str())) {
+                    std::error(_) => { e.problem = std::format(f"{e.path.as_str()} can't be read"); },
+                    std::ok(text) => match (GLT::procmesh::parse_enum(text.as_str())) {
+                        std::error(p) => { e.problem = std::format(f"{e.path.as_str()}, line {p.line}: {p.message.as_str()}"); },
+                        std::ok(read) => { for (GLT::procmesh::enum_item& it : read.items) { e.items.push(it.name.clone()); } },
+                    },
+                }
+            }
+            out.enums.push(move e);
         }
         return std::ok(move out);
     }
@@ -2537,6 +2623,14 @@ namespace GLT::procmesh {
                 out.problem = why.clone();
                 out.failed_node = rs.failed;
             },
+        }
+        for (GLT::procmesh::graph_variable& v : asset.variables) {
+            if (!v.output) { continue; }
+            out.results.push(match (st.variables.get(v.name)) {
+                std::some(k) => k.geometry.clone(),
+                std::none => if (v.value_type.is_geometry()) { GLT::procmesh::geometry{} }
+                    else { GLT::procmesh::value_result(GLT::procmesh::read_typed(v.value_type, v.text.as_str()).value_or(GLT::procmesh::zero_of(v.value_type))) },
+            });
         }
         if (target == 0) {
             match (st.output) {
@@ -3165,6 +3259,85 @@ namespace GLT::procmesh {
     }
 
 
+    std::string switch_path(GLT::procmesh::graph_asset& asset, u64 id) {
+
+        return match (asset.index_of(id)) {
+            std::some(i) => GLT::procmesh::text_of_setting(GLT::procmesh::setting_text_of(asset.nodes[i], "asset").value_or(std::string{}).as_str()),
+            std::none => std::string{},
+        };
+    }
+
+
+    // Whether `name` is a word: letters, digits and _, not starting with a digit
+    private bool is_word(std::str name) {
+
+        if (name.is_empty()) { return false; }
+        for (usize i : 0..name.length()) {
+            u8 c = name.byte(i);
+            bool letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+            bool digit = c >= 48 && c <= 57;
+            if (!letter && !(digit && i > 0)) { return false; }
+        }
+        return true;
+    }
+
+
+    std::result<GLT::procmesh::enum_asset, GLT::procmesh::recipe_problem> parse_enum(std::str text) {
+
+        mut GLT::procmesh::enum_asset out = GLT::procmesh::enum_asset{};
+        mut u32 line = 0;
+        for (std::str raw : text.split('\n')) {
+            line += 1;
+            std::str l = raw.trim();
+            if (l.is_empty()) { continue; }
+            if (l.starts_with("//")) {
+                if (out.items.is_empty()) {
+                    out.header.push_str(l);
+                    out.header.push_str("\n");
+                }
+                continue;
+            }
+            if (!l.starts_with("item ") || !l.ends_with(";")) {
+                return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::string::from("a line is `item name;` or `item name \"what it means\";`") });
+            }
+            std::str body = l.slice(5, l.length() - 1).trim();
+            mut std::str name = body;
+            mut std::string tooltip = default;
+            match (body.find(" ")) {
+                std::some(at) => {
+                    name = body.slice(0, at);
+                    std::str rest = body.slice(at + 1, body.length()).trim();
+                    tooltip = if (rest.starts_with("\"")) { GLT::procmesh::unescaped(rest) } else { std::string::from(rest) };
+                },
+                std::none => {},
+            }
+            if (!GLT::procmesh::is_word(name)) {
+                return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"{name} isn't a word (letters, digits and _)") });
+            }
+            for (GLT::procmesh::enum_item& it : out.items) {
+                if (it.name.as_str() == name) { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"{name} comes twice") }); }
+            }
+            out.items.push(GLT::procmesh::enum_item{ .name = std::string::from(name), .tooltip = move tooltip });
+        }
+        if (out.items.is_empty()) { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::string::from("an enum needs an item") }); }
+        return std::ok(move out);
+    }
+
+
+    std::string enum_text(GLT::procmesh::enum_asset& asset) {
+
+        mut std::string out = asset.header.clone();
+        for (GLT::procmesh::enum_item& it : asset.items) {
+            if (it.tooltip.is_empty()) {
+                out.push_str(std::format(f"item {it.name.as_str()};\n").as_str());
+            } else {
+                out.push_str(std::format(f"item {it.name.as_str()} {GLT::procmesh::escaped(it.tooltip.as_str()).as_str()};\n").as_str());
+            }
+        }
+        return out;
+    }
+
+
     GLT::procmesh::list_kind list_of(GLT::procmesh::graph_node& n) {
 
         std::string text = GLT::procmesh::text_of_setting(GLT::procmesh::setting_text_of(n, "operation").value_or(std::string{}).as_str());
@@ -3374,6 +3547,9 @@ namespace GLT::procmesh {
             out.step_outs.push(std::string::from("false"));
         } else if (kind == GLT::procmesh::sequence_node) {
             for (u32 k : 0..GLT::procmesh::sequence_most) { out.step_outs.push(std::format(f"then {k}")); }
+        } else if (kind == GLT::procmesh::switch_node) {
+            // named after the items of its enum asset (the editor knows them)
+            for (u32 k : 0..GLT::procmesh::switch_most) { out.step_outs.push(std::format(f"item {k}")); }
         } else if (kind == GLT::procmesh::set_variable_node) {
             // what it set (the editor knows the type from the variable)
             out.step_outs.push(std::string{});
@@ -3458,6 +3634,25 @@ namespace GLT::procmesh {
 
 
     void register_graph_templates(mut GLT::asset::template_registry& templates) {
+
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Enum"),
+            .extension = std::string::from(GLT::procmesh::enum_extension),
+            .note = std::string::from("A list of choices of the project's own (propulsion: diesel, electric, ...): enum parameters and switch nodes of procedural meshes use it"),
+            .category = std::string::from("Data"),
+            .color = 0x5f9fa6,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                mut GLT::procmesh::enum_asset asset = GLT::procmesh::enum_asset{
+                    .header = std::string::from("// An enum: double-click it to edit its items\n"),
+                };
+                asset.items.push(GLT::procmesh::enum_item{ .name = std::string::from("first") });
+                asset.items.push(GLT::procmesh::enum_item{ .name = std::string::from("second") });
+                if (std::filesystem::write_text(std::filesystem::path::from(file), GLT::procmesh::enum_text(asset).as_str()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
 
         templates.add(GLT::asset::asset_template{
             .label = std::string::from("Procedural mesh (graph)"),

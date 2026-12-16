@@ -620,6 +620,50 @@ namespace GLT::procmesh {
     }
 
 
+    std::option<GLT::procmesh::ray_hit_result> ray_hit(GLT::procmesh::geometry& g, std::math::vec3 origin, std::math::vec3 direction,
+        f32 reach, u32 nth) {
+
+        std::math::vec3 d = std::math::normalize_or_zero(direction);
+        if (std::math::length(d) < 0.5) { return std::none; }
+        mut GLT::procmesh::geometry t = g.clone();
+        GLT::procmesh::triangulate(mut t, "");
+        mut std::darray<GLT::procmesh::ray_hit_result> hits = default;
+        for (u32 p : 0..t.primitive_count()) {
+            if (!t.is_closed(p) || t.size_of(p) != 3) { continue; }
+            std::math::vec3 a = t.positions[cast<usize>(t.point_of(p, 0))];
+            std::math::vec3 b = t.positions[cast<usize>(t.point_of(p, 1))];
+            std::math::vec3 c = t.positions[cast<usize>(t.point_of(p, 2))];
+            // Möller–Trumbore
+            std::math::vec3 e1 = b - a;
+            std::math::vec3 e2 = c - a;
+            std::math::vec3 h = std::math::cross(d, e2);
+            f32 det = std::math::dot(e1, h);
+            if (det.abs() < 0.0000001) { continue; }
+            f32 inv = 1.0 / det;
+            std::math::vec3 s = origin - a;
+            f32 u = std::math::dot(s, h) * inv;
+            if (u < 0.0 || u > 1.0) { continue; }
+            std::math::vec3 q = std::math::cross(s, e1);
+            f32 v = std::math::dot(d, q) * inv;
+            if (v < 0.0 || u + v > 1.0) { continue; }
+            f32 along = std::math::dot(e2, q) * inv;
+            if (along <= 0.000001 || (reach > 0.0 && along > reach)) { continue; }
+            hits.push(GLT::procmesh::ray_hit_result{ .point = origin + d * along, .normal = std::math::normalize_or_zero(std::math::cross(e1, e2)),
+                .distance = along, .primitive = p });
+        }
+        hits.sort_by([](GLT::procmesh::ray_hit_result& x, GLT::procmesh::ray_hit_result& y) { return x.distance < y.distance; });
+        // a ray through a shared edge meets both of its triangles: one hit
+        mut std::darray<GLT::procmesh::ray_hit_result> apart = default;
+        for (GLT::procmesh::ray_hit_result& h : hits) {
+            if (apart.length() > 0 && (h.distance - apart[apart.length() - 1].distance).abs() < 0.00001) { continue; }
+            apart.push(h.clone());
+        }
+        usize wanted = cast<usize>(nth.max(1)) - 1;
+        if (wanted >= apart.length()) { return std::none; }
+        return std::some(apart[wanted].clone());
+    }
+
+
     void triangulate(mut GLT::procmesh::geometry& g, std::str group) {
 
         std::darray<bool> chosen = GLT::procmesh::primitives_in(g, group);

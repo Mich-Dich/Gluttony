@@ -66,8 +66,11 @@ namespace GLT::graph {
         @std::ui::tooltip{ .text = "How thick links are drawn" }
         f32                                         link_width = 2.0;
         @std::ui::group{ .name = "Grid" }
-        @std::ui::tooltip{ .text = "Dragged nodes land on the grid (a shadow shows where while dragging)" }
+        @std::ui::tooltip{ .text = "Nodes are always on the grid: new, pasted and dragged ones land on it (a shadow shows where while dragging)" }
         bool                                        snap = true;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::tooltip{ .text = "Dragged nodes and comments jump from line to line of the grid while dragging, not only when let go" }
+        bool                                        snap_while_dragging = false;
         @std::ui::group{ .name = "Grid" }
         @std::ui::range{ .min = 4.0, .max = 100.0 }
         @std::ui::tooltip{ .text = "The grid's smallest step, which nodes snap to (at zoom 1)" }

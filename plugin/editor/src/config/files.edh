@@ -66,6 +66,14 @@ namespace GLT::editor {
     std::result<void, std::io_error> save_layout(std::ui::dock::workspace& ws);
 
 
+    // How the user last arranged a procedural mesh window (procmesh_graph.layout for a graph's, procmesh_code.layout for
+    // an Edax recipe's), its panels named by their place (`layout_by_part`); "" when there is none
+    std::string load_procmesh_layout(bool graph);
+
+
+    std::result<void, std::io_error> save_procmesh_layout(bool graph, std::str text);
+
+
     // The value of `key = value` in the project file `file` (project.edp); "" when it isn't there
     std::string project_value(std::filesystem::path& file, std::str key);
 
