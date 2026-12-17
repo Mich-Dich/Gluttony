@@ -850,6 +850,66 @@ namespace GLT::procmesh {
     }
 
 
+    // The number attribute `name` of the points: how sharp an edge they are on, convex towards 1, concave towards -1
+    // (edits.edh: curvature_attribute). Paint wears off the edges, dirt gathers in the folds; on big flat faces an
+    // inset first gives the edges a narrow band of their own
+    @GLT::procmesh::node{ .name = "curvature", .category = "Attributes", .description = "How sharp an edge each point is on" }
+    struct curvature_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry whose points get the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
+        std::string                                 name = std::string::from("curvature");
+        @GLT::procmesh::parameter{ .tooltip = "How strongly an edge counts (a right-angled edge is about 0.7 at 1)" }
+        f32                                         scale = 1.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The number attribute `name` of the points: how far each is from the nearest polygon of `target`, at most `reach`
+    // (edits.edh: distance_attribute)
+    @GLT::procmesh::node{ .name = "distance_to", .category = "Attributes", .description = "How far each point is from another geometry" }
+    struct distance_to_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry whose points get the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "The geometry the distances are measured to" } GLT::procmesh::geometry target = default;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
+        std::string                                 name = std::string::from("distance");
+        @GLT::procmesh::parameter{ .tooltip = "The farthest it looks (m): points farther away get this" }
+        f32                                         reach = 1.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The attribute `name` of every point, vertex or primitive set to `formula` worked out for it: @P, @N, @index, @any
+    // number attribute, $a to $d (edits.edh: formula_attribute). "clamp(1 - @distance / 0.5, 0, 1)" makes a mask,
+    // "(@wear, @dirt, 1)" a colour "Cd" the materials read
+    @GLT::procmesh::node{ .name = "attribute", .category = "Attributes", .description = "An attribute from a formula" }
+    struct attribute_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry that gets the attribute" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "What gets it: points, vertices or primitives" }
+        GLT::procmesh::owner                        owner = GLT::procmesh::owner::point;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name (Cd: the colour the meshes get)" }
+        std::string                                 name = std::string::from("value");
+        @GLT::procmesh::parameter{ .tooltip = "How many numbers it holds (1 to 4)" }
+        u32                                         width = 1;
+        @GLT::procmesh::parameter{ .tooltip = "@P where it is, @N its normal, @index, @name an attribute, $a to $d the values below" }
+        std::string                                 formula = std::string::from("@P.y");
+        @GLT::procmesh::parameter{ .tooltip = "A value the formula reads as $a" }
+        f32                                         a = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "A value the formula reads as $b" }
+        f32                                         b = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "A value the formula reads as $c" }
+        f32                                         c = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "A value the formula reads as $d" }
+        f32                                         d = 0.0;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // A detail attribute set to `value` (worked out like any setting: "@primitives < 500"); numbers of 1 to 4 parts
     @GLT::procmesh::node{ .name = "detail", .category = "Attributes", .description = "Set a detail attribute" }
     struct detail_node {

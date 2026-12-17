@@ -2,6 +2,7 @@
 import std;
 import procmesh::geometry;
 import procmesh::curves;
+import graph::expression;
 
 
 
@@ -116,6 +117,27 @@ namespace GLT::procmesh {
 
     // The colour "Cd" of the primitives in `group`
     void color_group(mut GLT::procmesh::geometry& g, std::str group, std::math::vec3 color);
+
+
+    // The number attribute `name` of the points: how sharp an edge or corner they are on, from their neighbours across
+    // the polygons they share (welded polygons only): about 0 on a flat or gently curved surface, towards 1 on an edge
+    // sticking out (convex: paint chips off there) and towards -1 in a fold going in (concave: dirt and rust gather),
+    // times `scale` and held within -1 and 1. A right-angled box edge is about 0.7 at a scale of 1
+    void curvature_attribute(mut GLT::procmesh::geometry& g, std::str name, f32 scale);
+
+
+    // The number attribute `name` of the points: how far each is from the nearest polygon of `target` (m), `reach` when
+    // nothing is closer than that. Walls standing on a deck get 0 at their foot, a hull its distance to a reef
+    void distance_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::geometry& target, std::str name, f32 reach);
+
+
+    // The attribute `name` (`width` numbers, 1 to 4) of every element of `o` (points, vertices or primitives) set to
+    // `formula` worked out for it: @P where it is (a vertex's point, a primitive's centre), @N its normal (the
+    // attribute "N" of the element or its point, else the polygons' normal), @index its number, @name any number
+    // attribute of the element (a vertex also reads its point's), $a to $d the values `values` gives. A formula of fewer
+    // numbers fills the rest with its last; the error names the element it failed at
+    std::result<void, std::string> formula_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, u32 width,
+        std::str formula, std::array<f32, 4> values);
 
 
     // GROUPS ----------------------------------------------------------------------------------------------------------

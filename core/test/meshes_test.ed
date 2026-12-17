@@ -9,7 +9,8 @@ import render::material;
 
 // Mesh assets without a window: a mesh of parts saved and loaded again (parts, slots, bounds), a version 1 file (one
 // part, one slot, bounds computed), a mesh with levels of detail and clusters (and a detail that doesn't fit, refused),
-// the engine's meshes' bounds, and the material of each slot. `edaxc test` in core
+// the engine's meshes' bounds, a coloured mesh (its colours saved and loaded, a count that doesn't fit refused) and the
+// material of each slot. `edaxc test` in core
 // runs it
 
 // Removes `dir` and everything below it
@@ -85,6 +86,18 @@ i32 main() {
         std::asset::ref<GLT::render::mesh_asset> d = assets.add(move detailed, "mesh/detailed.gmesh", "").expect("added");
         assets.save(d.asset()).expect("saved");
 
+        // the same mesh coloured: a colour per vertex
+        mut std::darray<GLT::render::color_vertex> tints = default;
+        std::array<f32, 6> reds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5];
+        for (f32 red : reds) { tints.push(GLT::render::color_vertex{ .color = std::math::vec4::make(red, 0.5, 1.0, 0.25) }); }
+        GLT::render::mesh_asset plain = GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles,
+            corners.as_span(), indices.as_span(), parts.as_span(), slots.as_span());
+        run_time check (GLT::render::mesh_asset::colored(plain.clone(), tints.as_span().slice(0, 4)).is_error()) else "too few colours are refused";
+        GLT::render::mesh_asset colored = GLT::render::mesh_asset::colored(move plain, tints.as_span()).expect("coloured");
+        run_time check ((*colored.data).find_field("color").is_some() && (*colored.data).get_streams().length() == 2) else "a stream of colours";
+        std::asset::ref<GLT::render::mesh_asset> cr = assets.add(move colored, "mesh/colored.gmesh", "").expect("added");
+        assets.save(cr.asset()).expect("saved");
+
         // a version 1 file: vertices, indices and info only
         mut std::asset::writer old = std::asset::writer::make();
         old.write("info", GLT::render::mesh_info{
@@ -133,6 +146,25 @@ i32 main() {
             else "the levels come back";
         run_time check (dd.clusters.length() == 2 && dd.clusters[1].packed >> 16 == 1 && near(dd.clusters[1].own_error, 0.5)
             && dd.clusters[0].parent_error == f32::max && dd.cluster_parts.length() == 2 && dd.cluster_levels == 2) else "the clusters come back";
+
+        std::asset::ref<GLT::render::mesh_asset> colored = assets.load<GLT::render::mesh_asset>("mesh/colored.gmesh")
+            .expect("the coloured mesh loads");
+        GLT::render::geometry_data& cd = *assets.get(colored).expect("loaded").data;
+        GLT::render::found_field tint = cd.find_field("color").expect("its colours come back");
+        GLT::render::stream& ts = cd.get_streams()[tint.stream];
+        std::span<u8> raw = ts.bytes.as_span();
+        std::array<GLT::render::color_vertex, 6> sent = [
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.0, 0.5, 1.0, 0.25) },
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.1, 0.5, 1.0, 0.25) },
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.2, 0.5, 1.0, 0.25) },
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.3, 0.5, 1.0, 0.25) },
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.4, 0.5, 1.0, 0.25) },
+            GLT::render::color_vertex{ .color = std::math::vec4::make(0.5, 0.5, 1.0, 0.25) }];
+        std::span<u8> wanted = unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&sent), 6 * std::size_of<GLT::render::color_vertex>()) };
+        mut bool same = ts.count == 6 && raw.length() == wanted.length();
+        if (same) { for (usize k : 0..raw.length()) { if (raw[k] != wanted[k]) { same = false; } } }
+        run_time check (same) else "the colours as they were";
+        run_time check (cd.get_submeshes().length() == 2) else "a coloured mesh keeps its parts";
 
         std::asset::ref<GLT::render::mesh_asset> old = assets.load<GLT::render::mesh_asset>("mesh/old.gmesh")
             .expect("a version 1 file loads");

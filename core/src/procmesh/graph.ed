@@ -2225,6 +2225,9 @@ namespace GLT::procmesh {
                 }
             } else if (block.as_str() == "graph" && key == "ghost_on_top") {
                 out.ghosts_on_top = value == "true";
+            } else if (block.as_str() == "graph" && key == "material") {
+                // a material's name, in quotes
+                out.material = unquoted(value).value_or(std::string::from(value));
             } else if (block.as_str() == "graph") {
                 std::option<u64> number = value.parse<u64>();
                 if (number.is_none()) { return std::error(GLT::procmesh::recipe_problem{ .line = line, .message = std::format(f"{key} = {value} isn't a whole number") }); }
@@ -2287,6 +2290,11 @@ namespace GLT::procmesh {
         out.push_str(std::format(f"    seed = {asset.seed};\n").as_str());
         if (asset.node_limit != GLT::graph::default_node_limit) { out.push_str(std::format(f"    node_limit = {asset.node_limit};\n").as_str()); }
         if (asset.display != 0) { out.push_str(std::format(f"    display = {asset.display};\n").as_str()); }
+        if (!asset.material.is_empty()) {
+            out.push_str("    material = ");
+            out.push_str(escaped(asset.material.as_str()).as_str());
+            out.push_str(";\n");
+        }
         if (asset.ghosts.length() == 1) { out.push_str(std::format(f"    ghost = {asset.ghosts[0]};\n").as_str()); }
         if (asset.ghosts.length() > 1) {
             out.push_str("    ghost = (");

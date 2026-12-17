@@ -51,6 +51,14 @@ namespace GLT::render {
     }
 
 
+    // A vertex's colour. A coloured mesh's geometry has a stream "colors" of these next to its vertices, one per vertex;
+    // the renderers read its field "color" (the materials' `i.color`, white without it)
+    struct color_vertex {
+
+        std::math::vec4                             color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+    }
+
+
     // A joint of a skinned mesh: the bone it follows (by name, so the mesh fits every skeleton with that bone) and the
     // inverse of where that bone was, in the mesh's space, when the mesh was bound to it. The joint's skinning matrix
     // is the bone's placement now times this
@@ -85,7 +93,8 @@ namespace GLT::render {
     // ("detail") and what was built ("lod_levels", "lod_ranges", "lod_indices", "clusters", "cluster_parts",
     // "cluster_indices"), checked when read. Version 1 files (without submeshes, slots and bounds) load as one part
     // with one slot, their bounds computed; files without detail load with the default settings, nothing built. A
-    // skinned mesh adds its weights ("skin", one skin_vertex per vertex) and its joints ("skin_joints")
+    // skinned mesh adds its weights ("skin", one skin_vertex per vertex) and its joints ("skin_joints"), a coloured one
+    // its colours ("colors", one color_vertex per vertex)
     @std::asset::kind{ .name = "glt.mesh", .extension = "gmesh", .version = 3 }
     struct mesh_asset {
 
@@ -117,6 +126,11 @@ namespace GLT::render {
         // hasn't
         static std::result<GLT::render::mesh_asset, std::string> skinned(GLT::render::mesh_asset base,
             std::span<GLT::render::skin_vertex> weights, GLT::render::mesh_skin skin);
+
+        // `base` coloured: `colors` (one per vertex, levels of detail's own vertices included) become the stream
+        // "colors" of its geometry, in place of any it had. Fails when the counts don't match
+        static std::result<GLT::render::mesh_asset, std::string> colored(GLT::render::mesh_asset base,
+            std::span<GLT::render::color_vertex> colors);
     }
 
 

@@ -599,6 +599,43 @@ namespace GLT::procmesh {
     }
 
 
+    struct curvature_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::curvature_attribute(mut g, name.as_str(), scale);
+            return g;
+        }
+    }
+
+
+    struct distance_to_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::distance_attribute(mut g, target, name.as_str(), reach);
+            return g;
+        }
+    }
+
+
+    struct attribute_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            std::array<f32, 4> values = [a, b, c, d];
+            match (GLT::procmesh::formula_attribute(mut g, this.owner, name.as_str(), width, formula.as_str(), values)) {
+                std::ok(_) => {},
+                std::error(why) => ctx.fail(std::format(f"{name.as_str()} = {formula.as_str()}: {why.as_str()}").as_str()),
+            }
+            return g;
+        }
+    }
+
+
     struct detail_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -1304,6 +1341,9 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::ramp_curve_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::ramp_color_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::noise_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::curvature_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::distance_to_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::attribute_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::detail_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::measure_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_box_node>());

@@ -934,8 +934,23 @@ void rays_and_ghosts() {
 }
 
 
+// The mesh's default material: read from the graph's block and written back; a graph without one writes none
+void default_material() {
+
+    std::str with_one = "procedural_graph {\n    seed = 1;\n    material = \"game:boat_machinery\";\n}\nnode 1 start at (0, 0) {\n}\n";
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(with_one).expect("a graph with a material reads");
+    run_time check (asset.material.as_str() == "game:boat_machinery") else f"the material read: {asset.material.as_str()}";
+    std::string written = GLT::procmesh::write_graph(asset);
+    run_time check (written.as_str().contains("    material = \"game:boat_machinery\";")) else f"written back: {written.as_str()}";
+    std::str without = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\n";
+    GLT::procmesh::graph_asset plain = GLT::procmesh::parse_graph(without).expect("a graph without one reads");
+    run_time check (plain.material.is_empty() && !GLT::procmesh::write_graph(plain).as_str().contains("material =")) else "no material, none written";
+}
+
+
 i32 main() {
 
+    default_material();
     expressions();
     runtime();
     builtin_nodes();

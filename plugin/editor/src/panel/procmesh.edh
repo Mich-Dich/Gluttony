@@ -4,6 +4,7 @@ import app::state;
 import engine::game::services;
 import engine::render::scene;
 import engine::render::mesh;
+import engine::render::material;
 import engine::procmesh::geometry;
 import engine::procmesh::recipe;
 import engine::procmesh::world;
@@ -72,6 +73,11 @@ namespace GLT::editor {
     // The preview's world of the open recipe `at` (session role preview): made the first time, then the last result
     // and its edges shown, the ground, the bounds and the camera placed around it
     void update_procmesh_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at);
+
+    // Tells the open recipes about the material library, which is its own system: the names the View's material
+    // picker offers, and which of the materials a result names the library doesn't have (the View draws those parts
+    // with the mesh's default material and says so, not with the error pattern). Once a frame, before the panels
+    void procmesh_materials(mut GLT::editor::state& st, mut GLT::render::material_library& library);
 
 
     // A recipe's name for its window: the file's name without its folder and extension

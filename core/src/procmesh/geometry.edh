@@ -26,11 +26,13 @@ namespace GLT::procmesh {
     // CONSTANTS =======================================================================================================
 
     // The attributes the outputs read: normals (vertex or point, 3), texture coordinates (vertex or point, 2; a second
-    // set), colour (any owner, 3), the material slot's name (primitive, text) and the part (primitive, integer)
+    // set), colour (any owner, 3) and its alpha (any owner, 1), the material slot's name (primitive, text) and the part
+    // (primitive, integer)
     compile_time std::static_str normal_name = "N";
     compile_time std::static_str uv_name = "uv";
     compile_time std::static_str uv2_name = "uv2";
     compile_time std::static_str color_name = "Cd";
+    compile_time std::static_str alpha_name = "Alpha";
     compile_time std::static_str material_name = "material";
     compile_time std::static_str part_name = "part";
 

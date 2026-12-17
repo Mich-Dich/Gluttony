@@ -372,6 +372,32 @@ namespace GLT::render {
         }
 
 
+        static std::result<GLT::render::mesh_asset, std::string> colored(GLT::render::mesh_asset base,
+            std::span<GLT::render::color_vertex> colors) {
+
+            GLT::render::geometry_data& g = *base.data;
+            std::span<GLT::render::stream> streams = g.get_streams();
+            if (streams.is_empty() || streams[0].count != colors.length()) {
+                return std::error(std::format(f"{colors.length()} colours for {if (streams.is_empty()) { 0 } else { streams[0].count }} vertices"));
+            }
+            mut GLT::render::geometry_data built = GLT::render::geometry_data::build(g.get_topology());
+            for (GLT::render::stream& st : streams) {
+                if (st.name.as_str() != "colors") { built.add_raw_stream(st.clone()); }
+            }
+            built.add_stream<GLT::render::color_vertex>("colors", colors);
+            if (!g.get_indices().is_empty()) { built.set_indices(g.get_indices()); }
+            built.set_submeshes(g.get_submeshes());
+            built.set_detail(g.get_detail().clone());
+            if (g.get_patch_size() != 0) { built.set_patch_size(g.get_patch_size()); }
+            return std::ok(GLT::render::mesh_asset{
+                .data = built.share(),
+                .slots = base.slots.clone(),
+                .bounds = base.bounds,
+                .skin = base.skin.clone()
+            });
+        }
+
+
         static GLT::render::mesh_asset of(std::shared_ptr<GLT::render::geometry_data> data) {
 
             GLT::render::mesh_bounds bounds = GLT::render::bounds_of(*data);
@@ -462,15 +488,26 @@ namespace GLT::render {
             }
             GLT::render::mesh_asset made = GLT::render::mesh_asset::make_detailed(info.topology, vertices.as_span(),
                 indices.as_span(), parts.as_span(), slots.as_span(), move detail);
-            if (!in.has("skin")) { return std::ok(move made); }
-            std::darray<GLT::render::skin_vertex> weights = GLT::render::chunk_values<GLT::render::skin_vertex>(mut in, "skin", ctx.path())?;
-            mut GLT::render::mesh_skin skin = default;
-            in.read("skin_joints", mut skin)?;
-            return match (GLT::render::mesh_asset::skinned(move made, weights.as_span(), move skin)) {
-                std::ok(m) => std::ok(move m),
-                std::error(why) => std::error(std::asset::failure::of(std::asset::error::corrupt,
-                    std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
-            };
+            mut GLT::render::mesh_asset out = move made;
+            if (in.has("skin")) {
+                std::darray<GLT::render::skin_vertex> weights = GLT::render::chunk_values<GLT::render::skin_vertex>(mut in, "skin", ctx.path())?;
+                mut GLT::render::mesh_skin skin = default;
+                in.read("skin_joints", mut skin)?;
+                out = match (GLT::render::mesh_asset::skinned(move out, weights.as_span(), move skin)) {
+                    std::ok(m) => move m,
+                    std::error(why) => return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                        std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
+                };
+            }
+            if (in.has("colors")) {
+                std::darray<GLT::render::color_vertex> colors = GLT::render::chunk_values<GLT::render::color_vertex>(mut in, "colors", ctx.path())?;
+                out = match (GLT::render::mesh_asset::colored(move out, colors.as_span())) {
+                    std::ok(m) => move m,
+                    std::error(why) => return std::error(std::asset::failure::of(std::asset::error::corrupt,
+                        std::format(f"{ctx.path()}: {why.as_str()}").as_str())),
+                };
+            }
+            return std::ok(move out);
         }
 
 
@@ -478,11 +515,24 @@ namespace GLT::render {
 
             GLT::render::geometry_data& g = *value.data;
             std::span<GLT::render::stream> streams = g.get_streams();
-            bool skin_stream = streams.length() == 2 && streams[1].name.as_str() == "skin"
-                && streams[1].layout.size == std::size_of<GLT::render::skin_vertex>() && value.skin.is_some();
-            if ((streams.length() != 1 && !skin_stream) || streams[0].layout.size != std::size_of<GLT::render::shapes::vertex>()) {
+            // the vertices first, then a skinned mesh's "skin" and a coloured one's "colors", in any order
+            mut std::option<usize> skin_at = std::none;
+            mut std::option<usize> colors_at = std::none;
+            mut bool known = !streams.is_empty() && streams[0].layout.size == std::size_of<GLT::render::shapes::vertex>();
+            for (usize k : 1..streams.length()) {
+                if (streams[k].name.as_str() == "skin" && streams[k].layout.size == std::size_of<GLT::render::skin_vertex>()
+                    && value.skin.is_some() && skin_at.is_none()) {
+                    skin_at = std::some(k);
+                } else if (streams[k].name.as_str() == "colors" && streams[k].layout.size == std::size_of<GLT::render::color_vertex>()
+                    && colors_at.is_none()) {
+                    colors_at = std::some(k);
+                } else {
+                    known = false;
+                }
+            }
+            if (!known) {
                 return std::error(std::asset::failure::of(std::asset::error::handler,
-                    "a mesh asset is one stream of GLT::render::shapes::vertex (and the stream \"skin\" of a skinned one)"));
+                    "a mesh asset is one stream of GLT::render::shapes::vertex (and the stream \"skin\" of a skinned one, \"colors\" of a coloured one)"));
             }
             GLT::render::mesh_info info = GLT::render::mesh_info{
                 .topology = g.get_topology(),
@@ -503,12 +553,19 @@ namespace GLT::render {
             out.write_bytes("submeshes", part_bytes.as_span());
             out.write("slots", value.slots);
             out.write("bounds", value.bounds);
-            if (skin_stream) {
-                out.write_bytes("skin", streams[1].bytes.as_span());
-                match (value.skin) {
-                    std::some(s) => out.write("skin_joints", s),
-                    std::none => {},
-                }
+            match (skin_at) {
+                std::some(k) => {
+                    out.write_bytes("skin", streams[k].bytes.as_span());
+                    match (value.skin) {
+                        std::some(s) => out.write("skin_joints", s),
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            match (colors_at) {
+                std::some(k) => out.write_bytes("colors", streams[k].bytes.as_span()),
+                std::none => {},
             }
             GLT::render::mesh_detail& d = g.get_detail();
             out.write("detail", GLT::render::detail_header{

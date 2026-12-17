@@ -722,6 +722,9 @@ namespace GLT::editor {
         u64                                         preview_result = 0;     // the result the preview's world shows
         bool                                        show_wire = true;
         bool                                        show_colliders = true;  // the View draws the collider pieces
+        bool                                        material_everywhere = false;    // the View draws every part with the mesh's default material (a look at it; not saved)
+        std::darray<std::string>                    material_names = default;       // the materials the library has: what the View's picker offers
+        std::darray<std::string>                    materials_missing = default;    // the materials the result names that the library doesn't have: drawn with the default
         GLT::editor::procmesh_sheet                 sheet = GLT::editor::procmesh_sheet::points;
         bool                                        close_request = false;
         bool                                        show_request = false;

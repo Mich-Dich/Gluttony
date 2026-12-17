@@ -455,6 +455,7 @@ namespace GLT::editor {
                     std::windowing::size pixels = ctx.windows.framebuffer_size(ctx.main_window);
                     st.scene.pixel_scale = if (size.x > 0.0) { cast::round<f32>(pixels.width) / size.x } else { 1.0 };
                     GLT::editor::material_requests(mut st, mut ctx.services.materials, mut ctx.services.assets);
+                    GLT::editor::procmesh_materials(mut st, mut ctx.services.materials);
                     GLT::editor::mesh_requests(mut st, mut ctx.services);
                     GLT::editor::procmesh_requests(mut st, mut ctx.services);
                     // files added, imported or removed: the Content window reads its folder again

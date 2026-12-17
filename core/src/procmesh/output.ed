@@ -32,6 +32,24 @@ namespace GLT::procmesh {
         return a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.uv.x == b.uv.x && a.uv.y == b.uv.y;
     }
 
+    // Whether two vertex colours are the same
+    private bool same_color(std::math::vec4 a, std::math::vec4 b) {
+
+        return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+    }
+
+
+    // Which element of attribute `h` belongs to geometry vertex `v` (of point `q`, primitive `p`)
+    private u32 element_of(GLT::procmesh::geometry& g, GLT::procmesh::handle h, u32 v, u32 q, u32 p) {
+
+        return match (g.attributes[cast<usize>(h.index)].owner) {
+            GLT::procmesh::owner::vertex => v,
+            GLT::procmesh::owner::point => q,
+            GLT::procmesh::owner::primitive => p,
+            _ => 0,
+        };
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -57,6 +75,17 @@ namespace GLT::procmesh {
         GLT::procmesh::handle vertex_uv = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name);
         GLT::procmesh::handle point_uv = g.find(GLT::procmesh::owner::point, GLT::procmesh::uv_name);
         GLT::procmesh::handle material = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
+        // the colour ("Cd" and "Alpha") of a vertex, its point or its primitive, the first that has one
+        std::array<GLT::procmesh::owner, 3> owners = [GLT::procmesh::owner::vertex, GLT::procmesh::owner::point, GLT::procmesh::owner::primitive];
+        mut GLT::procmesh::handle color = GLT::procmesh::handle{};
+        mut GLT::procmesh::handle alpha = GLT::procmesh::handle{};
+        for (GLT::procmesh::owner o : owners) {
+            GLT::procmesh::handle c = g.find(o, GLT::procmesh::color_name);
+            if (!color.valid() && c.valid() && g.attributes[cast<usize>(c.index)].width >= 3) { color = c; }
+            GLT::procmesh::handle a = g.find(o, GLT::procmesh::alpha_name);
+            if (!alpha.valid() && a.valid()) { alpha = a; }
+        }
+        bool colored = color.valid() || alpha.valid();
 
         // the slots, in the order they first come
         mut std::darray<GLT::render::material_slot> slots = default;
@@ -76,8 +105,26 @@ namespace GLT::procmesh {
         mut std::darray<u32> first_made = default;       // per point: its first mesh vertex
         for (u32 i : 0..g.point_count()) { first_made.push(0xffffffff); }
         mut std::darray<u32> corner = default;            // per geometry vertex: its mesh vertex
+        mut std::darray<GLT::render::color_vertex> colors = default;    // per mesh vertex, when coloured
+        mut std::darray<u32> primitive_of = default;      // per geometry vertex: its primitive (for primitive colours)
+        if (colored) {
+            for (u32 v : 0..g.vertex_count()) { primitive_of.push(0); }
+            for (u32 p : 0..g.primitive_count()) {
+                for (u32 k : 0..g.size_of(p)) { primitive_of[cast<usize>(g.first_vertex(p) + k)] = p; }
+            }
+        }
         for (u32 v : 0..g.vertex_count()) {
             u32 q = g.vertex_points[cast<usize>(v)];
+            mut std::math::vec4 tint = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+            if (colored) {
+                u32 pr = primitive_of[cast<usize>(v)];
+                if (color.valid()) {
+                    u32 e = GLT::procmesh::element_of(g, color, v, q, pr);
+                    std::math::vec3 c = g.get_vec3(color, e);
+                    tint = std::math::vec4::make(c.x, c.y, c.z, 1.0);
+                }
+                if (alpha.valid()) { tint.w = g.get_f32(alpha, GLT::procmesh::element_of(g, alpha, v, q, pr)); }
+            }
             std::math::vec3 n = if (vertex_n.valid()) { g.get_vec3(vertex_n, v) } else { g.get_vec3(point_n, q) };
             std::math::vec2 uv = if (vertex_uv.valid()) { g.get_vec2(vertex_uv, v) } else if (point_uv.valid()) { g.get_vec2(point_uv, q) }
                 else { std::math::vec2::make(0.0, 0.0) };
@@ -86,7 +133,8 @@ namespace GLT::procmesh {
             mut u32 at = first_made[cast<usize>(q)];
             mut u32 found = 0xffffffff;
             while (at != 0xffffffff) {
-                if (GLT::procmesh::same_vertex(vertices[cast<usize>(at)], made)) {
+                if (GLT::procmesh::same_vertex(vertices[cast<usize>(at)], made)
+                    && (!colored || GLT::procmesh::same_color(colors[cast<usize>(at)].color, tint))) {
                     found = at;
                     break;
                 }
@@ -95,6 +143,7 @@ namespace GLT::procmesh {
             if (found == 0xffffffff) {
                 found = cast::truncate<u32>(vertices.length());
                 vertices.push(made);
+                if (colored) { colors.push(GLT::render::color_vertex{ .color = tint }); }
                 made_for.push(first_made[cast<usize>(q)]);
                 first_made[cast<usize>(q)] = found;
             }
@@ -157,8 +206,10 @@ namespace GLT::procmesh {
             parts.push(GLT::render::submesh{ .first_index = first, .index_count = cast::truncate<u32>(indices.length()) - first,
                 .material_slot = cast::truncate<u32>(s) });
         }
-        return std::ok(GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(), indices.as_span(),
-            parts.as_span(), slots.as_span()));
+        GLT::render::mesh_asset mesh = GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(),
+            indices.as_span(), parts.as_span(), slots.as_span());
+        if (!colored) { return std::ok(move mesh); }
+        return GLT::render::mesh_asset::colored(move mesh, colors.as_span());
     }
 
 

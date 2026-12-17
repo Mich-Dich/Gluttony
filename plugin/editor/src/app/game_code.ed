@@ -77,6 +77,14 @@ namespace GLT::editor {
     }
 
 
+    // Whether the build.ed in `folder` declares the option -Dengine= (a build.ed without it refuses the option)
+    private bool takes_engine_option(std::filesystem::path& folder) {
+
+        std::string text = std::filesystem::read_text(folder / "build.ed").value_or(std::string{});
+        return text.as_str().find("option<std::static_str>(\"engine\"").is_some();
+    }
+
+
     // The text of template `file`, with {{name}} and {{engine}} filled in
     private std::result<std::string, std::string> filled(GLT::editor::code_watch& w, std::str file, std::str name) {
 
@@ -219,8 +227,11 @@ namespace GLT::editor {
         std::string edaxc = std::env::variable("GLT_EDAXC").value_or(std::string::from("edaxc"));
         std::string folder = std::string::from(w.folder.as_str());
         std::filesystem::path built = w.output.clone();
-        // a project plugin builds against this engine (its build.ed takes -Dengine, else GLT_ENGINE_CORE)
-        std::string engine_option = if (w.game) { std::string{} } else { std::format(f"-Dengine={w.engine.as_str()}") };
+        // the code builds against this engine, the one the editor runs in, whoever's machine it is: its build.ed takes
+        // -Dengine (project plugins always; the game code when its build.ed declares the option, else it names a folder
+        // of its own)
+        bool takes_engine = !w.game || GLT::editor::takes_engine_option(w.folder);
+        std::string engine_option = if (takes_engine) { std::format(f"-Dengine={w.engine.as_str()}") } else { std::string{} };
         std::channel<GLT::editor::code_build> made = std::channel<GLT::editor::code_build>::unbounded();
         std::channel_sender<GLT::editor::code_build> sender = made.sender();
         w.done = std::some(made.receiver());

@@ -187,6 +187,7 @@ namespace GLT::procmesh {
         u64                                         seed = 1;
         u64                                         node_limit = GLT::graph::default_node_limit;
         u64                                         display = 0;            // the node the editor shows
+        std::string                                 material = default;     // the mesh's default material: what the editor draws the parts without a material of their own with (none: the plain look)
         std::darray<u64>                            ghosts = default;       // the nodes the editor draws faintly over it
         bool                                        ghosts_on_top = false;  // the ghosts show through the result too
         std::darray<GLT::procmesh::graph_parameter> parameters = default;

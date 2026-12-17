@@ -7,7 +7,8 @@ import std;
 // The project's game code (<project>/code, see the engine's core/src/script/script.edh): made from the editor's
 // templates (asset/game_code) when the first script is added, built again with edaxc when one of its files changes,
 // and then reloaded by the engine (GLT::api::plugin_reload_requested for the plugin `game`). edaxc is $GLT_EDAXC, else
-// the one on the PATH.
+// the one on the PATH. When its build.ed declares the option `engine`, it is built with -Dengine=<this engine's core>
+// (the engine the editor runs in), so a project shared between machines builds on each against the engine there.
 //
 // The project's own plugins (<project>/plugin/<name>, each with a build.ed) are watched the same way: built with
 // -Dengine=<this engine's core> into <project>/build/plugin when their sources (src, c, cpp, shader) change, and

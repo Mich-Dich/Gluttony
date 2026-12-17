@@ -1210,9 +1210,76 @@ void networks() {
 }
 
 
+void wear_masks() {
+
+    // a box: its corner points stick out (convex), a flat point in a face's middle doesn't
+    mut GLT::procmesh::geometry b = GLT::procmesh::box(std::math::vec3::make(2.0, 2.0, 2.0));
+    GLT::procmesh::curvature_attribute(mut b, "curvature", 1.0);
+    GLT::procmesh::handle c = b.find(GLT::procmesh::owner::point, "curvature");
+    run_time check (c.valid() && b.get_f32(c, 0) > 0.5 && b.get_f32(c, 0) <= 1.0) else "a box corner is convex";
+    // a fold going in: two faces meeting in a valley (an L seen from the side, facing up into the corner)
+    mut GLT::procmesh::geometry v = GLT::procmesh::geometry{};
+    u32 p0 = v.add_point(std::math::vec3::make(0.0, 0.0, 0.0));
+    u32 p1 = v.add_point(std::math::vec3::make(0.0, 0.0, 1.0));
+    u32 p2 = v.add_point(std::math::vec3::make(1.0, 0.0, 1.0));
+    u32 p3 = v.add_point(std::math::vec3::make(1.0, 0.0, 0.0));
+    u32 p4 = v.add_point(std::math::vec3::make(0.0, 1.0, 0.0));
+    u32 p5 = v.add_point(std::math::vec3::make(0.0, 1.0, 1.0));
+    std::array<u32, 4> floor = [p0, p1, p2, p3];
+    std::array<u32, 4> wall = [p0, p4, p5, p1];
+    _ = v.add_polygon(floor.as_span());
+    _ = v.add_polygon(wall.as_span());
+    GLT::procmesh::curvature_attribute(mut v, "curvature", 1.0);
+    GLT::procmesh::handle vc = v.find(GLT::procmesh::owner::point, "curvature");
+    run_time check (v.get_f32(vc, p0) < -0.3 && v.get_f32(vc, p2).abs() < 0.01) else "the fold is concave, a far corner flat";
+
+    // the wall's points measured to the floor: its foot touches, its top is a metre away (held at the reach)
+    mut GLT::procmesh::geometry floor_only = GLT::procmesh::geometry{};
+    u32 f0 = floor_only.add_point(std::math::vec3::make(-1.0, 0.0, -1.0));
+    u32 f1 = floor_only.add_point(std::math::vec3::make(-1.0, 0.0, 2.0));
+    u32 f2 = floor_only.add_point(std::math::vec3::make(2.0, 0.0, 2.0));
+    u32 f3 = floor_only.add_point(std::math::vec3::make(2.0, 0.0, -1.0));
+    std::array<u32, 4> under = [f0, f1, f2, f3];
+    _ = floor_only.add_polygon(under.as_span());
+    mut GLT::procmesh::geometry w = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
+    for (mut std::math::vec3& q : w.positions.as_mut_span()) { q = q + std::math::vec3::make(0.5, 0.5, 0.5); }
+    GLT::procmesh::distance_attribute(mut w, floor_only, "deck", 0.6);
+    GLT::procmesh::handle dk = w.find(GLT::procmesh::owner::point, "deck");
+    mut bool foot = false;
+    mut bool top = false;
+    for (u32 i : 0..w.point_count()) {
+        f32 y = w.positions[cast<usize>(i)].y;
+        f32 d = w.get_f32(dk, i);
+        if (y < 0.01 && d < 0.001) { foot = true; }
+        if (y > 0.99 && (d - 0.6).abs() < 0.001) { top = true; }
+    }
+    run_time check (foot && top) else "0 at the foot, the reach at the top";
+
+    // a formula: the foot as a mask, put in the colour; the mesh gets a colour per vertex
+    GLT::procmesh::formula_attribute(mut w, GLT::procmesh::owner::point, "Cd", 3, "(1 - clamp(@deck / $a, 0, 1), @P.y, $b)",
+        [0.6, 0.25, 0.0, 0.0]).expect("the formula works");
+    GLT::procmesh::handle cd = w.find(GLT::procmesh::owner::point, "Cd");
+    mut bool masked = true;
+    for (u32 i : 0..w.point_count()) {
+        std::math::vec3 col = w.get_vec3(cd, i);
+        f32 y = w.positions[cast<usize>(i)].y;
+        if ((y < 0.01 && (col.x - 1.0).abs() > 0.001) || (y > 0.99 && col.x.abs() > 0.001) || (col.z - 0.25).abs() > 0.001) { masked = false; }
+    }
+    run_time check (masked) else "the mask in the colour";
+    run_time check (GLT::procmesh::formula_attribute(mut w, GLT::procmesh::owner::point, "bad", 1, "@nothing + 1",
+        [0.0, 0.0, 0.0, 0.0]).is_error()) else "a name the geometry hasn't is an error";
+    GLT::render::mesh_asset m = GLT::procmesh::to_mesh(w).expect("a mesh");
+    GLT::render::geometry_data& md = *m.data;
+    run_time check (md.find_field("color").is_some()) else "the mesh has the colours";
+    GLT::render::mesh_asset plain = GLT::procmesh::to_mesh(GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0))).expect("a mesh");
+    run_time check ((*plain.data).find_field("color").is_none()) else "no colours, no stream";
+}
+
+
 i32 main() {
 
     geometry_basics();
+    wear_masks();
     makers();
     changes();
     meshes();

@@ -170,6 +170,44 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // How wide GLT::editor::button makes a button labelled `label` with an icon (the View bar measures what fits)
+    private f32 bar_button_width(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str label) {
+
+        mut std::ui::painter p = s.painter();
+        return (p.measure(label, GLT::editor::ui_strong(12.5, t.text)).x + 20.0 + 28.0).round();
+    }
+
+
+    // How wide a muted line of `text` is on the View bar
+    private f32 bar_text_width(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text) {
+
+        mut std::ui::painter p = s.painter();
+        return p.measure(text, GLT::editor::ui_text(13.0, t.muted)).x.round();
+    }
+
+
+    // A small square button at `r` with a std::ui icon, quiet until hovered (the View bar's settings). True when clicked
+    private bool bar_icon_button(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r, u64 id,
+        std::ui::icon symbol, std::str hint) {
+
+        std::ui::immediate::response resp = s.interact(id, r);
+        s.tooltip(hint);
+        mut std::ui::painter p = s.painter();
+        std::ui::styled::box(mut p, r, t.text.with_alpha(0.06 + 0.05 * resp.state.hover), (6.0 * t.density).round());
+        std::ui::styled::outline(mut p, r, t.line, (6.0 * t.density).round(), 1.0);
+        f32 size = (14.0 * t.density).round();
+        p.list.draw_icon(symbol,
+            std::ui::rect{
+                .x = (r.x + (r.width - size) * 0.5).round(),
+                .y = (r.y + (r.height - size) * 0.5).round(),
+                .width = size,
+                .height = size
+            },
+            t.muted.mix(t.text, resp.state.hover));
+        return resp.clicked;
+    }
+
+
     // DOCUMENTS -------------------------------------------------------------------------------------------------------
 
     // The recipe at the content-relative `path` read and opened, its module found; told in the status bar when it
@@ -4585,45 +4623,153 @@ namespace GLT::editor {
         mut GLT::editor::procmesh_document& d = st.procmesh.open[at];
         d.preview.drawn = true;
 
-        // the renderer's views, the ground, the bounds and the edges, framing
+        // the renderer's views, the ground, the bounds and the edges, the material, framing: on one row when they fit,
+        // else Save and Frame stay and the rest folds into a settings button whose popup holds it all as rows
         {
             mut std::ui::immediate::scope bar = w.row();
             std::darray<std::string> views = match (d.preview.target) {
                 std::some(target) => (*target).views(),
                 std::none => std::darray<std::string>{},
             };
-            if (!views.is_empty()) {
-                mut std::darray<std::str> names = default;
-                for (std::string& v : views) { names.push(v.as_str()); }
-                mut usize chosen = d.preview.view_mode.min(names.length() - 1);
-                if (bar.width(std::ui::px((170.0 * k).round())).combo("", mut chosen, names.as_span())) {
-                    d.preview.view_mode = chosen;
+            mut std::darray<std::str> names = default;
+            for (std::string& v : views) { names.push(v.as_str()); }
+            mut usize chosen = if (names.is_empty()) { 0 } else { d.preview.view_mode.min(names.length() - 1) };
+            // the mesh's default material (graphs), kept in the graph
+            mut std::darray<std::string> offered = default;
+            offered.push(std::string::from("No material"));
+            mut usize material_at = 0;
+            if (d.is_graph) {
+                for (std::string& known : d.material_names) {
+                    if (known == d.graph.material) { material_at = offered.length(); }
+                    offered.push(known.clone());
+                }
+                if (material_at == 0 && !d.graph.material.is_empty()) {
+                    material_at = offered.length();
+                    offered.push(std::format(f"{d.graph.material.as_str()} (not found)"));
                 }
             }
+            usize material_before = material_at;
+            // what the result names and the library doesn't have, all of it for the tooltip and the popup
+            usize absent = d.materials_missing.length();
+            mut std::string absent_all = default;
+            for (std::string& name : d.materials_missing) {
+                if (!absent_all.is_empty()) { absent_all.push_str(", "); }
+                absent_all.push_str(name.as_str());
+            }
+            std::string others = if (absent > 1) { std::format(f" and {absent - 1} more") } else { std::string{} };
+            std::string absent_line = if (absent == 0) { std::string{} }
+                else { std::format(f"not in the material library: {d.materials_missing[0].as_str()}{others.as_str()}") };
+
+            // what the whole row needs: the settings, the notice, Save and Frame, a gap between each
             f32 chip_height = (26.0 * k).round();
-            std::ui::rect ground = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
-            if (GLT::editor::chip(mut bar, t, ground, "Ground", d.preview.show_ground, std::hash("procmesh ground"))) {
-                d.preview.show_ground = !d.preview.show_ground;
+            f32 bar_gap = (8.0 * k).round();
+            f32 save_w = GLT::editor::bar_button_width(mut bar, t, "Save");
+            f32 frame_w = GLT::editor::bar_button_width(mut bar, t, "Frame");
+            mut f32 wanted_w = save_w + frame_w + 2.0 * bar_gap;
+            if (!names.is_empty()) { wanted_w += (170.0 * k).round() + bar_gap; }
+            wanted_w += 3.0 * ((72.0 * k).round() + bar_gap);
+            if (d.colliders.is_some()) { wanted_w += (82.0 * k).round() + bar_gap; }
+            if (d.is_graph) {
+                wanted_w += (190.0 * k).round() + bar_gap;
+                if (!d.graph.material.is_empty()) { wanted_w += (82.0 * k).round() + bar_gap; }
             }
-            std::ui::rect bounds = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
-            if (GLT::editor::chip(mut bar, t, bounds, "Bounds", d.preview.show_bounds, std::hash("procmesh bounds"))) {
-                d.preview.show_bounds = !d.preview.show_bounds;
-            }
-            std::ui::rect edges = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
-            if (GLT::editor::chip(mut bar, t, edges, "Edges", d.show_wire, std::hash("procmesh edges"))) {
-                d.show_wire = !d.show_wire;
-            }
-            if (d.colliders.is_some()) {
-                std::ui::rect pieces = bar.allocate(std::ui::vec2{ .x = (82.0 * k).round(), .y = chip_height });
-                if (GLT::editor::chip(mut bar, t, pieces, "Colliders", d.show_colliders, std::hash("procmesh colliders"))) {
-                    d.show_colliders = !d.show_colliders;
+            if (absent > 0) { wanted_w += GLT::editor::bar_text_width(mut bar, t, absent_line.as_str()) + bar_gap; }
+            if (d.looks) { wanted_w += (78.0 * k).round() + bar_gap; }
+            bool folded = wanted_w > bar.available_width();
+
+            if (!folded) {
+                if (!names.is_empty()) {
+                    if (bar.width(std::ui::px((170.0 * k).round())).combo("", mut chosen, names.as_span())) {
+                        d.preview.view_mode = chosen;
+                    }
+                }
+                std::ui::rect ground = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+                if (GLT::editor::chip(mut bar, t, ground, "Ground", d.preview.show_ground, std::hash("procmesh ground"))) {
+                    d.preview.show_ground = !d.preview.show_ground;
+                }
+                std::ui::rect bounds = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+                if (GLT::editor::chip(mut bar, t, bounds, "Bounds", d.preview.show_bounds, std::hash("procmesh bounds"))) {
+                    d.preview.show_bounds = !d.preview.show_bounds;
+                }
+                std::ui::rect edges = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
+                if (GLT::editor::chip(mut bar, t, edges, "Edges", d.show_wire, std::hash("procmesh edges"))) {
+                    d.show_wire = !d.show_wire;
+                }
+                if (d.colliders.is_some()) {
+                    std::ui::rect pieces = bar.allocate(std::ui::vec2{ .x = (82.0 * k).round(), .y = chip_height });
+                    if (GLT::editor::chip(mut bar, t, pieces, "Colliders", d.show_colliders, std::hash("procmesh colliders"))) {
+                        d.show_colliders = !d.show_colliders;
+                    }
+                }
+                if (d.is_graph) {
+                    mut std::darray<std::str> material_labels = default;
+                    for (std::string& label : offered) { material_labels.push(label.as_str()); }
+                    _ = bar.width(std::ui::px((190.0 * k).round())).combo("", mut material_at, material_labels.as_span());
+                    if (!d.graph.material.is_empty()) {
+                        std::ui::rect everywhere = bar.allocate(std::ui::vec2{ .x = (82.0 * k).round(), .y = chip_height });
+                        if (GLT::editor::chip(mut bar, t, everywhere, "All parts", d.material_everywhere, std::hash("procmesh material everywhere"))) {
+                            d.material_everywhere = !d.material_everywhere;
+                            d.preview_result = 0;
+                        }
+                    }
+                }
+                if (absent > 0) {
+                    bar.muted(f"{absent_line.as_str()}");
+                    bar.tooltip(absent_all.as_str());
+                }
+                if (d.looks) {
+                    std::ui::rect asked = bar.allocate(std::ui::vec2{ .x = (78.0 * k).round(), .y = chip_height });
+                    if (GLT::editor::chip(mut bar, t, asked, "Queries", d.show_queries, std::hash("procmesh queries"))) {
+                        d.show_queries = !d.show_queries;
+                    }
+                }
+            } else {
+                std::ui::rect gear = bar.allocate(std::ui::vec2{ .x = chip_height, .y = chip_height });
+                bool gear_clicked = GLT::editor::bar_icon_button(mut bar, t, gear, std::hash("procmesh view settings"),
+                    std::ui::icon::settings, "View settings: the renderer's view, what is drawn, the material");
+                if (absent > 0) {
+                    bar.muted(f"{absent} missing");
+                    bar.tooltip(std::format(f"not in the material library: {absent_all.as_str()}").as_str());
+                }
+                {
+                    mut std::ui::immediate::scope menu = bar.popup_at("procmesh view settings", gear, (280.0 * k).round(), gear_clicked);
+                    if (!names.is_empty()) {
+                        menu.muted(f"View");
+                        for (usize i : 0..names.length()) {
+                            mut bool picked = i == chosen;
+                            mut std::ui::immediate::scope one = menu.id(i);
+                            if (one.menu_check(names[i], mut picked) && picked) { d.preview.view_mode = i; }
+                        }
+                    }
+                    menu.muted(f"Show");
+                    _ = menu.toggle("Ground", mut d.preview.show_ground);
+                    _ = menu.toggle("Bounds", mut d.preview.show_bounds);
+                    _ = menu.toggle("Edges", mut d.show_wire);
+                    if (d.colliders.is_some()) { _ = menu.toggle("Colliders", mut d.show_colliders); }
+                    if (d.looks) { _ = menu.toggle("Queries", mut d.show_queries); }
+                    if (d.is_graph) {
+                        menu.muted(f"Default material");
+                        if (!d.graph.material.is_empty()) {
+                            if (menu.toggle("All parts", mut d.material_everywhere)) { d.preview_result = 0; }
+                        }
+                        f32 list_h = (cast::round<f32>(offered.length()) * 30.0 * k).min(240.0 * k).round();
+                        mut std::ui::immediate::scope list = menu.scroll(list_h);
+                        for (usize i : 0..offered.length()) {
+                            mut bool picked = i == material_at;
+                            mut std::ui::immediate::scope one = list.id(i);
+                            if (one.menu_check(offered[i].as_str(), mut picked) && picked) { material_at = i; }
+                        }
+                    }
+                    if (absent > 0) {
+                        menu.muted(f"Not in the material library ({absent}): drawn with the default");
+                        for (std::string& absent_name : d.materials_missing) { menu.text(f"{absent_name.as_str()}"); }
+                    }
                 }
             }
-            if (d.looks) {
-                std::ui::rect asked = bar.allocate(std::ui::vec2{ .x = (78.0 * k).round(), .y = chip_height });
-                if (GLT::editor::chip(mut bar, t, asked, "Queries", d.show_queries, std::hash("procmesh queries"))) {
-                    d.show_queries = !d.show_queries;
-                }
+            if (d.is_graph && material_at != material_before) {
+                d.graph.material = if (material_at == 0) { std::string{} } else { offered[material_at].clone() };
+                d.preview_result = 0;
+                GLT::editor::graph_changed(mut d);
             }
             bar.spacer();
             if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", GLT::editor::procmesh_dirty(d), std::hash("procmesh save"))) {
@@ -6126,6 +6272,43 @@ namespace GLT::editor {
     }
 
 
+    void procmesh_materials(mut GLT::editor::state& st, mut GLT::render::material_library& library) {
+
+        if (st.procmesh.open.is_empty()) { return; }
+        mut std::darray<std::string> library_names = default;
+        for (GLT::render::material_entry& entry : library.entries()) { library_names.push(entry.name.clone()); }
+        {
+            for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) {
+                mut std::darray<std::string> missing = default;
+                match (d.mesh) {
+                    std::some(m) => {
+                        for (GLT::render::material_slot& slot : m.slots) {
+                            if (!GLT::procmesh::names_material(slot.name.as_str()) || missing.contains(slot.name)) { continue; }
+                            // (listed, or one the library can still resolve, such as a file it hasn't read yet)
+                            bool there = library_names.contains(slot.name) || library.material_source_of(slot.name.as_str()).is_some()
+                                || library.instance_source_of(slot.name.as_str()).is_some();
+                            if (!there) { missing.push(slot.name.clone()); }
+                        }
+                    },
+                    std::none => {},
+                }
+                mut bool same = missing.length() == d.materials_missing.length();
+                if (same) {
+                    for (usize i : 0..missing.length()) {
+                        if (missing[i] != d.materials_missing[i]) { same = false; }
+                    }
+                }
+                if (!same) {
+                    // drawn again, with the default in place of what isn't there
+                    d.materials_missing = move missing;
+                    d.preview_result = 0;
+                }
+                d.material_names = library_names.clone();
+            }
+        }
+    }
+
+
     void update_procmesh_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at) {
 
         if (at >= st.procmesh.open.length()) { return; }
@@ -6156,10 +6339,13 @@ namespace GLT::editor {
             match (d.mesh) {
                 std::some(m) => {
                     world.add(d.preview.mesh, GLT::render::geometry{ .data = m.data.clone() });
-                    // slots named like materials drawn with them, as on an entity
-                    mut GLT::render::material look = GLT::render::material{};
+                    // Slots named like materials drawn with them, as on an entity. The mesh's default material draws
+                    // the others, the parts whose material the library doesn't have (procmesh_materials) and, when
+                    // asked for, every part.
+                    mut GLT::render::material look = GLT::render::material{ .asset = d.graph.material.clone() };
                     for (GLT::render::material_slot& slot : m.slots) {
-                        look.slots.push(if (GLT::procmesh::names_material(slot.name.as_str())) { slot.name.clone() } else { std::string{} });
+                        bool own = GLT::procmesh::names_material(slot.name.as_str()) && !d.material_everywhere && !d.materials_missing.contains(slot.name);
+                        look.slots.push(if (own) { slot.name.clone() } else { std::string{} });
                     }
                     world.add(d.preview.mesh, move look);
                 },

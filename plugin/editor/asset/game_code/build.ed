@@ -7,8 +7,11 @@ namespace build {
     // builds it again when a file here changes and reloads it while the engine runs
     compile_time void build(mut std::build::graph& graph) {
 
-        // the engine this project was made with (its modules as `engine::...`, the C and C++ script headers)
-        std::build::project engine = graph.dependency(std::build::local{ .path = "{{engine}}" });
+        // the engine (its modules as `engine::...`, the C and C++ script headers): the editor passes the core of the
+        // engine it runs in as -Dengine=, so the project builds on every machine; by hand without it, the engine this
+        // project was made with
+        std::static_str core_folder = graph.option<std::static_str>("engine", "{{engine}}", "the engine's core folder (Gluttony/core)");
+        std::build::project engine = graph.dependency(std::build::local{ .path = core_folder });
 
         std::build::target game = graph.add_plugin(std::build::edax_target{
             .name = "game",
