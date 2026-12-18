@@ -86,10 +86,6 @@ namespace GLT::input {
         u32                                         index = 0;
         std::darray<std::string>                    contexts = default;
         GLT::input::frame_input                     input = default;
-        std::array<u64, 2>                          consumed_keys = default;    // taken by action types of higher priority this pass
-        u8                                          consumed_buttons = 0;
-        bool                                        consumed_mouse = false;
-        bool                                        consumed_wheel = false;
     }
 
 

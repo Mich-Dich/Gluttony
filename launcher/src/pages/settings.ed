@@ -29,7 +29,7 @@ namespace GLT::launcher::pages {
 
     private void option_row(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str label) {
 
-        std::string caps = std::ui::upper(label);
+        std::string caps = label.to_upper();
         std::ui::styled::gap(mut s, 2.0);
         std::ui::styled::line(mut s, caps.as_str(), std::ui::styled::caps(t.faint));
     }

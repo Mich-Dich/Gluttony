@@ -133,17 +133,11 @@ namespace GLT::asset {
 
     std::string pack_asset_name(std::str pack, std::str relative_file) {
 
-        mut usize end = relative_file.length();
-        mut usize i = relative_file.length();
-        while (i > 0) {
-            i -= 1;
-            u8 c = relative_file.byte(i);
-            if (c == 47) { break; }             // '/': no extension in the last part
-            if (c == 46) {                      // '.'
-                end = i;
-                break;
-            }
-        }
+        // the extension of the last part, not a dot of a folder's name
+        usize end = match (relative_file.rfind(".")) {
+            std::some(dot) => if (relative_file.slice(dot, relative_file.length()).contains("/")) { relative_file.length() } else { dot },
+            std::none => relative_file.length(),
+        };
         return std::format(f"{pack}:{relative_file.slice(0, end)}");
     }
 

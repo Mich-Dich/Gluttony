@@ -477,9 +477,9 @@ namespace GLT::editor {
         mut std::darray<usize> fits = default;
         match (start) {
             std::some(s) => {
-                std::string typed = std::ui::lower(text.as_str().slice(s + 1, caret));
+                std::string typed = text.as_str().slice(s + 1, caret).to_lower();
                 for (usize n : 0..names.length()) {
-                    std::string low = std::ui::lower(names[n].name.as_str());
+                    std::string low = names[n].name.as_str().to_lower();
                     if (low.as_str().starts_with(typed.as_str())) { fits.push(n); }
                 }
             },
@@ -1562,7 +1562,7 @@ namespace GLT::editor {
     // `typed` as one word for a $name: small letters, spaces as _ (`otherwise` when nothing is left)
     private std::string word_name(std::str typed, std::str otherwise) {
 
-        std::string small = std::ui::lower(typed.trim());
+        std::string small = typed.trim().to_lower();
         mut std::string out = default;
         for (std::str part : small.as_str().split(' ')) {
             if (part.is_empty()) { continue; }
@@ -6037,7 +6037,7 @@ namespace GLT::editor {
                 d.menu_choice = if (d.menu_choice > 0) { d.menu_choice - 1 } else { 0 };
                 d.menu_arrowed = true;
             }
-            std::string wanted = std::ui::lower(d.menu_search.as_str().trim());
+            std::string wanted = d.menu_search.as_str().trim().to_lower();
             // a link let go on the canvas: only the nodes it can link to
             std::option<std::ui::nodes::canvas_drop> dropped = d.menu_drop;
             match (dropped) {
@@ -6165,9 +6165,9 @@ namespace GLT::editor {
                     for (usize i : 0..entries.length()) {
                         GLT::editor::menu_entry& e = entries[i];
                         if (e.group.as_str() != g.as_str()) { continue; }
-                        bool hit = e.kind.as_str().contains(wanted.as_str()) || std::ui::lower(e.label.as_str()).as_str().contains(wanted.as_str())
-                            || e.variable.as_str().contains(wanted.as_str()) || std::ui::lower(e.group.as_str()).as_str().contains(wanted.as_str())
-                            || std::ui::lower(e.detail.as_str()).as_str().contains(wanted.as_str());
+                        bool hit = e.kind.as_str().contains(wanted.as_str()) || e.label.as_str().to_lower().as_str().contains(wanted.as_str())
+                            || e.variable.as_str().contains(wanted.as_str()) || e.group.as_str().to_lower().as_str().contains(wanted.as_str())
+                            || e.detail.as_str().to_lower().as_str().contains(wanted.as_str());
                         if (!hit) { continue; }
                         // the first one is chosen until the arrows move
                         if (listed == d.menu_choice) {
@@ -6432,7 +6432,7 @@ namespace GLT::editor {
     bool procmesh_dirty(GLT::editor::procmesh_document& d) {
 
         std::string now = if (d.is_graph) { GLT::procmesh::write_graph(d.graph) } else { GLT::procmesh::write_recipe(d.recipe) };
-        return !(now == d.saved);
+        return now != d.saved;
     }
 
 

@@ -548,7 +548,7 @@ void recipes() {
     mut bool equal = true;
     for (u32 i : 0..g.point_count()) { if (!(g.positions[cast<usize>(i)] == twin.positions[cast<usize>(i)])) { equal = false; } }
     run_time check (equal) else "the same seed, the same crate";
-    run_time check (!(g.positions[0] == other.positions[0])) else "another seed, another tilt";
+    run_time check (g.positions[0] != other.positions[0]) else "another seed, another tilt";
     // the defaults when nothing is given
     mut GLT::procmesh::context plain = GLT::procmesh::context::make(1);
     GLT::procmesh::geometry boxed = GLT::procmesh::run(crate, std::darray<GLT::script::field_value>{}.as_span(), mut plain).expect("it builds");
@@ -599,17 +599,8 @@ void recipes() {
         && std::filesystem::exists(project / "code" / "src" / "mesh" / "procedural_mesh_edax.ed")) else "and its module";
     _ = templates.create("Procedural mesh (Edax)", folder.as_str()).expect("a second one");
     run_time check (std::filesystem::exists(project / "code" / "src" / "mesh" / "procedural_mesh_edax_2.ed")) else "a second one, its own module";
-    // (what it made goes again, deepest first)
-    match (std::filesystem::walk_all(project, std::filesystem::walk_options{ .include_directories = true })) {
-        std::ok(entries) => {
-            mut std::darray<std::string> found = default;
-            for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) { found.push(std::string::from(e.path.as_str())); }
-            found.sort_by([](std::string& a, std::string& b) { return a.length() > b.length(); });
-            for (std::string& f : found) { _ = std::filesystem::remove(std::filesystem::path::from(f.as_str())); }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(project);
+    // (what it made goes again)
+    _ = std::filesystem::remove_all(project);
     run_time check (!std::filesystem::exists(project)) else "cleaned up";
 
     // the registry forgets what unloaded code registered, after stopping the builds running with it
@@ -796,17 +787,8 @@ void on_entities() {
         run_time check (same_mesh(from_disk, made)) else "baked and live give the same mesh";
         GLT::procmesh::finish_variant_builds(mut cache);
     }
-    // (what it wrote goes again, deepest first)
-    match (std::filesystem::walk_all(root, std::filesystem::walk_options{ .include_directories = true })) {
-        std::ok(entries) => {
-            mut std::darray<std::string> found = default;
-            for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) { found.push(std::string::from(e.path.as_str())); }
-            found.sort_by([](std::string& x, std::string& y) { return x.length() > y.length(); });
-            for (std::string& f : found) { _ = std::filesystem::remove(std::filesystem::path::from(f.as_str())); }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(root);
+    // (what it wrote goes again)
+    _ = std::filesystem::remove_all(root);
 }
 
 
@@ -955,16 +937,7 @@ void looking_around() {
         run_time check (followed && cache.builds_started == builds + 1) else f"the ground changed under it: built again ({cache.builds_started - builds})";
         GLT::procmesh::finish_variant_builds(mut cache);
     }
-    match (std::filesystem::walk_all(root, std::filesystem::walk_options{ .include_directories = true })) {
-        std::ok(entries) => {
-            mut std::darray<std::string> found = default;
-            for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) { found.push(std::string::from(e.path.as_str())); }
-            found.sort_by([](std::string& x, std::string& y) { return x.length() > y.length(); });
-            for (std::string& f : found) { _ = std::filesystem::remove(std::filesystem::path::from(f.as_str())); }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(root);
+    _ = std::filesystem::remove_all(root);
 }
 
 

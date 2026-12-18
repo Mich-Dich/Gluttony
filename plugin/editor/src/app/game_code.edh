@@ -53,8 +53,6 @@ namespace GLT::editor {
         bool                                        game = true;            // the game code (scripts.edh, templates)
         std::filesystem::path                       templates = default;    // the editor's asset/game_code
         std::filesystem::path                       engine = default;       // the engine's core folder, for build.ed
-        u64                                         stamp = 0;              // the files' names and times when last seen
-        f64                                         checked = -1.0;         // the clock when the files were last looked at
         f64                                         changed_at = -1.0;      // a change not built yet, seen then (-1: none)
         bool                                        again = false;          // changed while a build ran
         bool                                        building = false;

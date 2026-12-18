@@ -145,13 +145,9 @@ namespace GLT::procmesh {
 
         std::hash_map<u64, GLT::procmesh::variant>  variants = default;
         std::darray<GLT::procmesh::variant_build>   builds = default;
-        std::hash_map<std::string, GLT::procmesh::recipe_file> recipes = default;
         std::filesystem::path                       content_root = default;  // where recipes were last read from (include nodes read there too)
         u64                                         builds_started = 0;     // every build ever started (tests count them)
-        u64                                         versions = 0;           // where the variants' versions come from
-        std::hash_map<std::string, u64>             contents = default;     // the content hash last provided per resident path
         f64                                         clock = 0.0;            // seconds of passes seen
-        f64                                         recipes_checked = -10.0;
         // the threads the builds run on (and graph recipes their nodes), made by the first build
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
         // the budget of a pass on the session's thread: seconds for taking finished builds and showing them on entities
@@ -160,8 +156,6 @@ namespace GLT::procmesh {
         f64                                         pass_budget = 0.002;
         u32                                         max_running = 0;
         u64                                         deferred = 0;
-        std::time::instant                          pass_started = std::time::instant::now();
-        u32                                         pass_work = 0;
     }
 
     // STATIC VARIABLES ================================================================================================

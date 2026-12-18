@@ -13,6 +13,14 @@ namespace GLT::input {
 
     // TYPES ===========================================================================================================
 
+    struct player {
+
+        std::array<u64, 2>                          consumed_keys = default;    // taken by action types of higher priority this pass
+        u8                                          consumed_buttons = 0;
+        bool                                        consumed_mouse = false;
+        bool                                        consumed_wheel = false;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
@@ -564,12 +572,7 @@ namespace GLT::input {
                 std::str line = raw.trim();
                 if (line.is_empty() || line.starts_with("#")) { continue; }
                 // `type_name.field = binding`: the binding has '=' of its own, the name doesn't
-                mut std::option<usize> equals = std::none;
-                mut std::option<usize> dot = std::none;
-                for (usize i : 0..line.length()) {
-                    if (line.byte(i) == 61 && equals.is_none()) { equals = std::some(i); }         // '='
-                }
-                usize at = match (equals) {
+                usize at = match (line.find("=")) {
                     std::some(i) => i,
                     std::none => {
                         std::log::warn(f"input: line {line_number} of the bindings file has no '='");
@@ -577,8 +580,7 @@ namespace GLT::input {
                     },
                 };
                 std::str name = line.slice(0, at).trim();
-                for (usize i : 0..name.length()) { if (name.byte(i) == 46) { dot = std::some(i); } }      // '.'
-                usize split = match (dot) {
+                usize split = match (name.rfind(".")) {
                     std::some(i) => i,
                     std::none => {
                         std::log::warn(f"input: line {line_number} of the bindings file names no field (type.field)");

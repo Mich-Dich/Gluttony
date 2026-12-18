@@ -222,15 +222,15 @@ namespace GLT::editor {
     private std::ui::skin editor_skin() {
 
         mut std::ui::skin s = std::ui::styled::make_skin();
-        s.dock_stack = [](mut std::ui::painter& p, std::ui::dock_stack_part& d) { GLT::editor::paint_dock_stack(mut p, d); };
-        s.dock_bar = [](mut std::ui::painter& p, std::ui::tabs_part& b) { GLT::editor::paint_dock_bar(mut p, b); };
-        s.dock_tab = [](mut std::ui::painter& p, std::ui::dock_tab_part& tab) { GLT::editor::paint_dock_tab(mut p, tab); };
-        s.divider = [](mut std::ui::painter& p, std::ui::divider_part& d) { GLT::editor::paint_divider(mut p, d); };
-        s.drop_target = [](mut std::ui::painter& p, std::ui::drop_target_part& d) { GLT::editor::paint_drop_target(mut p, d); };
-        s.field = [](mut std::ui::painter& p, std::ui::field_part& f) { GLT::editor::paint_field(mut p, f); };
-        s.slider_track = [](mut std::ui::painter& p, std::ui::slider_part& k) { GLT::editor::paint_slider_track(mut p, k); };
-        s.slider_knob = [](mut std::ui::painter& p, std::ui::slider_part& k) { GLT::editor::paint_slider_knob(mut p, k); };
-        s.scrollbar = [](mut std::ui::painter& p, std::ui::scrollbar_part& b) { GLT::editor::paint_scrollbar(mut p, b); };
+        s.dock_stack = GLT::editor::paint_dock_stack;
+        s.dock_bar = GLT::editor::paint_dock_bar;
+        s.dock_tab = GLT::editor::paint_dock_tab;
+        s.divider = GLT::editor::paint_divider;
+        s.drop_target = GLT::editor::paint_drop_target;
+        s.field = GLT::editor::paint_field;
+        s.slider_track = GLT::editor::paint_slider_track;
+        s.slider_knob = GLT::editor::paint_slider_knob;
+        s.scrollbar = GLT::editor::paint_scrollbar;
         return s;
     }
 

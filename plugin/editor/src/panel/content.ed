@@ -571,7 +571,7 @@ namespace GLT::editor {
 
         menu.placeholder("Search asset kinds…");
         _ = menu.input_text("", mut st.content.new_search);
-        std::string wanted = GLT::editor::lower(st.content.new_search.as_str().trim());
+        std::string wanted = st.content.new_search.as_str().trim().to_lower();
         mut std::darray<GLT::editor::new_asset_entry> entries = default;
         for (GLT::asset::asset_template& made : templates.entries()) {
             entries.push(GLT::editor::new_asset_entry{ .label = made.label.clone(), .note = made.note.clone(), .category = made.category.clone(),
@@ -587,8 +587,8 @@ namespace GLT::editor {
         }
         mut std::darray<GLT::editor::new_asset_entry> shown = default;
         for (GLT::editor::new_asset_entry& e : entries) {
-            bool hit = wanted.is_empty() || GLT::editor::lower(e.label.as_str()).as_str().contains(wanted.as_str())
-                || GLT::editor::lower(e.category.as_str()).as_str().contains(wanted.as_str());
+            bool hit = wanted.is_empty() || e.label.as_str().to_lower().as_str().contains(wanted.as_str())
+                || e.category.as_str().to_lower().as_str().contains(wanted.as_str());
             if (hit) { shown.push(e.clone()); }
         }
         shown.sort_by([](GLT::editor::new_asset_entry& a, GLT::editor::new_asset_entry& b) {
@@ -1165,9 +1165,9 @@ namespace GLT::editor {
             f32 room = files.available_width();
             usize columns = cast::truncate<usize>(((room + spacing) / (cell_w + spacing)).max(1.0));
             mut std::darray<usize> visible = default;
-            std::string q = GLT::editor::lower(st.content.filter.as_str());
+            std::string q = st.content.filter.as_str().to_lower();
             for (usize i : 0..st.content.items.length()) {
-                std::string name_low = GLT::editor::lower(st.content.items[i].name.as_str());
+                std::string name_low = st.content.items[i].name.as_str().to_lower();
                 if (!GLT::editor::shows_kind(st.content, st.content.items[i].kind)) { continue; }
                 if (q.is_empty() || name_low.as_str().contains(q.as_str())) { visible.push(i); }
             }

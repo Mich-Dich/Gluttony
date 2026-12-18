@@ -31,24 +31,6 @@ struct crowd_controls {
 }
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 // 61 bones: hips, a spine of 10, a neck and head of 6, four limbs of 8 and a tail of 12
 GLT::animation::skeleton_asset creature() {
 
@@ -247,6 +229,6 @@ i32 main() {
         f64 all = run(mut assets, cores);
         std::println(f"animation_bench: {creatures} creatures of 61 bones, 3 layers, skinned: {one} ms a pass on 1 worker, {all} ms on {cores}");
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
     return 0;
 }

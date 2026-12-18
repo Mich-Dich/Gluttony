@@ -19,24 +19,6 @@ compile_time std::str instance_text =
     "instance {\n    parent = \"asset/material/rock.material\";\n}\n\nparameters {\n    look = \"asset/texture/moss.png\";\n}\n";
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 i32 main() {
 
     // through a registry, as the engine does
@@ -116,7 +98,7 @@ i32 main() {
         run_time check (played.audio.frames() == 44100 && (std::audio::peak(played.audio.samples.as_span()) - 0.25).abs() < 0.01)
             else "the samples";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
 
     std::println("engine_factory: every check passed");
     return 0;

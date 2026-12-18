@@ -58,11 +58,7 @@ namespace GLT::edit {
         std::darray<GLT::edit::entity_change>       pending = default;      // the step being made
         std::string                                 label = default;        // a name for it given by a tool (`name`)
         f64                                         changed_at = 0.0;       // when it last grew
-        std::darray<std::ecs::moved_entity>         renamed = default;      // entities brought back under new handles
-        u32                                         watched = 0;            // the tick `begin` was called at
-        usize                                       counted = 0;            // the world's entities at `begin`
         bool                                        started = false;        // `known` holds the whole world
-        bool                                        applying = false;       // undo or redo changed the world this frame
     }
 
     // STATIC VARIABLES ================================================================================================

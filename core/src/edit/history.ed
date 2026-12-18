@@ -11,6 +11,16 @@ namespace GLT::edit {
     // Seconds without changes after which a step is done (typing a number, dragging a value)
     private compile_time f64 settle_seconds = 0.35;
 
+    // TYPES ===========================================================================================================
+
+    struct history {
+
+        std::darray<std::ecs::moved_entity>         renamed = default;      // entities brought back under new handles
+        u32                                         watched = 0;            // the tick `begin` was called at
+        usize                                       counted = 0;            // the world's entities at `begin`
+        bool                                        applying = false;       // undo or redo changed the world this frame
+    }
+
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     private u64 key_of(std::ecs::entity e) { return (cast<u64>(e.index) << 32) | cast<u64>(e.generation); }

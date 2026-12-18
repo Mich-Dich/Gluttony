@@ -16,6 +16,15 @@ namespace GLT::script {
 
     // TYPES ===========================================================================================================
 
+    struct host {
+
+        std::darray<GLT::script::message>           queued = default;       // delivered at the start of the next pass
+        std::darray<GLT::script::message>           delivering = default;   // this pass's
+        std::darray<std::ecs::entity>               doomed = default;       // destroyed at the end of the pass
+        u64                                         seen_classes = 0;
+        bool                                        unsettled = true;       // reconcile everything next pass
+    }
+
     // A glt_script_class as C lays it out (core/include/gluttony/script.h)
     private struct c_class {
 
@@ -787,7 +796,7 @@ namespace GLT::script {
             for (usize m : 0..h.delivering.length()) {
                 std::ecs::entity to = h.delivering[m].to;
                 for (usize i : 0..h.instances.length()) {
-                    if (!to.is_null() && !(h.instances[i].entity == to)) { continue; }
+                    if (!to.is_null() && h.instances[i].entity != to) { continue; }
                     std::raw_ptr<u8> arg = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&h.delivering[m]) };
                     GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_message, arg, seconds, elapsed);
                 }
@@ -806,7 +815,7 @@ namespace GLT::script {
                         .normal = if (side == 0) { c.normal } else { c.normal * -1.0 },
                     };
                     for (usize i : 0..h.instances.length()) {
-                        if (!(h.instances[i].entity == self) || !h.instances[i].started) { continue; }
+                        if (h.instances[i].entity != self || !h.instances[i].started) { continue; }
                         GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
                             unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
                     }
@@ -817,7 +826,7 @@ namespace GLT::script {
                     std::ecs::entity self = if (side == 0) { c.a } else { c.b };
                     GLT::script::contact about = GLT::script::contact{ .other = if (side == 0) { c.b } else { c.a }, .began = false };
                     for (usize i : 0..h.instances.length()) {
-                        if (!(h.instances[i].entity == self) || !h.instances[i].started) { continue; }
+                        if (h.instances[i].entity != self || !h.instances[i].started) { continue; }
                         GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
                             unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
                     }
@@ -870,7 +879,7 @@ namespace GLT::script {
         std::ecs::entity e, std::str script_name, mut GLT::script::call& made) {
 
         for (usize i : 0..h.instances.length()) {
-            if (i == caller || h.instances[i].stopped || !(h.instances[i].entity == e)) { continue; }
+            if (i == caller || h.instances[i].stopped || h.instances[i].entity != e) { continue; }
             if ((*h.instances[i].table).name.as_str() != script_name) { continue; }
             std::shared_ptr<GLT::script::class_table> table = h.instances[i].table.clone();
             std::raw_ptr<mut u8> object = h.instances[i].object;
@@ -1194,7 +1203,7 @@ namespace GLT::script {
             std::string wanted = GLT::script::class_name_of<T>();
             for (usize i : 0..this.host.instances.length()) {
                 GLT::script::live& l = this.host.instances[i];
-                if (i == this.instance || l.stopped || !(l.entity == e)) { continue; }
+                if (i == this.instance || l.stopped || l.entity != e) { continue; }
                 if ((*l.table).name.as_str() != wanted.as_str() || (*l.table).language.as_str() != "Edax") { continue; }
                 mut T& found = unsafe { *cast::reinterpret<std::raw_ptr<mut T>>(l.object) };
                 return std::some(mut found);

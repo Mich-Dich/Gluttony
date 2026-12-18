@@ -27,7 +27,7 @@ namespace GLT::editor {
     // `typed` as an item's name: small letters, digits and _, spaces as _ ("" when nothing is left)
     private std::string item_word(std::str typed) {
 
-        std::string small = std::ui::lower(typed.trim());
+        std::string small = typed.trim().to_lower();
         mut std::string out = default;
         for (usize i : 0..small.length()) {
             u8 c = small.as_str().byte(i);

@@ -15,24 +15,6 @@ compile_time std::str sample =
     "// a sample\nmaterial {\n    blend = masked;\n    two_sided = true;\n    alpha_cutoff = 0.25;\n}\n\nparameters {\n    float   a = 0.5     { min = 0; max = 1; group = \"G\"; }\n    vec3    b = (1, 2, 3);\n    vec2    c = (4, 5);\n    texture d = \"engine:black\" { usage = linear; wrap = clamp; }\n    int     e = 7;\n    switch  s = false;\n    color   f = (0.25, 0.5, 0.75);\n}\n\n// the code\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = params.b * params.a;\n}\n";
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 f32 float_at(std::span<u8> bytes, usize at) {
 
     u32 bits = cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at + 2]) << 16) | (cast<u32>(bytes[at + 3]) << 24);
@@ -259,7 +241,7 @@ i32 main() {
             && GLT::render::asset_path_of("asset/rock.png").as_str() == "rock.gtex"
             && GLT::render::asset_path_of("engine:white").as_str() == "engine:white") else "asset paths";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
 
     std::println("materials: every check passed");
     return 0;

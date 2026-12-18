@@ -130,7 +130,7 @@ namespace GLT::editor {
         }
         if (st.input.ctrl) {
             if (GLT::editor::is_selected(st, e)) {
-                st.outline.selection.retain([e](std::ecs::entity x) { return !(x == e); });
+                st.outline.selection.retain([e](std::ecs::entity x) { return x != e; });
                 st.selected = if (st.outline.selection.is_empty()) { std::ecs::entity::null() }
                     else { st.outline.selection[st.outline.selection.length() - 1] };
             } else {

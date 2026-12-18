@@ -67,12 +67,12 @@ namespace GLT::editor {
 
         std::ui::styled::tokens t = st.tokens;
         std::darray<GLT::editor::setting_entry> all = GLT::editor::section_rows(section, actions);
-        std::string query = GLT::editor::lower(st.settings_search.as_str());
+        std::string query = st.settings_search.as_str().to_lower();
         mut std::darray<GLT::editor::setting_entry> rows = default;
-        std::string section_low = GLT::editor::lower(GLT::editor::section_title(section));
+        std::string section_low = GLT::editor::section_title(section).to_lower();
         for (GLT::editor::setting_entry& e : all) {
-            std::string title_low = GLT::editor::lower(e.title.as_str());
-            std::string note_low = GLT::editor::lower(e.note.as_str());
+            std::string title_low = e.title.as_str().to_lower();
+            std::string note_low = e.note.as_str().to_lower();
             mut bool hit = query.is_empty();
             if (title_low.as_str().contains(query.as_str())) { hit = true; }
             if (note_low.as_str().contains(query.as_str())) { hit = true; }
@@ -238,10 +238,7 @@ namespace GLT::editor {
                 }
                 mut std::string hex = now.clone();
                 if (row.width(std::ui::px((120.0 * t.density).round())).input_text("", mut hex)) {
-                    match (GLT::settings::color_of_text(hex.as_str())) {
-                        std::some(_) => settings.set_field_text(i, f, hex.as_str()),
-                        std::none => {},
-                    }
+                    if (GLT::settings::color_of_text(hex.as_str()) is std::some(_)) { settings.set_field_text(i, f, hex.as_str()); }
                 }
             },
         }
@@ -258,14 +255,14 @@ namespace GLT::editor {
         std::string title = settings.entries()[i].title.clone();
         std::string note = if (settings.entries()[i].note.is_empty()) { std::format(f"{settings.entries()[i].type_name}") }
             else { settings.entries()[i].note.clone() };
-        std::string query = GLT::editor::lower(st.settings_search.as_str());
-        bool whole_section = query.is_empty() || GLT::editor::lower(title.as_str()).as_str().contains(query.as_str())
-            || GLT::editor::lower(note.as_str()).as_str().contains(query.as_str());
+        std::string query = st.settings_search.as_str().to_lower();
+        bool whole_section = query.is_empty() || title.as_str().to_lower().as_str().contains(query.as_str())
+            || note.as_str().to_lower().as_str().contains(query.as_str());
         mut std::darray<usize> shown = default;
         for (usize f : 0..settings.entries()[i].fields.length()) {
             GLT::settings::field_about& about = settings.entries()[i].fields[f];
-            if (whole_section || GLT::editor::lower(about.label.as_str()).as_str().contains(query.as_str())
-                || GLT::editor::lower(about.tooltip.as_str()).as_str().contains(query.as_str())) { shown.push(f); }
+            if (whole_section || about.label.as_str().to_lower().as_str().contains(query.as_str())
+                || about.tooltip.as_str().to_lower().as_str().contains(query.as_str())) { shown.push(f); }
         }
         if (shown.is_empty()) { return; }
         st.settings_shown += shown.length();
@@ -364,7 +361,7 @@ namespace GLT::editor {
 
         std::ui::styled::tokens t = st.tokens;
         // the colour fields follow the look when it changed elsewhere
-        if (!(st.texts_of == st.look) || st.color_texts.length() != GLT::editor::role_count + 1) {
+        if (st.texts_of != st.look || st.color_texts.length() != GLT::editor::role_count + 1) {
             st.color_texts.clear();
             st.color_texts.push(std::ui::styled::hex_text(st.look.accent));
             for (usize i : 0..GLT::editor::role_count) {

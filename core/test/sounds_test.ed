@@ -7,24 +7,6 @@ import audio::sound;
 // as PCM, a long one streamed), converted to mono and to another rate, normalized, looped from the options; the asset
 // saved and loaded again; its samples decoded and streamed. `edaxc test` in core runs it
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 // A stereo WAV of `seconds` of a 440 Hz sine at `amplitude`, 48 kHz
 std::darray<u8> tone(f32 seconds, f32 amplitude) {
 
@@ -96,7 +78,7 @@ i32 main() {
         }
         run_time check (same) else "streamed like decoded";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
 
     // not a sound
     std::array<u8, 8> junk = [1, 2, 3, 4, 5, 6, 7, 8];

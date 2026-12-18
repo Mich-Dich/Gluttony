@@ -38,7 +38,7 @@ namespace GLT::launcher::pages {
                 },
                 GLT::launcher::block_kind::heading2 => {
                     std::ui::styled::gap(mut s, 8.0);
-                    std::string caps = std::ui::upper(b.text.as_str());
+                    std::string caps = b.text.as_str().to_upper();
                     std::ui::styled::section(mut s, "##", caps.as_str());
                 },
                 GLT::launcher::block_kind::heading3 => std::ui::styled::line(mut s, b.text.as_str(),
@@ -195,7 +195,7 @@ namespace GLT::launcher::pages {
             bar.spacer();
             if (st.wiki.cloned) {
                 std::string head =
-                    std::format(f"MAIN @ {std::ui::upper(st.wiki.head.as_str())} · {GLT::launcher::age_text(st.wiki.synced_at, st.now)}");
+                    std::format(f"MAIN @ {st.wiki.head.as_str().to_upper()} · {GLT::launcher::age_text(st.wiki.synced_at, st.now)}");
                 std::ui::styled::text(mut bar, head.as_str(), std::ui::styled::caps(t.faint));
                 bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
                 if (std::ui::styled::button(mut bar, std::ui::icon::refresh, if (busy) { "Pulling…" } else { "Pull" },

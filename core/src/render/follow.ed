@@ -57,7 +57,7 @@ namespace GLT::render {
         std::math::mat4x3 now = world.get<GLT::render::transform>(e).world;
         match (world.find<GLT::render::follow_state>(e)) {
             std::some(s) => {
-                if (!(s.written == now)) {
+                if (s.written != now) {
                     // moved by someone else: it hangs there from now on
                     world.get_mut<GLT::render::follow_parent>(e).local = std::math::inverse(parent) * now;
                     world.get_mut<GLT::render::follow_state>(e).written = now;
@@ -67,7 +67,7 @@ namespace GLT::render {
             std::none => {},
         }
         std::math::mat4x3 wanted = parent * world.get<GLT::render::follow_parent>(e).local;
-        if (!(now == wanted)) { world.get_mut<GLT::render::transform>(e).world = wanted; }
+        if (now != wanted) { world.get_mut<GLT::render::transform>(e).world = wanted; }
         if (world.has<GLT::render::follow_state>(e)) { world.get_mut_unmarked<GLT::render::follow_state>(e).written = wanted; }
         else { world.add(e, GLT::render::follow_state{ .written = wanted }); }
     }

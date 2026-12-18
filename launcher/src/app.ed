@@ -125,7 +125,7 @@ namespace GLT::launcher {
         }
         _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 10.0 }, index,
             std::ui::styled::mono(10.0, if (active) { t.accent } else { t.line_strong.lighter(0.1) }));
-        std::string caps = std::ui::upper(label);
+        std::string caps = label.to_upper();
         _ = p.text(std::ui::vec2{ .x = r.x + 40.0, .y = r.y + 9.0 }, caps.as_str(),
             std::ui::text_style{
                 .face = std::ui::font_face::mono,

@@ -183,7 +183,7 @@ namespace GLT::launcher::pages {
         {
             mut std::ui::immediate::scope bar = s.row();
             usize e = st.selected_engine;
-            std::string heading = std::format(f"PLUGINS · {std::ui::upper(st.engines[e].label.as_str())}");
+            std::string heading = std::format(f"PLUGINS · {st.engines[e].label.as_str().to_upper()}");
             std::ui::styled::text(mut bar, heading.as_str(), std::ui::styled::caps(t.text.mix(t.muted, 0.3)));
             bar.spacer();
             bool chosen = match (st.settings.default_engine) {
@@ -230,7 +230,7 @@ namespace GLT::launcher::pages {
             p.list.fill(std::ui::rect{ .x = table.x, .y = y, .width = table.width, .height = 1.0 }, t.line, 0.0);
             std::ui::rect badge = std::ui::rect{ .x = table.x + 16.0, .y = y + 11.0, .width = 22.0, .height = 22.0 };
             p.list.stroke(badge, t.line_strong, 0.0, 1.0);
-            std::string mono = std::ui::upper(f.name.as_str().slice(0, f.name.length().min(2)));
+            std::string mono = (f.name.as_str().slice(0, f.name.length().min(2))).to_upper();
             p.centered_text(badge, mono.as_str(), std::ui::styled::mono(9.0, t.muted));
             f32 cw = width - 32.0;
             _ = p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(), std::ui::styled::mono(12.5, t.text));

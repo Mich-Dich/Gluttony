@@ -167,7 +167,7 @@ namespace GLT::game {
 
         void end(GLT::game::session_id id) mut {
 
-            std::log::validate(!(id == first), "the primary session can't be ended") else { return; }
+            std::log::validate(id != first, "the primary session can't be ended") else { return; }
             match (find_mut(id)) {
                 std::some(s) => { s.ending = true; },
                 std::none => {},
@@ -262,7 +262,7 @@ namespace GLT::game {
 
             if (id == first || find(id).is_none()) { return; }
             slots[cast<usize>(id.index)] = std::none;
-            order.retain([id](GLT::game::session_id o) { return !(o == id); });
+            order.retain([id](GLT::game::session_id o) { return o != id; });
             if (drawn == id) { drawn = first; }
             match (input_to) {
                 std::some(f) => { if (f == id) { input_to = std::none; } },

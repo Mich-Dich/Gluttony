@@ -206,7 +206,7 @@ namespace GLT::editor {
         std::string label() {
 
             if (!is_bound()) { return std::string::from("—"); }
-            return std::ui::upper(to_text().as_str());
+            return to_text().as_str().to_upper();
         }
     }
 

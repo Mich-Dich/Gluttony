@@ -159,9 +159,7 @@ namespace mesh_optimizer {
             .vertex_positions = mesh_optimizer::floats_of(positions),
             .vertex_positions_stride = 12
         };
-        mo::glt_clod_output output = std::some([](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group, std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
-            return mesh_optimizer::take_group(context, group, clusters, count);
-        });
+        mo::glt_clod_output output = std::some(mesh_optimizer::take_group);
         unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
         return out;
     }
@@ -219,9 +217,7 @@ namespace mesh_optimizer {
             .attribute_weights = if (has_attributes) { weights.as_ptr() } else { nullptr },
             .attribute_count = if (has_attributes) { attribute_count } else { 0 }
         };
-        mo::glt_clod_output output = std::some([](std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group, std::raw_ptr<mo::clodCluster> clusters, usize count) -> i32 {
-            return mesh_optimizer::take_group(context, group, clusters, count);
-        });
+        mo::glt_clod_output output = std::some(mesh_optimizer::take_group);
         unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
         return out;
     }

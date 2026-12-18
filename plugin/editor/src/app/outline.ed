@@ -85,7 +85,7 @@ namespace GLT::editor {
                 if (known) { rest = value; }
             }
         }
-        t.text = GLT::editor::lower(rest);
+        t.text = rest.to_lower();
         if (t.kind == GLT::editor::term_kind::has) { t.mask = GLT::editor::mask_of(t.text.as_str()); }
         return t;
     }

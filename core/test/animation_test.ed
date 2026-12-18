@@ -17,24 +17,6 @@ import animation::animator;
 namespace m = std::math;
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 bool near(f32 a, f32 b) { return (a - b).abs() < 0.001; }
 
 
@@ -254,7 +236,7 @@ i32 main() {
         }
         run_time check (lines == 2 + 3 * 3) else "two bones and three joint crosses";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
     std::println("animation_test: ok");
     return 0;
 }

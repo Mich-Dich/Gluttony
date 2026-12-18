@@ -148,7 +148,7 @@ namespace GLT::editor {
 
         mut std::darray<std::ecs::entity> out = default;
         for (std::ecs::entity e : st.outline.selection) {
-            if (world.alive(e) && !(e == st.selected)) { out.push(e); }
+            if (world.alive(e) && e != st.selected) { out.push(e); }
         }
         if (world.alive(st.selected)) { out.push(st.selected); }
         return out;
@@ -188,7 +188,7 @@ namespace GLT::editor {
         if (!again) {
             for (usize i : 0..chosen.length()) {
                 GLT::editor::selection_box& b = g.boxes[i];
-                if (!(b.entity == chosen[i]) || (!b.measured && world.has<GLT::render::geometry>(chosen[i]))) { again = true; }
+                if (b.entity != chosen[i] || (!b.measured && world.has<GLT::render::geometry>(chosen[i]))) { again = true; }
             }
         }
         if (again) {

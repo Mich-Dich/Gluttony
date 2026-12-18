@@ -157,7 +157,7 @@ namespace GLT::launcher::pages {
             _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.x + 8.0, .y = thumb.y + 8.0 }, pid.as_str(),
                 std::ui::styled::tone::neutral);
             std::string cat = if (pr.missing) { std::string::from("MISSING") }
-                else { std::ui::upper(pr.category.as_str()) };
+                else { pr.category.as_str().to_upper() };
             f32 cat_width = std::ui::styled::tag_width(mut p, cat.as_str());
             _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.right() - 8.0 - cat_width, .y = thumb.y + 8.0 },
                 cat.as_str(),
@@ -189,7 +189,7 @@ namespace GLT::launcher::pages {
             f32 vw = p.text(std::ui::vec2{ .x = x, .y = footer + 8.0 }, version.as_str(), data);
             _ = p.text(std::ui::vec2{ .x = x + vw + 8.0, .y = footer + 8.0 }, "|", std::ui::styled::mono(10.5, t.line_strong));
             std::string engine = match (GLT::launcher::engine_for(st.engines.as_span(), pr.engine, st.settings.default_engine)) {
-                std::some(e) => std::ui::upper(st.engines[e].label.as_str()),
+                std::some(e) => st.engines[e].label.as_str().to_upper(),
                 std::none => std::string::from("NO ENGINE"),
             };
             std::string age = GLT::launcher::age_text(pr.last_opened, st.now);

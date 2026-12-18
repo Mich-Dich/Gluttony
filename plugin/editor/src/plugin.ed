@@ -418,7 +418,7 @@ namespace GLT::editor {
                     // Settings › Appearance: fade to the new look (a colour being previewed changes at once), save it
                     // soon
                     std::ui::styled::settings shown = GLT::editor::shown_look(st);
-                    if (!(shown == applied_look)) {
+                    if (shown != applied_look) {
                         bool now = st.color_preview.is_some();
                         GLT::editor::apply_look(mut g.ui, shown, now);
                         for (usize i : 0..outsides.length()) {
@@ -429,7 +429,7 @@ namespace GLT::editor {
                         }
                         applied_look = shown;
                     }
-                    if (!(st.look == chosen_look)) {
+                    if (st.look != chosen_look) {
                         chosen_look = st.look;
                         look_dirty = true;
                         look_changed_at = st.clock;
@@ -880,7 +880,7 @@ namespace GLT::editor {
                                 .width = cast::saturate<u32>(o.bounds.width),
                                 .height = cast::saturate<u32>(o.bounds.height)
                             };
-                        if (!(to == at)) { ctx.windows.set_position(w, to); }
+                        if (to != at) { ctx.windows.set_position(w, to); }
                         if (size_to.width != sz.width || size_to.height != sz.height) {
                             ctx.windows.set_size(w, size_to);
                         }
@@ -1661,10 +1661,10 @@ namespace GLT::editor {
             // a graph recipe's window has the focus: its graph's edits
             mut bool graph = false;
             if (!mesh) {
-                for (usize p : 0..st.procmesh.open.length()) {
-                    if (st.procmesh.open[p].is_graph && GLT::editor::document_focused(mut ws, st.procmesh.open[p].names)) {
+                for (mut GLT::editor::procmesh_document& doc : st.procmesh.open.as_mut_span()) {
+                    if (doc.is_graph && GLT::editor::document_focused(mut ws, doc.names)) {
                         graph = true;
-                        if (undo) { st.procmesh.open[p].undo_request = true; } else { st.procmesh.open[p].redo_request = true; }
+                        if (undo) { doc.undo_request = true; } else { doc.redo_request = true; }
                     }
                 }
             }
@@ -1933,9 +1933,9 @@ namespace GLT::editor {
             if (!known) { st.active_document = 0; }
 
             // meshes: windows for new ones, to the front when opened again, closed when asked
-            for (usize m : 0..st.mesh.open.length()) {
-                if (st.mesh.open[m].names.window.is_empty()) {
-                    std::string title = std::format(f"Mesh {GLT::editor::mesh_title(st.mesh.open[m].path.as_str())}");
+            for (mut GLT::editor::mesh_document& doc : st.mesh.open.as_mut_span()) {
+                if (doc.names.window.is_empty()) {
+                    std::string title = std::format(f"Mesh {GLT::editor::mesh_title(doc.path.as_str())}");
                     std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
                     u64 id = st.next_document;
                     st.next_document += 1;
@@ -1956,10 +1956,10 @@ namespace GLT::editor {
                     ws.set_title(names.panels[0].as_str(), "Outliner");
                     ws.set_title(names.panels[1].as_str(), "View");
                     ws.set_title(names.panels[2].as_str(), "Details");
-                    st.mesh.open[m].names = move names;
-                    st.mesh.open[m].show_request = false;
-                } else if (std::take(mut st.mesh.open[m].show_request)) {
-                    ws.reopen(st.mesh.open[m].names.window.as_str());
+                    doc.names = move names;
+                    doc.show_request = false;
+                } else if (std::take(mut doc.show_request)) {
+                    ws.reopen(doc.names.window.as_str());
                 }
             }
             for (usize k : 0..st.mesh.open.length()) {
@@ -1986,9 +1986,9 @@ namespace GLT::editor {
             if (std::take(mut st.mesh.show_report)) { ws.reopen(GLT::editor::mesh_report_name); }
 
             // procedural meshes: the same
-            for (usize pi : 0..st.procmesh.open.length()) {
-                if (st.procmesh.open[pi].names.window.is_empty()) {
-                    std::string title = std::format(f"Procedural {GLT::editor::procmesh_title(st.procmesh.open[pi].path.as_str()).as_str()}");
+            for (mut GLT::editor::procmesh_document& doc : st.procmesh.open.as_mut_span()) {
+                if (doc.names.window.is_empty()) {
+                    std::string title = std::format(f"Procedural {GLT::editor::procmesh_title(doc.path.as_str()).as_str()}");
                     std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
                     u64 id = st.next_document;
                     st.next_document += 1;
@@ -2000,10 +2000,10 @@ namespace GLT::editor {
                     names.panels.push(std::format(f"{window.as_str()} · Parameters"));
                     names.panels.push(std::format(f"{window.as_str()} · View"));
                     names.panels.push(std::format(f"{window.as_str()} · Spreadsheet"));
-                    names.panels.push(if (st.procmesh.open[pi].is_graph) { std::format(f"{window.as_str()} · Graph") }
+                    names.panels.push(if (doc.is_graph) { std::format(f"{window.as_str()} · Graph") }
                         else { std::format(f"{window.as_str()} · Code") });
                     // a graph's picked node has a panel of its own, a tab beside Parameters
-                    if (st.procmesh.open[pi].is_graph) { names.panels.push(std::format(f"{window.as_str()} · Node details")); }
+                    if (doc.is_graph) { names.panels.push(std::format(f"{window.as_str()} · Node details")); }
                     std::string details = if (names.panels.length() > 4) { names.panels[4].clone() } else { std::string{} };
                     if (!st.procmesh.layouts_read) {
                         st.procmesh.layouts_read = true;
@@ -2011,7 +2011,7 @@ namespace GLT::editor {
                         st.procmesh.code_layout = GLT::editor::load_procmesh_layout(false);
                     }
                     // the layout the user last arranged for a window of its kind, else the default
-                    std::string kept = if (st.procmesh.open[pi].is_graph) { st.procmesh.graph_layout.clone() }
+                    std::string kept = if (doc.is_graph) { st.procmesh.graph_layout.clone() }
                         else { st.procmesh.code_layout.clone() };
                     std::option<std::ui::dock::layout> arranged = if (kept.is_empty()) { std::none } else {
                         std::ui::dock::layout::from_text(GLT::editor::layout_by_name(kept.as_str(), names.panels.as_span()).as_str())
@@ -2043,20 +2043,20 @@ namespace GLT::editor {
                     ws.set_icon(names.panels[0].as_str(), std::ui::icon::list);
                     ws.set_icon(names.panels[1].as_str(), std::ui::icon::eye);
                     ws.set_icon(names.panels[2].as_str(), std::ui::icon::grid);
-                    ws.set_icon(names.panels[3].as_str(), if (st.procmesh.open[pi].is_graph) { std::ui::icon::layout } else { std::ui::icon::code });
+                    ws.set_icon(names.panels[3].as_str(), if (doc.is_graph) { std::ui::icon::layout } else { std::ui::icon::code });
                     // the panels stay in their window: their tabs need no window's name
                     ws.set_title(names.panels[0].as_str(), "Parameters");
                     ws.set_title(names.panels[1].as_str(), "View");
                     ws.set_title(names.panels[2].as_str(), "Spreadsheet");
-                    ws.set_title(names.panels[3].as_str(), if (st.procmesh.open[pi].is_graph) { "Graph" } else { "Code" });
+                    ws.set_title(names.panels[3].as_str(), if (doc.is_graph) { "Graph" } else { "Code" });
                     if (names.panels.length() > 4) {
                         ws.set_icon(names.panels[4].as_str(), std::ui::icon::settings);
                         ws.set_title(names.panels[4].as_str(), "Node details");
                     }
-                    st.procmesh.open[pi].names = move names;
-                    st.procmesh.open[pi].show_request = false;
-                } else if (std::take(mut st.procmesh.open[pi].show_request)) {
-                    ws.reopen(st.procmesh.open[pi].names.window.as_str());
+                    doc.names = move names;
+                    doc.show_request = false;
+                } else if (std::take(mut doc.show_request)) {
+                    ws.reopen(doc.names.window.as_str());
                 }
             }
             mut usize pm = st.procmesh.open.length();

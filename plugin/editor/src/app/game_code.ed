@@ -9,6 +9,14 @@ namespace GLT::editor {
     // How long the files must stay unchanged before a build starts (an editor saving several files)
     private compile_time f64 quiet_seconds = 0.4;
 
+    // TYPES ===========================================================================================================
+
+    struct code_watch {
+
+        u64                                         stamp = 0;              // the files' names and times when last seen
+        f64                                         checked = -1.0;         // the clock when the files were last looked at
+    }
+
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The names and modification times of the sources (build.ed, src, c, cpp, shader), hashed; the build folder
@@ -77,14 +85,6 @@ namespace GLT::editor {
     }
 
 
-    // Whether the build.ed in `folder` declares the option -Dengine= (a build.ed without it refuses the option)
-    private bool takes_engine_option(std::filesystem::path& folder) {
-
-        std::string text = std::filesystem::read_text(folder / "build.ed").value_or(std::string{});
-        return text.as_str().find("option<std::static_str>(\"engine\"").is_some();
-    }
-
-
     // The text of template `file`, with {{name}} and {{engine}} filled in
     private std::result<std::string, std::string> filled(GLT::editor::code_watch& w, std::str file, std::str name) {
 
@@ -101,9 +101,8 @@ namespace GLT::editor {
     private std::result<void, std::string> write_new(std::filesystem::path& at, std::str text) {
 
         if (std::filesystem::exists(at)) { return std::error(std::format(f"[{at.as_str()}] exists already")); }
-        match (std::filesystem::create_directories(at.parent())) {
-            std::ok(_) => {},
-            std::error(_) => return std::error(std::format(f"the folder of [{at.as_str()}] can't be made")),
+        if (std::filesystem::create_directories(at.parent()) !is std::ok(_)) {
+            return std::error(std::format(f"the folder of [{at.as_str()}] can't be made"));
         }
         match (std::filesystem::write_text(at, text)) {
             std::ok(_) => return std::ok(),
@@ -227,11 +226,9 @@ namespace GLT::editor {
         std::string edaxc = std::env::variable("GLT_EDAXC").value_or(std::string::from("edaxc"));
         std::string folder = std::string::from(w.folder.as_str());
         std::filesystem::path built = w.output.clone();
-        // the code builds against this engine, the one the editor runs in, whoever's machine it is: its build.ed takes
-        // -Dengine (project plugins always; the game code when its build.ed declares the option, else it names a folder
-        // of its own)
-        bool takes_engine = !w.game || GLT::editor::takes_engine_option(w.folder);
-        std::string engine_option = if (takes_engine) { std::format(f"-Dengine={w.engine.as_str()}") } else { std::string{} };
+        // the code builds against this engine, the one the editor runs in, whoever's machine it is: -D?engine= reaches
+        // a build.ed that declares the option (project plugins always; the game code unless it names a folder of its own)
+        std::string engine_option = std::format(f"-D?engine={w.engine.as_str()}");
         std::channel<GLT::editor::code_build> made = std::channel<GLT::editor::code_build>::unbounded();
         std::channel_sender<GLT::editor::code_build> sender = made.sender();
         w.done = std::some(made.receiver());
@@ -247,11 +244,8 @@ namespace GLT::editor {
                 std::ok(i) => i.modified.unix_nanoseconds(),
                 std::error(_) => 0,
             };
-            std::process::command run = if (engine_option.is_empty()) {
-                std::process::command::make(edaxc.as_str()).arg("build").working_dir(folder.as_str())
-            } else {
-                std::process::command::make(edaxc.as_str()).arg("build").arg(engine_option.as_str()).working_dir(folder.as_str())
-            };
+            std::process::command run = std::process::command::make(edaxc.as_str()).arg("build").arg(engine_option.as_str())
+                .working_dir(folder.as_str());
             match (run.run()) {
                 std::ok(done) => {
                     out.ok = done.status.success();
@@ -343,9 +337,8 @@ namespace GLT::editor {
         std::filesystem::path at = src / "scripts.edh";
         std::string before = std::filesystem::read_text(at).value_or(std::string{});
         if (before.as_str() == text.as_str()) { return; }
-        match (std::filesystem::write_text(at, text.as_str())) {
-            std::ok(_) => {},
-            std::error(_) => std::log::warn(f"game code: [{at.as_str()}] can't be written"),
+        if (std::filesystem::write_text(at, text.as_str()) !is std::ok(_)) {
+            std::log::warn(f"game code: [{at.as_str()}] can't be written");
         }
     }
 

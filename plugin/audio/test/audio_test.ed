@@ -9,24 +9,6 @@ import player;
 // reloaded asset decoded again, a missing one refused; and the null system the plugin falls back to. `edaxc test` in
 // plugin/audio runs it
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 // A mono sound asset of `seconds` of a sine at `amplitude`, 48 kHz, stored as `options` say
 GLT::audio::sound_asset tone(f32 seconds, f32 amplitude, GLT::audio::sound_options options) {
 
@@ -107,7 +89,7 @@ i32 main() {
         // a sound that isn't there
         run_time check (!p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/none.gsound") })) else "refused";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
 
     // what the plugin falls back to without a sound card: the null system, with a mixer that runs
     std::audio::system silent = std::audio::system::start_with(std::audio::backend::null).expect("the null system");

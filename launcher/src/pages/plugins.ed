@@ -122,14 +122,14 @@ namespace GLT::launcher::pages {
         _ = painter.text(std::ui::vec2{ .x = after, .y = r.y + 13.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
         after += painter.measure(version.as_str(), std::ui::styled::mono(11.0, t.faint)).x + 10.0;
         if (!p.category.is_empty()) {
-            std::string category = std::ui::upper(p.category.as_str());
+            std::string category = p.category.as_str().to_upper();
             _ = std::ui::styled::tag(mut painter, std::ui::vec2{ .x = after, .y = r.y + 10.0 }, category.as_str(),
                 std::ui::styled::tone::neutral);
         }
         // right: who needs it, what it needs
         mut f32 right = r.right() - 12.0;
         if (locked) {
-            std::string by = std::format(f"NEEDED BY {std::ui::upper(needers)}");
+            std::string by = std::format(f"NEEDED BY {needers.to_upper()}");
             f32 w = std::ui::styled::tag_width(mut painter, by.as_str());
             right -= w;
             _ = std::ui::styled::tag(mut painter, std::ui::vec2{ .x = right, .y = r.y + 10.0 }, by.as_str(),
@@ -259,7 +259,7 @@ namespace GLT::launcher::pages {
             GLT::catalog::target& target = targets[ti];
             {
                 mut std::ui::immediate::scope head = list.row();
-                std::string label = std::ui::upper(target.display_name);
+                std::string label = target.display_name.to_upper();
                 std::ui::styled::text(mut head, label.as_str(), std::ui::styled::caps(t.text));
                 std::ui::styled::text(mut head, target.description, std::ui::styled::body(12.0, t.muted));
             }

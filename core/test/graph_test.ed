@@ -45,24 +45,6 @@ enum body_state : u8 { locomotion, jump, turning }
 enum body_event : u8 { step, landing }
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 bool near(f32 a, f32 b) { return (a - b).abs() < 0.001; }
 
 
@@ -440,7 +422,7 @@ i32 main() {
         };
         run_time check (shared) else "one prepared graph for every entity playing it";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
 
     std::println("graph: every check passed");
     return 0;

@@ -348,9 +348,7 @@ void graph_on_entities() {
             else f"their heights ({low.half_extent.y * 2.0}, {high.half_extent.y * 2.0})";
         run_time check (cache.workers.is_some()) else "graphs run on the cache's threads";
     }
-    _ = std::filesystem::remove(root / "props" / "post.gpgraph");
-    _ = std::filesystem::remove(root / "props");
-    _ = std::filesystem::remove(root);
+    _ = std::filesystem::remove_all(root);
 }
 
 // A pass of the procedural meshes as a game runs it (simulating)
@@ -434,9 +432,7 @@ void live_in_game() {
             else f"an on_load one keeps its mesh while the game runs ({cache.builds_started})";
         GLT::procmesh::finish_variant_builds(mut cache);
     }
-    _ = std::filesystem::remove(root / "props" / "post.gpgraph");
-    _ = std::filesystem::remove(root / "props");
-    _ = std::filesystem::remove(root);
+    _ = std::filesystem::remove_all(root);
 }
 
 
@@ -732,10 +728,7 @@ void includes() {
     // To Edax stops at it
     GLT::procmesh::convert_settings plain = GLT::procmesh::convert_settings{};
     run_time check (GLT::procmesh::graph_to_edax(asset, registry, "outer", plain).is_error()) else "include nodes don't convert";
-    _ = std::filesystem::remove(root / "parts" / "step.gpgraph");
-    _ = std::filesystem::remove(root / "parts" / "loop.gpgraph");
-    _ = std::filesystem::remove(root / "parts");
-    _ = std::filesystem::remove(root);
+    _ = std::filesystem::remove_all(root);
 }
 
 

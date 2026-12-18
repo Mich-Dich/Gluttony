@@ -18,24 +18,6 @@ import animation::ik;
 namespace m = std::math;
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 bool near(f32 a, f32 b, f32 within) { return (a - b).abs() < within; }
 
 
@@ -293,7 +275,7 @@ i32 main() {
         std::println(f"ik: smoothed, a pass after the step appeared: right ankle {moving}");
         run_time check (moving > stands + 0.001 && moving < stands + 0.29) else "the springs smooth the feet";
     }
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
     std::println("ik: every check passed");
     return 0;
 }

@@ -514,7 +514,7 @@ namespace world_plugin {
                 out.push(GLT::world::observer_view{ .at = at, .region = inside, .weight = weights[i] });
                 // inside another region than its own (an owned member): its own stays wanted too, or the observer
                 // would be unloaded with it
-                if (!(inside == in) && !in.is_none()) {
+                if (inside != in && !in.is_none()) {
                     out.push(GLT::world::observer_view{ .at = at, .region = in, .weight = weights[i] });
                 }
             }
@@ -537,7 +537,7 @@ namespace world_plugin {
                     GLT::world::world_point at = map.frame_of(in).to_world(world.get<GLT::render::transform>(e).world.c3);
                     GLT::world::region_id inside = map.locate(at, in, document.settings.margin).value_or(in);
                     out.push(GLT::world::observer_view{ .at = at, .region = inside });
-                    if (!(inside == in) && !in.is_none()) { out.push(GLT::world::observer_view{ .at = at, .region = in }); }
+                    if (inside != in && !in.is_none()) { out.push(GLT::world::observer_view{ .at = at, .region = in }); }
                 }
             }
             if (out.is_empty() && !document.settings.start.is_empty()) {
@@ -722,7 +722,7 @@ namespace world_plugin {
                 .note = std::string::from("An empty world with a start region, to open and fill"),
                 .category = std::string::from("Worlds"),
                 .color = 0x4f9f5f,
-                .create = [](std::str file) -> std::result<void, std::string> { return world_plugin::create_world(file); },
+                .create = world_plugin::create_world,
             });
             verbose = match (std::env::variable("GLT_WORLD_VERBOSE")) {
                 std::some(v) => v.as_str() == "1",

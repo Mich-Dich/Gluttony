@@ -200,6 +200,8 @@ namespace GLT::launcher {
 
     struct wiki {
 
+        std::darray<GLT::launcher::download>    downloads = default;  // pictures being downloaded
+
         static GLT::launcher::wiki open(std::str url) {
 
             mut GLT::launcher::wiki made = GLT::launcher::wiki{

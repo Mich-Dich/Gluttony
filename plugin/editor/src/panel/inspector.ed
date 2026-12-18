@@ -534,7 +534,7 @@ namespace GLT::editor {
         if (!menu.visible) { return std::none; }
         if (resp.clicked) { menu.edit_next_field(); }       // typing searches at once
         _ = menu.width(std::ui::px(wide - (16.0 * k).round())).input_text("", mut st.inspector.add_filter);
-        std::string wanted = GLT::editor::lower(st.inspector.add_filter.as_str());
+        std::string wanted = st.inspector.add_filter.as_str().to_lower();
         // the offers: the registered types in their order, the material after them
         mut std::darray<std::string> types = default;
         mut std::darray<std::string> labels = default;
@@ -556,7 +556,7 @@ namespace GLT::editor {
             mut std::ui::immediate::scope list = menu.scroll((8.0 * 28.0 * k).round());
             mut usize shown = 0;
             for (usize i : 0..types.length()) {
-                std::string hay = GLT::editor::lower(std::format(f"{labels[i].as_str()} {types[i].as_str()}").as_str());
+                std::string hay = std::format(f"{labels[i].as_str()} {types[i].as_str()}").to_lower();
                 if (!wanted.is_empty() && !hay.as_str().contains(wanted.as_str())) { continue; }
                 shown += 1;
                 std::ui::rect row = list.allocate(std::ui::vec2{

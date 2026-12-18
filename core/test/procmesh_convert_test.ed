@@ -212,7 +212,7 @@ template<type T>
 bool same_list(std::darray<T>& a, std::darray<T>& b) {
 
     if (a.length() != b.length()) { return false; }
-    for (usize i : 0..a.length()) { if (!(a[i] == b[i])) { return false; } }
+    for (usize i : 0..a.length()) { if (a[i] != b[i]) { return false; } }
     return true;
 }
 
@@ -231,10 +231,10 @@ bool identical(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b) {
     for (usize k : 0..a.attributes.length()) {
         GLT::procmesh::attribute& x = a.attributes[k];
         GLT::procmesh::attribute& y = b.attributes[k];
-        if (!(x.name == y.name) || x.numbers.length() != y.numbers.length() || !same_list(x.integers, y.integers) || !same_list(x.texts, y.texts)) { return false; }
+        if (x.name != y.name || x.numbers.length() != y.numbers.length() || !same_list(x.integers, y.integers) || !same_list(x.texts, y.texts)) { return false; }
         for (usize i : 0..x.numbers.length()) { if (std::bit_cast<u32>(x.numbers[i]) != std::bit_cast<u32>(y.numbers[i])) { return false; } }
     }
-    for (usize k : 0..a.groups.length()) { if (!(a.groups[k].name == b.groups[k].name) || !same_list(a.groups[k].bits, b.groups[k].bits)) { return false; } }
+    for (usize k : 0..a.groups.length()) { if (a.groups[k].name != b.groups[k].name || !same_list(a.groups[k].bits, b.groups[k].bits)) { return false; } }
     return true;
 }
 
@@ -306,7 +306,7 @@ i32 main() {
         else "a header and a body";
     match (pasted()) {
         std::some(text) => {
-            if (!(text == converted.inline_text)) {
+            if (text != converted.inline_text) {
                 std::println(f"{converted.inline_text.as_str()}");
                 run_time check (false) else "the converter's text changed: paste the code printed above between the markers";
             }

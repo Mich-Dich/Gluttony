@@ -18,24 +18,6 @@ compile_time std::str dim =
     "instance {\n    parent = \"demo:stars\";\n}\n\nparameters {\n    tint = (0.5, 0.5, 0.5, 1);\n}\n";
 
 
-// Removes `dir` and everything below it
-void remove_tree(std::filesystem::path& dir) {
-
-    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
-    match (std::filesystem::walk_all(dir, o)) {
-        std::ok(all) => {
-            mut usize i = all.length();
-            while (i > 0) {
-                i -= 1;
-                _ = std::filesystem::remove(all[i].path);
-            }
-        },
-        std::error(_) => {},
-    }
-    _ = std::filesystem::remove(dir);
-}
-
-
 void write(std::filesystem::path p, std::str text) {
 
     _ = std::filesystem::write_text(p, text);
@@ -69,7 +51,7 @@ std::exit_code main() {
 
     // a pack folder
     std::filesystem::path root = std::filesystem::path::from("/tmp/glt_packs_test");
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
     _ = std::filesystem::create_directories(root / "demo" / "material");
     _ = std::filesystem::create_directories(root / "demo" / "texture");
     write(root / "demo" / "stars.material", stars);
@@ -104,7 +86,7 @@ std::exit_code main() {
     run_time check (packs.problems().is_empty()) else "and isn't reported any more";
     run_time check (!(*library.find("demo:broken")).broken()) else "it is a material now";
 
-    remove_tree(root);
+    _ = std::filesystem::remove_all(root);
     std::println("packs: ok");
     return std::exit_code::success;
 }

@@ -194,7 +194,7 @@ namespace GLT {
                 std::some(t) => (*t).requested(),
                 std::none => framebuffer,
             };
-            if (!(session == drawn)) {
+            if (session != drawn) {
                 first = true;                               // another session: its entities are new to the renderer
                 drawn = session;
             }
@@ -315,7 +315,7 @@ namespace GLT {
         void set_view_session(u64 id, GLT::game::session_id session) mut {
 
             for (mut GLT::view_slot& v : views) {
-                if (v.id == id && !(v.session == session)) {
+                if (v.id == id && v.session != session) {
                     v.session = session;
                     v.first = true;
                 }

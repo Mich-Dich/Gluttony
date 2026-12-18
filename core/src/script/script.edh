@@ -377,16 +377,11 @@ namespace GLT::script {
     struct host {
 
         std::darray<GLT::script::live>              instances = default;
-        std::darray<GLT::script::message>           queued = default;       // delivered at the start of the next pass
-        std::darray<GLT::script::message>           delivering = default;   // this pass's
         std::hash_map<std::ecs::entity, GLT::script::board> boards = std::hash_map<std::ecs::entity, GLT::script::board>::with_capacity(16);
         std::darray<GLT::script::kept>              waiting = default;      // state of instances whose code went
-        std::darray<std::ecs::entity>               doomed = default;       // destroyed at the end of the pass
         std::option<std::event::inbox<GLT::physics::contact_began>> began = std::none;
         std::option<std::event::inbox<GLT::physics::contact_ended>> ended = std::none;
         u32                                         seen_tick = 0;
-        u64                                         seen_classes = 0;
-        bool                                        unsettled = true;       // reconcile everything next pass
         std::darray<std::string>                    missing = default;      // classes told missing once
     }
 

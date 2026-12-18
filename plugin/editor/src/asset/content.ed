@@ -62,19 +62,6 @@ namespace GLT::editor {
         return folders;
     }
 
-    // `text` with its ASCII letters in upper case
-    private std::string upper(std::str text) {
-
-        mut std::string out = default;
-        for (usize i : 0..text.length()) {
-            u8 c = text.byte(i);
-            if (c >= 97 && c <= 122) { out.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(cast<usize>(c - 97),
-                cast<usize>(c - 96))); }
-            else { out.push_str(text.slice(i, i + 1)); }
-        }
-        return out;
-    }
-
     // `path` (`from` or below it) where it is after `from` became `to`
     private std::string moved_path(std::str path, std::str from, std::str to) {
 
@@ -183,15 +170,15 @@ namespace GLT::editor {
 
     std::string kind_label(std::str kind) {
 
-        mut usize start = 0;
-        for (usize i : 0..kind.length()) {
-            if (kind.byte(i) == 46) { start = i + 1; }                      // after the last '.'
-        }
+        usize start = match (kind.rfind(".")) {                              // after the last '.'
+            std::some(dot) => dot + 1,
+            std::none => 0,
+        };
         mut std::string out = default;
         for (usize i : start..kind.length()) {
             u8 c = kind.byte(i);
             if (c == 95) { out.push(' '); }                                  // '_'
-            else if (i == start) { out.push_str(GLT::editor::upper(kind.slice(i, i + 1)).as_str()); }
+            else if (i == start) { out.push_str(kind.slice(i, i + 1).to_upper().as_str()); }
             else { out.push_str(kind.slice(i, i + 1)); }
         }
         return out;
@@ -209,7 +196,7 @@ namespace GLT::editor {
         mut std::string every = default;
         for (std::asset::binding& b : bindings) {
             if (!every.is_empty()) { every.push(' '); }
-            std::string big = GLT::editor::upper(b.extension.as_str());
+            std::string big = b.extension.as_str().to_upper();
             every.push_str(std::format(f"*.{b.extension.as_str()} *.{big.as_str()}").as_str());
         }
         out.push(GLT::editor::import_filter{
@@ -221,7 +208,7 @@ namespace GLT::editor {
             for (std::asset::binding& b : bindings) {
                 if (b.kind.as_str() != kind.as_str()) { continue; }
                 if (!patterns.is_empty()) { patterns.push(' '); }
-                std::string big = GLT::editor::upper(b.extension.as_str());
+                std::string big = b.extension.as_str().to_upper();
                 patterns.push_str(std::format(f"*.{b.extension.as_str()} *.{big.as_str()}").as_str());
             }
             mut std::string extension = default;

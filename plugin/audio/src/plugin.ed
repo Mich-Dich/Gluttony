@@ -132,23 +132,13 @@ namespace audio_plugin {
                     p.assets_changed(ctx.services.asset_changes.as_span());
                     match (mut plays) {
                         std::some(inbox) => {
-                            while (true) {
-                                match (inbox.next()) {
-                                    std::some(request) => { this.start(mut p, mut ctx.services.assets, move request); },
-                                    std::none => { break; },
-                                }
-                            }
+                            while (inbox.next() is std::some(request)) { this.start(mut p, mut ctx.services.assets, move request); }
                         },
                         std::none => {},
                     }
                     match (mut stops) {
                         std::some(inbox) => {
-                            while (true) {
-                                match (inbox.next()) {
-                                    std::some(request) => { p.stop(request); },
-                                    std::none => { break; },
-                                }
-                            }
+                            while (inbox.next() is std::some(request)) { p.stop(request); }
                         },
                         std::none => {},
                     }
@@ -181,18 +171,8 @@ namespace audio_plugin {
                         if (sessions[i].session.index != ctx.session.index || sessions[i].session.generation != ctx.session.generation) {
                             continue;
                         }
-                        while (true) {
-                            match (sessions[i].plays.next()) {
-                                std::some(request) => { this.start(mut p, mut ctx.services.assets, move request); },
-                                std::none => { break; },
-                            }
-                        }
-                        while (true) {
-                            match (sessions[i].stops.next()) {
-                                std::some(request) => { p.stop(request); },
-                                std::none => { break; },
-                            }
-                        }
+                        while (sessions[i].plays.next() is std::some(request)) { this.start(mut p, mut ctx.services.assets, move request); }
+                        while (sessions[i].stops.next() is std::some(request)) { p.stop(request); }
                     }
                 },
                 std::none => {},

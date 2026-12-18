@@ -83,7 +83,7 @@ namespace GLT::launcher::pages {
 
     private void small_label(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::str text) {
 
-        std::string caps = std::ui::upper(text);
+        std::string caps = text.to_upper();
         std::ui::styled::line(mut s, caps.as_str(), std::ui::styled::caps(t.faint));
     }
 
@@ -180,7 +180,7 @@ namespace GLT::launcher::pages {
                 auto targets = GLT::catalog::targets();
                 for (usize ti : 0..targets.length()) {
                     mut std::ui::immediate::scope row = s.id(ti).row();
-                    std::string label = std::ui::upper(targets[ti].display_name);
+                    std::string label = targets[ti].display_name.to_upper();
                     std::ui::styled::text(mut row, label.as_str(), std::ui::styled::caps(t.faint));
                     row.spacer();
                     std::str picked = chosen.picked[ti].as_str();

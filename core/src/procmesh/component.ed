@@ -28,6 +28,16 @@ namespace GLT::procmesh {
 
     // TYPES ===========================================================================================================
 
+    struct variant_cache {
+
+        std::hash_map<std::string, GLT::procmesh::recipe_file> recipes = default;
+        u64                                         versions = 0;           // where the variants' versions come from
+        std::hash_map<std::string, u64>             contents = default;     // the content hash last provided per resident path
+        f64                                         recipes_checked = -10.0;
+        std::time::instant                          pass_started = std::time::instant::now();
+        u32                                         pass_work = 0;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
@@ -37,21 +47,6 @@ namespace GLT::procmesh {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
-
-    // `key` as 16 hexadecimal digits
-    private std::string hex_of(u64 key) {
-
-        std::str digits = "0123456789abcdef";
-        mut std::string out = default;
-        mut u32 shift = 64;
-        while (shift > 0) {
-            shift -= 4;
-            usize d = cast::truncate<usize>((key >> cast<u64>(shift)) & 15);
-            out.push_str(digits.slice(d, d + 1));
-        }
-        return out;
-    }
-
 
     // When the content's file `path` was changed (0: it isn't there)
     private i64 modified_in(std::asset::registry& assets, std::str path) {
@@ -514,9 +509,9 @@ namespace GLT::procmesh {
 
         if (a.length() != b.length()) { return false; }
         for (usize i : 0..a.length()) {
-            if (a[i].kind != b[i].kind || !(a[i].center == b[i].center) || !(a[i].half_extent == b[i].half_extent)
+            if (a[i].kind != b[i].kind || a[i].center != b[i].center || a[i].half_extent != b[i].half_extent
                 || a[i].points.length() != b[i].points.length() || a[i].indices.length() != b[i].indices.length()) { return false; }
-            for (usize k : 0..a[i].points.length()) { if (!(a[i].points[k] == b[i].points[k])) { return false; } }
+            for (usize k : 0..a[i].points.length()) { if (a[i].points[k] != b[i].points[k]) { return false; } }
             for (usize k : 0..a[i].indices.length()) { if (a[i].indices[k] != b[i].indices[k]) { return false; } }
         }
         return true;
@@ -584,7 +579,7 @@ namespace GLT::procmesh {
                     c.offset = std::math::vec3::make(0.0, 0.0, 0.0);
                 },
             }
-            if (!world.has<GLT::physics::collider>(e) || !(c == before)) { world.add(e, c); }
+            if (!world.has<GLT::physics::collider>(e) || c != before) { world.add(e, c); }
         }
 
         // the children that hang at sockets
@@ -611,12 +606,12 @@ namespace GLT::procmesh {
     // Whether two entities' settings are the same
     private bool same_settings(GLT::procmesh::procedural_mesh& a, GLT::procmesh::procedural_mesh& b) {
 
-        if (!(a.recipe == b.recipe) || a.when != b.when || a.seed != b.seed || a.levels != b.levels || a.collision != b.collision
+        if (a.recipe != b.recipe || a.when != b.when || a.seed != b.seed || a.levels != b.levels || a.collision != b.collision
             || a.build_order != b.build_order || a.overrides.length() != b.overrides.length()) {
             return false;
         }
         for (usize i : 0..a.overrides.length()) {
-            if (!(a.overrides[i].name == b.overrides[i].name) || !(a.overrides[i].text == b.overrides[i].text)) { return false; }
+            if (a.overrides[i].name != b.overrides[i].name || a.overrides[i].text != b.overrides[i].text) { return false; }
         }
         return true;
     }
@@ -770,10 +765,10 @@ namespace GLT::procmesh {
             mut std::string path = default;
             if (state.looks) {
                 state.key = GLT::procmesh::looking_key(state.base_key, session, e, place, state.world_epoch);
-                path = std::format(f"{GLT::procmesh::variant_prefix}w{GLT::procmesh::hex_of(session).as_str()}-{GLT::procmesh::hex_of(GLT::procmesh::entity_id(e)).as_str()}");
+                path = std::format(f"{GLT::procmesh::variant_prefix}w{session:016x}-{GLT::procmesh::entity_id(e):016x}");
             } else {
                 state.key = state.base_key;
-                path = std::format(f"{GLT::procmesh::variant_prefix}{GLT::procmesh::hex_of(state.key).as_str()}");
+                path = std::format(f"{GLT::procmesh::variant_prefix}{state.key:016x}");
             }
 
             // what it shows: the baked file, or its variant once that is ready
@@ -987,7 +982,7 @@ namespace GLT::procmesh {
     std::string baked_path(std::str recipe_path, u64 key) {
 
         std::str stem = if (recipe_path.ends_with(".gpmesh")) { recipe_path.slice(0, recipe_path.length() - 7) } else { recipe_path };
-        std::string hex = GLT::procmesh::hex_of(key);
+        std::string hex = std::format(f"{key:016x}");
         return std::format(f"{stem}_{hex.as_str().slice(0, 8)}.gmesh");
     }
 
@@ -1018,9 +1013,8 @@ namespace GLT::procmesh {
                 text.push_str(GLT::procmesh::socket_line(s).as_str());
                 text.push_str("\n");
             }
-            match (std::filesystem::write_text(beside, text.as_str())) {
-                std::ok(_) => {},
-                std::error(_) => return std::error(std::format(f"{path}.sockets can't be written")),
+            if (std::filesystem::write_text(beside, text.as_str()) !is std::ok(_)) {
+                return std::error(std::format(f"{path}.sockets can't be written"));
             }
         }
         std::filesystem::path pieces = assets.root() / std::format(f"{path}.colliders").as_str();
@@ -1032,9 +1026,8 @@ namespace GLT::procmesh {
                 text.push_str(GLT::procmesh::collider_line(piece).as_str());
                 text.push_str("\n");
             }
-            match (std::filesystem::write_text(pieces, text.as_str())) {
-                std::ok(_) => {},
-                std::error(_) => return std::error(std::format(f"{path}.colliders can't be written")),
+            if (std::filesystem::write_text(pieces, text.as_str()) !is std::ok(_)) {
+                return std::error(std::format(f"{path}.colliders can't be written"));
             }
         }
         return std::ok(r.asset());

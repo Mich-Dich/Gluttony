@@ -65,9 +65,7 @@ namespace GLT::launcher {
         GLT::launcher::wiki_job                 job = GLT::launcher::wiki_job::idle;
         std::option<std::process::child>        running = std::none;
         std::string                             problem = default;    // of the last job; empty when it worked
-        // Pictures being downloaded, and URLs that failed (not tried again)
-        std::darray<GLT::launcher::download>    downloads = default;
-        std::darray<std::string>                failed = default;
+        std::darray<std::string>                failed = default;     // picture URLs that failed (not tried again)
 
         // The wiki in `<launcher folder>/wiki` for `url`, read if it is cloned
         static GLT::launcher::wiki open(std::str url);

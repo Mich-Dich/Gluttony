@@ -34,7 +34,7 @@ namespace GLT::editor {
         std::ui::styled::tokens t = st.tokens;
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 24.0 });
         mut std::ui::painter p = w.painter();
-        std::string caps = std::ui::upper(label);
+        std::string caps = label.to_upper();
         _ = p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 5.0 }, caps.as_str(), GLT::editor::ui_label(t.faint));
         if (!count.is_empty()) {
             f32 cw = GLT::editor::pill_width(mut p, count);
