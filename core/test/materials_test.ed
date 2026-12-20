@@ -196,7 +196,7 @@ i32 main() {
         run_time check (!(*first).broken() && (*first).base().name() == GLT::render::standard_material)
             else "pending: drawn with the standard material";
         later.update(mut assets, no_changes.as_span());
-        _ = later.find("material/sample_red.gminst");
+        later.find("material/sample_red.gminst");
         later.update(mut assets, no_changes.as_span());
         std::shared_ptr<GLT::render::material_instance> red = later.find("material/sample_red.gminst");
         run_time check (!(*red).broken() && (*red).base().name() == "material/sample.gmat") else "loaded with its parent";
@@ -217,17 +217,17 @@ i32 main() {
         mut std::asset::registry fresh = std::asset::registry::make(root.clone(), false).expect("the same root");
         GLT::render::register_materials(mut fresh);
         mut GLT::render::material_library third = GLT::render::material_library::make();
-        _ = third.find("material/sample_red.gminst");
+        third.find("material/sample_red.gminst");
         third.update(mut fresh, no_changes.as_span());
-        _ = third.find("material/sample_red.gminst");
+        third.find("material/sample_red.gminst");
         third.update(mut fresh, no_changes.as_span());
         run_time check (float_at((*third.find("material/sample_red.gminst")).packed().bytes.as_span(), 0) == 0.25)
             else "the saved value";
 
         // a texture asset: the fallback until the update makes it
-        _ = assets.add(GLT::render::texture_asset{ .image = std::image::rgba8::filled(2, 2, 255, 0, 0, 255) },
+        assets.add(GLT::render::texture_asset{ .image = std::image::rgba8::filled(2, 2, 255, 0, 0, 255) },
             "texture/red.gtex", "").expect("added");
-        _ = assets.save_edited();
+        assets.save_edited();
         std::shared_ptr<GLT::render::texture_data> waiting = later.find_texture("texture/red.gtex", GLT::render::texture_usage::color);
         run_time check ((*waiting).mip(0)[0] == 255 && (*waiting).mip(0)[1] == 255) else "white until loaded";
         later.update(mut assets, no_changes.as_span());

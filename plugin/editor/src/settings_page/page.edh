@@ -3,7 +3,8 @@ import std;
 import engine::game::services;
 import engine::settings::registry;
 import app::state;
-import engine::input::action;
+import engine::input::definition;
+import engine::input::runtime;
 
 
 
@@ -24,8 +25,8 @@ namespace GLT::editor {
     // A settings window as a searchable list: a search field and a chip per section stay above the sections (which
     // scroll), each with its title and explanation on the left and its settings on the right, every row with its
     // controls beside its title (under it in narrow windows). Editor settings: appearance, key bindings, windows and
-    // the plugins' editor settings; game settings: the worlds, the game input (the action structs of
-    // `services.actions`) and the plugins' game settings (`services.settings`)
+    // the plugins' editor settings; game settings: the worlds, the game input (the named mappings of the project's
+    // mapping contexts, in `services.input`) and the plugins' game settings (`services.settings`)
     void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services,
         GLT::settings::window which);
 

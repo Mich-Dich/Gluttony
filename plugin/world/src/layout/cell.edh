@@ -27,7 +27,6 @@ namespace world_plugin {
     // (one more for a region that is loaded, so a region at the edge doesn't load and unload as an observer walks back
     // and forth). A region with children leads to them with one step; the streamer keeps the parents of wanted regions
     class cell_layout : GLT::world::layout {
-    public:
 
         static world_plugin::cell_layout make(u32 depth);
 

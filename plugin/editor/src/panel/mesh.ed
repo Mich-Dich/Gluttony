@@ -174,7 +174,7 @@ namespace GLT::editor {
             },
             std::none => return,
         }
-        _ = assets.replace(st.mesh.open[at].asset, move value);
+        assets.replace(st.mesh.open[at].asset, move value);
         st.mesh.open[at].stale = true;
         st.mesh.open[at].before = std::none;
         GLT::editor::notify(mut st, if (undo) { "Undone" } else { "Redone" }, false);
@@ -208,7 +208,7 @@ namespace GLT::editor {
         m.vertices_before = m.vertices;
         m.undo.push(move current);
         m.redo.clear();
-        _ = services.assets.replace(m.asset, move next);
+        services.assets.replace(m.asset, move next);
         m.stale = true;
         GLT::editor::notify(mut st, "Optimized: Save writes it, Undo takes it back", false);
     }
@@ -222,8 +222,8 @@ namespace GLT::editor {
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 24.0 });
         mut std::ui::painter p = w.painter();
         p.list.push_clip(r);
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(13.0, t.muted));
-        _ = p.text(std::ui::vec2{ .x = r.x + GLT::editor::mesh_label_width, .y = r.y + 4.0 }, value,
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(13.0, t.muted));
+        p.text(std::ui::vec2{ .x = r.x + GLT::editor::mesh_label_width, .y = r.y + 4.0 }, value,
             GLT::editor::ui_mono(12.5, tone));
         p.list.pop_clip();
     }
@@ -236,7 +236,7 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 8.0);
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
         mut std::ui::painter p = w.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, text.to_upper().as_str(),
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, text.to_upper().as_str(),
             std::ui::styled::caps(t.muted));
         GLT::editor::hairline(mut p, t, r);
         std::ui::styled::gap(mut w, 2.0);
@@ -324,7 +324,7 @@ namespace GLT::editor {
             std::math::vec3::make(0.6, 0.7, 0.9), std::math::vec3::make(0.9, 0.9, 1.0)];
         std::array<f32, 3> strength = [1.9, 0.5, 0.8];
         for (usize i : 0..3) {
-            _ = world.spawn(GLT::render::transform{ .world = GLT::editor::looking(from[i], origin) },
+            world.spawn(GLT::render::transform{ .world = GLT::editor::looking(from[i], origin) },
                 GLT::render::light{ .kind = GLT::render::light_kind::directional, .color = colors[i],
                 .intensity = strength[i] });
         }
@@ -478,7 +478,7 @@ namespace GLT::editor {
         mut GLT::editor::mesh_document& m = st.mesh.open[at];
         m.undo.push(move current);
         m.redo.clear();
-        _ = assets.replace(m.asset, move next);
+        assets.replace(m.asset, move next);
         m.stale = true;
     }
 
@@ -489,8 +489,7 @@ namespace GLT::editor {
         if (st.mesh.open.is_empty()) { return; }
         usize at = st.mesh.active;
         std::uuid id = st.mesh.open[at].asset.asset();
-        mut bool busy = false;
-        for (GLT::editor::mesh_job& j : st.mesh.jobs) { if (j.asset == id) { busy = true; } }
+        bool busy = st.mesh.jobs.any([&id](GLT::editor::mesh_job& j) { return j.asset == id; });
         if (busy) {
             GLT::editor::notify(mut st, "A build of this mesh is running", true);
             return;
@@ -806,7 +805,7 @@ namespace GLT::editor {
             if (x1 > x0) {
                 p.list.fill(std::ui::rect{ .x = x0, .y = r.y, .width = x1 - x0, .height = r.height }, std::ui::color::from_vec4(std::math::vec4::make(c.x, c.y, c.z, 0.8)), 0.0);
                 std::string label = std::format(f"{i}");
-                if (x1 - x0 > 14.0) { _ = p.text(std::ui::vec2{ .x = x0 + 4.0, .y = r.y + 1.0 }, label.as_str(), GLT::editor::ui_text(11.0, std::ui::color::black().with_alpha(0.85))); }
+                if (x1 - x0 > 14.0) { p.text(std::ui::vec2{ .x = x0 + 4.0, .y = r.y + 1.0 }, label.as_str(), GLT::editor::ui_text(11.0, std::ui::color::black().with_alpha(0.85))); }
             }
             from = to;
         }
@@ -840,9 +839,9 @@ namespace GLT::editor {
                     std::ui::rect cr = std::ui::rect{ .x = r.x + cast::round<f32>(c) * (cell + 6.0), .y = r.y, .width = cell, .height = 44.0 };
                     p.list.fill(cr, t.panel, 6.0);
                     p.list.push_clip(cr);
-                    _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 5.0 }, tile.value.as_str(),
+                    p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 5.0 }, tile.value.as_str(),
                         GLT::editor::ui_mono(15.0, if (tile.warn) { t.warn } else { t.text }));
-                    _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 26.0 }, tile.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
+                    p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 26.0 }, tile.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
                     p.list.pop_clip();
                 }
             }
@@ -863,12 +862,12 @@ namespace GLT::editor {
         f32 value_w = (r.width * 0.30).min(150.0);
         std::ui::rect bar = std::ui::rect{ .x = r.x + label_w + 4.0, .y = r.y + 8.0, .width = (r.width - label_w - value_w - 12.0).max(10.0), .height = 8.0 };
         p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = label_w, .height = r.height });
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(12.5, t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, label, GLT::editor::ui_text(12.5, t.muted));
         p.list.pop_clip();
         p.list.fill(bar, t.sunken, 2.0);
         p.list.fill(std::ui::rect{ .x = bar.x, .y = bar.y, .width = (bar.width * share.clamp(0.0, 1.0)).max(2.0).round(), .height = bar.height }, tint, 2.0);
         p.list.push_clip(std::ui::rect{ .x = r.right() - value_w, .y = r.y, .width = value_w, .height = r.height });
-        _ = p.text(std::ui::vec2{ .x = r.right() - value_w + 4.0, .y = r.y + 4.0 }, value, GLT::editor::ui_mono(12.0, t.text));
+        p.text(std::ui::vec2{ .x = r.right() - value_w + 4.0, .y = r.y + 4.0 }, value, GLT::editor::ui_mono(12.0, t.text));
         p.list.pop_clip();
     }
 
@@ -884,7 +883,7 @@ namespace GLT::editor {
         p.list.fill(track, t.sunken, 2.5);
         p.list.fill(std::ui::rect{ .x = track.x, .y = track.y, .width = (track.width * fraction.clamp(0.0, 1.0)).round(), .height = track.height }, tint, 2.5);
         p.list.push_clip(r);
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 13.0 }, caption, GLT::editor::ui_mono(11.0, t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 13.0 }, caption, GLT::editor::ui_mono(11.0, t.muted));
         p.list.pop_clip();
     }
 
@@ -932,7 +931,7 @@ namespace GLT::editor {
         usize current = GLT::editor::direction_bin(st.mesh.preview.yaw, st.mesh.preview.pitch);
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 86.0 });
         mut std::ui::painter p = w.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, "Sides seen (above, level, below)", GLT::editor::ui_text(11.5, t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y }, "Sides seen (above, level, below)", GLT::editor::ui_text(11.5, t.muted));
         f32 cell = 15.0;
         mut usize seen = 0;
         for (usize height : 0..3) {
@@ -947,7 +946,7 @@ namespace GLT::editor {
             }
         }
         std::string text = std::format(f"{seen} of 24 directions, the camera's outlined");
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 16.0 + 3.0 * (cell + 2.0) + 4.0 }, text.as_str(), GLT::editor::ui_text(11.5, t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 16.0 + 3.0 * (cell + 2.0) + 4.0 }, text.as_str(), GLT::editor::ui_text(11.5, t.muted));
     }
 
 
@@ -1149,17 +1148,17 @@ namespace GLT::editor {
             else { body.muted(f"r: from how many sphere radii away a level is drawn (the strip under the preview shows the same)."); }
         }
         mut GLT::editor::mesh_document& m = st.mesh.open[at];
-        _ = body.number("Levels (with level 0)", mut m.lod.level_count, 2, GLT::render::max_lods);
-        _ = body.toggle("Screen sizes from the errors", mut m.lod.auto_screen_sizes);
-        _ = body.slider("Pixel error at 1080 p", mut m.lod.pixel_error, 0.25, 8.0);
-        _ = body.slider("Cull below screen size", mut m.lod.cull_screen_size, 0.0, 0.05);
-        _ = body.choice("Normals of the levels", mut m.lod.normals);
-        if (m.lod.normals == GLT::render::lod_normals::auto_smooth) { _ = body.slider("Smoothing angle", mut m.lod.smooth_angle, 1.0, 180.0); }
-        _ = body.toggle("Lock open borders", mut m.lod.lock_borders);
-        _ = body.toggle("Prune small pieces", mut m.lod.prune);
-        _ = body.toggle("Keep every part", mut m.lod.keep_parts);
-        _ = body.slider("Normal weight", mut m.lod.normal_weight, 0.0, 2.0);
-        _ = body.slider("UV weight", mut m.lod.uv_weight, 0.0, 2.0);
+        body.number("Levels (with level 0)", mut m.lod.level_count, 2, GLT::render::max_lods);
+        body.toggle("Screen sizes from the errors", mut m.lod.auto_screen_sizes);
+        body.slider("Pixel error at 1080 p", mut m.lod.pixel_error, 0.25, 8.0);
+        body.slider("Cull below screen size", mut m.lod.cull_screen_size, 0.0, 0.05);
+        body.choice("Normals of the levels", mut m.lod.normals);
+        if (m.lod.normals == GLT::render::lod_normals::auto_smooth) { body.slider("Smoothing angle", mut m.lod.smooth_angle, 1.0, 180.0); }
+        body.toggle("Lock open borders", mut m.lod.lock_borders);
+        body.toggle("Prune small pieces", mut m.lod.prune);
+        body.toggle("Keep every part", mut m.lod.keep_parts);
+        body.slider("Normal weight", mut m.lod.normal_weight, 0.0, 2.0);
+        body.slider("UV weight", mut m.lod.uv_weight, 0.0, 2.0);
         {
             mut std::ui::immediate::scope row = body.row();
             if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Build levels", can_build, std::hash("mesh build levels"))) {
@@ -1187,9 +1186,9 @@ namespace GLT::editor {
             body.muted(f"No clusters built.");
         }
         st.mesh.open[at].clustering.cluster_size = st.mesh.open[at].clustering.cluster_size.clamp(32, 256);
-        _ = body.number("Cluster size (triangles)", mut st.mesh.open[at].clustering.cluster_size, 32, 256);
-        _ = body.slider("Cluster pixel error", mut st.mesh.open[at].clustering.pixel_error, 0.25, 8.0);
-        _ = body.slider("Error scale", mut st.mesh.open[at].clustering.error_scale, 0.25, 4.0);
+        body.number("Cluster size (triangles)", mut st.mesh.open[at].clustering.cluster_size, 32, 256);
+        body.slider("Cluster pixel error", mut st.mesh.open[at].clustering.pixel_error, 0.25, 8.0);
+        body.slider("Error scale", mut st.mesh.open[at].clustering.error_scale, 0.25, 4.0);
         {
             mut std::ui::immediate::scope row = body.row();
             if (GLT::editor::button(mut row, t, std::ui::icon::bolt, "Build clusters", can_build, std::hash("mesh build clusters"))) {
@@ -1238,7 +1237,7 @@ namespace GLT::editor {
                 };
             }
         }
-        _ = body.slider("Error × (preview)", mut st.mesh.error_scale, 0.25, 8.0);
+        body.slider("Error × (preview)", mut st.mesh.error_scale, 0.25, 8.0);
         body.muted(f"The views Detail level and Clusters colour what the renderer picked.");
     }
 
@@ -1311,7 +1310,7 @@ namespace GLT::editor {
             },
             std::none => {},
         }
-        _ = body.toggle("Sample while I look around", mut st.mesh.open[at].analysis.sampling);
+        body.toggle("Sample while I look around", mut st.mesh.open[at].analysis.sampling);
 
         // THE GRAPHS over distance (log2 of sphere radii): what each system draws (worked out here), what the preview
         // measured, and where the camera is
@@ -1374,12 +1373,12 @@ namespace GLT::editor {
             p.list.fill(std::ui::rect{ .x = x, .y = r.y + 7.0, .width = 14.0, .height = 3.0 }, lod_tint, 1.0);
             x += 18.0 + p.text(std::ui::vec2{ .x = x + 18.0, .y = r.y + 1.0 }, "Levels of detail", GLT::editor::ui_text(11.5, t.muted)) + 10.0;
             p.list.fill(std::ui::rect{ .x = x, .y = r.y + 7.0, .width = 14.0, .height = 3.0 }, vg_tint, 1.0);
-            _ = p.text(std::ui::vec2{ .x = x + 18.0, .y = r.y + 1.0 }, if (d.has_clusters()) { "Virtual geometry" } else { "Virtual geometry (estimate)" }, GLT::editor::ui_text(11.5, t.muted));
+            p.text(std::ui::vec2{ .x = x + 18.0, .y = r.y + 1.0 }, if (d.has_clusters()) { "Virtual geometry" } else { "Virtual geometry (estimate)" }, GLT::editor::ui_text(11.5, t.muted));
             mut f32 x2 = r.x;
             p.list.fill(std::ui::rect{ .x = x2 + 4.0, .y = r.y + 22.0, .width = 6.0, .height = 6.0 }, t.text, 3.0);
             x2 += 18.0 + p.text(std::ui::vec2{ .x = x2 + 18.0, .y = r.y + 17.0 }, "dots: measured", GLT::editor::ui_text(11.5, t.muted)) + 10.0;
             p.list.fill(std::ui::rect{ .x = x2 + 6.0, .y = r.y + 17.0, .width = 2.0, .height = 14.0 }, cam_tint, 0.0);
-            _ = p.text(std::ui::vec2{ .x = x2 + 18.0, .y = r.y + 17.0 }, "the camera", GLT::editor::ui_text(11.5, t.muted));
+            p.text(std::ui::vec2{ .x = x2 + 18.0, .y = r.y + 17.0 }, "the camera", GLT::editor::ui_text(11.5, t.muted));
             p.list.pop_clip();
         }
         {
@@ -1557,10 +1556,10 @@ namespace GLT::editor {
             p.list.push_clip(r);
             std::str mode = if (row.mode == GLT::render::detail_mode::virtual_geometry) { "virtual geometry" } else { "levels of detail" };
             std::string line = std::format(f"{row.triangles} triangles · {row.vertices} vertices · {mode} · {row.levels} levels · {row.clusters} clusters");
-            _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, row.path.as_str(), GLT::editor::ui_strong(13.0, t.text));
-            _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 23.0 }, line.as_str(), GLT::editor::ui_mono(11.5, t.muted));
+            p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, row.path.as_str(), GLT::editor::ui_strong(13.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 23.0 }, line.as_str(), GLT::editor::ui_mono(11.5, t.muted));
             f32 rw = p.measure(row.recommendation.as_str(), GLT::editor::ui_text(12.0, t.accent)).x;
-            _ = p.text(std::ui::vec2{ .x = (r.right() - rw - 6.0).max(r.x + r.width * 0.45), .y = r.y + 4.0 }, row.recommendation.as_str(),
+            p.text(std::ui::vec2{ .x = (r.right() - rw - 6.0).max(r.x + r.width * 0.45), .y = r.y + 4.0 }, row.recommendation.as_str(),
                 GLT::editor::ui_text(12.0, if (row.measured) { t.accent } else { t.muted }));
             p.list.pop_clip();
             if (over.clicked) { opened = std::some(row.path.clone()); }
@@ -1639,7 +1638,7 @@ namespace GLT::editor {
         detail.lod = authored.lod.clone();
         detail.clustering = authored.clustering;
         std::shared_ptr<GLT::render::geometry_data> kept = GLT::editor::with_detail(*data, move detail);
-        _ = assets.replace(r, GLT::render::mesh_asset{ .data = move kept, .slots = current.slots.clone(), .bounds = current.bounds });
+        assets.replace(r, GLT::render::mesh_asset{ .data = move kept, .slots = current.slots.clone(), .bounds = current.bounds });
         match (assets.save(r.asset())) {
             std::ok(_) => {},
             std::error(e) => GLT::editor::notify(mut st, std::format(f"Not saved: {e.to_text().as_str()}").as_str(), true),
@@ -1697,8 +1696,8 @@ namespace GLT::editor {
         }
         if (std::take(mut st.mesh.undo_request)) { GLT::editor::step_history(mut st, mut services.assets, true); }
         if (std::take(mut st.mesh.redo_request)) { GLT::editor::step_history(mut st, mut services.assets, false); }
-        for (usize i : 0..st.mesh.open.length()) {
-            if (st.mesh.open[i].stale) { GLT::editor::measure(mut st.mesh.open[i], mut services); }
+        for (mut GLT::editor::mesh_document& item : st.mesh.open.as_mut_span()) {
+            if (item.stale) { GLT::editor::measure(mut item, mut services); }
         }
         st.mesh.processor = match (services.mesh_processing) {
             std::some(p) => std::some(p.clone()),
@@ -1733,7 +1732,7 @@ namespace GLT::editor {
             std::ui::styled::backdrop(mut p, r);
             std::str note = "Double-click a mesh (.gmesh) in Content to open it here";
             f32 nw = p.measure(note, GLT::editor::ui_text(13.0, t.muted)).x;
-            _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
+            p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
                 note, GLT::editor::ui_text(13.0, t.muted));
             return;
         }
@@ -1807,7 +1806,7 @@ namespace GLT::editor {
                     "The preview needs the renderer drawing the View"
                 } else { "Starting the preview…" };
                 f32 nw = p.measure(note, GLT::editor::ui_text(13.0, t.muted)).x;
-                _ = p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
+                p.text(std::ui::vec2{ .x = r.x + ((r.width - nw) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 },
                     note, GLT::editor::ui_text(13.0, t.muted));
             },
         }
@@ -1816,19 +1815,19 @@ namespace GLT::editor {
         std::str file = GLT::editor::mesh_file_name(m.path.as_str());
         std::string label = std::format(f"{file} · {m.vertices} vertices · {m.report.triangles} triangles");
         f32 pad = (8.0 * k).round();
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(),
+        GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(),
             t.text.with_alpha(0.9), glass);
         match (view.statistics) {
             std::some(stats) => {
                 std::string drawn = GLT::editor::statistics_text(stats);
-                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.bottom() - pad - 20.0 },
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.bottom() - pad - 20.0 },
                     drawn.as_str(), t.muted, glass);
             },
             std::none => {},
         }
         std::str hint = "Drag to turn · wheel to zoom";
         f32 hw = GLT::editor::pill_width(mut p, hint);
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - hw, .y = r.bottom() - pad - 20.0 }, hint,
+        GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - hw, .y = r.bottom() - pad - 20.0 }, hint,
             t.muted, glass);
         // where the levels switch over the distance, and the camera
         if (!m.level_sizes.is_empty()) {
@@ -1839,7 +1838,7 @@ namespace GLT::editor {
             std::some(level) => {
                 std::string forced = std::format(f"Level {level} forced");
                 f32 fw = GLT::editor::pill_width(mut p, forced.as_str());
-                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - fw, .y = r.y + pad }, forced.as_str(), t.warn, glass);
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - fw, .y = r.y + pad }, forced.as_str(), t.warn, glass);
             },
             std::none => {},
         }
@@ -1853,7 +1852,7 @@ namespace GLT::editor {
             w.muted(f"No mesh is open. Its parts, checks and how it renders over distance show here.");
             return;
         }
-        _ = w.segmented("", mut st.mesh.outliner_view);
+        w.segmented("", mut st.mesh.outliner_view);
         std::ui::styled::gap(mut w, 4.0);
         usize at = st.mesh.active;
         std::option<GLT::render::mesh_asset> shown = match (services.assets.get(st.mesh.open[at].asset)) {
@@ -1916,13 +1915,13 @@ namespace GLT::editor {
             GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 40.0, .height = 40.0 },
                 std::ui::icon::cube, true);
             p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 4.0, .height = r.height });
-            _ = p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
+            p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
                 GLT::editor::mesh_file_name(st.mesh.open[at].path.as_str()), GLT::editor::ui_strong(17.0, t.text));
             mut f32 x = r.x + 52.0;
             x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, st.mesh.open[at].path.as_str(),
                 t.muted, t.text.with_alpha(0.06)) + 6.0;
             if (edited) {
-                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, "not saved", t.warn,
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 28.0 }, "not saved", t.warn,
                     t.warn.with_alpha(0.14));
             }
             p.list.pop_clip();
@@ -1979,10 +1978,10 @@ namespace GLT::editor {
         // OPTIMIZE
         // -------------------------------------------------------------------------------------------------------------
         GLT::editor::mesh_heading(mut body, st, "Optimize");
-        _ = body.toggle("Merge duplicate vertices", mut st.mesh.options.deduplicate);
-        _ = body.toggle("Order triangles for the vertex cache", mut st.mesh.options.vertex_cache);
-        _ = body.toggle("Order triangles for less overdraw", mut st.mesh.options.overdraw);
-        _ = body.toggle("Order vertices for fetching", mut st.mesh.options.vertex_fetch);
+        body.toggle("Merge duplicate vertices", mut st.mesh.options.deduplicate);
+        body.toggle("Order triangles for the vertex cache", mut st.mesh.options.vertex_cache);
+        body.toggle("Order triangles for less overdraw", mut st.mesh.options.overdraw);
+        body.toggle("Order vertices for fetching", mut st.mesh.options.vertex_fetch);
         std::ui::styled::gap(mut body, 4.0);
         bool can = services.mesh_processing.is_some() && g.get_topology() == GLT::render::topology::triangles
             && index_count > 0;

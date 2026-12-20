@@ -50,7 +50,6 @@ namespace GLT::api {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class offscreen_target {
-    public:
 
         static std::shared_ptr<GLT::api::offscreen_target> make(
             std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size) {
@@ -226,7 +225,6 @@ namespace GLT::api {
             return (*s).closed;
         }
 
-    private:
 
         std::graphics::vulkan::device<GLT::platform::vulkan>                gpu;
         std::mutex<GLT::api::offscreen_shared>                              shared;

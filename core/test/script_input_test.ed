@@ -1,0 +1,102 @@
+import std;
+import graph::expression;
+import graph::document;
+import graph::library;
+import graph::flow;
+import input::definition;
+import input::runtime;
+import render::scene;
+import script::script;
+import script::graph;
+import script::compile;
+
+// Input in script graphs: a player graph possesses its entity and turns a mapping context on at its start; its
+// on_input_action node runs a line for each thing that happens to an action held long enough (started, triggered
+// every pass, completed), and on_update reads another action's value. The compiled form has a branch per way on
+
+private compile_time std::static_str player_graph = "// The player\nscript {\n}\nvariable starts {\n    type = f32;\n    value = 0;\n}\nvariable triggers {\n    type = f32;\n    value = 0;\n}\nvariable completes {\n    type = f32;\n    value = 0;\n}\nvariable drive {\n    type = f32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 possess at (200, 0) {\n    player = 0;\n}\nnode 3 add_mapping_context at (400, 0) {\n    context = \"input/boat.gmapping\";\n    priority = 1;\n}\nnode 4 on_input_action at (0, 200) {\n    action = \"input/horn.gaction\";\n}\nnode 5 set_variable at (300, 200) {\n    name = \"starts\";\n    value = $starts + 1;\n}\nnode 6 set_variable at (300, 300) {\n    name = \"triggers\";\n    value = $triggers + 1;\n}\nnode 7 set_variable at (300, 400) {\n    name = \"completes\";\n    value = $completes + 1;\n}\nnode 8 on_update at (0, 600) {\n}\nnode 9 get_input_action at (0, 700) {\n    action = \"input/drive.gaction\";\n}\nnode 10 set_variable at (300, 600) {\n    name = \"drive\";\n}\nnode 11 formula at (150, 700) {\n    formula = $a.y;\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 4.1 -> 5;\nstep 4 -> 6;\nstep 4.4 -> 7;\nstep 8 -> 10;\nlink 9 -> 11.0;\nlink 11 -> 10.0;\n";
+
+private compile_time std::static_str boat_mapping = "mapping_context {\n    description = \"Driving the boat\";\n}\nmap \"Forward\" {\n    key = w;\n    action = \"input/drive.gaction\";\n    modifier = swizzle(order = yxz);\n}\nmap \"Horn\" {\n    key = h;\n    action = \"input/horn.gaction\";\n    trigger = hold(seconds = 0.3);\n}\n";
+
+
+// A pass where the keys `keys` are down
+GLT::input::frame_input keys_down(std::span<std::static_str> keys) {
+
+    mut GLT::input::frame_input out = default;
+    for (std::static_str k : keys) {
+        GLT::input::source s = GLT::input::source_of(k).expect("a key");
+        out.down[cast<usize>(s.code) / 64] = out.down[cast<usize>(s.code) / 64] | (1u64 << cast<u64>(s.code % 64));
+    }
+    return out;
+}
+
+
+f64 variable(std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+    return world.resource<GLT::script::graph_files>().runs.get(e).expect("its run").flow.variables.get(std::string::from(name)).expect("there").numbers[0];
+}
+
+
+i32 main() {
+
+    GLT::graph::document doc = GLT::graph::read_document(player_graph).expect("the graph reads");
+    GLT::graph::library lib = GLT::script::script_library();
+    std::darray<GLT::graph::finding> found = GLT::graph::check(doc, lib);
+    for (GLT::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
+    run_time check (found.is_empty()) else "the player graph checks";
+
+    std::filesystem::path folder = std::filesystem::temp_dir() / "glt_script_input_test";
+    _ = std::filesystem::remove_all(folder.clone());
+    _ = std::filesystem::create_directories(folder.clone() / "input");
+    _ = std::filesystem::write_text(folder.clone() / "player.gscript", player_graph);
+    _ = std::filesystem::write_text(folder.clone() / "input" / "boat.gmapping", boat_mapping);
+    _ = std::filesystem::write_text(folder.clone() / "input" / "drive.gaction", "input_action {\n    value = axis2;\n}\n");
+    _ = std::filesystem::write_text(folder.clone() / "input" / "horn.gaction", "input_action {\n    value = digital;\n}\n");
+
+    mut GLT::input::input_library input = GLT::input::input_library::make();
+    input.set_root(folder.clone());
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::script::register_script_graphs(mut world);
+    world.register_component<GLT::input::possessed>();
+    world.set_resource(GLT::input::players::make());
+    GLT::script::registry no_code = GLT::script::registry::make();
+    std::ecs::entity player = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("player.gscript") });
+    world.update();
+
+    // a pass as a session has it: the input fed, the actions worked out, then the graphs
+    std::array<std::static_str, 2> w_h = ["w", "h"];
+    std::array<std::static_str, 0> none = [];
+    for (u32 k : 0..6) {
+        std::span<std::static_str> keys = if (k >= 1 && k <= 4) { w_h.as_span() } else { none.as_span() };
+        world.resource_mut<GLT::input::players>().feed(0, keys_down(keys));
+        input.evaluate(mut world, 0.1);
+        GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.1, true);
+        if (k == 0) {
+            run_time check (GLT::input::player_of(world, player).is_some()) else "possessed at its start";
+            run_time check (world.resource<GLT::input::players>().has_context(0, "input/boat.gmapping")) else "its context on";
+        }
+        if (k == 1) {
+            run_time check (variable(world, player, "drive") == 1.0) else "on_update reads the drive action";
+        }
+        world.resource_mut<GLT::input::players>().clear_input();
+    }
+    std::string problem = world.resource<GLT::script::graph_files>().runs.get(player).expect("its run").problem.clone();
+    run_time check (problem.is_empty()) else f"it runs ({problem.as_str()})";
+    // held from the second pass to the fifth: started at once, triggered from 0.3 s on (two passes), completed after
+    run_time check (variable(world, player, "starts") == 1.0) else f"started once ({variable(world, player, "starts")})";
+    run_time check (variable(world, player, "triggers") == 2.0) else f"triggered twice ({variable(world, player, "triggers")})";
+    run_time check (variable(world, player, "completes") == 1.0) else f"completed once ({variable(world, player, "completes")})";
+    run_time check (variable(world, player, "drive") == 0.0) else "let go: no drive";
+
+    // compiled: a branch per way on that has a line, the event's values given
+    GLT::script::graph_source made = GLT::script::graph_to_edax(doc, lib, "player.gscript", player_graph).expect("it writes");
+    std::string started = std::format(f"if (event == {GLT::script::input_event(4, 1)})");
+    std::string triggered = std::format(f"if (event == {GLT::script::input_event(4, 0)})");
+    std::string ongoing = std::format(f"if (event == {GLT::script::input_event(4, 2)})");
+    run_time check (made.body.as_str().contains(started.as_str()) && made.body.as_str().contains(triggered.as_str())
+        && !made.body.as_str().contains(ongoing.as_str()) && made.body.as_str().contains("f.given.clone()")) else "the compiled events";
+    _ = std::filesystem::remove_all(folder);
+    std::println("script_input_test: passed");
+    return 0;
+}

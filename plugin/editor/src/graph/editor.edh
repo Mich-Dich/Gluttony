@@ -1,0 +1,59 @@
+import std;
+import app::state;
+import engine::game::services;
+import engine::graph::document;
+import engine::graph::library;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The windows of the general graph editor: each open graph in a window of its own with three panels, Graph (the
+// canvas), Details (the picked node) and Members (the graph's parameters and variables), drawn by graph::canvas over
+// the library of the graph's kind. Script graphs (.gscript) open here; a kind of graph joins by giving its library in
+// graph_library_for.
+//
+// Nodes with open settings that name a procedural mesh recipe (set_procedural_mesh) take the recipe's parameters:
+// Details lists them with their defaults, so a value is set where the recipe has it.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The library of the graphs with `path`'s extension (none: the general graph editor doesn't open them)
+    std::option<GLT::graph::library> graph_library_for(std::str path);
+
+    // Whether the general graph editor opens `path`
+    bool opens_in_graph_editor(std::str path);
+
+    // Opens the graph at `file` (absolute; `path` content-relative) in a window of its own (the window of one open
+    // already shows itself)
+    void open_graph(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // The title of a graph's window: its file's name
+    std::string graph_title(std::str path);
+
+    // Whether the open graph `at` changed since it was read or saved
+    bool graph_dirty(GLT::editor::graph_document& d);
+
+    // Writes the open graph `at` to its file; whether it could
+    bool save_graph(mut GLT::editor::state& st, usize at);
+
+    // The panels of the active graph (st.graphs.active)
+    void graph_editor_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void graph_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services);
+    void graph_editor_members(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

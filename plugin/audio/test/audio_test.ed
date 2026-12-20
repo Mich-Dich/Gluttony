@@ -46,7 +46,7 @@ i32 main() {
         f32 heard = std::audio::peak(first.as_span());
         run_time check ((heard - 0.5).abs() < 0.02) else f"heard at its level ({heard})";
         run_time check (p.playing() == 1) else "one voice";
-        _ = out.render(24000);
+        out.render(24000);
         p.update();
         run_time check (p.playing() == 0) else "ended after half a second";
 
@@ -60,7 +60,7 @@ i32 main() {
         // stopped by name, with a short fade
         p.stop(GLT::audio::stop_sounds{ .sound = std::string::from("sound/beep.gsound"), .seconds = 0.01 });
         p.update();
-        _ = out.render(2400);
+        out.render(2400);
         std::darray<f32> after = out.render(2400);
         run_time check (std::audio::peak(after.as_span()) < 0.001) else "stopped";
 
@@ -75,7 +75,7 @@ i32 main() {
         run_time check ((loud - 0.25).abs() < 0.02) else f"the stream is heard ({loud})";
         p.stop(GLT::audio::stop_sounds{ .seconds = 0.0 });
         p.update();
-        _ = out.render(1200);
+        out.render(1200);
         run_time check (std::audio::peak(out.render(2400).as_span()) < 0.001 && p.playing() == 0) else "everything stopped";
 
         // the asset changes (as on disk): the next start plays the new samples

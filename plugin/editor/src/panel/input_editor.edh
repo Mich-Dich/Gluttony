@@ -1,0 +1,63 @@
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The windows of input actions (.gaction) and mapping contexts (.gmapping), docked like the graph and proc-mesh
+// editors: each file a window of its own with a main panel and a Details panel.
+//
+// A mapping context's main panel groups its keys by the action they lead to, each action a card: its name, what its
+// value is, and its keys, each with its caps, the direction it pushes the action in (W forward, S back, A left, D right:
+// one move action, four keys), when it fires and whether the player can rebind it. A card adds a key (the next one
+// pressed), or the WASD or arrow keys at once; actions are picked from the content or made new. Details edit the key
+// picked: its source, its action, its direction, whether and as what the player rebinds it, its triggers and its other
+// modifiers.
+//
+// An input action's main panel sets what its value is, how its keys combine, whether it takes them from contexts of
+// lower priority, and its own triggers and modifiers; its Details list the contexts leading keys to it.
+//
+// Save (Ctrl+S, or closing the window) writes the file; the game reads it again at once.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the input action or mapping context at `file` (absolute; `path` content-relative) in its window (shows it
+    // when it is open already)
+    void open_input(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // Whether `path` is an input action or a mapping context (what open_input opens)
+    bool is_input_path(std::str path);
+
+    // Whether the open input file differs from what its file holds
+    bool input_dirty(GLT::editor::input_document& doc);
+
+    // Writes the open input file `index`; false when it can't be written (its problem says why)
+    bool save_input(mut GLT::editor::state& st, usize index);
+
+    // Whether Rebind waits for a key for one of the input editor's mappings
+    bool capturing_input(GLT::editor::state& st);
+
+    // The title of an input file's window: "Boat" for "input/boat.gmapping"
+    std::string input_title(GLT::editor::input_document& doc);
+
+    // The main panel and the Details panel of the input file `st.inputs.active`
+    void input_editor_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    void input_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

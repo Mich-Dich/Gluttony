@@ -141,14 +141,14 @@ namespace GLT::launcher {
         file.set("description", p.description.as_str());
         file.set("version", std::format(f"{p.version}").as_str());
         file.set("category", p.category.as_str());
-        file.set("tags", GLT::launcher::join_list(p.tags.as_span(), ", ").as_str());
+        file.set("tags", std::join(p.tags.as_span(), ", ").as_str());
         file.set("engine", match (p.engine) {
             std::some(dir) => dir.as_str(),
             std::none => "",
         });
         file.set("args", p.args.as_str());
         file.set("thumbnail", thumbnail.as_str());
-        file.set("plugins", GLT::launcher::join_list(p.plugins.as_span(), ", ").as_str());
+        file.set("plugins", std::join(p.plugins.as_span(), ", ").as_str());
         file.set("world", p.world.as_str());
         std::log::debug(f"saving project [{p.name}] to [{p.root}]");
         return file.save(std::filesystem::path::from(p.root.as_str()) / GLT::launcher::project_file);

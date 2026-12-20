@@ -4,7 +4,7 @@ import render::material;
 import render::mesh;
 import render::mesh_processing;
 import inspect::registry;
-import input::action;
+import input::runtime;
 import asset::templates;
 import asset::packs;
 import settings::registry;
@@ -33,7 +33,7 @@ namespace GLT::game {
         GLT::render::material_library               materials;                  // materials, instances and textures
         GLT::asset::asset_packs                     packs;                      // the engine's asset packs (their materials are in `materials`)
         GLT::inspect::registry                      inspectors;                 // how tools show components
-        GLT::input::action_registry                 actions;                    // what sessions fill from their players' input
+        GLT::input::input_library                   input;                      // the input actions and mapping contexts sessions use
         GLT::asset::template_registry               templates;                  // the assets the Content browser makes
         GLT::settings::settings_registry            settings;                   // what plugins show in the tools' settings windows
         GLT::script::registry                       scripts;                    // the script classes of the loaded game code

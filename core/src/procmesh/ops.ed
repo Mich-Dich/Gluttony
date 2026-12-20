@@ -238,14 +238,14 @@ namespace GLT::procmesh {
             f32 x = if ((i & 1) != 0) { h.x } else { -h.x };
             f32 y = if ((i & 2) != 0) { h.y } else { -h.y };
             f32 z = if ((i & 4) != 0) { h.z } else { -h.z };
-            _ = g.add_point(std::math::vec3::make(x, y, z));
+            g.add_point(std::math::vec3::make(x, y, z));
         }
-        _ = GLT::procmesh::face(mut g, [0, 2, 6, 4], std::math::vec3::make(-1.0, 0.0, 0.0));
-        _ = GLT::procmesh::face(mut g, [1, 5, 7, 3], std::math::vec3::make(1.0, 0.0, 0.0));
-        _ = GLT::procmesh::face(mut g, [0, 4, 5, 1], std::math::vec3::make(0.0, -1.0, 0.0));
-        _ = GLT::procmesh::face(mut g, [2, 3, 7, 6], std::math::vec3::make(0.0, 1.0, 0.0));
-        _ = GLT::procmesh::face(mut g, [0, 1, 3, 2], std::math::vec3::make(0.0, 0.0, -1.0));
-        _ = GLT::procmesh::face(mut g, [4, 6, 7, 5], std::math::vec3::make(0.0, 0.0, 1.0));
+        GLT::procmesh::face(mut g, [0, 2, 6, 4], std::math::vec3::make(-1.0, 0.0, 0.0));
+        GLT::procmesh::face(mut g, [1, 5, 7, 3], std::math::vec3::make(1.0, 0.0, 0.0));
+        GLT::procmesh::face(mut g, [0, 4, 5, 1], std::math::vec3::make(0.0, -1.0, 0.0));
+        GLT::procmesh::face(mut g, [2, 3, 7, 6], std::math::vec3::make(0.0, 1.0, 0.0));
+        GLT::procmesh::face(mut g, [0, 1, 3, 2], std::math::vec3::make(0.0, 0.0, -1.0));
+        GLT::procmesh::face(mut g, [4, 6, 7, 5], std::math::vec3::make(0.0, 0.0, 1.0));
         return g;
     }
 
@@ -259,14 +259,14 @@ namespace GLT::procmesh {
             for (u32 i : 0..cx + 1) {
                 f32 x = (cast::round<f32>(i) / cast::round<f32>(cx) - 0.5) * size.x;
                 f32 z = (cast::round<f32>(j) / cast::round<f32>(cz) - 0.5) * size.y;
-                _ = g.add_point(std::math::vec3::make(x, 0.0, z));
+                g.add_point(std::math::vec3::make(x, 0.0, z));
             }
         }
         std::math::vec3 up = std::math::vec3::unit_y();
         for (u32 j : 0..cz) {
             for (u32 i : 0..cx) {
                 u32 a = j * (cx + 1) + i;
-                _ = GLT::procmesh::face(mut g, [a, a + cx + 1, a + cx + 2, a + 1], up);
+                GLT::procmesh::face(mut g, [a, a + cx + 1, a + cx + 2, a + 1], up);
             }
         }
         return g;
@@ -284,7 +284,7 @@ namespace GLT::procmesh {
             f32 y = (t - 0.5) * height;
             for (u32 i : 0..around) {
                 std::math::radians a = std::math::rad(std::math::tau * cast::round<f32>(i) / cast::round<f32>(around));
-                _ = g.add_point(std::math::vec3::make(std::math::cos(a) * r, y, std::math::sin(a) * r));
+                g.add_point(std::math::vec3::make(std::math::cos(a) * r, y, std::math::sin(a) * r));
             }
         }
         for (u32 j : 0..along) {
@@ -292,16 +292,16 @@ namespace GLT::procmesh {
                 u32 a = j * around + i;
                 u32 b = j * around + (i + 1) % around;
                 std::math::vec3 out = g.positions[cast<usize>(a)] + g.positions[cast<usize>(b)];
-                _ = GLT::procmesh::face(mut g, [a, b, b + around, a + around], std::math::vec3::make(out.x, 0.0, out.z));
+                GLT::procmesh::face(mut g, [a, b, b + around, a + around], std::math::vec3::make(out.x, 0.0, out.z));
             }
         }
         if (caps) {
             mut std::darray<u32> ring = default;
             for (u32 i : 0..around) { ring.push(i); }
-            if (bottom > 0.0) { _ = GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::make(0.0, -1.0, 0.0)); }
+            if (bottom > 0.0) { GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::make(0.0, -1.0, 0.0)); }
             ring.clear();
             for (u32 i : 0..around) { ring.push(along * around + i); }
-            if (top > 0.0) { _ = GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::unit_y()); }
+            if (top > 0.0) { GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::unit_y()); }
         }
         return g;
     }
@@ -316,7 +316,7 @@ namespace GLT::procmesh {
             std::math::radians a = std::math::rad(std::math::tau * cast::round<f32>(i) / cast::round<f32>(around));
             ring.push(g.add_point(std::math::vec3::make(std::math::cos(a) * radius, 0.0, std::math::sin(a) * radius)));
         }
-        _ = GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::unit_y());
+        GLT::procmesh::face(mut g, ring.as_span(), std::math::vec3::unit_y());
         return g;
     }
 
@@ -330,7 +330,7 @@ namespace GLT::procmesh {
             f32 t = cast::round<f32>(i) / cast::round<f32>(n - 1);
             run.push(g.add_point(from + (to - from) * t));
         }
-        _ = g.add_polyline(run.as_span());
+        g.add_polyline(run.as_span());
         return g;
     }
 
@@ -352,6 +352,31 @@ namespace GLT::procmesh {
             for (u32 v : 0..g.vertex_count()) {
                 if (moving[cast<usize>(g.vertex_points[cast<usize>(v)])]) {
                     g.set_vec3(on_vertices, v, GLT::procmesh::turn_normal(m, g.get_vec3(on_vertices, v)));
+                }
+            }
+        }
+        // a hanging piece's place moves with it, the way it swings away turns with it
+        GLT::procmesh::handle hang_at = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+        GLT::procmesh::handle hang_away = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+        if (hang_at.valid() && hang_away.valid()) {
+            for (u32 i : 0..g.point_count()) {
+                if (!moving[cast<usize>(i)]) { continue; }
+                g.set_vec3(hang_at, i, std::math::transform_point(m, g.get_vec3(hang_at, i)));
+                g.set_vec3(hang_away, i, GLT::procmesh::turn_normal(m, g.get_vec3(hang_away, i)));
+            }
+        }
+        // an instance's frame moves and turns (and is sized) with it
+        GLT::procmesh::handle frame_at = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_at_name);
+        if (frame_at.valid()) {
+            std::array<std::static_str, 3> axes = [GLT::procmesh::instance_x_name, GLT::procmesh::instance_y_name, GLT::procmesh::instance_z_name];
+            for (u32 i : 0..g.point_count()) {
+                if (moving[cast<usize>(i)]) { g.set_vec3(frame_at, i, std::math::transform_point(m, g.get_vec3(frame_at, i))); }
+            }
+            for (std::static_str axis : axes) {
+                GLT::procmesh::handle h = g.find(GLT::procmesh::owner::point, axis);
+                if (!h.valid()) { continue; }
+                for (u32 i : 0..g.point_count()) {
+                    if (moving[cast<usize>(i)]) { g.set_vec3(h, i, std::math::transform_vector(m, g.get_vec3(h, i))); }
                 }
             }
         }
@@ -519,6 +544,33 @@ namespace GLT::procmesh {
         std::math::vec3 n = normal / nl;
         mut GLT::procmesh::geometry copy = g.clone();
         for (mut std::math::vec3& p : copy.positions.as_mut_span()) { p = p - n * (2.0 * std::math::dot(p - origin, n)); }
+        // an instance's frame mirrored with it (take_instances turns a mirrored frame back into a turn)
+        GLT::procmesh::handle frame_at = copy.find(GLT::procmesh::owner::point, GLT::procmesh::instance_at_name);
+        if (frame_at.valid()) {
+            std::array<std::static_str, 3> axes = [GLT::procmesh::instance_x_name, GLT::procmesh::instance_y_name, GLT::procmesh::instance_z_name];
+            for (u32 i : 0..copy.point_count()) {
+                std::math::vec3 at = copy.get_vec3(frame_at, i);
+                copy.set_vec3(frame_at, i, at - n * (2.0 * std::math::dot(at - origin, n)));
+            }
+            for (std::static_str axis : axes) {
+                GLT::procmesh::handle h = copy.find(GLT::procmesh::owner::point, axis);
+                if (!h.valid()) { continue; }
+                for (u32 i : 0..copy.point_count()) {
+                    std::math::vec3 v = copy.get_vec3(h, i);
+                    copy.set_vec3(h, i, v - n * (2.0 * std::math::dot(v, n)));
+                }
+            }
+        }
+        GLT::procmesh::handle hang_at = copy.find(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+        GLT::procmesh::handle hang_away = copy.find(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+        if (hang_at.valid() && hang_away.valid()) {
+            for (u32 i : 0..copy.point_count()) {
+                std::math::vec3 at = copy.get_vec3(hang_at, i);
+                std::math::vec3 way = copy.get_vec3(hang_away, i);
+                copy.set_vec3(hang_at, i, at - n * (2.0 * std::math::dot(at - origin, n)));
+                copy.set_vec3(hang_away, i, way - n * (2.0 * std::math::dot(way, n)));
+            }
+        }
         std::array<GLT::procmesh::owner, 2> owners = [GLT::procmesh::owner::point, GLT::procmesh::owner::vertex];
         for (GLT::procmesh::owner o : owners) {
             GLT::procmesh::handle h = copy.find(o, GLT::procmesh::normal_name);
@@ -587,7 +639,7 @@ namespace GLT::procmesh {
                 std::some(h) => h,
                 std::none => GLT::procmesh::no_vertex,
             };
-            _ = head.insert(key, i);
+            head.insert(key, i);
         }
         for (mut u32& p : g.vertex_points.as_mut_span()) { p = keep_as[cast<usize>(p)]; }
         // repeats in a primitive go, and the primitives that collapsed
@@ -606,7 +658,7 @@ namespace GLT::procmesh {
             }
             bool loop = g.is_closed(p);
             if (loop && kept.length() > 1 && g.vertex_points[cast<usize>(kept[0])] == g.vertex_points[cast<usize>(kept[kept.length() - 1])]) {
-                _ = kept.pop();
+                kept.pop();
             }
             if (kept.length() < if (loop) { 3 } else { 2 }) { continue; }
             starts.push(cast::truncate<u32>(from.length()));
@@ -706,7 +758,7 @@ namespace GLT::procmesh {
                 u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
                 match (along.get_mut(key)) {
                     std::some(list) => list.push(p),
-                    std::none => { _ = along.insert(key, std::darray<u32>::from([p])); },
+                    std::none => { along.insert(key, std::darray<u32>::from([p])); },
                 }
             }
         }
@@ -769,7 +821,7 @@ namespace GLT::procmesh {
                     u32 b = g.point_of(p, (k + 1) % n);
                     u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
                     u32 seen = inside.get(key).value_or(0);
-                    _ = inside.insert(key, seen + 1);
+                    inside.insert(key, seen + 1);
                 }
             }
             mut std::hash_map<u32, u32> next_of = default;          // outline point → the one after it
@@ -785,8 +837,8 @@ namespace GLT::procmesh {
                     u64 key = (cast<u64>(a.min(b)) << 32) | cast<u64>(a.max(b));
                     if (inside.get(key).expect("counted") != 1) { continue; }
                     if (next_of.get(a).is_some()) { simple = false; }
-                    _ = next_of.insert(a, b);
-                    _ = vertex_at.insert(a, g.first_vertex(p) + k);
+                    next_of.insert(a, b);
+                    vertex_at.insert(a, g.first_vertex(p) + k);
                     first = a;
                     edges += 1;
                 }

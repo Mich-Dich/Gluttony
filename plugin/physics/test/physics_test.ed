@@ -23,7 +23,7 @@ std::ecs::world session_world() {
     mut std::ecs::world world = std::ecs::world::make();
     GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
     mut GLT::world::world_map map = GLT::world::world_map::make();
-    _ = map.add_region(GLT::world::region_info{
+    map.add_region(GLT::world::region_info{
         .name = std::string::from("far"),
         .offset = std::math::vec3<f64>::make(1000000.0, 0.0, -2500000.0),
         .turn = std::math::vec3::make(0.0, 90.0, 0.0)
@@ -96,7 +96,7 @@ void falls_and_rests() {
     run_time check ((y - 1.0).abs() < 0.02) else "on the floor: its centre half a meter above the floor's top";
     run_time check (sim.steps() == 120) else "fixed steps: 2 s at 60 Hz";
 
-    _ = events.deliver();
+    events.deliver();
     mut usize touches = 0;
     while (began.next() is std::some(c)) {
         run_time check ((c.a == floor && c.b == box) || (c.a == box && c.b == floor))
@@ -135,13 +135,13 @@ void falls_and_rests() {
     run_time check (height_of(world, box) > 1.5) else "thrown up";
 
     // the collider removed: the body goes, the contact ends (what was posted before is delivered first)
-    _ = events.deliver();
+    events.deliver();
     mut std::event::inbox<GLT::physics::contact_ended> ended = events.subscribe<GLT::physics::contact_ended>(std::event::inbox_options{});
     run(mut sim, mut world, mut events, 2.0);
     world.remove<GLT::physics::collider>(floor);
     run(mut sim, mut world, mut events, 0.1);
     run_time check (sim.body_count() == 1 && !sim.has_body(floor)) else "the floor has no body";
-    _ = events.deliver();
+    events.deliver();
     mut usize ends = 0;
     while (ended.next() is std::some(c)) { ends += 1; }
     run_time check (ends == 1) else "the box no longer touches the floor";
@@ -210,7 +210,6 @@ void far_region() {
 // Floats a body like the boats will: before every step, each sample point under y = 0 is pushed up by the water it
 // displaces (a column of `area` m²) and slowed by its speed through the water
 class float_hook : GLT::physics::step_hook {
-public:
 
     void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
 
@@ -246,7 +245,6 @@ struct hook_log {
 
 // Writes its name when it runs, to see the order and the replacing of hooks
 class counting_hook : GLT::physics::step_hook {
-public:
 
     void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
 
@@ -414,6 +412,72 @@ void hull_and_height_field() {
 }
 
 
+// A mesh collider of many triangles (a terrain tile): its shape is made on the shape thread, so the pass that sees it
+// doesn't wait; the body comes a pass or more later and catches what falls on it. Its old body stays while a new
+// geometry's shape is made
+void cooked_meshes() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    std::shared_ptr<GLT::render::geometry_data> big = GLT::render::shapes::sphere(20.0, 128, 64);
+    run_time check ((*big).get_element_count() >= 2048) else "a big mesh";
+    std::ecs::entity rock = world.spawn(GLT::render::transform{}, GLT::render::geometry{ .data = big.clone() },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::mesh });
+    std::time::instant t0 = std::time::instant::now();
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    f64 first = t0.elapsed().as_seconds_f64() * 1000.0;
+    std::println(f"the pass that saw the big mesh took {first} ms");
+    mut bool made = false;
+    for (u32 i : 0..400) {
+        if (sim.has_body(rock)) {
+            made = true;
+            break;
+        }
+        std::thread::sleep(std::time::duration::milliseconds(5));
+        pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    }
+    run_time check (made) else "the big mesh gets its body";
+    std::option<GLT::physics::hit> top = sim.cast_ray(GLT::physics::ray{
+        .origin = std::math::vec3<f64>::make(0.0, 50.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -100.0, 0.0)
+    });
+    run_time check (top.is_some() && (top.expect("a hit").point.y - 20.0).abs() < 0.1) else "its top is hit";
+
+    // another geometry: the old body stays until the new shape comes
+    world.add(rock, GLT::render::geometry{ .data = GLT::render::shapes::sphere(10.0, 128, 64) });
+    world.update();
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    run_time check (sim.has_body(rock)) else "the old body stays meanwhile";
+    mut bool smaller = false;
+    for (u32 i : 0..400) {
+        std::thread::sleep(std::time::duration::milliseconds(5));
+        pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+        std::option<GLT::physics::hit> now = sim.cast_ray(GLT::physics::ray{
+            .origin = std::math::vec3<f64>::make(0.0, 50.0, 0.0),
+            .direction = std::math::vec3::make(0.0, -100.0, 0.0)
+        });
+        if (now.is_some() && (now.expect("a hit").point.y - 10.0).abs() < 0.1) {
+            smaller = true;
+            break;
+        }
+    }
+    run_time check (smaller) else "then the new one";
+
+    // gone before its shape came: nothing is made
+    std::ecs::entity gone = world.spawn(GLT::render::transform{}, GLT::render::geometry{ .data = big.clone() },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::mesh });
+    pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    world.destroy(gone);
+    world.update();
+    for (u32 i : 0..60) {
+        std::thread::sleep(std::time::duration::milliseconds(5));
+        pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+    }
+    run_time check (!sim.has_body(gone) && sim.body_count() == 1) else "an entity gone meanwhile gets no body";
+}
+
+
 void joints() {
 
     mut std::ecs::world world = session_world();
@@ -569,6 +633,7 @@ i32 main() {
     step_hooks();
     mass_properties();
     hull_and_height_field();
+    cooked_meshes();
     compound_pieces();
     joints();
     interpolated();

@@ -5,6 +5,8 @@ import engine::render::mesh;
 import engine::render::material;
 import engine::world::space;
 import engine::world::naming;
+import engine::procmesh::component;
+import engine::prefab::prefab;
 import ui::search;
 
 
@@ -51,6 +53,9 @@ namespace GLT::editor {
         if (word == "camera") { return GLT::editor::has_camera; }
         if (word == "mesh" || word == "geometry") { return GLT::editor::has_geometry; }
         if (word == "material") { return GLT::editor::has_material; }
+        if (word == "procedural" || word == "procmesh") { return GLT::editor::has_procedural; }
+        if (word == "terrain") { return GLT::editor::has_terrain; }
+        if (word == "prefab") { return GLT::editor::has_prefab; }
         if (word == "observer") { return GLT::editor::has_observer; }
         if (word == "hidden") { return GLT::editor::is_hidden; }
         if (word == "roaming") { return GLT::editor::is_roaming; }
@@ -206,7 +211,6 @@ namespace GLT::editor {
 
 
     class outline_model {
-    public:
 
         static GLT::editor::outline_model make() { return GLT::editor::outline_model{}; }
 
@@ -304,7 +308,6 @@ namespace GLT::editor {
             return std::format(f"{f.region}/{f.path.as_str()}");
         }
 
-    private:
         std::darray<GLT::editor::outline_entity>    entries = default;
         std::darray<u32>                            slots = default;         // per entity index: its entry + 1
         std::darray<GLT::editor::outline_folder>    folder_list = default;
@@ -443,6 +446,11 @@ namespace GLT::editor {
                 std::none => {},
             }
             if (world.has<GLT::render::camera>(e)) { x.mask = x.mask | GLT::editor::has_camera; }
+            if (world.has<GLT::procmesh::procedural_mesh>(e)) { x.mask = x.mask | GLT::editor::has_procedural; }
+            if (world.has<GLT::procmesh::terrain_tiles>(e) || world.has<GLT::procmesh::terrain_tile>(e)) {
+                x.mask = x.mask | GLT::editor::has_terrain;
+            }
+            if (world.has<GLT::prefab::instance>(e)) { x.mask = x.mask | GLT::editor::has_prefab; }
             if (world.has<GLT::render::material>(e)) { x.mask = x.mask | GLT::editor::has_material; }
             if (world.has<GLT::world::observer>(e)) { x.mask = x.mask | GLT::editor::has_observer; }
             if (world.has<GLT::render::hidden>(e)) { x.mask = x.mask | GLT::editor::is_hidden; }
@@ -577,7 +585,7 @@ namespace GLT::editor {
             // the map's kept folders, then every folder under its parent (or group), sorted by path
             for (GLT::world::folder_entry& f : kept) {
                 u32 region = if (cast<usize>(f.region.value) > regions) { 0 } else { f.region.value };
-                if (!f.path.is_empty()) { _ = folder_at(region, f.path.as_str(), true); }
+                if (!f.path.is_empty()) { folder_at(region, f.path.as_str(), true); }
             }
             mut std::darray<u32> order = default;
             for (usize i : 0..folder_list.length()) { order.push(cast::truncate<u32>(i)); }
@@ -648,10 +656,7 @@ namespace GLT::editor {
                     up = folder_list[cast<usize>(up) - 1].parent;
                 }
             }
-            mut bool global_folders = false;
-            for (GLT::editor::outline_folder& f : folder_list) {
-                if (f.region == 0 && f.used) { global_folders = true; }
-            }
+            bool global_folders = folder_list.any([](GLT::editor::outline_folder& f) { return f.region == 0 && f.used; });
             global_shown = group_list[0].count > 0 || global_folders;
         }
 
@@ -728,8 +733,7 @@ namespace GLT::editor {
 
             shown.push(GLT::editor::outline_row{ .kind = GLT::editor::outline_kind::folder, .ref = f, .depth = depth });
             std::string key = folder_key(f);
-            mut bool open = false;
-            for (std::string& o : open_folders) { if (o == key) { open = true; } }
+            mut bool open = open_folders.any([&key](std::string& o) { return o == key; });
             if (!open) { return; }
             mut u32 sub = folder_list[cast<usize>(f)].first_folder;
             while (sub != 0) {

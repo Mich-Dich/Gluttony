@@ -78,7 +78,7 @@ namespace GLT::editor {
             std::ui::rect dot = std::ui::rect{ .x = r.x, .y = r.y + 12.0, .width = 6.0, .height = 6.0 };
             p.list.fill(dot, t.accent, 3.0);
         }
-        _ = p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 7.0 }, field.label.as_str(),
+        p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 7.0 }, field.label.as_str(),
             GLT::editor::ui_text(13.0, t.text));
         p.list.pop_clip();
     }
@@ -103,7 +103,7 @@ namespace GLT::editor {
                     std::ui::styled::gap(mut w, 6.0);
                     std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
                     mut std::ui::painter p = w.painter();
-                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, group.as_str().to_upper().as_str(),
+                    p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, group.as_str().to_upper().as_str(),
                         std::ui::styled::caps(t.muted));
                     GLT::editor::hairline(mut p, t, r);
                 }
@@ -153,7 +153,7 @@ namespace GLT::editor {
             match (move next) {
                 std::some(value) => {
                     std::string name = options.fields[i].name.clone();
-                    _ = options.set(name.as_str(), move value);
+                    options.set(name.as_str(), move value);
                     changed = true;
                 },
                 std::none => {},
@@ -194,7 +194,7 @@ namespace GLT::editor {
                     mut std::ui::immediate::scope keyed = body.id(d);
                     std::string label = GLT::editor::kind_label(batch.defaults[d].kind.as_str());
                     keyed.heading(std::format(f"{label.as_str()} files").as_str());
-                    _ = GLT::editor::option_editors(mut keyed, st, mut batch.defaults[d].options,
+                    GLT::editor::option_editors(mut keyed, st, mut batch.defaults[d].options,
                         std::some(batch.defaults[d].factory), std::hash_combine(std::hash("import all"),
                         cast<u64>(d)));
                     {
@@ -226,7 +226,7 @@ namespace GLT::editor {
                     item.options = shared.clone();
                 }
                 if (item.own) {
-                    _ = GLT::editor::option_editors(mut body, st, mut item.options, std::some(shared),
+                    GLT::editor::option_editors(mut body, st, mut item.options, std::some(shared),
                         std::hash_combine(std::hash("import own"), cast<u64>(i)));
                     mut std::ui::immediate::scope row = body.row();
                     if (GLT::editor::button(mut row, t, std::ui::icon::undo, "Same as for all files", false,
@@ -298,7 +298,7 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 6.0);
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 20.0 });
         mut std::ui::painter p = w.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, text.to_upper().as_str(), std::ui::styled::caps(t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, text.to_upper().as_str(), std::ui::styled::caps(t.muted));
     }
 
 
@@ -315,7 +315,7 @@ namespace GLT::editor {
             std::none => false,
         };
         mut std::ui::immediate::scope row = one.row();
-        if (!started) { _ = row.checkbox("", mut batch.items[i].included); }
+        if (!started) { row.checkbox("", mut batch.items[i].included); }
         bool running = batch.items[i].status == GLT::editor::import_status::running;
         std::ui::rect r = row.allocate(std::ui::vec2{ .x = row.available_width(), .y = if (running) { 54.0 } else { 44.0 } });
         std::ui::immediate::response resp = GLT::editor::selectable_row(mut row, st,
@@ -337,7 +337,7 @@ namespace GLT::editor {
         f32 text_x = if (started) { x + 26.0 } else { x };
         std::str name = std::filesystem::path::from(item.source.as_str()).file_name();
         std::ui::color tone = if (item.included) { t.text } else { t.faint };
-        _ = p.text(std::ui::vec2{ .x = text_x, .y = r.y + 5.0 }, name, if (running) { GLT::editor::ui_strong(13.0, tone) } else { GLT::editor::ui_text(13.0, tone) });
+        p.text(std::ui::vec2{ .x = text_x, .y = r.y + 5.0 }, name, if (running) { GLT::editor::ui_strong(13.0, tone) } else { GLT::editor::ui_text(13.0, tone) });
         std::string kind = if (item.kinds.is_empty()) { std::string::from("?") } else { GLT::editor::kind_label(item.kinds[item.kind].as_str()) };
         std::string sub = match (item.status) {
             GLT::editor::import_status::failed => std::format(f"failed: {item.problem.as_str()}"),
@@ -348,11 +348,11 @@ namespace GLT::editor {
             },
         };
         std::ui::color sub_tone = if (item.status == GLT::editor::import_status::failed) { t.danger } else { t.muted };
-        _ = p.text(std::ui::vec2{ .x = text_x, .y = r.y + 24.0 }, sub.as_str(), GLT::editor::ui_mono(11.0, sub_tone));
+        p.text(std::ui::vec2{ .x = text_x, .y = r.y + 24.0 }, sub.as_str(), GLT::editor::ui_mono(11.0, sub_tone));
         if (item.own) {
             std::str own = "own";
             f32 mw = GLT::editor::pill_width(mut p, own);
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - mw - 6.0, .y = r.y + 6.0 }, own,
+            GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - mw - 6.0, .y = r.y + 6.0 }, own,
                 t.accent, t.accent.with_alpha(0.14));
         }
         if (running) {
@@ -379,7 +379,7 @@ namespace GLT::editor {
             std::str name = std::filesystem::path::from(item.source.as_str()).file_name();
             f32 wide = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 2.0 }, name, GLT::editor::ui_strong(15.0, t.text));
             std::string size = GLT::editor::size_text(item.bytes);
-            _ = p.text(std::ui::vec2{ .x = r.x + wide + 10.0, .y = r.y + 5.0 }, size.as_str(), GLT::editor::ui_mono(11.0, t.faint));
+            p.text(std::ui::vec2{ .x = r.x + wide + 10.0, .y = r.y + 5.0 }, size.as_str(), GLT::editor::ui_mono(11.0, t.faint));
             p.list.pop_clip();
         }
         GLT::editor::import_caption(mut w, st, "In the file");
@@ -407,8 +407,8 @@ namespace GLT::editor {
                                 std::some(at) => whole.slice(0, at),
                                 std::none => whole,
                             };
-                            _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 6.0 }, value, GLT::editor::ui_mono(16.0, if (f.notable) { t.warn } else { t.text }));
-                            _ = p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 28.0 }, f.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
+                            p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 6.0 }, value, GLT::editor::ui_mono(16.0, if (f.notable) { t.warn } else { t.text }));
+                            p.text(std::ui::vec2{ .x = cr.x + 10.0, .y = cr.y + 28.0 }, f.label.as_str(), GLT::editor::ui_text(11.0, t.muted));
                             p.list.pop_clip();
                         }
                     }
@@ -422,13 +422,13 @@ namespace GLT::editor {
                         group = f.group.clone();
                         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
                         mut std::ui::painter p = w.painter();
-                        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 6.0 }, group.as_str(), GLT::editor::ui_text(11.0, t.faint));
+                        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 6.0 }, group.as_str(), GLT::editor::ui_text(11.0, t.faint));
                     }
                     std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
                     mut std::ui::painter p = w.painter();
                     p.list.push_clip(r);
-                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, f.label.as_str(), GLT::editor::ui_text(12.5, t.muted));
-                    _ = p.text(std::ui::vec2{ .x = r.x + (r.width * 0.42).min(140.0), .y = r.y + 3.0 }, f.value.as_str(),
+                    p.text(std::ui::vec2{ .x = r.x, .y = r.y + 3.0 }, f.label.as_str(), GLT::editor::ui_text(12.5, t.muted));
+                    p.text(std::ui::vec2{ .x = r.x + (r.width * 0.42).min(140.0), .y = r.y + 3.0 }, f.value.as_str(),
                         GLT::editor::ui_mono(12.0, if (f.notable) { t.warn } else { t.text }));
                     p.list.pop_clip();
                 }
@@ -474,14 +474,14 @@ namespace GLT::editor {
             path.push(std::ui::vec2{ .x = x0, .y = y });
             path.push(std::ui::vec2{ .x = x0 + step, .y = y });
             std::string label = if (triangles > 0.0) { GLT::editor::short_count(triangles * cast<f64>(share)) } else { std::format(f"{share * 100.0:.0}%") };
-            _ = p.text(std::ui::vec2{ .x = x0 + 4.0, .y = y - 16.0 }, label.as_str(), GLT::editor::ui_mono(10.5, t.muted));
+            p.text(std::ui::vec2{ .x = x0 + 4.0, .y = y - 16.0 }, label.as_str(), GLT::editor::ui_mono(10.5, t.muted));
             std::math::vec3 c = std::geometry::level_color(cast::truncate<u32>(level));
             p.list.fill(std::ui::rect{ .x = x0 + 2.0, .y = plot.bottom() + 4.0, .width = step - 4.0, .height = 3.0 },
                 std::ui::color::from_vec4(std::math::vec4::make(c.x, c.y, c.z, 0.9)), 1.0);
         }
         p.list.polyline(path.as_span(), 2.0, t.accent);
-        _ = p.text(std::ui::vec2{ .x = plot.x, .y = plot.bottom() + 10.0 }, "near", GLT::editor::ui_text(10.5, t.faint));
-        _ = p.text(std::ui::vec2{ .x = plot.right() - 18.0, .y = plot.bottom() + 10.0 }, "far", GLT::editor::ui_text(10.5, t.faint));
+        p.text(std::ui::vec2{ .x = plot.x, .y = plot.bottom() + 10.0 }, "near", GLT::editor::ui_text(10.5, t.faint));
+        p.text(std::ui::vec2{ .x = plot.right() - 18.0, .y = plot.bottom() + 10.0 }, "far", GLT::editor::ui_text(10.5, t.faint));
         std::string note = std::format(f"{levels} levels, each about half the one before: estimated, built for real during the import.");
         w.muted(f"{note.as_str()}");
     }
@@ -710,7 +710,7 @@ namespace GLT::editor {
                 item.kinds.push(way.kind.clone());
                 std::darray<u8> bytes = assets.default_options(way);
                 std::asset::option_set defaults = std::asset::option_set::from_bytes(bytes.as_span());
-                _ = GLT::editor::defaults_of(mut batch, way.kind.as_str(), move defaults);
+                GLT::editor::defaults_of(mut batch, way.kind.as_str(), move defaults);
             }
             item.options = GLT::editor::shared_options(batch, item);
             batch.items.push(move item);
@@ -765,7 +765,7 @@ namespace GLT::editor {
         {
             std::ui::rect all = std::ui::rect{ .width = size.x, .height = size.y };
             mut std::ui::immediate::scope back = f.panel(std::hash("import backdrop"), all, 1000000000, 0.0, false);
-            _ = back.interact(std::hash("import backdrop"), all);
+            back.interact(std::hash("import backdrop"), all);
             mut std::ui::painter p = back.painter();
             p.list.fill(all, t.base.with_alpha(0.6), 0.0);
         }
@@ -802,12 +802,12 @@ namespace GLT::editor {
             std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 30.0 });
             mut std::ui::painter p = w.painter();
             p.list.draw_icon(std::ui::icon::folder, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 18.0, .height = 18.0 }, t.accent);
-            _ = p.text(std::ui::vec2{ .x = r.x + 28.0, .y = r.y + 2.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + 28.0, .y = r.y + 2.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
             match (batch.running) {
                 std::some(run) => {
                     std::string state = std::format(f"{run.done + run.failed} of {run.order.length()} done · {st.clock - run.started:.0} s");
                     f32 sw = p.measure(state.as_str(), GLT::editor::ui_mono(12.0, t.muted)).x;
-                    _ = p.text(std::ui::vec2{ .x = r.right() - sw, .y = r.y + 6.0 }, state.as_str(), GLT::editor::ui_mono(12.0, t.muted));
+                    p.text(std::ui::vec2{ .x = r.right() - sw, .y = r.y + 6.0 }, state.as_str(), GLT::editor::ui_mono(12.0, t.muted));
                 },
                 std::none => {},
             }
@@ -828,10 +828,10 @@ namespace GLT::editor {
                 std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st,
                     std::hash("import all row"), r, batch.shown.is_none());
                 mut std::ui::painter p = list.painter();
-                _ = p.text(std::ui::vec2{ .x = r.x + 8.0, .y = r.y + 8.0 }, "Options for all files",
+                p.text(std::ui::vec2{ .x = r.x + 8.0, .y = r.y + 8.0 }, "Options for all files",
                     GLT::editor::ui_strong(13.0, t.text));
                 if (resp.clicked) { batch.shown = std::none; }
-                _ = list.set_inert(was);
+                list.set_inert(was);
                 std::ui::styled::gap(mut list, 4.0);
             }
             for (usize i : 0..batch.items.length()) {
@@ -859,7 +859,7 @@ namespace GLT::editor {
                 bool was_inert = body.set_inert(busy || finished);
                 GLT::editor::import_caption(mut body, st, if (busy || finished) { "Options · locked while importing" } else { "Options" });
                 GLT::editor::options_side(mut body, st, mut batch, several);
-                _ = body.set_inert(was_inert);
+                body.set_inert(was_inert);
                 if (busy || finished) {
                     // dimmed: they can't be changed now
                     std::ui::rect over = std::ui::rect{ .x = top.x - 4.0, .y = top.y, .width = top.width + 8.0, .height = body_h };
@@ -869,7 +869,7 @@ namespace GLT::editor {
             }
         }
         bool was_inert = false;
-        _ = w.set_inert(was_inert);
+        w.set_inert(was_inert);
 
         // the bar: the progress while importing, what happened after, else the buttons
         {
@@ -904,7 +904,7 @@ namespace GLT::editor {
                     p.list.fill(std::ui::rect{ .x = track.x, .y = track.y, .width = (track.width * overall.clamp(0.0, 1.0)).round(),
                         .height = track.height }, if (run.failed > 0 && !busy) { t.warn } else { t.accent }, 3.0);
                     p.list.push_clip(r);
-                    _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 15.0 }, text.as_str(), GLT::editor::ui_text(12.0, t.muted));
+                    p.text(std::ui::vec2{ .x = r.x, .y = r.y + 15.0 }, text.as_str(), GLT::editor::ui_text(12.0, t.muted));
                     p.list.pop_clip();
                     bar.spacer();
                     if (busy) {

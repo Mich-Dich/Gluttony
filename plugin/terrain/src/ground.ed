@@ -52,11 +52,11 @@ namespace terrain {
         mut GLT::procmesh::geometry g = GLT::procmesh::grid(std::math::vec2::make(side, side), cells, cells);
         f32 start = -side * 0.5;
         usize n = cast<usize>(h.side);
-        for (usize p : 0..g.positions.length()) {
-            std::math::vec3 at = g.positions[p];
+        for (mut std::math::vec3& position : g.positions.as_mut_span()) {
+            std::math::vec3 at = position;
             usize x = cast::truncate<usize>(std::math::floor((at.x - start) / h.spacing + 0.5)).min(n - 1);
             usize z = cast::truncate<usize>(std::math::floor((at.z - start) / h.spacing + 0.5)).min(n - 1);
-            g.positions[p] = std::math::vec3::make(at.x, h.values[z * n + x], at.z);
+            position = std::math::vec3::make(at.x, h.values[z * n + x], at.z);
         }
         GLT::procmesh::normals(mut g, 180.0);
         return g;

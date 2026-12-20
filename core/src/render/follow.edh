@@ -72,7 +72,7 @@ namespace GLT::render {
     // boat rocking on waves doesn't rock the view). Each lag is how fast it catches up (per second; higher is
     // tighter) and can be switched off. Children of the boom's entity follow it (a camera under it). With
     // `user_orbit` the player who controls the parent turns it with the mouse and zooms with the wheel
-    // (GLT::game::chase_actions); after `return_delay` seconds without that it swings back behind the parent
+    // (the camera actions of input::runtime); after `return_delay` seconds without that it swings back behind the parent
     // (0: it stays where it was turned)
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.camera_boom" }

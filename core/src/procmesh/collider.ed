@@ -101,7 +101,7 @@ namespace GLT::procmesh {
                 }
                 if (inside) { continue; }
                 pieces.push(std::darray<u32>::from([left[(k + m - 1) % m], left[k], left[(k + 1) % m]]));
-                _ = left.remove(k);
+                left.remove(k);
                 clipped = true;
                 break;
             }
@@ -144,7 +144,7 @@ namespace GLT::procmesh {
                             for (u32 q : merged) { at.push(poly[cast<usize>(q)]); }
                             if (GLT::procmesh::convex_2d(at.as_span())) {
                                 pieces[i] = move merged;
-                                _ = pieces.remove(j);
+                                pieces.remove(j);
                                 joined = true;
                             }
                             break;
@@ -298,7 +298,7 @@ namespace GLT::procmesh {
         // the pieces' polygons joined again where they meet (each part stays connected)
         if (out.point_count() > 0) {
             std::math::aabb<f32> all = out.bounds();
-            _ = GLT::procmesh::fuse(mut out, (std::math::length(all.max - all.min) * 1.0e-6).max(1.0e-7));
+            GLT::procmesh::fuse(mut out, (std::math::length(all.max - all.min) * 1.0e-6).max(1.0e-7));
         }
         g = move out;
     }
@@ -343,7 +343,7 @@ namespace GLT::procmesh {
                 std::some(i) => i,
                 std::none => {
                     usize i = polygons_of.length();
-                    _ = piece_of.insert(key, i);
+                    piece_of.insert(key, i);
                     polygons_of.push(std::darray<u32>{});
                     kinds.push(cast::truncate<u8>(cast::truncate<u32>(kind.clamp(0, 2))));
                     i
@@ -368,7 +368,7 @@ namespace GLT::procmesh {
                         std::some(found) => found,
                         std::none => {
                             u32 added = cast::truncate<u32>(piece.points.length());
-                            _ = local.insert(place, added);
+                            local.insert(place, added);
                             piece.points.push(at);
                             box = std::math::merge(box, at);
                             added

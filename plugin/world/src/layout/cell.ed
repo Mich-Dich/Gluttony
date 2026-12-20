@@ -34,7 +34,6 @@ namespace world_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class cell_layout {
-    public:
 
         static world_plugin::cell_layout make(u32 depth) { return world_plugin::cell_layout{ .depth = depth }; }
 
@@ -118,7 +117,6 @@ namespace world_plugin {
             return std::some(distance[index]);
         }
 
-    private:
         u32                                         depth = 1;
         std::darray<u32>                            distance = default;     // per region: fewest hops from an observer
         std::darray<f32>                            wanted = default;       // per region: the most an observer wants it

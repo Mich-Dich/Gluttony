@@ -32,10 +32,10 @@ The editor's mesh window optimizes and builds with it (on a thread of its own); 
 ## The library
 
 meshoptimizer is a package of the plugin's `build.ed`, pinned to a tag, fetched into `build/packages/meshoptimizer` and
-built as a static library linked into `mesh_optimizer.so`. A C++ target of the plugin (`c/mesh_optimizer_api.cpp`)
-compiles `clusterlod.h`'s implementation and gives it a C entry point whose callback takes the group by pointer
-(`glt_clod_build`); `meshoptimizer.h`, `clusterlod.h` and that entry point are imported as the Edax module
-`meshoptimizer_c` (namespace `mo`).
+built as a static library linked into `mesh_optimizer.so`. A C++ target of the plugin (`c/clusterlod.cpp`)
+compiles `clusterlod.h`'s implementation; `meshoptimizer.h` and `clusterlod.h` are imported as the Edax module
+`meshoptimizer_c` (namespace `mo`). `clodBuild`'s callback takes the group by value: a `std::fn_ptr` passes structs as C
+does, so `take_group` is handed to it directly.
 
 ## Loading
 

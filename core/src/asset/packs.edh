@@ -60,7 +60,6 @@ namespace GLT::asset {
 
     // The packs under one folder and what was read of them
     class asset_packs {
-    public:
 
         // The packs under `root` (a folder of pack folders; it may not exist), read by the first update
         static GLT::asset::asset_packs make(std::filesystem::path root);

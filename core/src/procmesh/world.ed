@@ -417,7 +417,7 @@ namespace GLT::procmesh {
                             std::some(data) => GLT::procmesh::triangles_of(*data),
                             std::none => std::darray<std::math::vec3>{},
                         };
-                        _ = triangles.insert(i, move made);
+                        triangles.insert(i, move made);
                     }
                     GLT::procmesh::ray_triangles(lo, ld, triangles[i].as_span())
                 },
@@ -427,7 +427,7 @@ namespace GLT::procmesh {
                             std::some(data) => GLT::procmesh::triangles_of(*data),
                             std::none => std::darray<std::math::vec3>{},
                         };
-                        _ = triangles.insert(i, move made);
+                        triangles.insert(i, move made);
                     }
                     GLT::procmesh::ray_triangles(lo, ld, triangles[i].as_span())
                 },
@@ -758,9 +758,7 @@ namespace GLT::procmesh {
     bool any_overlap(std::span<std::math::aabb<f32>> a, std::span<std::math::aabb<f32>> b) {
 
         for (std::math::aabb<f32>& x : a) {
-            for (std::math::aabb<f32>& y : b) {
-                if (std::math::intersects(x, y)) { return true; }
-            }
+            if (b.any([&x](std::math::aabb<f32>& y) { return std::math::intersects(x, y); })) { return true; }
         }
         return false;
     }
@@ -768,7 +766,6 @@ namespace GLT::procmesh {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class world_access {
-    public:
 
         static GLT::procmesh::world_access make(std::shared_ptr<GLT::procmesh::world_view> view, bool tracing) {
 
@@ -943,7 +940,7 @@ namespace GLT::procmesh {
                         std::some(data) => GLT::procmesh::triangles_of(*data),
                         std::none => std::darray<std::math::vec3>{},
                     };
-                    _ = thing_triangles.insert(i, move made);
+                    thing_triangles.insert(i, move made);
                 }
                 std::span<std::math::vec3> corners = thing_triangles[i].as_span();
                 mut usize k = 0;
@@ -1057,7 +1054,6 @@ namespace GLT::procmesh {
 
         std::span<GLT::procmesh::query_trace> traces() { return traced.as_span(); }
 
-    private:
 
         std::option<std::shared_ptr<GLT::procmesh::world_view>> view = std::none;
         bool                                        tracing = false;

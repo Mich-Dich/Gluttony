@@ -1,0 +1,271 @@
+import std;
+import script::script;
+import graph::document;
+import graph::library;
+import procmesh::recipe;
+import procmesh::types;
+import procmesh::nodes;
+import procmesh::graph;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A type as the general system writes it: its name as procmesh::types writes it (a text that isn't one stays)
+    private std::string written_type(std::str text) {
+
+        match (GLT::procmesh::type_named(text)) {
+            std::some(t) => return GLT::procmesh::type_name(t),
+            std::none => return std::string::from(text),
+        }
+    }
+
+
+    // Takes setting `name` out of `kind`
+    private void without_setting(mut GLT::graph::node_kind& kind, std::str name) {
+
+        kind.settings.retain([name](GLT::graph::setting_spec& s) { return s.name.as_str() != name; });
+    }
+
+
+    // Sets the type of setting `name` of `kind`
+    private void type_setting(mut GLT::graph::node_kind& kind, std::str name, std::str written) {
+
+        for (mut GLT::graph::setting_spec& s : kind.settings.as_mut_span()) {
+            if (s.name.as_str() == name) { s.value_type = std::string::from(written); }
+        }
+    }
+
+
+    // A document node as procmesh::graph's node (for its helpers that read one)
+    private GLT::procmesh::graph_node node_of(GLT::graph::node& n) {
+
+        mut GLT::procmesh::graph_node out = GLT::procmesh::graph_node{ .id = n.id, .kind = n.kind.clone(), .label = n.label.clone(), .at = n.at };
+        for (GLT::graph::setting& s : n.settings) { out.settings.push(GLT::procmesh::graph_setting{ .name = s.name.clone(), .text = s.text.clone() }); }
+        return out;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::graph::node_kind kind_of_table(GLT::procmesh::node_table& table) {
+
+        GLT::procmesh::node_shape shape = GLT::procmesh::shape_of(table.name.as_str(), table);
+        return GLT::procmesh::kind_of_shape(table, shape);
+    }
+
+
+    GLT::graph::node_kind kind_of_shape(GLT::procmesh::node_table& table, GLT::procmesh::node_shape& shape) {
+
+        mut GLT::graph::node_kind out = GLT::graph::node_kind{ .name = table.name.clone(), .title = GLT::procmesh::spaced(table.name.as_str()),
+            .category = table.category.clone(), .description = table.description.clone(), .color = table.color };
+        out.step_in = shape.steps && shape.step_in;
+        if (shape.steps) { out.step_outs = shape.step_outs.clone(); }
+        out.entry = table.name.as_str() == GLT::procmesh::start_node;
+        out.unique = out.entry;
+        for (GLT::procmesh::node_input& i : table.inputs) {
+            out.inputs.push(GLT::graph::pin{ .name = i.name.clone(), .value_type = GLT::procmesh::type_name(GLT::procmesh::type_of_kind(i.kind)),
+                .tooltip = i.tooltip.clone(), .many = i.many });
+        }
+        for (GLT::procmesh::node_output& o : shape.outputs) {
+            out.outputs.push(GLT::graph::pin{ .name = o.name.clone(), .value_type = GLT::procmesh::type_name(o.value_type) });
+        }
+        std::darray<GLT::script::field_value> defaults = (table.defaults)();
+        for (usize k : 0..table.parameters.length()) {
+            GLT::script::field_info& f = table.parameters[k];
+            std::string held = if (k < table.setting_holds.length()) { table.setting_holds[k].clone() } else { std::string{} };
+            std::string declared = if (k < table.parameter_types.length()) { table.parameter_types[k].clone() } else { std::string{} };
+            std::string value_type = if (!held.is_empty()) { GLT::procmesh::written_type(held.as_str()) }
+                else if (!declared.is_empty()) { GLT::procmesh::written_type(declared.as_str()) }
+                else { GLT::procmesh::type_name(GLT::procmesh::type_of_field(f.kind)) };
+            mut std::string text = default;
+            for (GLT::script::field_value& v : defaults) {
+                if (v.name == f.name) { text = GLT::procmesh::text_of(v).value_or(std::string{}); }
+            }
+            out.settings.push(GLT::graph::setting_spec{ .name = f.name.clone(), .value_type = move value_type, .text = move text,
+.tooltip = f.tooltip.clone(), .choices = f.choices.clone(), .min = cast<f64>(f.min), .max = cast<f64>(f.max), .step = cast<f64>(f.step) });
+        }
+        // further settings from elsewhere: an include's recipe parameters, a math node's names; an include gives what
+        // the graph it includes gives
+        std::str k = table.name.as_str();
+        out.open_settings = k == GLT::procmesh::include_node || k == GLT::procmesh::math_node_kind;
+        out.open_outputs = k == GLT::procmesh::include_node;
+        // what a math node, an operation and a list step give and take follows their formula and links (the runner
+        // works it out): any type here
+        if (k == GLT::procmesh::math_node_kind || k == GLT::procmesh::operation_node_kind || k == GLT::procmesh::list_node_kind) {
+            for (mut GLT::graph::pin& p : out.outputs.as_mut_span()) { p.value_type = std::string::from(GLT::graph::any_type); }
+            for (mut GLT::graph::setting_spec& s : out.settings.as_mut_span()) {
+                std::str name = s.name.as_str();
+                if (name == "a" || name == "b" || name == "list" || name == "item" || name == "value") { s.value_type = std::string::from(GLT::graph::any_type); }
+            }
+        }
+        // a reroute passes on whatever comes in: a value, geometry or the step line
+        if (k == GLT::procmesh::reroute_node_kind) {
+            out.inputs.clear();
+            out.inputs.push(GLT::graph::pin{ .name = std::string::from("value") });
+            out.outputs.clear();
+            out.outputs.push(GLT::graph::pin{ .name = std::string::from("value") });
+            out.step_in = true;
+            out.step_outs.clear();
+            out.step_outs.push(std::string{});
+            out.dot = true;
+        }
+        // data nodes are small
+        out.compact = !shape.steps;
+        return out;
+    }
+
+
+    GLT::graph::library graph_library(GLT::procmesh::generator_registry& generators, std::str extension) {
+
+        return GLT::procmesh::graph_library_from(generators.nodes(), extension);
+    }
+
+
+    GLT::graph::library graph_library_from(std::span<GLT::procmesh::node_table> tables, std::str extension) {
+
+        mut GLT::graph::library lib = GLT::graph::library{ .rules = GLT::graph::graph_rules{ .kind = std::string::from("procmesh"),
+            .extension = std::string::from(extension), .block = std::string::from("procedural_graph") } };
+        for (std::static_str c : GLT::procmesh::graph_categories) { lib.rules.categories.push(std::string::from(c)); }
+        // the types: every value, the vectors of every number, the kinds of geometry, each with its colour
+        for (GLT::procmesh::scalar_type e : GLT::procmesh::value_scalars) {
+            GLT::procmesh::data_type t = GLT::procmesh::data_type::of(e);
+            lib.add_type(GLT::graph::type_spec{ .name = GLT::procmesh::type_name(t), .color = GLT::procmesh::type_color(t), .number = GLT::procmesh::is_number(e), .shape = 3 });
+            if (!GLT::procmesh::is_number(e)) { continue; }
+            std::array<GLT::procmesh::vector_shape, 3> shapes = [GLT::procmesh::vector_shape::vec2, GLT::procmesh::vector_shape::vec3, GLT::procmesh::vector_shape::vec4];
+            for (GLT::procmesh::vector_shape s : shapes) {
+                GLT::procmesh::data_type v = GLT::procmesh::data_type::vector(s, e);
+                lib.add_type(GLT::graph::type_spec{ .name = GLT::procmesh::type_name(v), .color = GLT::procmesh::type_color(v), .shape = 3 });
+            }
+        }
+        for compile_time (std::meta::alternative a : std::meta::alternatives<GLT::procmesh::value_kind>()) {
+            GLT::procmesh::data_type t = GLT::procmesh::type_of_kind(a.make());
+            lib.add_type(GLT::graph::type_spec{ .name = GLT::procmesh::type_name(t), .color = GLT::procmesh::type_color(t) });
+        }
+        std::function<bool(std::str, std::str)> fits = [](std::str from, std::str to) {
+            match ((GLT::procmesh::type_named(from), GLT::procmesh::type_named(to))) {
+                (std::some(a), std::some(b)) => return GLT::procmesh::links_into(a, b),
+                _ => return false,
+            }
+        };
+        lib.fits = std::some(std::shared_ptr<std::function<bool(std::str, std::str)>>::make(move fits));
+        std::function<GLT::graph::node_kind(GLT::graph::document&, GLT::graph::node&, GLT::graph::node_kind)> shape =
+            [](GLT::graph::document& doc, GLT::graph::node& n, GLT::graph::node_kind kind) { return GLT::procmesh::shape_node(doc, n, move kind); };
+        std::function<std::darray<GLT::graph::pin>(std::str)> parts = [](std::str written) {
+            mut std::darray<GLT::graph::pin> out = default;
+            match (GLT::procmesh::type_named(written)) {
+                std::some(t) => {
+                    std::darray<std::string> names = GLT::procmesh::part_names(t);
+                    for (usize i : 0..names.length()) {
+                        out.push(GLT::graph::pin{ .name = names[i].clone(), .value_type = GLT::procmesh::type_name(GLT::procmesh::part_type(t, i)) });
+                    }
+                },
+                std::none => {},
+            }
+            return out;
+        };
+        lib.parts = std::some(std::shared_ptr<std::function<std::darray<GLT::graph::pin>(std::str)>>::make(move parts));
+        lib.rules.reroute = std::string::from(GLT::procmesh::reroute_node_kind);
+        lib.shape = std::some(std::shared_ptr<std::function<GLT::graph::node_kind(GLT::graph::document&, GLT::graph::node&, GLT::graph::node_kind)>>::make(move shape));
+        for (GLT::procmesh::node_table& table : tables) { lib.add(GLT::procmesh::kind_of_table(table)); }
+        // an operation and a list step per what they do
+        for compile_time (std::meta::alternative a : std::meta::alternatives<GLT::procmesh::operation_kind>()) {
+            std::static_str mark = GLT::procmesh::operation_mark(a.make());
+            lib.presets.push(GLT::graph::preset{ .kind = std::string::from(GLT::procmesh::operation_node_kind),
+                .label = if (mark == a.name) { std::string::from(a.name) } else { std::format(f"{mark} {a.name}") },
+                .detail = std::format(f"{GLT::procmesh::operation_formula(a.make())}: any number or vector"),
+                .settings = std::darray<GLT::graph::setting>::from([GLT::graph::setting{ .name = std::string::from("operation"), .text = std::string::from(a.name) }]) });
+        }
+        for compile_time (std::meta::alternative a : std::meta::alternatives<GLT::procmesh::list_kind>()) {
+            lib.presets.push(GLT::graph::preset{ .kind = std::string::from(GLT::procmesh::list_node_kind), .label = std::format(f"list {a.name}"),
+                .detail = std::string::from("A step of a list: what it does with it"),
+                .settings = std::darray<GLT::graph::setting>::from([GLT::graph::setting{ .name = std::string::from("operation"), .text = std::string::from(a.name) }]) });
+        }
+        return lib;
+    }
+
+
+    GLT::graph::node_kind shape_node(GLT::graph::document& doc, GLT::graph::node& n, GLT::graph::node_kind kind) {
+
+        mut GLT::graph::node_kind out = move kind;
+        std::str k = n.kind.as_str();
+        if (k == GLT::procmesh::set_variable_node || k == GLT::procmesh::get_variable_node) {
+            // its variable's type (a parameter's too): geometry comes into its input, a value is its setting `value`
+            mut std::string written = default;
+            for (GLT::graph::setting& s : n.settings) { if (s.name.as_str() == "variable") { written = s.text.clone(); } }
+            std::string name = GLT::procmesh::text_of_setting(written.as_str());
+            mut std::option<std::string> typed = std::none;
+            match (doc.variable_named(name.as_str())) {
+                std::some(v) => { typed = std::some(GLT::procmesh::written_type(v.value_type.as_str())); },
+                std::none => match (doc.parameter_named(name.as_str())) {
+                    std::some(p) => { typed = std::some(GLT::procmesh::written_type(p.value_type.as_str())); },
+                    std::none => {},
+                },
+            }
+            match (typed) {
+                std::some(t) => {
+                    bool geometry = match (GLT::procmesh::type_named(t.as_str())) {
+                        std::some(d) => d.is_geometry(),
+                        std::none => false,
+                    };
+                    if (geometry) {
+                        GLT::procmesh::without_setting(mut out, "value");
+                        for (mut GLT::graph::pin& p : out.inputs.as_mut_span()) { p.value_type = t.clone(); }
+                    } else {
+                        out.inputs.clear();
+                        GLT::procmesh::type_setting(mut out, "value", t.as_str());
+                    }
+                    for (mut GLT::graph::pin& p : out.outputs.as_mut_span()) { p.value_type = t.clone(); }
+                },
+                std::none => { GLT::procmesh::without_setting(mut out, "value"); },
+            }
+            return out;
+        }
+        if (k == GLT::procmesh::operation_node_kind) {
+            // its operation's sign in its middle
+            out.mark = GLT::procmesh::operation_mark(GLT::procmesh::operation_of(GLT::procmesh::node_of(n)));
+            out.compact = true;
+            return out;
+        }
+        if (k == GLT::procmesh::vector_node_kind) {
+            // the parts its type has, each a number of its element
+            GLT::procmesh::data_type typed = GLT::procmesh::vector_type_of(GLT::procmesh::node_of(n));
+            usize width = if (typed.shape == GLT::procmesh::vector_shape::vec2) { 2 } else if (typed.shape == GLT::procmesh::vector_shape::vec3) { 3 } else { 4 };
+            std::array<std::static_str, 4> parts = ["x", "y", "z", "w"];
+            for (usize p : width..4) { GLT::procmesh::without_setting(mut out, parts[p]); }
+            std::string element = GLT::procmesh::type_name(GLT::procmesh::data_type::of(typed.element));
+            for (usize p : 0..width) { GLT::procmesh::type_setting(mut out, parts[p], element.as_str()); }
+            for (mut GLT::graph::pin& p : out.outputs.as_mut_span()) { p.value_type = GLT::procmesh::type_name(typed); }
+            return out;
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -187,7 +187,7 @@ namespace world_plugin {
 
     private std::result<f64, world_plugin::file_problem> read_number(mut world_plugin::scanner& s) {
 
-        _ = world_plugin::peek(mut s);
+        world_plugin::peek(mut s);
         usize from = s.at;
         while (s.at < s.text.length()) {
             u8 b = s.text.byte(s.at);
@@ -400,7 +400,7 @@ namespace world_plugin {
                 return std::error(world_plugin::problem_at(k.line, std::format(f"a region has no setting {key}").as_str()));
             }
         }
-        _ = map.add_region(move region);
+        map.add_region(move region);
         return std::ok();
     }
 
@@ -435,6 +435,7 @@ namespace world_plugin {
     private std::result<world_plugin::grid_spec, world_plugin::file_problem> grid_block(mut world_plugin::scanner& s) {
 
         mut world_plugin::grid_spec grid = world_plugin::grid_spec{};
+        if (world_plugin::word(mut s) is std::some(name)) { grid.name = std::string::from(name); }
         for (world_plugin::setting& k : world_plugin::settings_block(mut s)?) {
             std::str key = k.key.as_str();
             if (key == "parent") { grid.parent = world_plugin::name_of(k)?; }
@@ -447,11 +448,25 @@ namespace world_plugin {
                 }
                 grid.count = [cast::saturate<u32>(c.x), cast::saturate<u32>(c.y), cast::saturate<u32>(c.z)];
             }
+            else if (key == "first") {
+                std::math::vec3<f64> f = world_plugin::vector_of(k)?;
+                grid.first = [cast::saturate<i32>(f.x), cast::saturate<i32>(f.y), cast::saturate<i32>(f.z)];
+            }
+            else if (key == "automatic") { grid.automatic = world_plugin::name_of(k)?.as_str() == "true"; }
             else {
                 return std::error(world_plugin::problem_at(k.line, std::format(f"a grid has no setting {key}").as_str()));
             }
         }
         return std::ok(move grid);
+    }
+
+
+    // A grid's index `first + at` as a region's name has it: "3", "m3" for -3 (names have no minus)
+    private std::string index_text(i32 first, u32 at) {
+
+        i64 index = cast<i64>(first) + cast<i64>(at);
+        if (index < 0) { return std::format(f"m{-index}"); }
+        return std::format(f"{index}");
     }
 
 
@@ -535,18 +550,20 @@ namespace world_plugin {
             } else if (kind == "link") {
                 world_plugin::link_block(mut s, mut links)?;
             } else if (kind == "grid") {
-                if (doc.grid.is_some()) { return std::error(world_plugin::problem_at(line, "a second grid block")); }
-                doc.grid = std::some(world_plugin::grid_block(mut s)?);
+                world_plugin::grid_spec grid = world_plugin::grid_block(mut s)?;
+                for (world_plugin::grid_spec& other : doc.grids) {
+                    if (other.name == grid.name) {
+                        return std::error(world_plugin::problem_at(line,
+                            std::format(f"a second grid called {grid.name.as_str()}").as_str()));
+                    }
+                }
+                doc.grids.push(move grid);
             } else {
                 return std::error(world_plugin::problem_at(line,
                     std::format(f"there is no block {kind}: world, region, link or grid").as_str()));
             }
         }
         if (!had_world) { return std::error(world_plugin::problem_at(1, "the file has no world block")); }
-        if (!doc.settings.start.is_empty() && map.named(doc.settings.start.as_str()).is_none()) {
-            return std::error(world_plugin::problem_at(1,
-                std::format(f"the start region {doc.settings.start.as_str()} is no region").as_str()));
-        }
         for (world_plugin::pending_parent& p : parents) {
             match (map.named(p.parent.as_str())) {
                 std::some(id) => { map.regions[p.region].parent = id; },
@@ -578,12 +595,16 @@ namespace world_plugin {
         map.name = doc.settings.name.clone();
         map.layout = if (doc.settings.layout.is_empty()) { std::string::from("cells") } else { doc.settings.layout.clone() };
         map.place_regions();
-        if (doc.grid is std::some(grid)) {
+        for (world_plugin::grid_spec& grid : doc.grids) {
             if (!grid.parent.is_empty() && map.named(grid.parent.as_str()).is_none()) {
                 return std::error(world_plugin::problem_at(1,
-                    std::format(f"the grid's parent {grid.parent.as_str()} is no region").as_str()));
+                    std::format(f"the parent {grid.parent.as_str()} of grid {grid.name.as_str()} is no region").as_str()));
             }
             world_plugin::generate_grid(mut map, grid);
+        }
+        if (!doc.settings.start.is_empty() && map.named(doc.settings.start.as_str()).is_none()) {
+            return std::error(world_plugin::problem_at(1,
+                std::format(f"the start region {doc.settings.start.as_str()} is no region").as_str()));
         }
         return std::ok(move doc);
     }
@@ -647,12 +668,17 @@ namespace world_plugin {
                 f"({world_plugin::short_text(l.half_size.x * 2.0).as_str()}, {world_plugin::short_text(l.half_size.y * 2.0).as_str()})").as_str());
             out.push_str("}\n");
         }
-        if (doc.grid is std::some(grid)) {
-            out.push_str("\ngrid {\n");
+        for (world_plugin::grid_spec& grid : doc.grids) {
+            if (grid.name.as_str() == "cell") { out.push_str("\ngrid {\n"); }
+            else { out.push_str(std::format(f"\ngrid {grid.name.as_str()} {{\n").as_str()); }
             if (!grid.parent.is_empty()) { world_plugin::line(mut out, "parent", grid.parent.as_str()); }
             world_plugin::line(mut out, "origin", world_plugin::vector_text(grid.origin).as_str());
             world_plugin::line(mut out, "cell", world_plugin::small_vector_text(grid.cell).as_str());
             world_plugin::line(mut out, "count", std::format(f"({grid.count[0]}, {grid.count[1]}, {grid.count[2]})").as_str());
+            if (grid.first[0] != 0 || grid.first[1] != 0 || grid.first[2] != 0) {
+                world_plugin::line(mut out, "first", std::format(f"({grid.first[0]}, {grid.first[1]}, {grid.first[2]})").as_str());
+            }
+            if (grid.automatic) { world_plugin::line(mut out, "automatic", "true"); }
             out.push_str("}\n");
         }
         return out;
@@ -670,8 +696,8 @@ namespace world_plugin {
                 for (u32 z : 0..grid.count[2]) {
                     std::math::vec3<f64> centre = corner + std::math::vec3<f64>::make(cell.x * (cast<f64>(x) + 0.5),
                         cell.y * (cast<f64>(y) + 0.5), cell.z * (cast<f64>(z) + 0.5));
-                    _ = map.add_region(GLT::world::region_info{
-                        .name = std::format(f"cell_{x}_{y}_{z}"),
+                    map.add_region(GLT::world::region_info{
+                        .name = grid.cell_name(x, y, z),
                         .parent = parent,
                         .offset = centre,
                         .shape = GLT::world::region_shape::box(grid.cell * 0.5),
@@ -690,6 +716,14 @@ namespace world_plugin {
     }
 
     // CLASS IMPLEMENTATION ============================================================================================
+
+    struct grid_spec {
+
+        std::string cell_name(u32 x, u32 y, u32 z) {
+
+            return std::format(f"{this.name.as_str()}_{world_plugin::index_text(this.first[0], x).as_str()}_{world_plugin::index_text(this.first[1], y).as_str()}_{world_plugin::index_text(this.first[2], z).as_str()}");
+        }
+    }
 
     // CLASS PUBLIC ====================================================================================================
 

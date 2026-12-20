@@ -1,0 +1,194 @@
+import std;
+import graph::expression;
+import graph::document;
+import graph::library;
+import graph::flow;
+import inspect::registry;
+import procmesh::recipe;
+import script::script;
+import asset::templates;
+import physics::body;
+import audio::sound;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Script graphs: game logic as nodes, kept as a .gscript file (graph::document's format) and run on entities. An entity
+// with a `script_graph` runs its graph while its session simulates (a game, Play in the editor): the graph's on_start
+// line once when it starts (or the graph changes), its on_update lines every pass with the pass's seconds, its
+// on_physics_step lines before every fixed step of the physics (forces that act all through the step: thrust,
+// floating), and its on_input_action lines when an input action of the player controlling the entity changes
+// (input::runtime: the step output of each thing that happened this pass: started, ongoing, triggered, completed,
+// canceled). The graph's parameters can be set per entity (`values`); its variables live as long as the entity runs it.
+//
+// The nodes (script_library): the flow nodes every graph has (graph::flow: value, formula, variables, branch,
+// sequence, for, while), the events (on_start, on_update), and nodes that work on entities: self (the entity running
+// it), find_child (a child by name, deep), print, set_procedural_mesh (puts a procedural mesh on an entity: the recipe
+// and, as further settings, the values of the recipe's parameters; it is built in the background and built again when
+// a value changes, the old mesh shown meanwhile), get_procedural_mesh (an entity's recipe and the values of its
+// parameters), get_position, set_position and get_axes; input: possess (a local player controls the entity),
+// add_mapping_context and remove_mapping_context (for the player controlling an entity), get_input_action and the event
+// on_input_action; physics (physics::body, nothing without a physics plugin): set_rigid_body, add_force, add_torque,
+// get_velocity, water_depth and float_on_water (an entity floats on the water as a box of sensors); the camera:
+// orbit_camera (turns the player-orbited camera booms below an entity); and play_sound.
+//
+// Inside on_physics_step the physics nodes read the bodies as they are before the step and push them during it; in
+// the other lines they read them as the last pass left them, and a force pushes during the next step only.
+//
+// Entities travel through the graph as handles (graph::value's `handle`: entity_handle and entity_of).
+
+namespace GLT::script {
+
+    // CONSTANTS =======================================================================================================
+
+    // The extension of a script graph
+    compile_time std::static_str graph_extension = "gscript";
+
+    // The event a compiled graph's run takes for its on_physics_step nodes
+    compile_time u32 physics_event = 0xfffffff0;
+
+    // The name of the physics step hook that runs the on_physics_step lines
+    compile_time std::static_str physics_hook_name = "script graphs";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The script graph an entity runs, and its parameters' values for it (their texts as written in the graph)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.script.graph" }
+    struct script_graph {
+
+        @std::ui::label{ .text = "Graph" }
+        @GLT::inspect::asset{ .extensions = "gscript" }
+        std::string                                 graph = default;        // content-relative
+        std::darray<GLT::graph::setting>            values = default;
+    }
+
+
+    // A script graph's run on an entity: which graph and file it runs, its values, and why it stopped
+    struct script_graph_state {
+
+        std::string                                 graph = default;
+        u64                                         stamp = 0;              // the file's (size and time) it started with
+        GLT::graph::flow_state                      flow = default;
+        std::string                                 problem = default;      // "": it runs
+        bool                                        compiled = false;       // its game code's compiled graph runs it
+        std::option<GLT::script::graph_code>        code = std::none;       // that code
+    }
+
+
+    // A script graph file as last read: its document, or why it doesn't read, and the file's size and time
+    struct graph_file {
+
+        GLT::graph::document                        doc = default;
+        std::string                                 problem = default;
+        u64                                         stamp = 0;
+        u64                                         key = 0;                // of its text (graph_text_key): which compiled graph is it
+    }
+
+
+    // The script graphs read, by content path, with the library they run with (a resource of each session's world,
+    // made by run_script_graphs)
+    @std::ecs::resource
+    struct graph_files {
+
+        std::filesystem::path                       root = default;         // the content folder
+        std::hash_map<std::string, GLT::script::graph_file> files = default;
+        GLT::graph::library                         library = default;
+        // the runs, by entity
+        std::hash_map<std::ecs::entity, GLT::script::script_graph_state> runs = default;
+        bool                                        hooked = false;         // its physics step hook is added
+    }
+
+    // A push of a physics node, kept while the on_physics_step lines run: a force at a world point, a force, a torque
+    struct graph_push {
+
+        std::ecs::entity                            body = std::ecs::entity::null();
+        u8                                          kind = 0;               // 0 force at `at`, 1 force, 2 torque
+        std::math::vec3                             amount = default;
+        std::math::vec3<f64>                        at = default;
+    }
+
+
+    // While the physics step hook runs the on_physics_step lines: the bodies as they are before the step, and the
+    // pushes the nodes ask for (the hook gives them to the simulation)
+    @std::ecs::resource
+    struct graph_physics_step {
+
+        bool                                        active = false;
+        std::hash_map<std::ecs::entity, GLT::physics::body_state> states = default;
+        std::darray<GLT::script::graph_push>        pushes = default;
+    }
+
+
+    // The sounds play_sound nodes asked for this pass, posted on the session's router by post_graph_sounds
+    @std::ecs::resource
+    struct graph_sounds {
+
+        std::darray<GLT::audio::play_sound>         sounds = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The node kinds, types and rules of script graphs
+    GLT::graph::library script_library();
+
+    // Registers the components
+    void register_script_graphs(mut std::ecs::world& world);
+
+    // Runs the script graphs of `world`'s entities for a pass of `seconds` (see the top of this file), reading them from
+    // the content folder `content` (the world's graph_files made on its first pass); when the session doesn't run its
+    // game, the runs end (they start again with the next simulated pass). A graph whose compiled code `registry` has
+    // for its file's text runs that; any other (just changed, or no game code) is interpreted
+    void run_script_graphs(mut std::ecs::world& world, std::filesystem::path content, GLT::script::registry& registry, f32 seconds, bool running);
+
+    // Posts the sounds the script graphs of `world` asked for on `events` (the session's router: the audio plugin plays
+    // them); after run_script_graphs
+    void post_graph_sounds(mut std::ecs::world& world, mut std::event::router& events);
+
+    // The key of a script graph file's text: what a compiled graph was made from
+    u64 graph_text_key(std::str text);
+
+    // The event a compiled graph's run takes for step output `out` of its on_input_action node `node` (0 and 1 are
+    // on_start and on_update)
+    u32 input_event(u64 node, u32 out);
+
+    // ---- what compiled graphs' code calls (script::compile writes it) ----
+    // Runs node `call` (its inputs and settings worked out) as a run of the graph would: a flow node, or one of the
+    // script graphs' own; an error names the node
+    std::result<void, std::string> run_node(mut GLT::script::graph_frame& f, mut GLT::graph::node_call& call);
+    // Counts a node run of the frame's run (an error past its limit: a loop that doesn't end)
+    std::result<void, std::string> count_run(mut GLT::script::graph_frame& f);
+    // What $name is: a variable of the run, else a parameter
+    std::result<GLT::graph::value, std::string> value_named(GLT::script::graph_frame& f, std::str name);
+    // Output `k` of what a step node gave when it last ran, and of a data node's outputs
+    std::result<GLT::graph::value, std::string> step_output(GLT::script::graph_frame& f, u64 node, usize k);
+    std::result<GLT::graph::value, std::string> output_of(std::darray<GLT::graph::value> outputs, usize k);
+    // A part of a vector by its letter ("y"), and `v` with its part `part` set to `p`
+    std::result<GLT::graph::value, std::string> part_of(GLT::graph::value v, std::str part);
+    GLT::graph::value with_part(GLT::graph::value v, std::str part, GLT::graph::value p);
+    // A setting's plain text as its value (a text when `is_text` or when it reads as nothing else)
+    GLT::graph::value plain(std::str text, bool is_text);
+
+    // An entity as a graph value's handle, and back (null for 0)
+    u64 entity_handle(std::ecs::entity e);
+    std::ecs::entity entity_of(u64 handle);
+
+    // The parameters of the procedural mesh recipe `recipe` (content-relative, under `root`) as a graph's parameters,
+    // what set_procedural_mesh's further settings are: a graph's own (.gpgraph, .gterrain), or the fields of the
+    // generator an Edax recipe (.gpmesh) names, with the values the recipe sets as their defaults. Empty when the file
+    // can't be read or its generator isn't loaded
+    std::darray<GLT::graph::parameter> recipe_parameters(std::filesystem::path& root, std::str recipe, GLT::procmesh::generator_registry& generators);
+
+    // The Content browser's "Script graph"
+    void register_script_graph_templates(mut GLT::asset::template_registry& templates);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

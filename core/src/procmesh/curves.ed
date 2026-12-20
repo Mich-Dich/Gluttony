@@ -42,7 +42,7 @@ namespace GLT::procmesh {
             if (!kept.is_empty() && kept[kept.length() - 1].point == c.point) { continue; }
             kept.push(c);
         }
-        while (kept.length() > 1 && kept[0].point == kept[kept.length() - 1].point) { _ = kept.pop(); }
+        while (kept.length() > 1 && kept[0].point == kept[kept.length() - 1].point) { kept.pop(); }
         if (kept.length() < 3) { return; }
         mut std::darray<u32> points = default;
         for (GLT::procmesh::corner& c : kept) { points.push(c.point); }
@@ -477,7 +477,7 @@ namespace GLT::procmesh {
         mut std::darray<u32> run = default;
         for (std::math::vec3 p : c.points) { run.push(g.add_point(p)); }
         if (run.length() < 2) { return g; }
-        if (c.closed && run.length() >= 3) { _ = g.add_polygon(run.as_span()); } else { _ = g.add_polyline(run.as_span()); }
+        if (c.closed && run.length() >= 3) { g.add_polygon(run.as_span()); } else { g.add_polyline(run.as_span()); }
         return g;
     }
 
@@ -685,7 +685,7 @@ namespace GLT::procmesh {
                         at.push(pa + (pb - pa) * t);
                         normals.push(std::math::vec3::make(0.0, 0.0, 0.0));
                         touching.push(std::darray<usize>{});
-                        _ = crossing_of.insert(key, at.length() - 1);
+                        crossing_of.insert(key, at.length() - 1);
                         at.length() - 1
                     },
                 };
@@ -744,7 +744,7 @@ namespace GLT::procmesh {
                 }
                 if (chain.length() < 2) { continue; }
                 bool loop = chain.length() > 3 && chain[0] == chain[chain.length() - 1];
-                if (loop) { _ = chain.pop(); }
+                if (loop) { chain.pop(); }
                 chains.push(move chain);
                 loops.push(loop);
             }
@@ -809,7 +809,7 @@ namespace GLT::procmesh {
         mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
         mut std::darray<u32> ring = default;
         for (std::math::vec3 p : points) { ring.push(g.add_point(p)); }
-        if (ring.length() >= 3) { _ = g.add_polygon(ring.as_span()); }
+        if (ring.length() >= 3) { g.add_polygon(ring.as_span()); }
         return g;
     }
 
@@ -937,7 +937,7 @@ namespace GLT::procmesh {
         mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
         std::array<f32, 2> zero = [0.0, 0.0];
         GLT::procmesh::handle uv = g.add_attribute(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name, 2, zero.as_span());
-        for (std::math::vec3 p : grid) { _ = g.add_point(p); }
+        for (std::math::vec3 p : grid) { g.add_point(p); }
         for (usize row : 0..(rows - 1)) {
             for (usize column : 0..(columns - 1)) {
                 u32 a = cast::truncate<u32>(row * columns + column);
@@ -993,8 +993,8 @@ namespace GLT::procmesh {
         GLT::procmesh::stitch(mut g, uv, rows.as_span(), closed, loop, us.as_span(), vs.as_span());
         if (caps && closed && !loop && most >= 3) {
             usize last = rows.length() - 1;
-            _ = GLT::procmesh::face(mut g, rows[0].as_span(), centers[0] - centers[1]);
-            _ = GLT::procmesh::face(mut g, rows[last].as_span(), centers[last] - centers[last - 1]);
+            GLT::procmesh::face(mut g, rows[0].as_span(), centers[0] - centers[1]);
+            GLT::procmesh::face(mut g, rows[last].as_span(), centers[last] - centers[last - 1]);
         }
         if (closed && (caps || loop)) { GLT::procmesh::face_out(mut g); }
         return g;
@@ -1040,8 +1040,8 @@ namespace GLT::procmesh {
         if (caps && !full && profile.closed && profile.points.length() >= 3) {
             usize last = rows.length() - 1;
             f32 end = degrees * std::math::tau / 360.0;
-            _ = GLT::procmesh::face(mut g, rows[0].as_span(), std::math::vec3::make(0.0, 0.0, -1.0));
-            _ = GLT::procmesh::face(mut g, rows[last].as_span(), std::math::vec3::make(-end.sin(), 0.0, end.cos()));
+            GLT::procmesh::face(mut g, rows[0].as_span(), std::math::vec3::make(0.0, 0.0, -1.0));
+            GLT::procmesh::face(mut g, rows[last].as_span(), std::math::vec3::make(-end.sin(), 0.0, end.cos()));
         }
         // a closed shape (a full turn of a closed profile or one that starts and ends on the axis) faces out
         bool ends_on_axis = axis_point[0] != 0xffffffff && axis_point[axis_point.length() - 1] != 0xffffffff;

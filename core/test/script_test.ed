@@ -35,7 +35,6 @@ struct healed {
 // Takes damage, counts what it heard, heals when called by name
 @GLT::script::behaviour
 class health : GLT::script::script {
-public:
 
     @GLT::script::editable{ .min = 0.0, .max = 1000.0 }
     f32 maximum = 100.0;
@@ -87,7 +86,6 @@ public:
 // Hits its target every update until it sleeps; reads the target's health by type and through the board
 @GLT::script::behaviour{ .name = "attacker" }
 class attacker_script : GLT::script::script {
-public:
 
     @GLT::script::editable
     GLT::script::ref<health> target = default;
@@ -216,7 +214,7 @@ i32 main() {
     // a hot reload: the classes' code goes, the state waits, the classes come back
     usize kept = GLT::script::release_code(mut world, [](std::raw_ptr<u8> code) { return true; });
     run_time check (kept == 2) else "both released";
-    _ = registry.forget_code([](std::raw_ptr<u8> code) { return true; });
+    registry.forget_code([](std::raw_ptr<u8> code) { return true; });
     run_time check (registry.classes().is_empty()) else "the classes went";
     world.update();
     GLT::script::run(mut world, mut events, mut registry, 0.1, 0.5, true);

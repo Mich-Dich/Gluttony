@@ -1,6 +1,6 @@
 
 import std;
-import input::action;
+import input::runtime;
 
 
 
@@ -17,26 +17,6 @@ namespace GLT::game {
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
-
-    // What a spectator's player does: move (x right, y up, z forward), turn (the mouse), change the speed (the wheel)
-    // and go faster while Shift is held
-    @GLT::input::actions{ .context = "" }
-    @std::ecs::transient
-    struct spectator_actions {
-
-        @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x e=+y q=-y space=+y" }
-        std::math::vec3                             move = default;
-
-        @GLT::input::bind{ .to = "mouse_delta" }
-        std::math::vec2                             look = default;
-
-        @GLT::input::bind{ .to = "wheel" }
-        f32                                         speed_steps = 0.0;
-
-        @GLT::input::bind{ .to = "left_shift right_shift" }
-        bool                                        fast = false;
-    }
-
 
     // A free flying camera: meters per second (the wheel changes it) and radians it turns per screen unit
     @std::ecs::transient

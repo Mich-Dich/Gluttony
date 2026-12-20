@@ -624,3 +624,15 @@ straight-line code.
   read without quotes; new loops and subgraphs start with an input linked to an output.
 - The tutorial "Building a ship from curves in the graph editor" builds a hull, ribs, decks and included stairs with
   these (`ship.gpgraph`, `stairs.gpgraph`).
+
+### Graphs compiled in the game (done, 2026-12-20)
+
+- The game build writes every graph that converts as a generator of the game code (`write_graph_meshes`,
+  `code/src/graph/mesh/`), marked with the graph's path and `graph_key`; the world builds a graph from that code
+  while the graph is unchanged (`generator_registry::find_graph`), and interprets it otherwise. The proc-mesh window
+  always interprets. See *Compiled graphs* in `visual_scripting.md`.
+- The converter: a line written more than once (a branch both of whose arms go on into the same nodes) counts its
+  reads again each time it is written (it moved a result on every read of the second copy); the key is the graph's as
+  its file holds it, with its reroutes; the code imports the modules of the engine's enums a setting names
+  (`boolean_op`, `piece_kind`); a read of a name map no longer frees the map's text (`read_of`, now that the compiler
+  catches such copies).

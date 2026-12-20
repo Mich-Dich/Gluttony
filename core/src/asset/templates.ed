@@ -29,7 +29,6 @@ namespace GLT::asset {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class template_registry {
-    public:
 
         static GLT::asset::template_registry make() { return GLT::asset::template_registry{}; }
 
@@ -78,7 +77,6 @@ namespace GLT::asset {
             return before - list.length();
         }
 
-    private:
         std::darray<GLT::asset::asset_template>     list = default;
     }
 

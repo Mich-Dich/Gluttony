@@ -81,7 +81,8 @@ namespace GLT::prefab {
     // Whether `e` was made by an instance (a part that isn't its root): such entities are never saved
     bool is_generated(std::ecs::world& world, std::ecs::entity e);
 
-    // `list` without its generated entities: what a region file, a clipboard or a prefab keeps
+    // `list` without its generated entities and those made at run time: what a region file, a clipboard or a prefab
+    // keeps
     std::darray<std::ecs::entity> saved_entities(std::ecs::world& world, std::span<std::ecs::entity> list);
 
     // Compares the instance `root`'s entities with its prefab and keeps what differs as its overrides (written only
@@ -152,6 +153,12 @@ namespace GLT::prefab {
     // An entity only a prefab editor shows (the root of its helpers): never part of the prefab
     @std::ecs::persist{ .name = "glt.prefab.editor_only" }
     struct editor_only { }
+
+
+    // An entity the engine makes and keeps up to date itself (a procedural mesh's hanging pieces): saved_entities leaves
+    // it out, so no region file, global file, clipboard or prefab keeps it. Kept when a world is copied (play)
+    @std::ecs::persist{ .name = "glt.prefab.made_at_run_time" }
+    struct made_at_run_time { }
 
     // CLASS DECLARATION ===============================================================================================
 

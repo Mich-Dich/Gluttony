@@ -102,7 +102,9 @@ namespace forward_plus {
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 848 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 880 bytes, laid out as std430
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct frame_globals {
 
         std::math::mat4                                             view = default;
@@ -128,9 +130,7 @@ namespace forward_plus {
         u32                                                         use_occlusion = 0;          // 1: the forward pass reads the ambient occlusion (the camera's frame)
         u64                                                         shadows = 0;                // the shadow views (shadow_view each)
         u32                                                         shadow_count = 0;
-        u32                                                         shadow_pad = 0;
-        u32                                                         shadow_pad_1 = 0;           // the vec4s below start at 400 (std430: 16 bytes apart)
-        u32                                                         shadow_pad_2 = 0;
+        std::padding<12>                                            shadow_pad = default;       // the vec4s below start at 400 (std430: 16 bytes apart)
         std::math::vec4                                             ambient_below = default;    // the ambient light from below (`ambient`: from above)
         std::math::vec4                                             sky = default;              // x: 1 when the sky cube is drawn (0: the clear colour)
         std::math::vec4                                             camera_world = default;
@@ -149,12 +149,15 @@ namespace forward_plus {
         u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
         u32                                                         traced_width = 0;           // its pixels across
         f32                                                         traced_reach = 0.0;         // with traced caustics: how far from the camera (x or z, m) they reach
+        std::padding<12>                                            end_pad = default;          // std430 rounds the block up to its vec4s: 16 bytes
     }
 
 
     // A view of the shadow atlas (shader/shadows.glsl, shadow_view): 112 bytes. Where in the atlas (uv), how a world
     // position (camera relative) gets there, and for the normal offset how large a texel is: at distance 1 for a
     // perspective view, everywhere for an orthographic one
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct shadow_view {
 
         std::math::mat4                                             view_projection = default;
@@ -163,7 +166,7 @@ namespace forward_plus {
         f32                                                         texel = 0.0;                // a texel's size in world units (at distance 1 when perspective)
         f32                                                         split = 0.0;                // cascades: the view distance it covers up to
         f32                                                         softness = 0.0;             // the filter's radius in texels
-        f32                                                         pad = 0.0;
+        std::padding<4>                                             pad = default;
     }
 
 
@@ -191,6 +194,8 @@ namespace forward_plus {
 
 
     // A drawn object (shader/draw.glsl, draw_instance; culling.glsl, culled_instance): 96 bytes
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct gpu_instance {
 
         std::math::mat4                                             model = default;
@@ -198,7 +203,7 @@ namespace forward_plus {
         u32                                                         flags = 0;
         f32                                                         alpha_cutoff = 0.5;
         u64                                                         skin = 0;               // draw_skinned: its joints' matrices, three rows (vec4) each
-        u64                                                         padding = 0;
+        std::padding<8>                                             padding = default;
     }
 
 
@@ -214,6 +219,8 @@ namespace forward_plus {
     // sphere in its own space (w < 0: never culled), the instance and the command group it draws into, and either its
     // levels of detail (first index, count and screen size of each, `level_count` of them, culled below `cull_size`)
     // or (mode record_clusters) its clusters at `clusters`, drawn from `first_index[0]` with the cut at `threshold`
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct draw_record {
 
         std::math::vec4                                             sphere = default;
@@ -236,8 +243,7 @@ namespace forward_plus {
         u32                                                         visible_base = 0;       // its first entry in the visibility (the record's own, then its clusters')
         u32                                                         shadow_first = 0;       // cluster records: the indices shadow views draw (the part's level 0)
         u32                                                         shadow_count = 0;
-        u32                                                         padding_0 = 0;
-        u32                                                         padding_1 = 0;
+        std::padding<8>                                             padding = default;
     }
 
 
@@ -252,6 +258,8 @@ namespace forward_plus {
     // The head of the hierarchy buffer (shader/culling.glsl, hierarchy_data): 416 bytes, then the queues' entries.
     // Per depth below the roots its queue's dispatch (workgroups x, y, z, entries) and where its entries are (first,
     // capacity); the cluster culling's dispatch (work items, 1, 1, -) and how many work items fit; entries dropped
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct hierarchy_header {
 
         std::array<u32, 64>                                         dispatch = default;
@@ -259,8 +267,7 @@ namespace forward_plus {
         std::array<u32, 32>                                         segments = default;
         u32                                                         work_capacity = 0;
         u32                                                         overflow = 0;
-        u32                                                         padding_0 = 0;
-        u32                                                         padding_1 = 0;
+        std::padding<8>                                             padding = default;
     }
 
 
@@ -273,12 +280,14 @@ namespace forward_plus {
 
 
     // Clusters of a record the cluster culling tests in one workgroup: `count` (at most clusters_per_group) from `first`
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct cluster_work {
 
         u32                                                         record = 0;
         u32                                                         first = 0;
         u32                                                         count = 0;
-        u32                                                         padding = 0;
+        std::padding<4>                                             padding = default;
     }
 
 
@@ -380,11 +389,13 @@ namespace forward_plus {
 
     // The push constants of the background's drawing into its cube (core's GLT::render::background_bake_main): the
     // parameter block's address and the texels along a face's side. 16 bytes
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct background_constants {
 
         u64                                                         block = 0;
         u32                                                         size = 0;
-        u32                                                         pad = 0;
+        std::padding<4>                                             pad = default;
     }
 
 
@@ -756,7 +767,6 @@ namespace forward_plus {
     // What the frame's passes use (the render graph's context): layouts, pipelines, meshes, textures, the frame slots,
     // the camera's frame data and this frame's draws
     class render_state {
-    public:
         vk::pipeline_layout<GLT::platform::vulkan>                  draw_layout;
         vk::pipeline_layout<GLT::platform::vulkan>                  cull_layout;
         vk::set_layout<GLT::platform::vulkan>                       tonemap_set;

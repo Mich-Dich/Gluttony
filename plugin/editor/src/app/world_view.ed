@@ -558,8 +558,6 @@ namespace GLT::editor {
         // the key that gives the keyboard and mouse back (Settings › Keys; Escape at first), from either window
         GLT::editor::chord let_go = st.keys.of(GLT::editor::action::release_input);
         bool escape = let_go.pressed_in(windows.input(main)) || (from != main && let_go.pressed_in(windows.input(from)));
-        bool was_held = st.world.flying || st.play.captured;
-        GLT::platform::window_handle was_from = from;
         match (st.play.session) {
             std::some(play) => {
                 st.world.flying = false;
@@ -601,9 +599,19 @@ namespace GLT::editor {
             std::some(w) => if (windows.is_valid(w)) { w } else { main },
             std::none => main,
         };
-        if (held != was_held || now_from != was_from) {
-            if (was_held && windows.is_valid(was_from)) { windows.set_cursor(was_from, std::windowing::cursor_mode::normal); }
+        // what the cursor should be against what it is (Play may have taken the keys outside this function)
+        std::option<GLT::platform::window_handle> wanted = if (held) { std::some(now_from) } else { std::none };
+        bool same = match (st.world.cursor_held_in) {
+            std::some(w) => held && w == now_from,
+            std::none => !held,
+        };
+        if (!same) {
+            match (st.world.cursor_held_in) {
+                std::some(w) => { if (windows.is_valid(w)) { windows.set_cursor(w, std::windowing::cursor_mode::normal); } },
+                std::none => {},
+            }
             if (held) { windows.set_cursor(now_from, std::windowing::cursor_mode::captured); }
+            st.world.cursor_held_in = wanted;
         }
         if (!st.play.captured && st.play.session.is_none()) { sessions.set_input_window(std::none); }
     }
@@ -799,7 +807,7 @@ namespace GLT::editor {
         st.world.cameraless += 1;
         if (st.world.cameraless < 10) { return; }
         st.world.cameraless = 0;
-        _ = world.spawn(GLT::world::name{ .text = std::string::from("Camera") },
+        world.spawn(GLT::world::name{ .text = std::string::from("Camera") },
             GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 5.0)) },
             GLT::render::camera{});
         GLT::editor::notify(mut st, "The world had no camera to fly: a Camera was added to Global", false);

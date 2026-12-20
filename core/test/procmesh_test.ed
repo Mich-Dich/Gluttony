@@ -15,13 +15,14 @@ import procmesh::component;
 import procmesh::world;
 import procmesh::curves;
 import procmesh::edits;
+import prefab::prefab;
 
 
 
 // Procedural meshes without a window: the geometry (attributes and groups follow the points and primitives through
 // every change), the makers, and the operations on the shapes they make: closed shapes stay closed and face out,
-// counts and bounds come out as they should; recipes on entities (their meshes, colliders, sockets, the variant cache,
-// baking). `edaxc test procmesh_test` in core runs it
+// counts and bounds come out as they should; recipes on entities (their meshes, colliders, sockets, hanging pieces
+// and how they swing, the variant cache, baking). `edaxc test procmesh_test` in core runs it
 
 
 // A generator as a game's code has one: a crate with a lid that can be raised, and a recipe that never ends
@@ -48,7 +49,7 @@ struct test_crate {
         }
         mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(size, size, size));
         if (!lid) {
-            _ = GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
+            GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
             GLT::procmesh::delete_primitives(mut g, "top");
         }
         // a random tilt from its own stream: the same seed gives the same crate
@@ -81,7 +82,7 @@ struct test_post {
         GLT::procmesh::transform(mut foot, std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.1, 0.0)), "");
         GLT::procmesh::mark_collider(mut foot, GLT::physics::piece_kind::box, 0.0, 0.0);
         g.append(foot);
-        _ = GLT::procmesh::add_socket(mut g, "lamp", std::math::vec3::make(0.0, height, 0.0), std::math::vec3::unit_z(),
+        GLT::procmesh::add_socket(mut g, "lamp", std::math::vec3::make(0.0, height, 0.0), std::math::vec3::unit_z(),
             std::math::vec3::unit_y());
         return g;
     }
@@ -97,6 +98,25 @@ GLT::procmesh::geometry box_at(std::math::vec3 size, std::math::vec3 at) {
     mut GLT::procmesh::geometry g = GLT::procmesh::box(size);
     GLT::procmesh::transform(mut g, std::math::mat4x3::translation(at), "");
     return g;
+}
+
+
+// A wall (x = 0.1 to -0.1) with a tyre hanging over each side: made on the +x side, mirrored to -x
+@GLT::procmesh::generator{ .name = "test_fenders", .description = "A wall with tyres" }
+struct test_fenders {
+
+    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {
+
+        mut GLT::procmesh::geometry wall = box_at(std::math::vec3::make(0.2, 2.0, 4.0), std::math::vec3::make(0.0, 1.0, 0.0));
+        GLT::procmesh::add_socket(mut wall, "lamp", std::math::vec3::make(0.0, 2.0, 0.0), std::math::vec3::unit_z(), std::math::vec3::unit_y());
+        // the tyre made at the origin, hanging from there; then put over the side
+        mut GLT::procmesh::geometry tyre = box_at(std::math::vec3::make(0.2, 0.6, 0.6), std::math::vec3::make(0.1, -1.0, 0.0));
+        GLT::procmesh::mark_hanging(mut tyre, "tyre", std::math::vec3::zero(), std::math::vec3::unit_x());
+        GLT::procmesh::transform(mut tyre, std::math::mat4x3::translation(std::math::vec3::make(0.1, 2.0, 0.0)), "");
+        GLT::procmesh::mirror(mut tyre, std::math::vec3::zero(), std::math::vec3::unit_x(), 0.0);
+        wall.append(tyre);
+        return wall;
+    }
 }
 
 
@@ -238,8 +258,8 @@ void geometry_basics() {
     u32 d = g.add_point(std::math::vec3::make(0.0, 0.0, 1.0));
     run_time check (g.get_f32(heat, 3) == 0.5) else "new points get the fallback";
     g.set_f32(heat, 2, 9.0);
-    _ = g.add_polygon([a, d, c]);
-    _ = g.add_polygon([a, c, b]);
+    g.add_polygon([a, d, c]);
+    g.add_polygon([a, c, b]);
     GLT::procmesh::handle name = g.add_text_attribute(GLT::procmesh::owner::primitive, "material", "Stone");
     g.set_text(name, 1, "Wood");
     u32 marked = g.add_group(GLT::procmesh::owner::primitive, "marked");
@@ -256,7 +276,7 @@ void geometry_basics() {
 
     // appending a geometry without the attributes: its elements get the fallbacks; its own attributes come along
     mut GLT::procmesh::geometry other = GLT::procmesh::box(std::math::vec3::one());
-    _ = other.add_attribute(GLT::procmesh::owner::primitive, "Cd", 3, [1.0, 0.0, 0.0]);
+    other.add_attribute(GLT::procmesh::owner::primitive, "Cd", 3, [1.0, 0.0, 0.0]);
     g.append(other);
     run_time check (g.point_count() == 11 && g.primitive_count() == 7) else "appended";
     run_time check (g.get_f32(heat, 10) == 0.5 && g.get_text(name, 6) == "Stone") else "the fallbacks for what it lacked";
@@ -325,9 +345,9 @@ void makers() {
     run_time check ((standing_area - (2.0 * 0.2 * 0.02 + 0.01 * 0.06)).abs() < 1.0e-6) else f"the turned H's area, counter-clockwise ({standing_area})";
     std::math::vec3 slant = std::math::normalize(std::math::vec3::make(0.5, 1.0, 0.0));
     mut GLT::procmesh::geometry plate_slanted = GLT::procmesh::grid(std::math::vec2::make(2.0, 2.0), 4, 4);
-    for (usize i : 0..plate_slanted.positions.length()) {
-        std::math::vec3 q = plate_slanted.positions[i];
-        plate_slanted.positions[i] = std::math::vec3::make(q.x, -q.x * 0.5, q.z);
+    for (mut std::math::vec3& position : plate_slanted.positions.as_mut_span()) {
+        std::math::vec3 q = position;
+        position = std::math::vec3::make(q.x, -q.x * 0.5, q.z);
     }
     GLT::procmesh::geometry slice = GLT::procmesh::section(plate_slanted, std::math::vec3::make(0.3, 0.0, 0.0), std::math::vec3::make(1.0, 0.0, 0.0));
     GLT::procmesh::curve rail = GLT::procmesh::curve_of(slice, 0);
@@ -381,7 +401,7 @@ void changes() {
 
     // extruding the top of a box: still closed, taller by the distance, the new faces in their groups
     mut GLT::procmesh::geometry b = GLT::procmesh::box(std::math::vec3::one());
-    _ = GLT::procmesh::group_by_normal(mut b, "top", std::math::vec3::unit_y(), 10.0);
+    GLT::procmesh::group_by_normal(mut b, "top", std::math::vec3::unit_y(), 10.0);
     GLT::procmesh::extrude(mut b, "top", GLT::procmesh::extrude_settings{ .distance = 2.0 });
     run_time check (b.primitive_count() == 10 && b.point_count() == 12) else f"four walls more ({b.primitive_count()}, {b.point_count()})";
     run_time check (closed_and_consistent(b) && near(volume_of(b), 3.0)) else f"closed, 3 m³ ({volume_of(b)})";
@@ -398,7 +418,7 @@ void changes() {
 
     // a region of four grid squares moves as one: walls only around it; separately, walls around each
     mut GLT::procmesh::geometry region = GLT::procmesh::grid(std::math::vec2::make(4.0, 4.0), 4, 4);
-    _ = GLT::procmesh::group_by_box(mut region, "middle", std::math::aabb<f32>{ .min = std::math::vec3::make(-1.0, -1.0, -1.0), .max = std::math::vec3::make(1.0, 1.0, 1.0) });
+    GLT::procmesh::group_by_box(mut region, "middle", std::math::aabb<f32>{ .min = std::math::vec3::make(-1.0, -1.0, -1.0), .max = std::math::vec3::make(1.0, 1.0, 1.0) });
     mut GLT::procmesh::geometry apart = region.clone();
     GLT::procmesh::extrude(mut region, "middle", GLT::procmesh::extrude_settings{ .distance = 1.0 });
     run_time check (region.primitive_count() == 16 + 8) else f"8 walls around the region ({region.primitive_count()})";
@@ -423,7 +443,7 @@ void changes() {
     // mirror half a box across x = 0 and weld: a closed box twice as wide
     mut GLT::procmesh::geometry half = GLT::procmesh::box(std::math::vec3::one());
     GLT::procmesh::transform(mut half, std::math::mat4x3::translation(std::math::vec3::make(0.5, 0.0, 0.0)), "");
-    _ = GLT::procmesh::group_by_normal(mut half, "inside", std::math::vec3::make(-1.0, 0.0, 0.0), 10.0);
+    GLT::procmesh::group_by_normal(mut half, "inside", std::math::vec3::make(-1.0, 0.0, 0.0), 10.0);
     GLT::procmesh::delete_primitives(mut half, "inside");
     GLT::procmesh::mirror(mut half, std::math::vec3::zero(), std::math::vec3::make(1.0, 0.0, 0.0), 0.001);
     run_time check (half.point_count() == 12 && half.primitive_count() == 10) else f"welded at the plane ({half.point_count()}, {half.primitive_count()})";
@@ -444,7 +464,7 @@ void changes() {
         std::math::vec3::make(1.0, 0.0, 0.0)];
     mut std::darray<u32> ring = default;
     for (std::math::vec3 p : corners) { ring.push(ell.add_point(p)); }
-    _ = ell.add_polygon(ring.as_span());
+    ell.add_polygon(ring.as_span());
     f32 before = ell.primitive_area(0);
     GLT::procmesh::triangulate(mut ell, "");
     mut f32 after = 0.0;
@@ -477,7 +497,7 @@ void changes() {
     mut f32 widest = 0.0;
     for (u32 v : 0..bu.vertex_count()) { widest = widest.max(bu.get_vec2(uv, v).x.abs()); }
     run_time check (uv.valid() && near(widest, 0.5)) else f"a 2 m side is one unit ({widest})";
-    _ = GLT::procmesh::group_by_normal(mut bu, "top", std::math::vec3::unit_y(), 10.0);
+    GLT::procmesh::group_by_normal(mut bu, "top", std::math::vec3::unit_y(), 10.0);
     GLT::procmesh::set_material(mut bu, "top", "Grass");
     GLT::procmesh::handle mat = bu.find(GLT::procmesh::owner::primitive, "material");
     mut u32 grass = 0;
@@ -491,7 +511,7 @@ void meshes() {
     // a box with a grass top: 24 vertices (each side its own normals), 12 triangles in two parts
     mut GLT::procmesh::geometry b = GLT::procmesh::box(std::math::vec3::make(2.0, 1.0, 2.0));
     GLT::procmesh::uv_box(mut b, 1.0);
-    _ = GLT::procmesh::group_by_normal(mut b, "top", std::math::vec3::unit_y(), 10.0);
+    GLT::procmesh::group_by_normal(mut b, "top", std::math::vec3::unit_y(), 10.0);
     GLT::procmesh::set_material(mut b, "top", "Grass");
     GLT::render::mesh_asset m = GLT::procmesh::to_mesh(b).expect("a mesh");
     GLT::render::geometry_data& d = *m.data;
@@ -557,7 +577,7 @@ void recipes() {
     // what doesn't fit is told, not guessed
     GLT::procmesh::recipe_asset wrong = GLT::procmesh::parse_recipe("procedural_mesh {\n generator = \"test_crate\";\n}\nparameters {\n size = big;\n colour = (1, 1, 1);\n}\n").expect("it reads");
     mut std::darray<std::string> told = default;
-    _ = GLT::procmesh::values_of(crate, wrong, mut told);
+    GLT::procmesh::values_of(crate, wrong, mut told);
     run_time check (told.length() == 2) else f"two problems ({told.length()})";
     run_time check (GLT::procmesh::parse_recipe("procedural_mesh {\n seed = 3;\n}\n").is_error()) else "a generator is needed";
     u32 at_line = match (GLT::procmesh::parse_recipe("procedural_mesh {\n generator = \"x\";\n")) {
@@ -597,7 +617,7 @@ void recipes() {
     run_time check (fresh.generator.as_str() == "procedural_mesh_edax") else f"names its generator ({fresh.generator.as_str()})";
     run_time check (std::filesystem::exists(project / "code" / "src" / "mesh" / "procedural_mesh_edax.edh")
         && std::filesystem::exists(project / "code" / "src" / "mesh" / "procedural_mesh_edax.ed")) else "and its module";
-    _ = templates.create("Procedural mesh (Edax)", folder.as_str()).expect("a second one");
+    templates.create("Procedural mesh (Edax)", folder.as_str()).expect("a second one");
     run_time check (std::filesystem::exists(project / "code" / "src" / "mesh" / "procedural_mesh_edax_2.ed")) else "a second one, its own module";
     // (what it made goes again)
     _ = std::filesystem::remove_all(project);
@@ -622,7 +642,7 @@ void recipes() {
         _ = tell.send(halted);
     });
     std::thread::sleep(std::time::duration::milliseconds(20));
-    run_time check (generators.forget_code([](std::raw_ptr<u8> code) { return true; }) == 6 && generators.find("test_crate").is_none()) else "forgotten";
+    run_time check (generators.forget_code([](std::raw_ptr<u8> code) { return true; }) == 7 && generators.find("test_crate").is_none()) else "forgotten";
     (move runner).join();
     bool halted = match (told_done.try_receive()) {
         std::ok(h) => h,
@@ -792,6 +812,110 @@ void on_entities() {
 }
 
 
+// Hanging pieces: taken out of the mesh (copies apart, sockets kept), children made for them that swing when the
+// entity speeds up, never into the wall they lie against, and are never saved
+void hanging_pieces() {
+
+    // the geometry: two pieces, the wall and its socket left
+    mut GLT::procmesh::context made_with = GLT::procmesh::context::make(1);
+    mut test_fenders maker = test_fenders{};
+    mut GLT::procmesh::geometry g = maker.build(mut made_with);
+    u32 all = g.primitive_count();
+    std::darray<GLT::procmesh::hung_geometry> pieces = GLT::procmesh::take_hanging(mut g);
+    run_time check (pieces.length() == 2) else f"a piece per side ({pieces.length()})";
+    run_time check (g.primitive_count() == all - 12 && GLT::procmesh::sockets_of(g).length() == 1) else "the wall and its socket stay";
+    run_time check (std::math::distance(pieces[0].at, std::math::vec3::make(0.1, 2.0, 0.0)) < 0.001
+        && std::math::distance(pieces[1].at, std::math::vec3::make(-0.1, 2.0, 0.0)) < 0.001) else "moved and mirrored where they hang";
+    run_time check (pieces[0].away.x > 0.99 && pieces[1].away.x < -0.99) else "the mirrored one swings away the other way";
+    run_time check ((pieces[0].geometry.bounds().max.y + 0.7).abs() < 0.001) else "a piece hangs from its own origin";
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-procmesh-hanging-{stamp}").as_str();
+    _ = std::filesystem::create_directories(root / "props");
+    _ = std::filesystem::write_text(root / "props" / "fenders.gpmesh", "procedural_mesh {\n    generator = \"test_fenders\";\n}\n");
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        mut GLT::procmesh::generator_registry generators = GLT::procmesh::generator_registry::make();
+        GLT::procmesh::register_all(mut generators);
+        mut GLT::procmesh::variant_cache cache = GLT::procmesh::variant_cache{};
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::render::register_follow(mut world);
+        GLT::physics::register_components(mut world);
+        world.register_component<GLT::render::mesh>();
+        GLT::procmesh::register_components(mut world);
+        GLT::prefab::register_components(mut world);
+
+        std::ecs::entity wall = world.spawn(GLT::render::transform{}, GLT::procmesh::procedural_mesh{
+            .recipe = std::string::from("props/fenders.gpmesh"), .when = GLT::procmesh::build_when::live });
+        bool built = passes_until(mut world, mut generators, mut assets, mut cache, [wall](std::ecs::world& w) {
+            return w.children_of(wall).length() == 2;
+        });
+        run_time check (built) else "a child per piece";
+        mut std::ecs::entity right = std::ecs::entity::null();
+        for (std::ecs::entity c : world.children_of(wall)) {
+            if (world.get<GLT::procmesh::hanging_piece>(c).index == 0) { right = c; }
+        }
+        run_time check (!right.is_null() && shown_mesh(world, right) == std::format(f"{shown_mesh(world, wall).as_str()}~0")) else "drawn with its own mesh";
+        run_time check (world.has<GLT::prefab::made_at_run_time>(right)
+            && GLT::prefab::saved_entities(world, world.children_of(wall)).is_empty()) else "never saved";
+        run_time check ((world.get<GLT::render::follow_parent>(right).local.c3.x - 0.1).abs() < 0.001) else "it hangs where the recipe puts it";
+
+        // speeding up along +z: it lags behind (-z); moving towards -x: the +x one swings out (+x); towards +x: it stays
+        // on the wall
+        mut f32 t = 0.0;
+        for (u32 i : 0..30) {
+            t += 0.016;
+            world.get_mut<GLT::render::transform>(wall).world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, 2.0 * t * t));
+            GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut cache, 1, 0.016, true);
+        }
+        GLT::procmesh::hanging_swing lagging = world.get<GLT::procmesh::hanging_swing>(right).clone();
+        run_time check (lagging.down.z < -0.02) else f"it lags when the wall speeds up ({lagging.down.z})";
+        run_time check (!(world.get<GLT::render::follow_parent>(right).local == std::math::mat4x3::translation(std::math::vec3::make(0.1, 2.0, 0.0))))
+            else "and is drawn turned";
+        std::array<f32, 2> ways = [-1.0, 1.0];
+        for (f32 way : ways) {
+            world.add(right, GLT::procmesh::hanging_swing{ .at = lagging.at, .away = lagging.away, .rest = lagging.rest,
+                .length = lagging.length, .down = lagging.rest });
+            mut f32 s = 0.0;
+            for (u32 i : 0..30) {
+                s += 0.016;
+                world.get_mut<GLT::render::transform>(wall).world = std::math::mat4x3::translation(std::math::vec3::make(way * 3.0 * s * s, 0.0, 0.0));
+                GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut cache, 1, 0.016, true);
+            }
+            GLT::procmesh::hanging_swing swung = world.get<GLT::procmesh::hanging_swing>(right).clone();
+            f32 out = std::math::dot(swung.down, swung.away) - std::math::dot(swung.rest, swung.away);
+            if (way < 0.0) { run_time check (out > 0.02) else f"it swings out ({out})"; }
+            else { run_time check (out > -0.001) else f"never into the wall ({out})"; }
+        }
+
+        // baked: the pieces' meshes and where they hang written beside the mesh; a baked entity hangs them too
+        usize baked = GLT::procmesh::bake_variants(mut assets, mut cache, "props/fenders.gpmesh").expect("baked");
+        run_time check (baked == 1) else f"its variant baked ({baked})";
+        std::ecs::entity from_file = world.spawn(GLT::render::transform{}, GLT::procmesh::procedural_mesh{
+            .recipe = std::string::from("props/fenders.gpmesh"), .when = GLT::procmesh::build_when::baked });
+        bool hung = passes_until(mut world, mut generators, mut assets, mut cache, [from_file](std::ecs::world& w) {
+            return w.children_of(from_file).length() == 2;
+        });
+        run_time check (hung) else "the baked file's pieces hang";
+        for (std::ecs::entity c : world.children_of(from_file)) {
+            run_time check (shown_mesh(world, c).as_str().contains("_hang")) else f"from the files beside it ({shown_mesh(world, c).as_str()})";
+        }
+        world.destroy(from_file);
+
+        // the recipe without pieces: its children go
+        world.destroy(wall);
+        GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut cache, 1, 0.016, true);
+        mut usize left = 0;
+        world.each([mut &left](std::ecs::entity e, GLT::procmesh::hanging_piece& h) { left += 1; });
+        run_time check (left == 0) else f"the pieces go with their entity ({left})";
+        GLT::procmesh::finish_variant_builds(mut cache);
+    }
+    _ = std::filesystem::remove_all(root);
+}
+
+
 // A world for the recipes that look around: a sloping height field (y = 0.2 (x + 8) - 1 over -8 to 8), a rock in the
 // way along +x, a sun high in the south-east
 std::ecs::entity looking_world(mut std::ecs::world& world) {
@@ -808,9 +932,9 @@ std::ecs::entity looking_world(mut std::ecs::world& world) {
     std::ecs::entity ground = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(-8.0, 0.0, -8.0)) },
         GLT::physics::collider{ .shape = GLT::physics::shape_kind::height_field },
         GLT::physics::height_field{ .side = 17, .spacing = 1.0, .heights = move heights });
-    _ = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(4.0, 1.5, 0.0)) },
+    world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(4.0, 1.5, 0.0)) },
         GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = std::math::vec3::make(0.5, 1.0, 0.5) });
-    _ = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::from_quat(std::math::quat::rotation_x(std::math::deg(-60.0))) },
+    world.spawn(GLT::render::transform{ .world = std::math::mat4x3::from_quat(std::math::quat::rotation_x(std::math::deg(-60.0))) },
         GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 });
     return ground;
 }
@@ -855,8 +979,7 @@ void looking_around() {
         GLT::procmesh::world_hit down = w.cast_ray(std::math::vec3::make(-2.0, 0.0, 0.0), std::math::vec3::make(0.0, -1.0, 0.0), 10.0).expect("the ground");
         run_time check (down.terrain && (down.point.y - (0.2 * 6.0 - 1.0 - 2.0)).abs() < 0.02) else f"a ray down meets the ground ({down.point.y})";
         std::darray<GLT::procmesh::world_thing> near = w.near(std::math::vec3::make(3.0, -0.5, 0.0), 1.0, GLT::procmesh::near_filter::colliders);
-        mut bool rock_near = false;
-        for (GLT::procmesh::world_thing& t : near) { if ((t.center.x - 4.0).abs() < 0.01 && (t.center.y + 0.5).abs() < 0.01) { rock_near = true; } }
+        bool rock_near = near.any([](GLT::procmesh::world_thing& t) { return (t.center.x - 4.0).abs() < 0.01 && (t.center.y + 0.5).abs() < 0.01; });
         run_time check (rock_near && near.length() == 2) else f"the rock nearby, and the ground under it ({near.length()})";
         GLT::procmesh::light_sample open = w.light_at(std::math::vec3::make(-3.0, 2.0, 0.0), std::math::vec3::unit_y());
         GLT::procmesh::light_sample behind = w.light_at(std::math::vec3::make(4.0, -0.5, 0.65), std::math::vec3::unit_z() * -1.0);
@@ -1200,8 +1323,8 @@ void wear_masks() {
     u32 p5 = v.add_point(std::math::vec3::make(0.0, 1.0, 1.0));
     std::array<u32, 4> floor = [p0, p1, p2, p3];
     std::array<u32, 4> wall = [p0, p4, p5, p1];
-    _ = v.add_polygon(floor.as_span());
-    _ = v.add_polygon(wall.as_span());
+    v.add_polygon(floor.as_span());
+    v.add_polygon(wall.as_span());
     GLT::procmesh::curvature_attribute(mut v, "curvature", 1.0);
     GLT::procmesh::handle vc = v.find(GLT::procmesh::owner::point, "curvature");
     run_time check (v.get_f32(vc, p0) < -0.3 && v.get_f32(vc, p2).abs() < 0.01) else "the fold is concave, a far corner flat";
@@ -1213,7 +1336,7 @@ void wear_masks() {
     u32 f2 = floor_only.add_point(std::math::vec3::make(2.0, 0.0, 2.0));
     u32 f3 = floor_only.add_point(std::math::vec3::make(2.0, 0.0, -1.0));
     std::array<u32, 4> under = [f0, f1, f2, f3];
-    _ = floor_only.add_polygon(under.as_span());
+    floor_only.add_polygon(under.as_span());
     mut GLT::procmesh::geometry w = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
     for (mut std::math::vec3& q : w.positions.as_mut_span()) { q = q + std::math::vec3::make(0.5, 0.5, 0.5); }
     GLT::procmesh::distance_attribute(mut w, floor_only, "deck", 0.6);
@@ -1246,6 +1369,29 @@ void wear_masks() {
     run_time check (md.find_field("color").is_some()) else "the mesh has the colours";
     GLT::render::mesh_asset plain = GLT::procmesh::to_mesh(GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0))).expect("a mesh");
     run_time check ((*plain.data).find_field("color").is_none()) else "no colours, no stream";
+
+    // split over workers: the same numbers as alone, and the first failing element's error
+    mut GLT::procmesh::geometry many = GLT::procmesh::grid(std::math::vec2::make(10.0, 10.0), 120, 120);
+    mut GLT::procmesh::geometry alone = many.clone();
+    std::option<std::shared_ptr<std::thread_pool>> pool = std::some(std::shared_ptr<std::thread_pool>::make(
+        std::thread_pool::make(std::thread_pool::options{ .threads = 3, .name = "procmesh test" })));
+    GLT::procmesh::distance_attribute(mut alone, floor_only, "deck", 0.6);
+    GLT::procmesh::distance_attribute(mut many, floor_only, "deck", 0.6, pool.clone());
+    GLT::procmesh::formula_attribute(mut alone, GLT::procmesh::owner::point, "Cd", 3, "(@deck, sin(@P.x * 40), @index)", [0.0, 0.0, 0.0, 0.0])
+        .expect("alone");
+    GLT::procmesh::formula_attribute(mut many, GLT::procmesh::owner::point, "Cd", 3, "(@deck, sin(@P.x * 40), @index)", [0.0, 0.0, 0.0, 0.0],
+        pool.clone()).expect("split");
+    GLT::procmesh::handle ca = alone.find(GLT::procmesh::owner::point, "Cd");
+    GLT::procmesh::handle cm = many.find(GLT::procmesh::owner::point, "Cd");
+    mut bool same = many.point_count() > 10000;
+    for (u32 i : 0..many.point_count()) {
+        if (!(alone.get_vec3(ca, i) == many.get_vec3(cm, i))) { same = false; }
+    }
+    run_time check (same) else "split over workers, the same numbers";
+    std::result<void, std::string> failed = GLT::procmesh::formula_attribute(mut many, GLT::procmesh::owner::point, "bad", 1,
+        "[1][@index >= 9000]", [0.0, 0.0, 0.0, 0.0], pool.clone());
+    run_time check (match (failed) { std::ok(_) => false, std::error(why) => why.as_str().starts_with("element 9000:"), })
+        else "the first element that fails";
 }
 
 
@@ -1258,6 +1404,7 @@ i32 main() {
     meshes();
     recipes();
     on_entities();
+    hanging_pieces();
     looking_around();
     curves_and_edits();
     networks();

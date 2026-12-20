@@ -1,0 +1,332 @@
+// graph_time: builds a procedural graph (.gpgraph) without a window, as the editor does, and prints how long it took
+// and where the time went: per run the total, the node runs, the points and primitives, the hanging pieces; after the
+// last run the slowest nodes (their time, how often they ran, their id and title).
+//
+//     graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE]
+//                [--tile X Z] [--tiles] [--detail N]
+//
+//     --runs N      build it N times (default 1; the first run reads the included graphs, the next ones don't)
+//     --threads N   the build's worker threads (default: as many as the machine has; 1: none)
+//     --node ID     build up to node ID only (default: the output)
+//     --top N       list the N slowest nodes (default 25; 0: all)
+//     --obj FILE    write what the last run made as a Wavefront OBJ file (its points and polygons; hanging pieces and
+//                   instances included as they are in the graph)
+//     --tile X Z    a tiled graph: build tile (X, Z) (default: its first tile)
+//     --tiles       a tiled graph: build every tile once, as the editor shows them (sharing what doesn't depend on the
+//                   tile), and print each tile's time; --obj writes them all where they are in the world
+//     --detail N    build the tiles N times coarser (as the editor's preview does)
+//
+// Built with `edaxc build graph_time --mode=release` in core (build/graph_time/release/graph_time).
+import std;
+import procmesh::graph;
+import procmesh::nodes;
+import procmesh::geometry;
+import procmesh::recipe;
+import procmesh::output;
+import script::script;
+import graph::runtime;
+
+
+
+// What the command line asks for
+struct request {
+
+    std::filesystem::path                       root = default;
+    std::string                                 graph = default;
+    usize                                       runs = 1;
+    usize                                       threads = 0;                // 0: as many as the machine has
+    u64                                         node = 0;                   // 0: the output
+    usize                                       top = 25;
+    std::string                                 obj = default;              // "": none written
+    std::option<std::array<i32, 2>>             tile = std::none;
+    bool                                        all_tiles = false;
+    u32                                         detail = 1;
+}
+
+
+// A whole number with a sign on the command line
+std::option<i32> signed_of(std::str text) {
+
+    if (text.starts_with("-")) {
+        return match (number_of(text.slice(1, text.length()))) {
+            std::some(n) => std::some(-cast::saturate<i32>(n)),
+            std::none => std::none,
+        };
+    }
+    return match (number_of(text)) {
+        std::some(n) => std::some(cast::saturate<i32>(n)),
+        std::none => std::none,
+    };
+}
+
+
+// `g`'s closed polygons as OBJ lines, its points numbered after `base` points written before
+void obj_lines(mut std::string& lines, GLT::procmesh::geometry& g, u32 base) {
+
+    for (std::math::vec3 p : g.positions) { lines.push_str(std::format(f"v {p.x} {p.y} {p.z}\n").as_str()); }
+    for (u32 p : 0..g.primitive_count()) {
+        if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+        lines.push_str("f");
+        for (u32 k : 0..g.size_of(p)) { lines.push_str(std::format(f" {g.point_of(p, k) + 1 + base}").as_str()); }
+        lines.push_str("\n");
+    }
+}
+
+
+// Builds every tile of `program` once (`detail` times coarser) and prints how long each took; writes them all to `obj`
+// when it isn't empty
+i32 time_tiles(GLT::procmesh::graph_program& program, GLT::procmesh::graph_tiles& tiles, u32 detail, std::str obj) {
+
+    mut std::string lines = std::string::from("# written by graph_time: every tile\n");
+    mut u32 written = 0;
+    mut f64 total = 0.0;
+    mut f64 slowest = 0.0;
+    mut usize points = 0;
+    mut usize instances = 0;
+    std::darray<GLT::procmesh::tile_place> all = tiles.all(detail);
+    // one cache for every tile, as the editor keeps it: what doesn't depend on the tile is made once
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{ .shared = true };
+    cache.results.begin();
+    for (GLT::procmesh::tile_place& t : all) {
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(program.asset.seed);
+        ctx.tile = std::some(t);
+        std::time::instant began = std::time::instant::now();
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), 0,
+            mut cache, mut ctx);
+        f64 seconds = began.elapsed().as_seconds_f64();
+        total += seconds;
+        slowest = slowest.max(seconds);
+        match (r.made) {
+            std::some(g) => {
+                mut GLT::procmesh::geometry rest = g.clone();
+                usize placed = GLT::procmesh::take_instances(mut rest).length();
+                instances += placed;
+                points += cast<usize>(g.point_count());
+                std::math::aabb<f32> b = g.bounds();
+                std::println(f"tile ({t.x}, {t.z}): {seconds * 1000.0:.1} ms, {g.point_count()} points, {placed} instances, heights {b.min.y:.1} to {b.max.y:.1}");
+                if (!obj.is_empty()) {
+                    obj_lines(mut lines, g, written);
+                    written += g.point_count();
+                }
+            },
+            std::none => { std::println(f"tile ({t.x}, {t.z}): {seconds * 1000.0:.1} ms, nothing made: {r.problem.as_str()}"); },
+        }
+    }
+    cache.results.sweep();
+    std::println(f"{all.length()} tiles: {total:.2} s in all, the slowest {slowest * 1000.0:.1} ms, {points} points, {instances} instances");
+    if (!obj.is_empty()) {
+        if (std::filesystem::write_text(std::filesystem::path::from(obj), lines.as_str()).is_error()) {
+            std::println(f"graph_time: {obj} can't be written");
+            return 1;
+        }
+        std::println(f"wrote {obj}");
+    }
+    return 0;
+}
+
+
+// A whole number on the command line (none when `text` isn't one)
+std::option<u64> number_of(std::str text) {
+
+    if (text.is_empty()) { return std::none; }
+    mut u64 n = 0;
+    for (usize i : 0..text.length()) {
+        u8 c = text.byte(i);
+        if (c < 48 || c > 57) { return std::none; }
+        n = n * 10 + cast<u64>(c - 48);
+    }
+    return std::some(n);
+}
+
+
+// The request of `args`, or what is wrong with them
+std::result<request, std::string> read_request(std::span<std::str> args) {
+
+    mut request out = request{};
+    mut std::darray<std::str> plain = default;
+    mut usize i = 1;
+    while (i < args.length()) {
+        std::str a = args[i];
+        if (a == "--runs" || a == "--threads" || a == "--node" || a == "--top") {
+            if (i + 1 >= args.length()) { return std::error(std::format(f"{a} needs a number")); }
+            u64 n = match (number_of(args[i + 1])) {
+                std::some(x) => x,
+                std::none => return std::error(std::format(f"{a} needs a number, not \"{args[i + 1]}\"")),
+            };
+            if (a == "--runs") { out.runs = cast::saturate<usize>(n).max(1); }
+            else if (a == "--threads") { out.threads = cast::saturate<usize>(n); }
+            else if (a == "--node") { out.node = n; }
+            else { out.top = cast::saturate<usize>(n); }
+            i += 2;
+            continue;
+        }
+        if (a == "--tile") {
+            if (i + 2 >= args.length()) { return std::error(std::string::from("--tile needs X and Z")); }
+            std::option<i32> x = signed_of(args[i + 1]);
+            std::option<i32> z = signed_of(args[i + 2]);
+            if (x.is_none() || z.is_none()) { return std::error(std::format(f"--tile needs two whole numbers, not \"{args[i + 1]} {args[i + 2]}\"")); }
+            out.tile = std::some([x.expect("read"), z.expect("read")]);
+            i += 3;
+            continue;
+        }
+        if (a == "--tiles") {
+            out.all_tiles = true;
+            i += 1;
+            continue;
+        }
+        if (a == "--detail") {
+            if (i + 1 >= args.length()) { return std::error(std::string::from("--detail needs a number")); }
+            out.detail = match (number_of(args[i + 1])) {
+                std::some(n) => cast::saturate<u32>(n).max(1),
+                std::none => return std::error(std::format(f"--detail needs a number, not \"{args[i + 1]}\"")),
+            };
+            i += 2;
+            continue;
+        }
+        if (a == "--obj") {
+            if (i + 1 >= args.length()) { return std::error(std::string::from("--obj needs a file")); }
+            out.obj = std::string::from(args[i + 1]);
+            i += 2;
+            continue;
+        }
+        if (a.starts_with("--")) { return std::error(std::format(f"unknown option {a}")); }
+        plain.push(a);
+        i += 1;
+    }
+    if (plain.length() != 2) { return std::error(std::string::from("give the content folder and the graph's path in it")); }
+    out.root = std::filesystem::path::from(plain[0]);
+    out.graph = std::string::from(plain[1]);
+    return std::ok(move out);
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    request asked = match (read_request(args)) {
+        std::ok(r) => move r,
+        std::error(why) => {
+            std::println(f"graph_time: {why.as_str()}");
+            std::println("usage: graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE] [--tile X Z] [--tiles] [--detail N]");
+            return 2;
+        },
+    };
+    std::string text = match (std::filesystem::read_text(asked.root / asked.graph.as_str())) {
+        std::ok(t) => move t,
+        std::error(_) => {
+            std::println(f"graph_time: can't read {asked.graph.as_str()} in {asked.root.as_str()}");
+            return 1;
+        },
+    };
+    GLT::procmesh::graph_asset asset = match (GLT::procmesh::parse_graph(text.as_str())) {
+        std::ok(a) => move a,
+        std::error(why) => {
+            std::println(f"graph_time: {asked.graph.as_str()} line {why.line}: {why.message.as_str()}");
+            return 1;
+        },
+    };
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    usize threads = if (asked.threads == 0) { std::thread::available_parallelism().max(1) } else { asked.threads };
+    std::option<std::shared_ptr<std::thread_pool>> workers = if (threads > 1) {
+        std::some(std::shared_ptr<std::thread_pool>::make(std::thread_pool::make(std::thread_pool::options{ .threads = threads, .name = "graph" })))
+    } else { std::none };
+    GLT::procmesh::graph_program program = match (GLT::procmesh::program_in(asset, asked.graph.as_str(), registry, move workers, asked.root.clone())) {
+        std::ok(p) => move p,
+        std::error(why) => {
+            std::println(f"graph_time: {why.as_str()}");
+            return 1;
+        },
+    };
+    std::str plural = if (threads == 1) { "" } else { "s" };
+    std::println(f"{asked.graph.as_str()}: {asset.nodes.length()} nodes, {threads} thread{plural}");
+    mut std::option<GLT::procmesh::tile_place> tile = std::none;
+    match (asset.tiles) {
+        std::some(tiles) => {
+            std::println(f"tiles of {tiles.size} m from ({tiles.first_x}, {tiles.first_z}) to ({tiles.last_x}, {tiles.last_z}): {tiles.count()}");
+            if (asked.all_tiles) { return time_tiles(program, tiles, asked.detail, asked.obj.as_str()); }
+            mut GLT::procmesh::tile_place t = tiles.first_tile();
+            match (asked.tile) {
+                std::some(xz) => { t = tiles.place(xz[0], xz[1], 1); },
+                std::none => {},
+            }
+            t.detail = asked.detail;
+            std::println(f"tile ({t.x}, {t.z}), detail {t.detail}");
+            tile = std::some(t);
+        },
+        std::none => {
+            if (asked.all_tiles || asked.tile.is_some()) { std::println("graph_time: the graph has no tiles"); }
+        },
+    }
+
+    for (usize run : 0..asked.runs) {
+        mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(asset.seed);
+        ctx.tile = tile;
+        std::time::instant began = std::time::instant::now();
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), asked.node,
+            mut cache, mut ctx);
+        f64 seconds = began.elapsed().as_seconds_f64();
+        match (r.made) {
+            std::some(g) => {
+                std::math::aabb<f32> b = g.bounds();
+                std::println(f"run {run + 1}: {seconds * 1000.0:.1} ms, {r.node_runs} node runs, {g.point_count()} points, {g.primitive_count()} primitives");
+                std::println(f"  from ({b.min.x:.2}, {b.min.y:.2}, {b.min.z:.2}) to ({b.max.x:.2}, {b.max.y:.2}, {b.max.z:.2})");
+                if (run == 0) {
+                    mut GLT::procmesh::geometry rest = g.clone();
+                    std::darray<GLT::procmesh::hung_geometry> hung = GLT::procmesh::take_hanging(mut rest);
+                    for (GLT::procmesh::hung_geometry& h : hung) {
+                        std::println(f"  hangs \"{h.name.as_str()}\" from ({h.at.x:.2}, {h.at.y:.2}, {h.at.z:.2}), away ({h.away.x:.2}, {h.away.y:.2}, {h.away.z:.2}), {h.geometry.primitive_count()} primitives");
+                    }
+                    std::darray<GLT::procmesh::placed_instance> placed = GLT::procmesh::take_instances(mut rest);
+                    mut std::darray<std::string> assets = default;
+                    mut std::darray<usize> counts = default;
+                    for (GLT::procmesh::placed_instance& it : placed) {
+                        mut bool known = false;
+                        for (usize k : 0..assets.length()) {
+                            if (assets[k] == it.recipe) {
+                                counts[k] += 1;
+                                known = true;
+                            }
+                        }
+                        if (!known) {
+                            assets.push(it.recipe.clone());
+                            counts.push(1);
+                        }
+                    }
+                    for (usize k : 0..assets.length()) { std::println(f"  {counts[k]} instances of {assets[k].as_str()}"); }
+                }
+            },
+            std::none => { std::println(f"run {run + 1}: {seconds * 1000.0:.1} ms, {r.node_runs} node runs, nothing made"); },
+        }
+        if (!r.problem.is_empty()) { std::println(f"  problem: {r.problem.as_str()}"); }
+        if (run + 1 < asked.runs) { continue; }
+        if (!asked.obj.is_empty()) {
+            match (r.made) {
+                std::some(g) => {
+                    mut std::string lines = std::string::from("# written by graph_time\n");
+                    obj_lines(mut lines, g, 0);
+                    if (std::filesystem::write_text(std::filesystem::path::from(asked.obj.as_str()), lines.as_str()).is_error()) {
+                        std::println(f"graph_time: {asked.obj.as_str()} can't be written");
+                    } else {
+                        std::println(f"wrote {asked.obj.as_str()}");
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        // the slowest nodes of the last run
+        mut std::darray<GLT::graph::node_report> reports = r.reports.clone();
+        reports.sort_by([](GLT::graph::node_report& a, GLT::graph::node_report& b) { return a.seconds > b.seconds; });
+        mut f64 sum = 0.0;
+        for (GLT::graph::node_report& rep : reports) { sum += rep.seconds; }
+        std::println(f"nodes: {sum * 1000.0:.1} ms of {seconds * 1000.0:.1} ms (the rest: running the graph itself)");
+        usize shown = if (asked.top == 0) { reports.length() } else { asked.top.min(reports.length()) };
+        for (usize k : 0..shown) {
+            GLT::graph::node_report& rep = reports[k];
+            std::string title = asset.title_of(rep.node);
+            std::println(f"{rep.seconds * 1000.0:9.2} ms  x{rep.runs:<4} node {rep.node:<5} {title.as_str()} {rep.problem.as_str()}");
+        }
+    }
+    return 0;
+}

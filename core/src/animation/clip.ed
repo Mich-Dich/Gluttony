@@ -184,10 +184,7 @@ namespace GLT::animation {
 
         std::option<usize> find(std::str name) {
 
-            for (usize i : 0..this.clips.length()) {
-                if (this.clips[i].name.as_str() == name) { return std::some(i); }
-            }
-            return std::none;
+            return this.clips.position([&name](GLT::animation::animation_clip& c) { return c.name.as_str() == name; });
         }
     }
 

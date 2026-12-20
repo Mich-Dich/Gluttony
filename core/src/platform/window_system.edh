@@ -29,7 +29,6 @@ namespace GLT::platform {
     // Once per pass, poll_events() reads the window system, posts each window's events on the router (as
     // GLT::platform::window_event) and runs the open_window and window_request requests plugins posted
     class window_system {
-    public:
 
         // Claims the window requests on `events` and posts the window events there. `connect`: whether to connect to
         // the window system; without one (a server, tests, no display) everything works, but no window opens

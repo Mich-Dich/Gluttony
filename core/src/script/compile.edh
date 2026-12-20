@@ -1,0 +1,59 @@
+import std;
+import graph::document;
+import graph::library;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Script graphs as Edax: what the game runs in place of interpreting them. graph_to_edax writes a graph as a struct
+// with @GLT::script::compiled_graph (its content path and the key of its file's text) and one function, `run(frame,
+// event)`: the lines of its on_start nodes (event 0) and of its on_update nodes (event 1), each node a statement in the
+// order the white line runs them, its inputs and settings worked out in place (expressions as code: no reading them
+// while it runs), each data node a function. A node does what it does when the graph is interpreted (run_node: the
+// flow nodes and the script graphs' own), so a compiled graph and an interpreted one do the same.
+//
+// write_graph_code writes every script graph of a content folder into the game code (`code/src/graph/<name>.edh` and
+// `.ed`; scripts.edh imports them, register_all registers them): the editor does it before building the game code and
+// when a graph is saved. A graph whose file changed since runs interpreted until the game code is built again.
+
+namespace GLT::script {
+
+    // CONSTANTS =======================================================================================================
+
+    // The first line of every file write_graph_code writes (files without it are the project's own and stay)
+    compile_time std::static_str written_mark = "// Written by the editor from the script graph";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A graph as Edax: its module (src/graph/<name>), its header and its implementation
+    struct graph_source {
+
+        std::string                                 module = default;
+        std::string                                 header = default;
+        std::string                                 body = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The name of the struct (and module) a graph at content path `path` is written as: "player/player.gscript" is
+    // player_player
+    std::string graph_code_name(std::str path);
+
+    // `doc` (read from `text`, at content path `path`) as Edax, by `lib`'s kinds; why not (a node kind it doesn't know)
+    std::result<GLT::script::graph_source, std::string> graph_to_edax(GLT::graph::document& doc, GLT::graph::library& lib, std::str path, std::str text);
+
+    // Writes every script graph under `content` as Edax into `src` (a game code's src/: into its graph/ folder), and
+    // takes out what it wrote for graphs that are gone; how many files changed. The graphs that can't be written are in
+    // `problems` (path: why)
+    usize write_graph_code(std::filesystem::path content, std::filesystem::path src, mut std::darray<std::string>& problems);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -23,6 +23,10 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
   move unless a piece is a mesh; pieces Jolt can't make, a hull of points on one plane, are left out with a warning).
   The transform's scale scales the shape; `offset` moves it. Friction,
   restitution, a layer (below 16; all layers collide) and `sensor` for trigger volumes.
+- **Big shapes off the session's thread:** a `mesh` or `convex_hull` collider of 2048 points or more gets its shape
+  on the plugin's shape thread (Jolt takes about 80 ms for a terrain tile of 130 000 triangles); its body comes a pass
+  or more later, and a body whose geometry changed keeps its old shape until the new one is there. The broad phase is
+  optimized only after many bodies came at once (a world loading), not for each body streamed in.
 - **Rigid bodies:** `dynamic` (moved by the simulation; its transform is written each step, in its region's frame),
   `kinematic` (follows its transform and pushes what is in the way) or `still`. Mass (0: from the volume),
   damping, gravity factor, continuous collision for fast bodies, `center_of_mass_offset` (low and back keeps a boat
@@ -58,7 +62,7 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
 
   ```edax
   class buoyancy : GLT::physics::step_hook {
-  public:
+
       void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& sim, f32 seconds) mut override {
 
           GLT::physics::body_state s = match (sim.state_of(boat)) { std::some(v) => v, std::none => return, };

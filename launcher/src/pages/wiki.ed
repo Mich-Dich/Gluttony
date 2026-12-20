@@ -99,10 +99,7 @@ namespace GLT::launcher::pages {
             },
             std::none => {
                 bool failed = {
-                    mut bool f = false;
-                    for (std::string& u : st.wiki.failed) {
-                        if (u == b.source) { f = true; }
-                    }
+                    bool f = st.wiki.failed.any([&b](std::string& u) { return u == b.source; });
                     f
                 };
                 std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 96.0 });
@@ -111,12 +108,12 @@ namespace GLT::launcher::pages {
                 p.list.brackets(r, 10.0, 1.0, t.line_strong);
                 std::str state = if (failed) { "PICTURE NOT AVAILABLE" }
                     else { "LOADING PICTURE" };
-                _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 30.0 }, state,
+                p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 30.0 }, state,
                     std::ui::styled::caps(if (failed) { t.danger } else { t.faint }));
                 std::str caption = if (b.text.is_empty()) { b.source.as_str() }
                     else { b.text.as_str() };
                 p.list.push_clip(r.shrunk(4.0));
-                _ = p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 50.0 }, caption, std::ui::styled::mono(11.0, t.faint));
+                p.text(std::ui::vec2{ .x = r.x + 14.0, .y = r.y + 50.0 }, caption, std::ui::styled::mono(11.0, t.faint));
                 p.list.pop_clip();
             },
         }
@@ -133,7 +130,7 @@ namespace GLT::launcher::pages {
         };
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = height });
         mut std::ui::painter p = s.painter();
-        _ = p.list.paragraph(mut p.faces, std::ui::vec2{ .x = r.x + indent, .y = r.y }, width - indent, text, style);
+        p.list.paragraph(mut p.faces, std::ui::vec2{ .x = r.x + indent, .y = r.y }, width - indent, text, style);
         return r;
     }
 
@@ -150,7 +147,7 @@ namespace GLT::launcher::pages {
         } else {
             p.list.stroke(box, t.line_strong.lighter(0.08), 0.0, 1.0);
         }
-        _ = p.text(std::ui::vec2{ .x = r.x + 26.0, .y = r.y + 3.0 }, text,
+        p.text(std::ui::vec2{ .x = r.x + 26.0, .y = r.y + 3.0 }, text,
             std::ui::styled::body(14.0, if (done) { t.muted } else { t.text }));
         p.list.dashed_line(std::ui::vec2{ .x = r.x, .y = r.bottom() },
             std::ui::vec2{ .x = r.x + width, .y = r.bottom() }, 1.0, 2.0, 3.0, t.line);
@@ -171,7 +168,7 @@ namespace GLT::launcher::pages {
         bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
         if (std::ui::styled::button(mut box, std::ui::icon::refresh, if (busy) { "Cloning…" } else { "Clone the wiki" },
             std::ui::variant::primary, 0.0) && !busy) {
-            _ = st.wiki.sync();
+            st.wiki.sync();
         }
         if (!st.wiki.problem.is_empty()) {
             std::ui::styled::line(mut box, st.wiki.problem.as_str(), std::ui::styled::mono(11.5, t.danger));
@@ -200,7 +197,7 @@ namespace GLT::launcher::pages {
                 bool busy = st.wiki.job != GLT::launcher::wiki_job::idle;
                 if (std::ui::styled::button(mut bar, std::ui::icon::refresh, if (busy) { "Pulling…" } else { "Pull" },
                     std::ui::variant::ghost, 0.0) && !busy) {
-                    _ = st.wiki.sync();
+                    st.wiki.sync();
                 }
             }
         }
@@ -232,7 +229,7 @@ namespace GLT::launcher::pages {
                 mut std::ui::painter p = list.painter();
                 p.list.fill(std::ui::rect{ .x = r.x, .y = r.y, .width = 1.0, .height = r.height }, 
                     if (on) { t.accent } else { t.line_strong }, 0.0);
-                _ = p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 6.0 }, page.as_str(), 
+                p.text(std::ui::vec2{ .x = r.x + 12.0, .y = r.y + 6.0 }, page.as_str(), 
                     std::ui::styled::mono(11.5, if (on) { t.text } else { t.muted.mix(t.text, resp.state.hover) }));
             }
         }

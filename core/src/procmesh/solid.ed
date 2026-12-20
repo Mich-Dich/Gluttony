@@ -553,9 +553,9 @@ namespace GLT::procmesh {
     // Every face of `a` clipped by the solid of `b`
     private void clip_tree(mut GLT::procmesh::bsp_tree& a, GLT::procmesh::bsp_tree& b) {
 
-        for (usize i : 0..a.nodes.length()) {
-            std::darray<GLT::procmesh::cut_face> faces = std::take(mut a.nodes[i].faces);
-            a.nodes[i].faces = GLT::procmesh::clip_faces(b, 0, faces);
+        for (mut GLT::procmesh::bsp_node& bsp : a.nodes.as_mut_span()) {
+            std::darray<GLT::procmesh::cut_face> faces = std::take(mut bsp.faces);
+            bsp.faces = GLT::procmesh::clip_faces(b, 0, faces);
         }
     }
 
@@ -693,7 +693,9 @@ namespace GLT::procmesh {
         }
         if (corners == 0) { return std::darray<GLT::procmesh::cut_face>{}; }
         f64 size = cast<f64>(std::math::length(box.max - box.min)).max(1.0e-6);
-        mut GLT::procmesh::weld_table t = GLT::procmesh::weld_table{ .eps = size * 1.0e-6, .cell = size / 32.0 };
+        // cells about as wide as the corners are apart on a surface this size (an edge looks only at its own cells)
+        f64 across = cast::round<f64>(corners).sqrt().clamp(32.0, 512.0);
+        mut GLT::procmesh::weld_table t = GLT::procmesh::weld_table{ .eps = size * 1.0e-6, .cell = size / across };
         mut std::darray<GLT::procmesh::welded_face> welded = default;
         for (GLT::procmesh::cut_face& f : faces) {
             mut GLT::procmesh::welded_face w = GLT::procmesh::welded_face{ .plane = f.plane, .look = f.look, .origin = f.origin };
@@ -704,14 +706,14 @@ namespace GLT::procmesh {
                 w.corners.push(c.clone());
             }
             while (w.ids.length() > 1 && w.ids[0] == w.ids[w.ids.length() - 1]) {
-                _ = w.ids.pop();
-                _ = w.corners.pop();
+                w.ids.pop();
+                w.corners.pop();
             }
             if (w.ids.length() >= 3) { welded.push(move w); }
         }
         // corners on the edges where neighbours have them
-        for (usize fi : 0..welded.length()) {
-            GLT::procmesh::welded_face& f = welded[fi];
+        for (mut GLT::procmesh::welded_face& item : welded.as_mut_span()) {
+            GLT::procmesh::welded_face& f = item;
             mut std::darray<u32> ids = default;
             mut std::darray<GLT::procmesh::cut_corner> cs = default;
             usize n = f.ids.length();
@@ -729,8 +731,8 @@ namespace GLT::procmesh {
                         .u = ca.u + (cb.u - ca.u) * on.0, .v = ca.v + (cb.v - ca.v) * on.0 });
                 }
             }
-            welded[fi].ids = move ids;
-            welded[fi].corners = move cs;
+            item.ids = move ids;
+            item.corners = move cs;
         }
         // which input faces use each place (a corner others use must stay)
         mut std::darray<u32> first_user = default;
@@ -763,8 +765,8 @@ namespace GLT::procmesh {
                 usize n = f.ids.length();
                 for (usize i : 0..n) {
                     u64 key = (cast<u64>(f.ids[i]) << 32) | cast<u64>(f.ids[(i + 1) % n]);
-                    _ = edges.insert(key, 1);
-                    _ = corner_of.insert(f.ids[i], f.corners[i].clone());
+                    edges.insert(key, 1);
+                    corner_of.insert(f.ids[i], f.corners[i].clone());
                 }
             }
             mut std::tree_map<u32, u32> next = default;
@@ -776,7 +778,7 @@ namespace GLT::procmesh {
                 u64 back = (cast<u64>(b) << 32) | cast<u64>(a);
                 if (edges.contains(back)) { continue; }
                 if (next.contains(a)) { simple = false; }
-                _ = next.insert(a, b);
+                next.insert(a, b);
                 outline += 1;
             }
             if (!simple || outline < 3) { continue; }
@@ -870,8 +872,7 @@ namespace GLT::procmesh {
         GLT::procmesh::handle color_at = if (colors) { g.add_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::color_name, 3, white.as_span()) }
             else { GLT::procmesh::handle{} };
         // collider pieces stay collider pieces
-        mut bool colliders = false;
-        for (GLT::procmesh::cut_look& l : looks) { if (l.collider_shape >= 0) { colliders = true; } }
+        bool colliders = looks.any([](GLT::procmesh::cut_look& l) { return l.collider_shape >= 0; });
         mut u32 collider_group = 0;
         mut GLT::procmesh::handle shape_at = GLT::procmesh::handle{};
         mut GLT::procmesh::handle cell_at = GLT::procmesh::handle{};
@@ -908,7 +909,7 @@ namespace GLT::procmesh {
         }
         if (g.point_count() > 0) {
             f32 size = std::math::length(box.max - box.min);
-            _ = GLT::procmesh::fuse(mut g, (size * 1.0e-6).max(1.0e-7));
+            GLT::procmesh::fuse(mut g, (size * 1.0e-6).max(1.0e-7));
         }
         return g;
     }
@@ -1412,6 +1413,30 @@ namespace GLT::procmesh {
     }
 
 
+    // Whether the edges `rim` (corner to corner) make one closed loop, each corner once
+    private bool rim_is_loop(std::span<(usize, usize)> rim) {
+
+        if (rim.length() < 3) { return false; }
+        for (usize i : 0..rim.length()) {
+            for (usize j : (i + 1)..rim.length()) {
+                if (rim[i].0 == rim[j].0) { return false; }
+            }
+        }
+        // from the first corner along the edges back to it, through every edge
+        mut usize at = rim[0].1;
+        mut usize walked = 1;
+        while (at != rim[0].0) {
+            mut bool found = false;
+            for ((usize e0, usize e1) : rim) {
+                if (e0 == at) { at = e1; found = true; break; }
+            }
+            if (!found || walked >= rim.length()) { return false; }
+            walked += 1;
+        }
+        return walked == rim.length();
+    }
+
+
     GLT::procmesh::geometry convex_hull(std::span<std::math::vec3> points) {
 
         mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};
@@ -1436,7 +1461,9 @@ namespace GLT::procmesh {
         }
         f64 scale = std::math::sqrt(far);
         if (scale < 1.0e-9) { return out; }
-        f64 eps = scale * 1.0e-9;
+        // the points come as f32: closer to a face than their precision, they lie on it (a smaller step lets points on
+        // one plane see faces they lie on, and the hull grows faces without end)
+        f64 eps = scale * 1.0e-6;
         f64 ux = px[i1] - px[i0];
         f64 uy = py[i1] - py[i0];
         f64 uz = pz[i1] - pz[i0];
@@ -1522,6 +1549,8 @@ namespace GLT::procmesh {
                     if (!shared) { rim.push((e0, e1)); }
                 }
             }
+            // seen faces that don't make one patch (rounding at its edge): the point counts as inside
+            if (!GLT::procmesh::rim_is_loop(rim.as_span())) { continue; }
             mut std::darray<(usize, usize, usize)> kept = default;
             for (usize f : 0..faces.length()) { if (!sees[f]) { kept.push(faces[f]); } }
             for ((usize e0, usize e1) : rim) { kept.push((e0, e1, p)); }
@@ -1537,7 +1566,7 @@ namespace GLT::procmesh {
                 if (index_of[q] == 0xffffffff) { index_of[q] = out.add_point(points[q]); }
                 tri[k] = index_of[q];
             }
-            _ = out.add_polygon(tri.as_span());
+            out.add_polygon(tri.as_span());
         }
         return out;
     }

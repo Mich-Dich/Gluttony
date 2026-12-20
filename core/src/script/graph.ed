@@ -1,0 +1,1473 @@
+import std;
+import graph::expression;
+import graph::document;
+import graph::library;
+import graph::flow;
+import graph::runtime;
+import inspect::registry;
+import asset::templates;
+import render::scene;
+import world::naming;
+import procmesh::recipe;
+import procmesh::component;
+import input::definition;
+import input::runtime;
+import script::script;
+import physics::body;
+import render::water;
+import render::follow;
+import audio::sound;
+import prefab::prefab;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::script {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The settings of the script graphs' own nodes (graph::settings_of makes the node kinds' settings from them: the
+    // editor gives each the control its type and annotations ask for)
+    private struct find_child_settings {
+
+        @std::ui::tooltip{ .text = "The child's name as the World panel shows it" }
+        std::string                                 name = default;
+    }
+
+    private struct find_entity_settings {
+
+        @std::ui::tooltip{ .text = "The entity's name as the World panel shows it (the first one called so)" }
+        std::string                                 name = default;
+    }
+
+    private struct spawn_settings {
+
+        @std::ui::tooltip{ .text = "The prefab (.gprefab) to make an instance of" }
+        @GLT::graph::assets{ .extensions = "gprefab" }
+        std::string                                 prefab = default;
+        @std::ui::tooltip{ .text = "The new entity's name (empty: the prefab's file name)" }
+        std::string                                 name = default;
+        @std::ui::tooltip{ .text = "Where it goes when no entity is linked to at (m, the world's frame)" }
+        std::math::vec3                             position = default;
+        @std::ui::tooltip{ .text = "Which way it faces when no entity is linked to at (degrees around up)" }
+        @std::ui::range{ .min = -180.0, .max = 180.0 }
+        @std::ui::unit{ .text = "°" }
+        f32                                         yaw = 0.0;
+    }
+
+    private struct mesh_settings {
+
+        @std::ui::tooltip{ .text = "The procedural mesh (.gpgraph, .gpmesh)" }
+        @GLT::graph::assets{ .extensions = "gpgraph gpmesh" }
+        std::string                                 recipe = default;
+        @std::ui::tooltip{ .text = "What the entity collides with: none (its collider stays as it is), box, convex_hull, mesh (its triangles: still bodies only), recipe (the recipe's collider nodes)" }
+        GLT::procmesh::collision_kind               collision = GLT::procmesh::collision_kind::none;
+    }
+
+    private struct get_mesh_settings {
+
+        @std::ui::tooltip{ .text = "A parameter of its recipe whose value to give" }
+        std::string                                 parameter = default;
+    }
+
+    private struct action_settings {
+
+        @std::ui::tooltip{ .text = "The input action (.gaction)" }
+        @GLT::graph::assets{ .extensions = "gaction" }
+        std::string                                 action = default;
+    }
+
+    private struct add_context_settings {
+
+        @std::ui::tooltip{ .text = "The mapping context (.gmapping)" }
+        @GLT::graph::assets{ .extensions = "gmapping" }
+        std::string                                 context = default;
+        @std::ui::tooltip{ .text = "Higher goes first and takes the keys its actions read from the contexts below" }
+        @std::ui::step{ .value = 1.0 }
+        i64                                         priority = 0;
+    }
+
+    private struct remove_context_settings {
+
+        @std::ui::tooltip{ .text = "The mapping context (.gmapping)" }
+        @GLT::graph::assets{ .extensions = "gmapping" }
+        std::string                                 context = default;
+    }
+
+    private struct possess_settings {
+
+        @std::ui::tooltip{ .text = "The local player (0: the first)" }
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        i64                                         player = 0;
+    }
+
+    private struct print_settings {
+
+        @std::ui::tooltip{ .text = "A text, or an expression: \"speed \" + $speed" }
+        std::string                                 text = default;
+    }
+
+    private struct rigid_body_settings {
+
+        @std::ui::tooltip{ .text = "dynamic: the simulation moves it; kinematic: it goes where its transform says and pushes what is in the way; still: it never moves" }
+        GLT::physics::motion                        motion = GLT::physics::motion::dynamic;
+        @std::ui::tooltip{ .text = "0: from the shape's volume at 1000 kg/m³" }
+        @std::ui::range{ .min = 0.0, .max = 100000.0 }
+        @std::ui::unit{ .text = "kg" }
+        f32                                         mass = 0.0;
+        @std::ui::tooltip{ .text = "How fast its moving dies down by itself" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         linear_damping = 0.05;
+        @std::ui::tooltip{ .text = "How fast its turning dies down by itself" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         angular_damping = 0.05;
+        @std::ui::tooltip{ .text = "How far the center of mass is from the shape's middle (m, its own space): low keeps a boat upright" }
+        std::math::vec3                             center_of_mass = default;
+    }
+
+    // Whose axes a force or a torque is along: the world's, or the entity's own (turned with it)
+    private enum push_space : u8 { world, entity }
+
+    private struct force_settings {
+
+        @std::ui::tooltip{ .text = "N along each axis" }
+        std::math::vec3                             force = default;
+        @std::ui::tooltip{ .text = "Where it pushes (m, the entity's own space; empty: at the center of mass)" }
+        @GLT::graph::optional
+        std::math::vec3                             at = default;
+        @std::ui::tooltip{ .text = "Whether the axes are the world's or the entity's own (turned with it)" }
+        GLT::script::push_space                     space = GLT::script::push_space::world;
+    }
+
+    private struct torque_settings {
+
+        @std::ui::tooltip{ .text = "N·m around each axis" }
+        std::math::vec3                             torque = default;
+        @std::ui::tooltip{ .text = "Whether the axes are the world's or the entity's own (turned with it)" }
+        GLT::script::push_space                     space = GLT::script::push_space::world;
+    }
+
+    private struct velocity_settings {
+
+        @std::ui::tooltip{ .text = "A point of it (m, its own space) whose speed to give (empty: its center of mass)" }
+        @GLT::graph::optional
+        std::math::vec3                             at = default;
+    }
+
+    private struct water_depth_settings {
+
+        @std::ui::tooltip{ .text = "The point (m, the entity's own space): a propeller, an intake" }
+        std::math::vec3                             at = default;
+    }
+
+    private struct float_settings {
+
+        @std::ui::tooltip{ .text = "The box's middle (m, the entity's own space)" }
+        std::math::vec3                             center = std::math::vec3::make(0.0, 0.5, 0.0);
+        @std::ui::tooltip{ .text = "The box's size along the entity's x, y and z (m): the hull's length, height and width" }
+        std::math::vec3                             size = std::math::vec3::make(4.0, 1.0, 2.0);
+        @std::ui::tooltip{ .text = "Sensors in each row along the longer side" }
+        @std::ui::range{ .min = 1.0, .max = 32.0 }
+        i64                                         sensors = 4;
+        @std::ui::tooltip{ .text = "How fast the bobbing settles: 1 without overshooting, 0 bobs on" }
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        f32                                         damping = 0.6;
+        @std::ui::tooltip{ .text = "How hard the water holds it back along its longer side (a drag coefficient)" }
+        @std::ui::range{ .min = 0.0, .max = 5.0 }
+        f32                                         drag = 0.15;
+        @std::ui::tooltip{ .text = "The same across it: a keel's grip" }
+        @std::ui::range{ .min = 0.0, .max = 20.0 }
+        f32                                         side_drag = 3.0;
+        @std::ui::tooltip{ .text = "The water's (sea water: 1025)" }
+        @std::ui::range{ .min = 500.0, .max = 1500.0 }
+        @std::ui::unit{ .text = "kg/m³" }
+        f32                                         density = 1025.0;
+    }
+
+    private struct orbit_settings {
+
+        @std::ui::tooltip{ .text = "Around (x) and up and down (y), in mouse units: a look action's value" }
+        std::math::vec2                             turn = default;
+        @std::ui::tooltip{ .text = "Wheel steps: more than 0 closer, less farther" }
+        f32                                         zoom = 0.0;
+    }
+
+    private struct sound_settings {
+
+        @std::ui::tooltip{ .text = "The sound (.gsound; empty: nothing plays)" }
+        @GLT::graph::assets{ .extensions = "gsound" }
+        std::string                                 sound = default;
+        @std::ui::range{ .min = 0.0, .max = 2.0 }
+        f32                                         volume = 1.0;
+        @std::ui::tooltip{ .text = "2: an octave higher" }
+        @std::ui::range{ .min = 0.25, .max = 4.0 }
+        f32                                         pitch = 1.0;
+    }
+
+
+    // What a script graph's own nodes work on: the session's world and the entity running the graph
+    private view struct graph_host {
+
+        mut std::ecs::world&                        world;
+        std::ecs::entity                            self = std::ecs::entity::null();
+
+        // Runs one of the script graph's own nodes (graph::flow calls it)
+        std::result<void, std::string> run_node(mut GLT::graph::node_call& call) mut {
+
+            std::str k = call.kind.as_str();
+            if (k == "self") {
+                call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(this.self)));
+            } else if (k == "find_child") {
+                std::ecs::entity parent = GLT::script::target_of(call, 0, this.self);
+                std::ecs::entity found = if (this.world.alive(parent)) { GLT::script::child_named(this.world, parent, call.setting_text("name").as_str()) }
+                    else { std::ecs::entity::null() };
+                call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(found)));
+            } else if (k == "find_entity") {
+                std::ecs::entity found = GLT::script::entity_named(mut this.world, call.setting_text("name").as_str());
+                call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(found)));
+                call.outputs.push(GLT::graph::value::number(if (this.world.alive(found)) { 1.0 } else { 0.0 }));
+            } else if (k == "spawn_prefab") {
+                std::string path = call.setting_text("prefab");
+                if (path.is_empty()) { return std::error(std::string::from("no prefab picked")); }
+                std::ecs::entity at = GLT::script::target_of(call, 0, std::ecs::entity::null());
+                std::math::vec3 position = GLT::script::vector_setting(call, "position").value_or(std::math::vec3::zero());
+                f32 yaw = GLT::script::number_setting(call, "yaw", 0.0);
+                std::math::mat4x3 place = match (if (this.world.alive(at)) { this.world.find<GLT::render::transform>(at) } else { std::none }) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::trs(position, std::math::quat::rotation_y(std::math::deg(yaw)), std::math::vec3::one()),
+                };
+                std::string wanted = call.setting_text("name");
+                std::string name = if (wanted.is_empty()) { std::string::from(std::filesystem::path::from(path.as_str()).stem()) } else { wanted.clone() };
+                // the instance is built from its prefab before the meshes are synced this pass (prefab::update_instances)
+                std::ecs::entity made = this.world.spawn(GLT::render::transform{ .world = place }, GLT::world::name{ .text = move name },
+                    GLT::prefab::part{ .id = GLT::prefab::root_part },
+                    GLT::prefab::instance{ .prefab = std::asset::ref<GLT::prefab::prefab_asset>::to(std::uuid{}, path.as_str()) });
+                call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(made)));
+            } else if (k == "get_position") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::math::vec3 at = match (this.world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world.c3,
+                    std::none => std::math::vec3::zero(),
+                };
+                std::array<f64, 3> parts = [cast<f64>(at.x), cast<f64>(at.y), cast<f64>(at.z)];
+                call.outputs.push(GLT::graph::value::vector(parts.as_span()));
+            } else if (k == "set_position") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e) || !this.world.has<GLT::render::transform>(e)) { return std::error(std::string::from("the entity has no transform")); }
+                GLT::graph::value& v = call.inputs[1];
+                mut GLT::render::transform& t = this.world.get_mut<GLT::render::transform>(e);
+                t.world.c3 = std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2]));
+            } else if (k == "print") {
+                std::log::info(f"{call.setting_text("text").as_str()}");
+            } else if (k == "add_mapping_context" || k == "remove_mapping_context") {
+                std::string context = call.setting_text("context");
+                if (context.is_empty()) { return std::error(std::string::from("no mapping context")); }
+                if (!this.world.has_resource<GLT::input::players>()) { return std::ok(); }
+                u32 player = GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self));
+                if (k == "add_mapping_context") {
+                    i32 priority = match (call.setting("priority")) {
+                        std::some(v) => cast::saturate<i32>(std::math::round(v.numbers[0])),
+                        std::none => 0,
+                    };
+                    this.world.resource_mut<GLT::input::players>().add_context(player, context.as_str(), priority);
+                } else {
+                    this.world.resource_mut<GLT::input::players>().remove_context(player, context.as_str());
+                }
+            } else if (k == "possess") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::error(std::string::from("the entity isn't there")); }
+                u32 player = match (call.setting("player")) {
+                    std::some(v) => cast::saturate<u32>(std::math::round(v.numbers[0])),
+                    std::none => 0,
+                };
+                // whoever the player controlled before lets go
+                mut std::darray<std::ecs::entity> before = default;
+                this.world.each([mut &before, player](std::ecs::entity other, GLT::input::possessed& p) { if (p.player == player) { before.push(other); } });
+                for (std::ecs::entity other : before) { if (other != e) { this.world.remove<GLT::input::possessed>(other); } }
+                this.world.add(e, GLT::input::possessed{ .player = player });
+            } else if (k == "get_input_action") {
+                std::string action = call.setting_text("action");
+                u32 player = GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self));
+                // an action no context of the player maps (yet): nothing, as a zero vector (it reads as 0 too)
+                GLT::input::action_state state = if (this.world.has_resource<GLT::input::players>()) {
+                    match (this.world.resource<GLT::input::players>().action(player, action.as_str())) {
+                        std::some(a) => a.clone(),
+                        std::none => GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 },
+                    }
+                } else { GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 } };
+                call.outputs.push(GLT::script::action_value(state));
+                call.outputs.push(GLT::graph::value::number(if (state.state == GLT::input::trigger_state::triggered) { 1.0 } else { 0.0 }));
+                call.outputs.push(GLT::graph::value::number(cast<f64>(state.elapsed)));
+            } else if (k == "set_procedural_mesh") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::error(std::string::from("the entity isn't there")); }
+                std::string recipe = call.setting_text("recipe");
+                if (recipe.is_empty()) { return std::error(std::string::from("no recipe")); }
+                mut GLT::procmesh::procedural_mesh wanted = GLT::procmesh::procedural_mesh{ .recipe = move recipe, .when = GLT::procmesh::build_when::live };
+                std::string collision = call.setting_text("collision");
+                wanted.collision = match (std::meta::from_name<GLT::procmesh::collision_kind>(collision.as_str())) {
+                    std::some(c) => c,
+                    std::none => return std::error(std::format(f"collision = {collision.as_str()}: none, box, convex_hull, mesh or recipe")),
+                };
+                // the recipe's parameters: every other setting written or linked, as its value's text
+                for (std::string& name : call.names) {
+                    if (name.as_str() == "recipe" || name.as_str() == "collision") { continue; }
+                    match (call.setting(name.as_str())) {
+                        std::some(v) => wanted.overrides.push(GLT::procmesh::recipe_value{ .name = name.clone(), .text = v.to_text() }),
+                        std::none => {},
+                    }
+                }
+                bool same = match (this.world.find<GLT::procmesh::procedural_mesh>(e)) {
+                    std::some(had) => GLT::script::same_mesh(had, wanted) && had.collision == wanted.collision,
+                    std::none => false,
+                };
+                if (!same) { this.world.add(e, move wanted); }
+            } else if (k == "get_procedural_mesh") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::string name = call.setting_text("parameter");
+                mut std::string recipe = default;
+                mut std::string value = default;
+                mut bool set = false;
+                match (this.world.find<GLT::procmesh::procedural_mesh>(e)) {
+                    std::some(mesh) => {
+                        recipe = mesh.recipe.clone();
+                        for (GLT::procmesh::recipe_value& v : mesh.overrides) {
+                            if (!name.is_empty() && v.name == name) {
+                                value = v.text.clone();
+                                set = true;
+                            }
+                        }
+                    },
+                    std::none => {},
+                }
+                bool ready = match (this.world.find<GLT::procmesh::procedural_mesh_state>(e)) {
+                    std::some(state) => state.applied != 0 && state.problem.is_empty(),
+                    std::none => false,
+                };
+                call.outputs.push(GLT::graph::value::of_text(recipe.as_str()));
+                call.outputs.push(GLT::graph::value::number(if (ready) { 1.0 } else { 0.0 }));
+                call.outputs.push(if (set) { GLT::script::plain(value.as_str(), false) } else { GLT::graph::value::of_text("") });
+                call.outputs.push(GLT::graph::value::number(if (set) { 1.0 } else { 0.0 }));
+            } else if (k == "get_axes") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::math::mat4x3 m = match (this.world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::identity(),
+                };
+                call.outputs.push(GLT::script::vector_value(GLT::script::unit_or(m.c0, std::math::vec3::make(1.0, 0.0, 0.0))));
+                call.outputs.push(GLT::script::vector_value(GLT::script::unit_or(m.c1, std::math::vec3::make(0.0, 1.0, 0.0))));
+                call.outputs.push(GLT::script::vector_value(GLT::script::unit_or(m.c2, std::math::vec3::make(0.0, 0.0, 1.0))));
+            } else if (k == "set_rigid_body") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::error(std::string::from("the entity isn't there")); }
+                std::string motion = call.setting_text("motion");
+                mut GLT::physics::rigid_body wanted = match (this.world.find<GLT::physics::rigid_body>(e)) {
+                    std::some(had) => had.clone(),
+                    std::none => GLT::physics::rigid_body{},
+                };
+                wanted.motion = match (std::meta::from_name<GLT::physics::motion>(motion.as_str())) {
+                    std::some(m) => m,
+                    std::none => return std::error(std::format(f"motion = {motion.as_str()}: dynamic or kinematic")),
+                };
+                wanted.mass = GLT::script::number_setting(call, "mass", 0.0).max(0.0);
+                wanted.linear_damping = GLT::script::number_setting(call, "linear_damping", 0.05).clamp(0.0, 1.0);
+                wanted.angular_damping = GLT::script::number_setting(call, "angular_damping", 0.05).clamp(0.0, 1.0);
+                wanted.center_of_mass_offset = GLT::script::vector_setting(call, "center_of_mass").value_or(std::math::vec3::zero());
+                bool same = match (this.world.find<GLT::physics::rigid_body>(e)) {
+                    std::some(had) => had == wanted,
+                    std::none => false,
+                };
+                if (!same) { this.world.add(e, move wanted); }
+            } else if (k == "get_velocity") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                match (GLT::script::body_of(this.world, e)) {
+                    std::some(state) => {
+                        std::math::vec3 moving = match (GLT::script::vector_setting(call, "at")) {
+                            std::some(at) => GLT::physics::velocity_at(state, GLT::script::world_point(state, at)),
+                            std::none => state.linear,
+                        };
+                        std::math::vec3 local = std::math::vec3::make(
+                            std::math::dot(moving, state.rotation * std::math::vec3::make(1.0, 0.0, 0.0)),
+                            std::math::dot(moving, state.rotation * std::math::vec3::make(0.0, 1.0, 0.0)),
+                            std::math::dot(moving, state.rotation * std::math::vec3::make(0.0, 0.0, 1.0)));
+                        call.outputs.push(GLT::script::vector_value(moving));
+                        call.outputs.push(GLT::script::vector_value(local));
+                        call.outputs.push(GLT::script::vector_value(state.angular));
+                        call.outputs.push(GLT::graph::value::number(cast<f64>(std::math::length(moving))));
+                    },
+                    std::none => {
+                        for (usize i : 0..3) { call.outputs.push(GLT::script::vector_value(std::math::vec3::zero())); }
+                        call.outputs.push(GLT::graph::value::number(0.0));
+                    },
+                }
+            } else if (k == "add_force" || k == "add_torque") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::string space = call.setting_text("space");
+                if (space.as_str() != "world" && space.as_str() != "entity") {
+                    return std::error(std::format(f"space = {space.as_str()}: world or entity"));
+                }
+                bool torque = k == "add_torque";
+                std::math::vec3 amount = GLT::script::vector_setting(call, if (torque) { "torque" } else { "force" }).value_or(std::math::vec3::zero());
+                match (GLT::script::body_of(this.world, e)) {
+                    std::some(state) => {
+                        std::math::vec3 turned = if (space.as_str() == "entity") { state.rotation * amount } else { amount };
+                        std::option<std::math::vec3> at = if (torque) { std::none } else { GLT::script::vector_setting(call, "at") };
+                        GLT::script::push_body(mut this.world, match (at) {
+                            std::some(p) => GLT::script::graph_push{ .body = e, .kind = 0, .amount = turned, .at = GLT::script::world_point(state, p) },
+                            std::none => GLT::script::graph_push{ .body = e, .kind = if (torque) { 2 } else { 1 }, .amount = turned },
+                        });
+                    },
+                    std::none => {},                    // no body (yet): nothing to push
+                }
+            } else if (k == "water_depth") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::math::vec3 local = GLT::script::vector_setting(call, "at").value_or(std::math::vec3::zero());
+                std::math::vec3<f64> at = match (GLT::script::body_of(this.world, e)) {
+                    std::some(state) => GLT::script::world_point(state, local),
+                    std::none => match (this.world.find<GLT::render::transform>(e)) {
+                        std::some(t) => (t.world.c0 * local.x + t.world.c1 * local.y + t.world.c2 * local.z + t.world.c3).to<f64>(),
+                        std::none => local.to<f64>(),
+                    },
+                };
+                match (GLT::script::surface_over(this.world, at)) {
+                    std::some(surface) => {
+                        f64 depth = surface - at.y;
+                        call.outputs.push(GLT::graph::value::number(depth));
+                        call.outputs.push(GLT::graph::value::number(if (depth > 0.0) { 1.0 } else { 0.0 }));
+                        call.outputs.push(GLT::graph::value::number(surface));
+                    },
+                    std::none => {
+                        call.outputs.push(GLT::graph::value::number(0.0));
+                        call.outputs.push(GLT::graph::value::number(0.0));
+                        call.outputs.push(GLT::graph::value::number(0.0));
+                    },
+                }
+            } else if (k == "float_on_water") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                f32 wet = GLT::script::float_body(mut this.world, e, call);
+                call.outputs.push(GLT::graph::value::number(cast<f64>(wet)));
+            } else if (k == "orbit_camera") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::ok(); }
+                std::math::vec3 turn = match (call.setting("turn")) {
+                    std::some(v) => if (v.is_text() || v.is_container()) { std::math::vec3::zero() }
+                        else { std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), 0.0) },
+                    std::none => std::math::vec3::zero(),
+                };
+                f32 steps = GLT::script::number_setting(call, "zoom", 0.0);
+                f32 zoom = if (steps > 0.0) { 0.87 } else if (steps < 0.0) { 1.15 } else { 1.0 };
+                std::darray<std::ecs::entity> booms = GLT::script::orbited_booms(mut this.world, e);
+                for (std::ecs::entity boom : booms) {
+                    f32 speed = this.world.get<GLT::render::camera_boom>(boom).orbit_speed;
+                    GLT::render::orbit_boom(mut this.world, boom, -turn.x * speed, turn.y * speed, zoom);
+                }
+            } else if (k == "play_sound") {
+                std::string sound = call.setting_text("sound");
+                if (sound.is_empty()) { return std::ok(); }
+                GLT::audio::play_sound wanted = GLT::audio::play_sound{ .sound = sound.clone(),
+                    .volume = GLT::script::number_setting(call, "volume", 1.0).max(0.0),
+                    .pitch = GLT::script::number_setting(call, "pitch", 1.0).max(0.01) };
+                if (!this.world.has_resource<GLT::script::graph_sounds>()) { this.world.set_resource(GLT::script::graph_sounds{}); }
+                this.world.resource_mut<GLT::script::graph_sounds>().sounds.push(move wanted);
+            } else {
+                return std::error(std::format(f"script graphs have no node {k}"));
+            }
+            return std::ok();
+        }
+    }
+
+
+    // Runs the on_physics_step lines of the script graphs before every fixed step of the physics: the bodies as they
+    // are before the step, the nodes' pushes given to the simulation after the lines ran
+    private class graph_step_hook : GLT::physics::step_hook {
+
+        void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
+
+            if (!world.has_resource<GLT::script::graph_files>()) { return; }
+            mut GLT::script::graph_files files = std::take(mut world.resource_mut<GLT::script::graph_files>());
+            mut std::darray<std::ecs::entity> who = default;
+            for (std::map_entry<std::ecs::entity, GLT::script::script_graph_state> entry : files.runs.entries()) {
+                if (!entry.value.problem.is_empty() || !world.alive(entry.key)) { continue; }
+                bool has_lines = match (files.files.get(entry.value.graph)) {
+                    std::some(file) => !GLT::graph::entries_of(file.doc, "on_physics_step").is_empty(),
+                    std::none => false,
+                };
+                if (has_lines) { who.push(entry.key); }
+            }
+            if (who.is_empty()) {
+                world.resource_mut<GLT::script::graph_files>() = move files;
+                return;
+            }
+            // the bodies as they are now, for the nodes that read them
+            mut GLT::script::graph_physics_step step = GLT::script::graph_physics_step{ .active = true };
+            mut std::darray<std::ecs::entity> bodies = default;
+            world.each([mut &bodies](std::ecs::entity e, GLT::physics::rigid_body& b) { bodies.push(e); });
+            for (std::ecs::entity e : bodies) {
+                match (simulation.state_of(e)) {
+                    std::some(s) => { step.states.insert(e, s); },
+                    std::none => {},
+                }
+            }
+            world.set_resource(move step);
+            for (std::ecs::entity e : who) {
+                mut GLT::script::script_graph_state state = match (files.runs.get(e)) {
+                    std::some(s) => s.clone(),
+                    std::none => continue,
+                };
+                GLT::script::graph_file& file = match (files.files.get(state.graph)) {
+                    std::some(f) => f,
+                    std::none => continue,
+                };
+                mut std::darray<GLT::graph::value> given = default;
+                given.push(GLT::graph::value::number(cast<f64>(seconds)));
+                state.problem = match (state.code) {
+                    std::some(c) => GLT::script::run_compiled(mut world, e, c, mut state.flow, GLT::script::physics_event, seconds, move given),
+                    std::none => GLT::script::run_event(mut world, e, file.doc, files.library, mut state.flow, "on_physics_step", move given),
+                };
+                if (!state.problem.is_empty()) { std::log::warn(f"script graph {state.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+                files.runs.insert(e, move state);
+            }
+            mut GLT::script::graph_physics_step done = std::take(mut world.resource_mut<GLT::script::graph_physics_step>());
+            for (GLT::script::graph_push& p : done.pushes) { GLT::script::apply_push(mut simulation, p); }
+            world.resource_mut<GLT::script::graph_files>() = move files;
+        }
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The player that controls `e` (its possessed component); else player 0
+    private u32 player_for(std::ecs::world& world, std::ecs::entity e) {
+
+        return if (world.alive(e)) { GLT::input::player_of(world, e).value_or(0) } else { 0 };
+    }
+
+
+    // An input action's value as a graph value: a number for digital (1 or 0) and axis1, a vector for axis2 and axis3
+    private GLT::graph::value action_value(GLT::input::action_state& state) {
+
+        return match (state.value_type) {
+            GLT::input::value_type::digital => GLT::graph::value::number(if (state.state == GLT::input::trigger_state::triggered) { 1.0 } else { 0.0 }),
+            GLT::input::value_type::axis1 => GLT::graph::value::number(cast<f64>(state.value.x)),
+            GLT::input::value_type::axis2 => {
+                std::array<f64, 2> parts = [cast<f64>(state.value.x), cast<f64>(state.value.y)];
+                GLT::graph::value::vector(parts.as_span())
+            },
+            GLT::input::value_type::axis3 => {
+                std::array<f64, 3> parts = [cast<f64>(state.value.x), cast<f64>(state.value.y), cast<f64>(state.value.z)];
+                GLT::graph::value::vector(parts.as_span())
+            },
+        };
+    }
+
+
+    // A node kind of script graphs
+    private GLT::graph::node_kind kind_of(std::str name, std::str title, std::str category, std::str description) {
+
+        return GLT::graph::node_kind{ .name = std::string::from(name), .title = std::string::from(title), .category = std::string::from(category),
+            .description = std::string::from(description) };
+    }
+
+
+    // A pin
+    private GLT::graph::pin pin_of(std::str name, std::str value_type, std::str tooltip) {
+
+        return GLT::graph::pin{ .name = std::string::from(name), .value_type = std::string::from(value_type), .tooltip = std::string::from(tooltip) };
+    }
+
+
+    // A file's size and time as one number (0: it isn't there)
+    private u64 stamp_of(std::filesystem::path file) {
+
+        match (std::filesystem::info(file)) {
+            std::ok(i) => return GLT::graph::key_of_text(std::format(f"{i.size} {i.modified.unix_nanoseconds()}").as_str()) | 1,
+            std::error(_) => return 0,
+        }
+    }
+
+
+    // The entity a node works on: what is linked into its input `at`, else the entity running the graph
+    private std::ecs::entity target_of(GLT::graph::node_call& call, usize at, std::ecs::entity self) {
+
+        if (at < call.linked.length() && call.linked[at]) { return GLT::script::entity_of(call.inputs[at].handle); }
+        return self;
+    }
+
+
+    // The first entity below `e` (children, then theirs) called `name`
+    // The first entity of the world called `name` (null when none is)
+    private std::ecs::entity entity_named(mut std::ecs::world& world, std::str name) {
+
+        mut std::ecs::entity found = std::ecs::entity::null();
+        world.each([mut &found, name](std::ecs::entity e, GLT::world::name& n) {
+            if (found.is_null() && n.text.as_str() == name) { found = e; }
+        });
+        return found;
+    }
+
+
+    private std::ecs::entity child_named(std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        mut std::darray<std::ecs::entity> open = default;
+        for (std::ecs::entity c : world.children_of(e)) { open.push(c); }
+        mut usize at = 0;
+        while (at < open.length()) {
+            std::ecs::entity c = open[at];
+            at += 1;
+            match (world.find<GLT::world::name>(c)) {
+                std::some(n) => { if (n.text.as_str() == name) { return c; } },
+                std::none => {},
+            }
+            for (std::ecs::entity k : world.children_of(c)) { open.push(k); }
+        }
+        return std::ecs::entity::null();
+    }
+
+
+    // Setting `name` as a vector (its first three numbers); none when it isn't a number or a vector ("" not written)
+    private std::option<std::math::vec3> vector_setting(GLT::graph::node_call& call, std::str name) {
+
+        return match (call.setting(name)) {
+            std::some(v) => if (v.is_text() || v.is_container()) { std::none } else {
+                std::some(std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2])))
+            },
+            std::none => std::none,
+        };
+    }
+
+
+    // Setting `name` as a number; `fallback` when it isn't one
+    private f32 number_setting(GLT::graph::node_call& call, std::str name, f32 fallback) {
+
+        return match (call.setting(name)) {
+            std::some(v) => if (v.is_text() || v.is_container()) { fallback } else { cast::round<f32>(v.numbers[0]) },
+            std::none => fallback,
+        };
+    }
+
+
+    // A vector as a graph value
+    private GLT::graph::value vector_value(std::math::vec3 v) {
+
+        std::array<f64, 3> parts = [cast<f64>(v.x), cast<f64>(v.y), cast<f64>(v.z)];
+        return GLT::graph::value::vector(parts.as_span());
+    }
+
+
+    // `v` made one long; `fallback` when it has no length
+    private std::math::vec3 unit_or(std::math::vec3 v, std::math::vec3 fallback) {
+
+        return if (std::math::length(v) > 1e-6) { std::math::normalize(v) } else { fallback };
+    }
+
+
+    // The point `at` of the entity's own space in the world, for a body in `state`
+    private std::math::vec3<f64> world_point(GLT::physics::body_state& state, std::math::vec3 at) {
+
+        return state.position + (state.rotation * at).to<f64>();
+    }
+
+
+    // How `e`'s body is: inside on_physics_step as it was before the step, else as the simulation has it now; none
+    // without a body or a physics plugin
+    private std::option<GLT::physics::body_state> body_of(std::ecs::world& world, std::ecs::entity e) {
+
+        if (world.has_resource<GLT::script::graph_physics_step>()) {
+            GLT::script::graph_physics_step& step = world.resource<GLT::script::graph_physics_step>();
+            if (step.active) {
+                return match (step.states.get(e)) {
+                    std::some(s) => std::some(s.clone()),
+                    std::none => std::none,
+                };
+            }
+        }
+        return match (GLT::physics::find(world)) {
+            std::some(sim) => sim.state_of(e),
+            std::none => std::none,
+        };
+    }
+
+
+    // Gives a push to the simulation: kept for after the lines inside on_physics_step, at once otherwise
+    private void push_body(mut std::ecs::world& world, GLT::script::graph_push push) {
+
+        if (world.has_resource<GLT::script::graph_physics_step>() && world.resource<GLT::script::graph_physics_step>().active) {
+            world.resource_mut<GLT::script::graph_physics_step>().pushes.push(push);
+            return;
+        }
+        match (GLT::physics::find_mut(mut world)) {
+            std::some(sim) => GLT::script::apply_push(mut sim, push),
+            std::none => {},
+        }
+    }
+
+
+    private void apply_push(mut GLT::physics::simulation& simulation, GLT::script::graph_push& push) {
+
+        if (push.kind == 0) { simulation.add_force_at(push.body, push.amount, push.at); }
+        else if (push.kind == 1) { simulation.add_force(push.body, push.amount); }
+        else { simulation.add_torque(push.body, push.amount); }
+    }
+
+
+    // The world height of the water's surface over the world point `at`; none without water
+    private std::option<f64> surface_over(std::ecs::world& world, std::math::vec3<f64> at) {
+
+        if (!world.has_resource<GLT::render::water_volumes>()) { return std::none; }
+        GLT::render::water_volumes& waters = world.resource<GLT::render::water_volumes>();
+        return match (GLT::render::water_near(waters, at.x, at.z)) {
+            std::some(i) => std::some(waters.volumes[i].center.y + GLT::render::water_height(waters.volumes[i], at.x, at.z)),
+            std::none => std::none,
+        };
+    }
+
+
+    // float_on_water's pushes on `e`'s body: sensors in two rows under a box of the entity's own space (`center`,
+    // `size`), along its longer side, each carrying the water a column of its share of the box's floor pushes away (as
+    // deep as it is under, up to the box's height), held against bobbing (`damping`) and against moving through the
+    // water (`drag` along the box's longer side, `side_drag` across it). The share of the sensors under water
+    private f32 float_body(mut std::ecs::world& world, std::ecs::entity e, GLT::graph::node_call& call) {
+
+        GLT::physics::body_state state = match (GLT::script::body_of(world, e)) {
+            std::some(s) => s,
+            std::none => return 0.0,
+        };
+        if (state.mass <= 0.0 || !world.has_resource<GLT::render::water_volumes>()) { return 0.0; }
+        std::math::vec3 center = GLT::script::vector_setting(call, "center").value_or(std::math::vec3::zero());
+        std::math::vec3 raw = GLT::script::vector_setting(call, "size").value_or(std::math::vec3::make(4.0, 1.0, 2.0));
+        std::math::vec3 size = std::math::vec3::make(raw.x.max(0.01), raw.y.max(0.01), raw.z.max(0.01));
+        u32 along = cast::saturate<u32>(std::math::round(cast<f64>(GLT::script::number_setting(call, "sensors", 4.0)))).clamp(1, 32);
+        f32 density = GLT::script::number_setting(call, "density", 1025.0).max(1.0);
+        f32 damping = GLT::script::number_setting(call, "damping", 0.6).max(0.0);
+        f32 drag = GLT::script::number_setting(call, "drag", 0.15).max(0.0);
+        f32 side_drag = GLT::script::number_setting(call, "side_drag", 3.0).max(0.0);
+        f32 gravity = 9.81;
+        bool long_x = size.x >= size.z;
+        f32 count = cast::round<f32>(along * 2);
+        f32 area = size.x * size.z / count;
+        f32 stiffness = density * gravity * area;
+        f32 settle = 2.0 * damping * std::math::sqrt(stiffness * state.mass / count);
+        std::math::vec3 axis = state.rotation * (if (long_x) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 0.0, 1.0) });
+        std::math::vec3 ahead = GLT::script::unit_or(std::math::vec3::make(axis.x, 0.0, axis.z), std::math::vec3::make(1.0, 0.0, 0.0));
+        mut u32 under = 0;
+        std::array<f32, 2> sides = [-0.5, 0.5];
+        for (u32 i : 0..along) {
+            f32 t = (cast::round<f32>(i) + 0.5) / cast::round<f32>(along) - 0.5;
+            for (f32 side : sides) {
+                std::math::vec3 local = center + if (long_x) { std::math::vec3::make(t * size.x, -0.5 * size.y, side * size.z) }
+                    else { std::math::vec3::make(side * size.x, -0.5 * size.y, t * size.z) };
+                std::math::vec3<f64> at = GLT::script::world_point(state, local);
+                f64 surface = match (GLT::script::surface_over(world, at)) {
+                    std::some(h) => h,
+                    std::none => continue,
+                };
+                f32 depth = cast::round<f32>(surface - at.y);
+                if (depth <= 0.0) { continue; }
+                under += 1;
+                f32 deep = depth.min(size.y);
+                f32 wet = (deep / size.y).clamp(0.0, 1.0);
+                std::math::vec3 moving = GLT::physics::velocity_at(state, at);
+                f32 lift = density * gravity * area * deep;
+                f32 hold = -settle * moving.y * (wet * 4.0).min(1.0);
+                std::math::vec3 sliding = std::math::vec3::make(moving.x, 0.0, moving.z);
+                f32 forward = std::math::dot(sliding, ahead);
+                std::math::vec3 across = sliding - ahead * forward;
+                std::math::vec3 slow = (ahead * (drag * forward * std::math::abs(forward)) + across * (side_drag * std::math::length(across)))
+                    * (-0.5 * density * area * wet);
+                GLT::script::push_body(mut world, GLT::script::graph_push{ .body = e, .kind = 0,
+                    .amount = std::math::vec3::make(0.0, lift + hold, 0.0) + slow, .at = at });
+            }
+        }
+        return cast::round<f32>(under) / count;
+    }
+
+
+    // The camera booms below `top` that the player may orbit
+    private std::darray<std::ecs::entity> orbited_booms(mut std::ecs::world& world, std::ecs::entity top) {
+
+        mut std::darray<std::ecs::entity> booms = default;
+        world.each_descendant(top, [mut &booms, &world](std::ecs::entity d) {
+            match (world.find<GLT::render::camera_boom>(d)) {
+                std::some(b) => { if (b.user_orbit) { booms.push(d); } },
+                std::none => {},
+            }
+        });
+        return booms;
+    }
+
+
+    // Whether two procedural meshes ask for the same build
+    private bool same_mesh(GLT::procmesh::procedural_mesh& a, GLT::procmesh::procedural_mesh& b) {
+
+        if (a.recipe != b.recipe || a.when != b.when || a.overrides.length() != b.overrides.length()) { return false; }
+        for (usize i : 0..a.overrides.length()) {
+            if (a.overrides[i].name != b.overrides[i].name || a.overrides[i].text != b.overrides[i].text) { return false; }
+        }
+        return true;
+    }
+
+
+    // The document of the graph at `path`, read again when its file changed (checked once a pass); none when it doesn't
+    // read (the problem kept in its file)
+    private void refresh_file(mut GLT::script::graph_files& files, std::str path) {
+
+        std::string key = std::string::from(path);
+        std::filesystem::path file = files.root / path;
+        u64 stamp = GLT::script::stamp_of(file.clone());
+        match (files.files.get(key)) {
+            std::some(known) => { if (known.stamp == stamp) { return; } },
+            std::none => {},
+        }
+        mut GLT::script::graph_file made = GLT::script::graph_file{ .stamp = stamp };
+        match (std::filesystem::read_text(file)) {
+            std::ok(text) => {
+                made.key = GLT::script::graph_text_key(text.as_str());
+                match (GLT::graph::read_document(text.as_str())) {
+                    std::ok(doc) => {
+                        std::darray<GLT::graph::finding> found = GLT::graph::check(doc, files.library);
+                        if (!found.is_empty()) { made.problem = std::format(f"node {found[0].node}: {found[0].message.as_str()}"); }
+                        made.doc = move doc;
+                    },
+                    std::error(p) => { made.problem = std::format(f"line {p.line}: {p.message.as_str()}"); },
+                }
+            },
+            std::error(_) => { made.problem = std::string::from("the file can't be read"); },
+        }
+        files.files.insert(move key, move made);
+    }
+
+
+    // Runs `code`'s `event` (0: on_start, 1: on_update, input_event: an input action's) for `e`, the event giving
+    // `given`; the problem when it stops
+    private std::string run_compiled(mut std::ecs::world& world, std::ecs::entity e, GLT::script::graph_code& code, mut GLT::graph::flow_state& flow,
+        u32 event, f32 seconds, std::darray<GLT::graph::value> given) {
+
+        mut GLT::script::graph_frame frame = GLT::script::graph_frame{ .world = world, .self = e, .state = flow, .seconds = seconds, .given = move given };
+        match ((code.run)(mut frame, event)) {
+            std::ok(_) => return std::string{},
+            std::error(why) => return why.clone(),
+        }
+    }
+
+
+    // Runs the entries of kind `event` of `doc` for `e`; the problem when one stops
+    private std::string run_event(mut std::ecs::world& world, std::ecs::entity e, GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& flow, std::str event, std::darray<GLT::graph::value> given) {
+
+        for (u64 entry : GLT::graph::entries_of(doc, event)) {
+            mut GLT::script::graph_host host = GLT::script::graph_host{ .world = world, .self = e };
+            match (GLT::graph::run_from(doc, lib, mut flow, entry, given.clone(), mut host)) {
+                std::ok(_) => {},
+                std::error(p) => return std::format(f"node {p.node}: {p.message.as_str()}"),
+            }
+        }
+        return std::string{};
+    }
+
+    // Runs the lines of `doc`'s on_input_action nodes for what happened to their actions this pass (the player
+    // controlling `e`, else player 0): compiled when `code` is there; the problem when one stops
+    private std::string run_input_events(mut std::ecs::world& world, std::ecs::entity e, GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& flow, std::option<GLT::script::graph_code>& code, f32 seconds) {
+
+        if (!world.has_resource<GLT::input::players>()) { return std::string{}; }
+        // what happened, in the order Unreal fires it, and the step output each goes on with
+        std::array<GLT::input::action_event, 5> order = [GLT::input::action_event::started, GLT::input::action_event::ongoing,
+            GLT::input::action_event::triggered, GLT::input::action_event::completed, GLT::input::action_event::canceled];
+        std::array<u32, 5> outs = [1, 2, 0, 4, 3];
+        for (u64 node : GLT::graph::entries_of(doc, "on_input_action")) {
+            std::string action = match (doc.setting(node, "action")) {
+                std::some(t) => GLT::script::plain(t.as_str(), true).text.clone(),
+                std::none => continue,
+            };
+            u32 player = GLT::script::player_for(world, e);
+            GLT::input::action_state state = match (world.resource<GLT::input::players>().action(player, action.as_str())) {
+                std::some(a) => a.clone(),
+                std::none => continue,
+            };
+            if (state.events == 0) { continue; }
+            for (usize k : 0..5) {
+                if (!state.happened(order[k]) || doc.step_from(node, outs[k]).is_none()) { continue; }
+                mut std::darray<GLT::graph::value> given = default;
+                given.push(GLT::script::action_value(state));
+                given.push(GLT::graph::value::number(cast<f64>(state.elapsed)));
+                given.push(GLT::graph::value::number(cast<f64>(state.triggered_seconds)));
+                std::string problem = match (code) {
+                    std::some(c) => GLT::script::run_compiled(mut world, e, c, mut flow, GLT::script::input_event(node, outs[k]), seconds, move given),
+                    std::none => {
+                        mut GLT::script::graph_host host = GLT::script::graph_host{ .world = world, .self = e };
+                        match (GLT::graph::run_from_step(doc, lib, mut flow, node, outs[k], move given, mut host)) {
+                            std::ok(_) => std::string{},
+                            std::error(p) => std::format(f"node {p.node}: {p.message.as_str()}"),
+                        }
+                    },
+                };
+                if (!problem.is_empty() || !world.alive(e)) { return problem; }
+            }
+        }
+        return std::string{};
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // A field's kind as a graph type's text
+    private std::static_str field_type_text(GLT::script::field_kind kind) {
+
+        if (kind == GLT::script::field_kind::number) { return "f32"; }
+        if (kind == GLT::script::field_kind::integer) { return "i64"; }
+        if (kind == GLT::script::field_kind::boolean) { return "bool"; }
+        if (kind == GLT::script::field_kind::vec2) { return "vec2<f32>"; }
+        if (kind == GLT::script::field_kind::vec3) { return "vec3<f32>"; }
+        if (kind == GLT::script::field_kind::vec4) { return "vec4<f32>"; }
+        if (kind == GLT::script::field_kind::text) { return "string"; }
+        if (kind == GLT::script::field_kind::entity) { return "entity"; }
+        return "any";
+    }
+
+
+    // An enum field's alternatives as a parameter's choices: "a b c" (none: "")
+    private std::string choices_text(std::span<std::string> choices) {
+
+        mut std::string out = default;
+        for (std::string& c : choices) {
+            if (!out.is_empty()) { out.push_str(" "); }
+            out.push_str(c.as_str());
+        }
+        return out;
+    }
+
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::graph::library script_library() {
+
+        mut GLT::graph::library lib = GLT::graph::library{ .rules = GLT::graph::graph_rules{
+            .kind = std::string::from("script"), .extension = std::string::from(GLT::script::graph_extension), .block = std::string::from("script"),
+            .categories = std::darray<std::string>::from([std::string::from("Events"), std::string::from("Flow"), std::string::from("Values"),
+                std::string::from("Variables"), std::string::from("Entities"), std::string::from("Input"), std::string::from("Physics"),
+                std::string::from("Camera"), std::string::from("Meshes"), std::string::from("Audio"), std::string::from("Debug")]) } };
+        GLT::graph::add_value_types(mut lib);
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("vec2<f32>"), .color = 0xD4A94A });
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("vec3<f32>"), .color = 0xE0B84F });
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("entity"), .color = 0x5DA9E9 });
+        GLT::graph::add_flow_nodes(mut lib);
+        lib.rules.reroute = std::string::from("reroute");
+        mut GLT::graph::node_kind reroute = GLT::script::kind_of("reroute", "Reroute", "Flow", "A dot a link or the step line goes through, to lead it where it reads best");
+        reroute.dot = true;
+        reroute.step_in = true;
+        reroute.step_outs.push(std::string{});
+        reroute.inputs.push(GLT::graph::pin{ .name = std::string::from("value") });
+        reroute.outputs.push(GLT::graph::pin{ .name = std::string::from("value") });
+        lib.add(move reroute);
+
+        mut GLT::graph::node_kind start = GLT::script::kind_of("on_start", "On start", "Events", "Runs once when the entity starts running the graph");
+        start.entry = true;
+        start.unique = true;
+        start.step_outs.push(std::string::from("then"));
+        lib.add(move start);
+
+        mut GLT::graph::node_kind update = GLT::script::kind_of("on_update", "On update", "Events", "Runs every pass while the game runs");
+        update.entry = true;
+        update.step_outs.push(std::string::from("then"));
+        update.outputs.push(GLT::script::pin_of("seconds", "f32", "This pass's simulated seconds"));
+        lib.add(move update);
+
+        mut GLT::graph::node_kind physics_step = GLT::script::kind_of("on_physics_step", "On physics step", "Events",
+            "Runs before every fixed step of the physics while the game runs: forces pushed here act all through the step (thrust, floating, springs)");
+        physics_step.entry = true;
+        physics_step.step_outs.push(std::string::from("then"));
+        physics_step.outputs.push(GLT::script::pin_of("seconds", "f32", "The step's seconds"));
+        lib.add(move physics_step);
+
+        mut GLT::graph::node_kind self = GLT::script::kind_of("self", "Self", "Entities", "The entity running the graph");
+        self.outputs.push(GLT::script::pin_of("entity", "entity", "The entity running the graph"));
+        lib.add(move self);
+
+        mut GLT::graph::node_kind child = GLT::script::kind_of("find_child", "Find child", "Entities", "The first entity below one (children, then theirs) with a name");
+        child.settings = GLT::graph::settings_of<GLT::script::find_child_settings>();
+        child.inputs.push(GLT::script::pin_of("parent", "entity", "Where to look (nothing linked: the entity running the graph)"));
+        child.outputs.push(GLT::script::pin_of("entity", "entity", "The child (none when there is no such child)"));
+        lib.add(move child);
+
+        mut GLT::graph::node_kind get_position = GLT::script::kind_of("get_position", "Get position", "Entities", "Where an entity is (in its region's frame)");
+        get_position.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        get_position.outputs.push(GLT::script::pin_of("position", "vec3<f32>", ""));
+        lib.add(move get_position);
+
+        mut GLT::graph::node_kind set_position = GLT::script::kind_of("set_position", "Set position", "Entities", "Moves an entity (in its region's frame)");
+        set_position.step_in = true;
+        set_position.step_outs.push(std::string::from("then"));
+        set_position.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        set_position.inputs.push(GLT::script::pin_of("position", "vec3<f32>", "Where it goes"));
+        lib.add(move set_position);
+
+        mut GLT::graph::node_kind find_entity = GLT::script::kind_of("find_entity", "Find entity", "Entities",
+            "The first entity of the world with a name: a marker placed in the world (Player start), a door, a camera");
+        find_entity.settings = GLT::graph::settings_of<GLT::script::find_entity_settings>();
+        find_entity.outputs.push(GLT::script::pin_of("entity", "entity", "It (none when no entity is called so)"));
+        find_entity.outputs.push(GLT::script::pin_of("found", "bool", "Whether one is"));
+        lib.add(move find_entity);
+
+        mut GLT::graph::node_kind spawn = GLT::script::kind_of("spawn_prefab", "Spawn prefab", "Entities",
+            "Makes an instance of a prefab in the world: where the entity linked to at is and facing as it does, else at the position; it is built from the prefab before this pass's meshes, and goes when the game stops");
+        spawn.step_in = true;
+        spawn.step_outs.push(std::string::from("then"));
+        spawn.inputs.push(GLT::script::pin_of("at", "entity", "Where it goes (nothing linked: the position and yaw)"));
+        spawn.settings = GLT::graph::settings_of<GLT::script::spawn_settings>();
+        spawn.outputs.push(GLT::script::pin_of("entity", "entity", "The new instance (its root)"));
+        lib.add(move spawn);
+
+        mut GLT::graph::node_kind axes = GLT::script::kind_of("get_axes", "Get axes", "Entities",
+            "Which way an entity's own x, y and z point in the world (one long each): turned with it");
+        axes.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        axes.outputs.push(GLT::script::pin_of("x", "vec3<f32>", "Its x axis"));
+        axes.outputs.push(GLT::script::pin_of("y", "vec3<f32>", "Its y axis (up when it stands level)"));
+        axes.outputs.push(GLT::script::pin_of("z", "vec3<f32>", "Its z axis"));
+        lib.add(move axes);
+
+        mut GLT::graph::node_kind body = GLT::script::kind_of("set_rigid_body", "Set rigid body", "Physics",
+            "Makes an entity with a collider move with the physics (or changes how): its mass, how its moving and turning die down, where its center of mass is");
+        body.settings = GLT::graph::settings_of<GLT::script::rigid_body_settings>();
+        body.step_in = true;
+        body.step_outs.push(std::string::from("then"));
+        body.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        lib.add(move body);
+
+        std::array<std::static_str, 2> pushes = ["add_force", "add_torque"];
+        for (std::static_str name : pushes) {
+            bool torque = name == "add_torque";
+            mut GLT::graph::node_kind push = if (torque) {
+                GLT::script::kind_of(name, "Add torque", "Physics", "Turns an entity's body (in on_physics_step it acts all through the step, elsewhere during the next one only)")
+            } else {
+                GLT::script::kind_of(name, "Add force", "Physics",
+                    "Pushes an entity's body, at a point of it when one is given (then it turns it too); in on_physics_step it acts all through the step, elsewhere during the next one only")
+            };
+            push.settings = if (torque) { GLT::graph::settings_of<GLT::script::torque_settings>() } else { GLT::graph::settings_of<GLT::script::force_settings>() };
+            push.step_in = true;
+            push.step_outs.push(std::string::from("then"));
+            push.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+            lib.add(move push);
+        }
+
+        mut GLT::graph::node_kind velocity = GLT::script::kind_of("get_velocity", "Get velocity", "Physics",
+            "How fast an entity's body moves and turns (nothing without a body)");
+        velocity.settings = GLT::graph::settings_of<GLT::script::velocity_settings>();
+        velocity.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        velocity.outputs.push(GLT::script::pin_of("velocity", "vec3<f32>", "m/s in the world"));
+        velocity.outputs.push(GLT::script::pin_of("local", "vec3<f32>", "m/s along its own x, y and z"));
+        velocity.outputs.push(GLT::script::pin_of("angular", "vec3<f32>", "rad/s around the world's axes"));
+        velocity.outputs.push(GLT::script::pin_of("speed", "f32", "m/s"));
+        lib.add(move velocity);
+
+        mut GLT::graph::node_kind depth = GLT::script::kind_of("water_depth", "Water depth", "Physics",
+            "How deep a point of an entity is under the water's surface (negative above it; 0 without water)");
+        depth.settings = GLT::graph::settings_of<GLT::script::water_depth_settings>();
+        depth.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        depth.outputs.push(GLT::script::pin_of("depth", "f32", "m under the surface"));
+        depth.outputs.push(GLT::script::pin_of("under", "bool", "Whether it is under water"));
+        depth.outputs.push(GLT::script::pin_of("surface", "f32", "The surface's height there (world)"));
+        lib.add(move depth);
+
+        mut GLT::graph::node_kind floats = GLT::script::kind_of("float_on_water", "Float on water", "Physics",
+            "Floats an entity's body on the water as a box: sensors in two rows under it carry it, damp its bobbing and hold it against moving through the water (along its longer side easily, across it hard); in on_physics_step");
+        floats.settings = GLT::graph::settings_of<GLT::script::float_settings>();
+        floats.step_in = true;
+        floats.step_outs.push(std::string::from("then"));
+        floats.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        floats.outputs.push(GLT::script::pin_of("wet", "f32", "The share of the sensors under water, 0 to 1"));
+        lib.add(move floats);
+
+        mut GLT::graph::node_kind orbit = GLT::script::kind_of("orbit_camera", "Orbit camera", "Camera",
+            "Turns and zooms the camera booms below an entity that the player may orbit (user_orbit), each by its orbit speed");
+        orbit.settings = GLT::graph::settings_of<GLT::script::orbit_settings>();
+        orbit.step_in = true;
+        orbit.step_outs.push(std::string::from("then"));
+        orbit.inputs.push(GLT::script::pin_of("entity", "entity", "Whose booms (nothing linked: the entity running the graph)"));
+        lib.add(move orbit);
+
+        mut GLT::graph::node_kind sound = GLT::script::kind_of("play_sound", "Play sound", "Audio", "Plays a sound once (the audio plugin plays it)");
+        sound.settings = GLT::graph::settings_of<GLT::script::sound_settings>();
+        sound.step_in = true;
+        sound.step_outs.push(std::string::from("then"));
+        lib.add(move sound);
+
+        mut GLT::graph::node_kind get_mesh = GLT::script::kind_of("get_procedural_mesh", "Get procedural mesh", "Meshes",
+            "An entity's procedural mesh: its recipe, whether its mesh is built, and the value set for one of its parameters");
+        get_mesh.settings = GLT::graph::settings_of<GLT::script::get_mesh_settings>();
+        get_mesh.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        get_mesh.outputs.push(GLT::script::pin_of("recipe", "string", "The recipe (empty: it has no procedural mesh)"));
+        get_mesh.outputs.push(GLT::script::pin_of("ready", "bool", "Its mesh is built and shown"));
+        get_mesh.outputs.push(GLT::script::pin_of("value", GLT::graph::any_type, "The parameter's value set on the entity"));
+        get_mesh.outputs.push(GLT::script::pin_of("set", "bool", "Whether the entity sets it (else the recipe's own value counts)"));
+        lib.add(move get_mesh);
+
+        mut GLT::graph::node_kind mesh = GLT::script::kind_of("set_procedural_mesh", "Set procedural mesh", "Meshes",
+            "Puts a procedural mesh on an entity: the recipe and the values of its parameters (each a setting of its name). It is built in the background, and built again when a value changes; the old mesh shows meanwhile");
+        mesh.settings = GLT::graph::settings_of<GLT::script::mesh_settings>();
+        mesh.step_in = true;
+        mesh.step_outs.push(std::string::from("then"));
+        mesh.inputs.push(GLT::script::pin_of("entity", "entity", "Which entity gets it (nothing linked: the entity running the graph)"));
+        mesh.open_settings = true;
+        lib.add(move mesh);
+
+        mut GLT::graph::node_kind on_action = GLT::script::kind_of("on_input_action", "On input action", "Input",
+            "Runs when an input action of the player that controls the entity changes: each way on for what happened this pass");
+        on_action.settings = GLT::graph::settings_of<GLT::script::action_settings>();
+        on_action.entry = true;
+        std::array<std::static_str, 5> ways = ["triggered", "started", "ongoing", "canceled", "completed"];
+        for (std::static_str w : ways) { on_action.step_outs.push(std::string::from(w)); }
+        on_action.outputs.push(GLT::script::pin_of("value", GLT::graph::any_type, "Its value: a number for digital (1 or 0) and axis1 actions, a vector for axis2 and axis3"));
+        on_action.outputs.push(GLT::script::pin_of("elapsed", "f32", "Seconds since it started"));
+        on_action.outputs.push(GLT::script::pin_of("triggered_seconds", "f32", "Seconds it has been triggered"));
+        lib.add(move on_action);
+
+        mut GLT::graph::node_kind get_action = GLT::script::kind_of("get_input_action", "Get input action", "Input",
+            "An input action of the player that controls an entity, as it is this pass");
+        get_action.settings = GLT::graph::settings_of<GLT::script::action_settings>();
+        get_action.inputs.push(GLT::script::pin_of("entity", "entity", "Whose player (nothing linked: the entity running the graph)"));
+        get_action.outputs.push(GLT::script::pin_of("value", GLT::graph::any_type, "Its value: a number for digital (1 or 0) and axis1 actions, a vector for axis2 and axis3 (no context maps it: a zero vector)"));
+        get_action.outputs.push(GLT::script::pin_of("triggered", "bool", "Whether it is triggered"));
+        get_action.outputs.push(GLT::script::pin_of("elapsed", "f32", "Seconds since it started"));
+        lib.add(move get_action);
+
+        std::array<std::static_str, 2> context_nodes = ["add_mapping_context", "remove_mapping_context"];
+        for (std::static_str name : context_nodes) {
+            bool adds = name == "add_mapping_context";
+            mut GLT::graph::node_kind context = if (adds) {
+                GLT::script::kind_of(name, "Add mapping context", "Input", "Turns a mapping context on for the player that controls an entity: its keys lead to its actions from now on")
+            } else {
+                GLT::script::kind_of(name, "Remove mapping context", "Input", "Turns a mapping context off for the player that controls an entity")
+            };
+            context.settings = if (adds) { GLT::graph::settings_of<GLT::script::add_context_settings>() } else { GLT::graph::settings_of<GLT::script::remove_context_settings>() };
+            context.step_in = true;
+            context.step_outs.push(std::string::from("then"));
+            context.inputs.push(GLT::script::pin_of("entity", "entity", "Whose player (nothing linked: the entity running the graph; no player controls it: player 0)"));
+            lib.add(move context);
+        }
+
+        mut GLT::graph::node_kind possess = GLT::script::kind_of("possess", "Possess", "Input",
+            "A local player controls an entity from now on (what it controlled before it lets go): the entity's graphs get that player's input actions");
+        possess.settings = GLT::graph::settings_of<GLT::script::possess_settings>();
+        possess.step_in = true;
+        possess.step_outs.push(std::string::from("then"));
+        possess.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        lib.add(move possess);
+
+        mut GLT::graph::node_kind print = GLT::script::kind_of("print", "Print", "Debug", "Writes a text to the log");
+        print.settings = GLT::graph::settings_of<GLT::script::print_settings>();
+        print.step_in = true;
+        print.step_outs.push(std::string::from("then"));
+        lib.add(move print);
+        return lib;
+    }
+
+
+    std::darray<GLT::graph::parameter> recipe_parameters(std::filesystem::path& root, std::str recipe, GLT::procmesh::generator_registry& generators) {
+
+        mut std::darray<GLT::graph::parameter> out = default;
+        if (recipe.is_empty()) { return out; }
+        std::string text = match (std::filesystem::read_text(root.clone() / recipe)) {
+            std::ok(t) => move t,
+            std::error(_) => return out,
+        };
+        if (!recipe.ends_with(".gpmesh")) {
+            match (GLT::graph::read_document(text.as_str())) {
+                std::ok(doc) => { out = doc.parameters.clone(); },
+                std::error(_) => {},
+            }
+            return out;
+        }
+        GLT::procmesh::recipe_asset asset = match (GLT::procmesh::parse_recipe(text.as_str())) {
+            std::ok(a) => move a,
+            std::error(_) => return out,
+        };
+        match (generators.find(asset.generator.as_str())) {
+            std::some(table) => {
+                std::darray<GLT::script::field_value> defaults = (table.defaults)();
+                for (GLT::script::field_info& f : table.parameters) {
+                    if (!f.editable) { continue; }
+                    mut std::string written = default;
+                    for (GLT::script::field_value& v : defaults) {
+                        if (v.name == f.name) { written = GLT::procmesh::text_of(v).value_or(std::string{}); }
+                    }
+                    for (GLT::procmesh::recipe_value& v : asset.values) {
+                        if (v.name == f.name) { written = v.text.clone(); }
+                    }
+                    out.push(GLT::graph::parameter{ .name = f.name.clone(), .value_type = std::string::from(GLT::script::field_type_text(f.kind)),
+                        .text = move written, .min = f.min, .max = f.max, .step = f.step, .tooltip = f.tooltip.clone(),
+                        .choices = GLT::script::choices_text(f.choices.as_span()) });
+                }
+            },
+            std::none => {
+                // the code isn't loaded: the values the recipe sets, as texts
+                for (GLT::procmesh::recipe_value& v : asset.values) {
+                    out.push(GLT::graph::parameter{ .name = v.name.clone(), .value_type = std::string::from("any"), .text = v.text.clone() });
+                }
+            },
+        }
+        return out;
+    }
+
+
+    void register_script_graphs(mut std::ecs::world& world) {
+
+        world.register_component<GLT::script::script_graph>();
+    }
+
+
+    void run_script_graphs(mut std::ecs::world& world, std::filesystem::path content, GLT::script::registry& registry, f32 seconds, bool running) {
+
+        if (!world.has_resource<GLT::script::graph_files>()) {
+            if (world.count_with<GLT::script::script_graph>() == 0) { return; }
+            world.set_resource(GLT::script::graph_files{ .root = move content, .library = GLT::script::script_library() });
+        }
+        if (!running) {
+            // the runs end; they start again when the game runs
+            if (!world.resource<GLT::script::graph_files>().runs.is_empty()) {
+                world.resource_mut<GLT::script::graph_files>().runs = std::hash_map<std::ecs::entity, GLT::script::script_graph_state>{};
+            }
+            if (world.resource<GLT::script::graph_files>().hooked) {
+                world.resource_mut<GLT::script::graph_files>().hooked = false;
+                GLT::physics::remove_step_hook(mut world, GLT::script::physics_hook_name);
+            }
+            return;
+        }
+        if (!world.resource<GLT::script::graph_files>().hooked) {
+            world.resource_mut<GLT::script::graph_files>().hooked = true;
+            GLT::physics::add_step_hook(mut world, GLT::script::physics_hook_name, std::unique_ptr<GLT::script::graph_step_hook>::make(GLT::script::graph_step_hook{}));
+        }
+        mut std::darray<std::ecs::entity> running_ones = default;
+        mut std::darray<GLT::script::script_graph> wanted = default;
+        world.each([mut &running_ones, mut &wanted](std::ecs::entity e, GLT::script::script_graph& g) {
+            running_ones.push(e);
+            wanted.push(g.clone());
+        });
+        // the files read again when they changed (each once a pass)
+        mut GLT::script::graph_files files = std::take(mut world.resource_mut<GLT::script::graph_files>());
+        mut std::darray<std::string> looked = default;
+        for (GLT::script::script_graph& g : wanted) {
+            if (g.graph.is_empty() || looked.contains(g.graph)) { continue; }
+            looked.push(g.graph.clone());
+            GLT::script::refresh_file(mut files, g.graph.as_str());
+        }
+        for (usize i : 0..running_ones.length()) {
+            std::ecs::entity e = running_ones[i];
+            GLT::script::script_graph& g = wanted[i];
+            if (!world.alive(e) || g.graph.is_empty()) { continue; }
+            GLT::script::graph_file& file = match (files.files.get(g.graph)) {
+                std::some(f) => f,
+                std::none => continue,
+            };
+            mut GLT::script::script_graph_state state = match (files.runs.get(e)) {
+                std::some(s) => s.clone(),
+                std::none => GLT::script::script_graph_state{},
+            };
+            // its compiled code, when the game code has it for this text of the file
+            std::option<GLT::script::graph_code> code = match (registry.find_graph(g.graph.as_str())) {
+                std::some(c) => if (c.key == file.key) { std::some(c.clone()) } else { std::none },
+                std::none => std::none,
+            };
+            bool fresh = state.graph != g.graph || state.stamp != file.stamp || state.compiled != code.is_some();
+            if (fresh) {
+                // (again) from the start: another graph, its file changed, or its compiled code came or went
+                state = GLT::script::script_graph_state{ .graph = g.graph.clone(), .stamp = file.stamp, .problem = file.problem.clone(),
+                    .compiled = code.is_some(), .code = code.clone() };
+                if (!file.problem.is_empty()) {
+                    std::log::warn(f"script graph {g.graph.as_str()}: {file.problem.as_str()}");
+                } else {
+                    state.flow = GLT::graph::flow_state::start(file.doc, g.values.as_span());
+                    state.problem = match (code) {
+                        std::some(c) => GLT::script::run_compiled(mut world, e, c, mut state.flow, 0, 0.0, std::darray<GLT::graph::value>{}),
+                        std::none => GLT::script::run_event(mut world, e, file.doc, files.library, mut state.flow, "on_start", std::darray<GLT::graph::value>{}),
+                    };
+                    if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+                }
+            }
+            if (state.problem.is_empty() && world.alive(e)) {
+                state.problem = match (code) {
+                    std::some(c) => GLT::script::run_compiled(mut world, e, c, mut state.flow, 1, seconds, std::darray<GLT::graph::value>{}),
+                    std::none => {
+                        mut std::darray<GLT::graph::value> given = default;
+                        given.push(GLT::graph::value::number(cast<f64>(seconds)));
+                        GLT::script::run_event(mut world, e, file.doc, files.library, mut state.flow, "on_update", move given)
+                    },
+                };
+                if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+            }
+            if (state.problem.is_empty() && world.alive(e)) {
+                state.problem = GLT::script::run_input_events(mut world, e, file.doc, files.library, mut state.flow, code, seconds);
+                if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+            }
+            if (world.alive(e)) { files.runs.insert(e, move state); }
+        }
+        // the runs of entities that are gone or run no graph now
+        mut std::darray<std::ecs::entity> ended = default;
+        for (std::map_entry<std::ecs::entity, GLT::script::script_graph_state> entry : files.runs.entries()) {
+            if (!running_ones.contains(entry.key) || !world.alive(entry.key)) { ended.push(entry.key); }
+        }
+        for (std::ecs::entity e : ended) { files.runs.remove(e); }
+        world.resource_mut<GLT::script::graph_files>() = move files;
+    }
+
+
+    void post_graph_sounds(mut std::ecs::world& world, mut std::event::router& events) {
+
+        if (!world.has_resource<GLT::script::graph_sounds>()) { return; }
+        std::darray<GLT::audio::play_sound> sounds = std::take(mut world.resource_mut<GLT::script::graph_sounds>().sounds);
+        for (GLT::audio::play_sound& sound : sounds) { events.post(sound.clone()); }
+    }
+
+
+    u64 graph_text_key(std::str text) {
+
+        return GLT::graph::key_of_text(text) | 1;
+    }
+
+
+    u32 input_event(u64 node, u32 out) { return 2 + cast::truncate<u32>(node) * 8 + out; }
+
+
+    std::result<void, std::string> run_node(mut GLT::script::graph_frame& f, mut GLT::graph::node_call& call) {
+
+        if (GLT::graph::is_flow_node(call.kind.as_str())) {
+            match (GLT::graph::run_flow_node(mut f.state, mut call)) {
+                std::ok(_) => return std::ok(),
+                std::error(p) => return std::error(std::format(f"node {p.node}: {p.message.as_str()}")),
+            }
+        }
+        mut GLT::script::graph_host host = GLT::script::graph_host{ .world = f.world, .self = f.self };
+        match (host.run_node(mut call)) {
+            std::ok(_) => return std::ok(),
+            std::error(why) => return std::error(std::format(f"node {call.node}: {why.as_str()}")),
+        }
+    }
+
+
+    std::result<void, std::string> count_run(mut GLT::script::graph_frame& f) {
+
+        f.state.runs += 1;
+        if (f.state.runs > f.state.limit) { return std::error(std::format(f"more than {f.state.limit} node runs: a loop that doesn't end")); }
+        return std::ok();
+    }
+
+
+    std::result<GLT::graph::value, std::string> value_named(GLT::script::graph_frame& f, std::str name) {
+
+        std::string key = std::string::from(name);
+        match (f.state.variables.get(key)) {
+            std::some(v) => return std::ok(v.clone()),
+            std::none => {},
+        }
+        match (f.state.parameters.get(key)) {
+            std::some(v) => return std::ok(v.clone()),
+            std::none => return std::error(std::format(f"there is no ${name}")),
+        }
+    }
+
+
+    std::result<GLT::graph::value, std::string> step_output(GLT::script::graph_frame& f, u64 node, usize k) {
+
+        match (f.state.outputs.get(node)) {
+            std::some(given) => {
+                if (k < given.length()) { return std::ok(given[k].clone()); }
+                return std::error(std::format(f"node {node} gave no output {k}"));
+            },
+            std::none => return std::error(std::format(f"node {node} hasn't run yet: a value from a step node comes after the line ran it")),
+        }
+    }
+
+
+    std::result<GLT::graph::value, std::string> output_of(std::darray<GLT::graph::value> outputs, usize k) {
+
+        if (k < outputs.length()) { return std::ok(outputs[k].clone()); }
+        return std::error(std::format(f"no output {k}"));
+    }
+
+
+    std::result<GLT::graph::value, std::string> part_of(GLT::graph::value v, std::str part) {
+
+        usize at = if (part == "x") { 0 } else if (part == "y") { 1 } else if (part == "z") { 2 } else if (part == "w") { 3 } else { 99 };
+        if (at < cast<usize>(v.width)) { return std::ok(GLT::graph::value::number(v.numbers[at])); }
+        return std::error(std::format(f"a link takes part {part}, which its value hasn't got"));
+    }
+
+
+    GLT::graph::value with_part(GLT::graph::value v, std::str part, GLT::graph::value p) {
+
+        mut GLT::graph::value out = move v;
+        usize at = if (part == "x") { 0 } else if (part == "y") { 1 } else if (part == "z") { 2 } else if (part == "w") { 3 } else { 99 };
+        if (at > 3) { return out; }
+        out.numbers[at] = p.numbers[0];
+        if (out.width < cast::truncate<u32>(at + 1)) { out.width = cast::truncate<u32>(at + 1); }
+        return out;
+    }
+
+
+    GLT::graph::value plain(std::str text, bool is_text) {
+
+        match (GLT::graph::read_plain(text)) {
+            std::some(v) => return if (is_text && !v.is_text()) { GLT::graph::value::of_text(text) } else { v.clone() },
+            std::none => return GLT::graph::value::of_text(GLT::graph::unquoted(text).as_str()),
+        }
+    }
+
+
+    u64 entity_handle(std::ecs::entity e) {
+
+        if (e.is_null()) { return 0; }
+        return ((cast<u64>(e.generation) << 32) | cast<u64>(e.index)) + 1;
+    }
+
+
+    std::ecs::entity entity_of(u64 handle) {
+
+        if (handle == 0) { return std::ecs::entity::null(); }
+        u64 packed = handle - 1;
+        return std::ecs::entity{ .index = cast::truncate<u32>(packed), .generation = cast::truncate<u32>(packed >> 32) };
+    }
+
+
+    void register_script_graph_templates(mut GLT::asset::template_registry& templates) {
+
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Script graph"),
+            .extension = std::string::from(GLT::script::graph_extension),
+            .note = std::string::from("Game logic as nodes: put it on an entity with a Script graph component"),
+            .category = std::string::from("Code"),
+            .color = 0x5DA9E9,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                mut GLT::graph::document doc = GLT::graph::document{
+                    .header = std::string::from("// A script graph: double-click it to edit its nodes\n"),
+                };
+                u64 start = doc.add_node("on_start", std::math::vec2::make(0.0, 0.0));
+                u64 say = doc.add_node("print", std::math::vec2::make(260.0, 0.0));
+                doc.set_setting(say, "text", "\"started\"");
+                _ = doc.connect_step(start, 0, say);
+                if (std::filesystem::write_text(std::filesystem::path::from(file), GLT::graph::write_document(doc).as_str()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

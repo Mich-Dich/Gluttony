@@ -82,7 +82,6 @@ namespace terrain {
 
     @std::plugin_entry
     class terrain_entry : GLT::api::module {
-    public:
 
         static terrain_entry make() { return terrain_entry{}; }
 
@@ -111,7 +110,7 @@ namespace terrain {
             if (demo && ctx.copy_of.is_none()) {
                 mut bool has_field = false;
                 ctx.world.each([mut &has_field](std::ecs::entity e, terrain::field& f) { has_field = true; });
-                if (!has_field) { _ = ctx.world.spawn(GLT::render::transform{}, terrain::field{}); }
+                if (!has_field) { ctx.world.spawn(GLT::render::transform{}, terrain::field{}); }
             }
         }
 
@@ -127,7 +126,7 @@ namespace terrain {
                 if (!ctx.world.alive(entry.key) || !ctx.world.has<terrain::field>(entry.key)) { gone.push(entry.key); }
             }
             for (std::ecs::entity e : gone) {
-                _ = state.fields.remove(e);
+                state.fields.remove(e);
                 if (ctx.world.alive(e)) {
                     ctx.world.remove<GLT::render::geometry>(e);
                     ctx.world.remove<GLT::render::material>(e);
@@ -147,15 +146,14 @@ namespace terrain {
                 };
                 if (current) { continue; }
                 terrain::make(mut ctx.world, e, f);
-                _ = state.fields.insert(e, f);
+                state.fields.insert(e, f);
             }
             ctx.world.set_resource(move state);
         }
 
 
-        void on_session_end(mut GLT::api::session_context& ctx) mut override { _ = ctx.world.take_resource<terrain::made_fields>(); }
+        void on_session_end(mut GLT::api::session_context& ctx) mut override { ctx.world.take_resource<terrain::made_fields>(); }
 
-    private:
         bool                                                            demo = false;           // GLT_TERRAIN_DEMO=1
     }
 

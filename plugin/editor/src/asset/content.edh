@@ -1,5 +1,6 @@
 
 import std;
+import engine::inspect::registry;
 
 
 
@@ -176,6 +177,13 @@ namespace GLT::editor {
         std::darray<std::string>                    dragged_more = default;    // dragged with it (several picked)
         std::ui::vec2                               drag_from = default;
         bool                                        dragging = false;
+        // The item let go outside the browser (content-relative), where and when (the clock): an asset field of the
+        // Inspector under it takes it
+        std::string                                 dropped = default;
+        std::ui::vec2                               dropped_at = default;
+        f64                                         dropped_clock = -1.0;
+        // What the asset pickers (GLT::inspect::pick_asset) see of the browser: refresh_view each frame
+        GLT::inspect::content_view                  view = default;
         // The import dialog while shown, and the folder it opens in next
         std::option<std::windowing::file_dialog>    import_dialog = std::none;
         std::string                                 import_from = default;
@@ -225,6 +233,10 @@ namespace GLT::editor {
 
         // The content-relative path of `path` (root or a path below it), "" for root itself
         std::string relative(std::str path);
+
+        // The asset pickers' view brought up to date: the content folder, the item dragged now and where the cursor is
+        // (`cursor`), the item let go in the last quarter second (`clock`: the editor's) unless a picker took it
+        void refresh_view(std::ui::vec2 cursor, f64 clock) mut;
 
         // A path in `folder` for a new item called `name` (with `extension`, "" for a folder) that is free: "New
         // folder", else "New folder 2", "New folder 3", ...

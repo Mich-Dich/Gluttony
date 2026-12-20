@@ -123,7 +123,7 @@ namespace forward_plus {
                 u32 start = free[i].start;
                 free[i].start += count;
                 free[i].count -= count;
-                if (free[i].count == 0) { _ = free.remove(i); }
+                if (free[i].count == 0) { free.remove(i); }
                 return std::some(start);
             }
         }
@@ -140,11 +140,11 @@ namespace forward_plus {
         free.insert(at, r);
         if (at + 1 < free.length() && free[at].start + free[at].count == free[at + 1].start) {
             free[at].count += free[at + 1].count;
-            _ = free.remove(at + 1);
+            free.remove(at + 1);
         }
         if (at > 0 && free[at - 1].start + free[at - 1].count == free[at].start) {
             free[at - 1].count += free[at].count;
-            _ = free.remove(at);
+            free.remove(at);
         }
     }
 
@@ -508,7 +508,7 @@ namespace forward_plus {
                 mut forward_plus::pool_chunk& chunk = s.pools[f.pool].chunks[f.chunk];
                 forward_plus::give_range(mut chunk.free_vertices, f.vertices);
                 forward_plus::give_range(mut chunk.free_indices, f.indices);
-                _ = s.freed.swap_remove(i);
+                s.freed.swap_remove(i);
             } else {
                 i += 1;
             }
@@ -653,7 +653,7 @@ namespace forward_plus {
             .shadow = move shadow_pipeline,
             .shadow_clipped = move clipped_pipeline
         });
-        _ = s.pipeline_of.insert(id, s.pipelines.length() - 1);
+        s.pipeline_of.insert(id, s.pipelines.length() - 1);
         return std::ok(s.pipelines.length() - 1);
     }
 

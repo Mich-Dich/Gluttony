@@ -84,14 +84,14 @@ namespace GLT::settings {
         GLT::settings::window                       window = GLT::settings::window::game;
         std::darray<u8>                             value = default;
         u64                                         version = 1;            // grows with every change
-        // draws the value (the std::ui::immediate::scope and the entry by address) and writes it back when edited
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> draw;
+        // draws the value (the std::ui::immediate::scope and the entry as std::any_mut) and writes it back when edited
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut)> draw;
         // the kept fields, in order
         std::darray<GLT::settings::field_about>     fields = default;
         // the value's lines for the file
-        std::fn_ptr<std::string(std::raw_ptr<u8>)> to_text;
-        // reads the file's lines (a std::hash_map<std::string, std::string> of key and value, by address) into the value
-        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>)> from_text;
+        std::fn_ptr<std::string(std::any_ref)> to_text;
+        // reads the file's lines (a std::hash_map<std::string, std::string> of key and value, as std::any_ref) into the value
+        std::fn_ptr<void(std::any_mut, std::any_ref)> from_text;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -106,7 +106,6 @@ namespace GLT::settings {
 
     // Every registered settings struct, in the order they came
     class settings_registry {
-    public:
 
         static GLT::settings::settings_registry make();
 

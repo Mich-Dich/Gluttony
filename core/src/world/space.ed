@@ -50,6 +50,7 @@ namespace GLT::world {
         world.register_component<GLT::world::member>();
         world.register_component<GLT::world::observer>();
         world.register_component<GLT::world::world_entity>();
+        world.register_component<GLT::world::region_grid>();
     }
 
 
@@ -193,7 +194,6 @@ namespace GLT::world {
 
 
     class world_map {
-    public:
 
         static GLT::world::world_map make() { return GLT::world::world_map{}; }
 
@@ -334,7 +334,6 @@ namespace GLT::world {
 
 
     class view_space {
-    public:
 
         static GLT::world::view_space of_camera(mut std::ecs::world& world) {
 
@@ -393,7 +392,6 @@ namespace GLT::world {
 
         std::math::vec3 relative_point(GLT::world::world_point point) { return (point - from).to<f32>(); }
 
-    private:
         GLT::world::world_point                     from = default;
         std::darray<std::math::mat4x3<f64>>         regions = default;  // per region: its frame relative to the eye
     }

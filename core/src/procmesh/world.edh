@@ -127,7 +127,7 @@ namespace GLT::procmesh {
 
 
     // The world around an entity when its build started (world space), and where the entity is
-    struct world_view : unsafe std::sendable, unsafe std::shareable {
+    struct world_view {
 
         std::math::mat4x3                           placement = std::math::mat4x3::identity();
         std::math::mat4x3                           inverse = std::math::mat4x3::identity();
@@ -225,7 +225,6 @@ namespace GLT::procmesh {
     // ctx.world: the queries of a recipe that looks around (see the top of this file). Points and directions are in
     // the entity's own space
     class world_access {
-    public:
 
         // An access to `view`; `tracing` keeps what each query did (query_trace) for the editor
         static GLT::procmesh::world_access make(std::shared_ptr<GLT::procmesh::world_view> view, bool tracing);

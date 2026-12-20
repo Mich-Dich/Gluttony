@@ -85,7 +85,6 @@ namespace audio_plugin {
 
     @std::plugin_entry
     class audio_plugin_entry : GLT::api::module {
-    public:
 
         static audio_plugin_entry make() { return audio_plugin_entry{}; }
 
@@ -167,12 +166,12 @@ namespace audio_plugin {
 
             match (mut output) {
                 std::some(p) => {
-                    for (usize i : 0..sessions.length()) {
-                        if (sessions[i].session.index != ctx.session.index || sessions[i].session.generation != ctx.session.generation) {
+                    for (mut audio_plugin::session_requests& session : sessions.as_mut_span()) {
+                        if (session.session.index != ctx.session.index || session.session.generation != ctx.session.generation) {
                             continue;
                         }
-                        while (sessions[i].plays.next() is std::some(request)) { this.start(mut p, mut ctx.services.assets, move request); }
-                        while (sessions[i].stops.next() is std::some(request)) { p.stop(request); }
+                        while (session.plays.next() is std::some(request)) { this.start(mut p, mut ctx.services.assets, move request); }
+                        while (session.stops.next() is std::some(request)) { p.stop(request); }
                     }
                 },
                 std::none => {},
@@ -185,14 +184,13 @@ namespace audio_plugin {
             mut usize i = 0;
             while (i < sessions.length()) {
                 if (sessions[i].session.index == ctx.session.index && sessions[i].session.generation == ctx.session.generation) {
-                    _ = sessions.swap_remove(i);
+                    sessions.swap_remove(i);
                 } else {
                     i += 1;
                 }
             }
         }
 
-    private:
         bool                                                            verbose = false;    // GLT_AUDIO_VERBOSE=1
         std::option<std::audio::system>                                 system = std::none;
         std::option<audio_plugin::player>                               output = std::none;

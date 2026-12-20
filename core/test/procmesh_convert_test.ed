@@ -265,6 +265,15 @@ std::option<std::string> pasted(implicit compile_time std::call_site where) {
 }
 
 
+// `asset` without its start node: it doesn't convert
+GLT::procmesh::graph_asset broken_graph(GLT::procmesh::graph_asset& asset) {
+
+    mut GLT::procmesh::graph_asset out = asset.clone();
+    out.nodes.retain([](GLT::procmesh::graph_node& n) -> bool { return n.kind.as_str() != GLT::procmesh::start_node; });
+    return out;
+}
+
+
 // The graph's geometry and the converted generator's, with `values` set on both
 void compare(GLT::procmesh::generator_registry& registry, GLT::procmesh::graph_asset& asset, std::span<GLT::procmesh::recipe_value> given) {
 
@@ -321,6 +330,41 @@ i32 main() {
     set.push(GLT::procmesh::recipe_value{ .name = std::string::from("lift"), .text = std::string::from("(0.1, 0.37, 0)") });
     set.push(GLT::procmesh::recipe_value{ .name = std::string::from("stone"), .text = std::string::from("\"test:brick\"") });
     compare(registry, asset, set.as_span());
+
+    // as the game build writes it: in game::graphs, marked with the graph's path and its key (what the world finds it by)
+    run_time check (GLT::procmesh::graph_mesh_name("boat/deck/winch.gpgraph").as_str() == "boat_deck_winch_mesh"
+        && GLT::procmesh::graph_mesh_name("world/Big Isle.gterrain").as_str() == "world_big_isle_terrain") else "the names of compiled graphs";
+    mut GLT::procmesh::convert_settings for_game = GLT::procmesh::convert_settings{ .engine = std::string{}, .source = std::string::from("towns/castle.gpgraph"),
+        .space = std::string::from("game::graphs"), .graph = std::string::from("towns/castle.gpgraph") };
+    GLT::procmesh::edax_recipe compiled = GLT::procmesh::graph_to_edax(asset, registry, "towns_castle_mesh", for_game).expect("it converts");
+    u64 key = GLT::procmesh::graph_key(asset);
+    std::string marked = std::format(f".graph = \"towns/castle.gpgraph\", .graph_key = 0x{key:016x}");
+    run_time check (compiled.header.as_str().contains(marked.as_str()) && compiled.header.as_str().contains("namespace game::graphs {")
+        && compiled.body.as_str().contains("namespace game::graphs {")) else "the graph's path and key on the generator";
+
+    // write_graph_meshes: what converts written once, what doesn't told, what it wrote for a graph that is gone removed
+    std::filesystem::path root = std::filesystem::temp_dir() / "glt_procmesh_convert_test";
+    _ = std::filesystem::remove_all(root.clone());
+    std::filesystem::path content = root.clone() / "content";
+    std::filesystem::path src = root.clone() / "src";
+    _ = std::filesystem::create_directories(content.clone() / "towns");
+    _ = std::filesystem::write_text(content.clone() / "towns" / "castle.gpgraph", GLT::procmesh::write_graph(asset).as_str());
+    _ = std::filesystem::write_text(content.clone() / "towns" / "broken.gpgraph", GLT::procmesh::write_graph(broken_graph(asset)).as_str());
+    mut std::darray<std::string> problems = default;
+    usize first = GLT::procmesh::write_graph_meshes(content.clone(), src.clone(), registry, mut problems);
+    run_time check (first == 2 && problems.length() == 1 && problems[0].as_str().starts_with("towns/broken.gpgraph: "))
+        else f"the castle written and the broken graph told ({first} files, {problems.length()} problems)";
+    std::filesystem::path mesh = src.clone() / "graph" / "mesh";
+    std::string header = std::filesystem::read_text(mesh.clone() / "towns_castle_mesh.edh").expect("the header is there");
+    run_time check (header.as_str().starts_with(GLT::procmesh::mesh_written_mark) && header.as_str().contains(marked.as_str())) else "the header marked";
+    problems.clear();
+    run_time check (GLT::procmesh::write_graph_meshes(content.clone(), src.clone(), registry, mut problems) == 0) else "nothing written again";
+    _ = std::filesystem::write_text(mesh.clone() / "gone_mesh.edh", std::format(f"{GLT::procmesh::mesh_written_mark} gone.gpgraph\n").as_str());
+    _ = std::filesystem::write_text(mesh.clone() / "mine.edh", "// a file of the game's own\n");
+    run_time check (GLT::procmesh::write_graph_meshes(content.clone(), src.clone(), registry, mut problems) == 1) else "the stale file removed";
+    run_time check (!std::filesystem::exists(mesh.clone() / "gone_mesh.edh") && std::filesystem::exists(mesh.clone() / "mine.edh"))
+        else "only files it wrote removed";
+    _ = std::filesystem::remove_all(root);
 
     // what doesn't convert says so: a loop body's node read after the loop
     mut GLT::procmesh::graph_asset broken = asset.clone();

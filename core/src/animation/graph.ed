@@ -424,7 +424,7 @@ namespace GLT::animation {
                     lp.state = pl.machine.take(t, values.as_mut_span());
                     lp.phase = 0.0;
                     mut std::darray<GLT::animation::graph_event> kept = std::take(mut parts.events);
-                    _ = GLT::animation::play_state(g, l, cast<usize>(lp.state), values.as_span(), 0.0, 0.0, false,
+                    GLT::animation::play_state(g, l, cast<usize>(lp.state), values.as_span(), 0.0, 0.0, false,
                         extract && l == 0, mut parts, mut state_pose);
                     parts.events = move kept;
                     GLT::animation::start_inertia(mut lp, shown, state_pose, duration);
@@ -982,20 +982,14 @@ namespace GLT::animation {
 
         std::option<usize> find_parameter(std::str name) {
 
-            for (usize i : 0..this.parameters.length()) {
-                if (this.parameters[i].name.as_str() == name) { return std::some(i); }
-            }
-            return std::none;
+            return this.parameters.position([&name](GLT::animation::graph_parameter& p) { return p.name.as_str() == name; });
         }
 
 
         std::option<usize> find_state(usize layer, std::str name) {
 
             if (layer >= this.layers.length()) { return std::none; }
-            for (usize i : 0..this.layers[layer].states.length()) {
-                if (this.layers[layer].states[i].name.as_str() == name) { return std::some(i); }
-            }
-            return std::none;
+            return this.layers[layer].states.position([&name](GLT::animation::motion_state& s) { return s.name.as_str() == name; });
         }
     }
 

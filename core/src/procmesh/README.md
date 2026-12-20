@@ -235,7 +235,7 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
 - **switch** (Flow) is the visual `match`: one step in, its *value* (an item's name, linked or picked on the node) and a step out per item of its *asset* enum, in the enum's order (at most `switch_most`, 8). A value that isn't an item fails the node with why. The program reads every switch node's enum when it is built (`graph_program.enums`).
 - **Output variables**: a local variable with `output = true;` is a result of the graph besides its geometry (`graph_result.results`, unset ones zero or empty). An include node of that graph gives each one as an output after its geometry, in the order the variables are written (`included_recipe.outputs`), cached with it: a diesel engine gives where its shaft starts.
 - **ray_hit** (Values) is where a ray from `origin` along `direction` meets its input geometry (the `nth` place, no farther than `reach`; with `normal`: the normal of the polygon met), a vec3 for other nodes' settings; it fails when the ray meets nothing. `ray_hit(geometry, origin, direction, reach, nth)` in `procmesh::ops` does the same for Edax recipes.
-- **Sequences** have 2 to 5 steps (`sequence_most`): a sequence in a step of another one gives more.
+- **Sequences** have 2 to 30 steps (`sequence_most`): a sequence in a step of another one gives more.
 - **The default material** of a graph: `material = "game:boat_machinery";` in the `procedural_graph` block (`graph_asset.material`). Materials are the renderer's (`GLT::render::material_library`), not the graph's: a part only names one (the `material` node), and the default says what the editor's View draws the parts with that name none, or one the library doesn't have. An entity's own material component decides in a world.
 - **Ghosts** the editor draws over the result: `ghost = (…)` in the `procedural_graph` block, `ghost_on_top = true;` to draw them through the geometry.
 - **Texts** in settings may be written with or without quotes (`operation = intersection`).
@@ -245,6 +245,102 @@ comment 5 at (-40, -60) size (620, 220) color #00000080 holds (1, 2) "The post";
   error naming the node and the iteration it got to.
 - **On entities** a `.gpgraph` is a recipe like a `.gpmesh` (`graph_table` makes it a generator table with its
   parameters as overrides); the variant cache runs graphs on threads of its own (`variant_cache.workers`).
+
+## Terrain graphs
+
+A terrain graph (`.gterrain`, "Terrain (graph)" in Content's Worlds) is a graph recipe like a `.gpgraph`: the same
+file, runtime, nodes and parameters, opened in the **Terrain editor** (the Procedural mesh editor's window named
+"Terrain …"). Nothing in it is for one kind of game: no sea, no sky. What a game wants to see while shaping its ground
+(a water line, a space station's floor) is a node of its own graph shown as a ghost. A terrain is a `tile` (or a
+`grid`) shaped by `brush` nodes (raise a hill, level a plateau, dig a basin or a channel only down, fill only up,
+roughen with noise: smooth, ridged, billow or cells, warped; a radius of 0 covers all of it; a curve linked to its
+`path` makes it follow the curve: a river, a road, a fairway; `wander` makes its edge wander in and out: coasts with
+bays), with `falloff` nodes added up (`combine` add, `strength` above 1 for more) into a mask that makes a world-wide
+noise brush stronger in some places than in others; coloured by an `attribute` formula from the height and the slope
+(`@P.y`, `@N.y`), with what stands on it scattered as `instance`s (a `scatter`, a `group_attribute` keeping the places
+that fit, an `attribute` giving each a `pscale`). Include nodes take `.gterrain` files too. The template is 4 x 4 tiles
+of 256 m, 128 quads across each, a hill raised by a brush and roughened all over by a warped noise brush, the border
+taken off after normals, coloured by height.
+
+### Tiles
+
+A big terrain is built in tiles (any graph can be; a `.gterrain` usually is). Its `tiles` block says how big a tile is
+and which there are:
+
+```
+tiles {
+    size = 512;
+    first = (-6, -6);           // the lowest tile along x and z
+    last = (5, 5);              // the highest: 12 x 12 tiles, 6 km
+    gap = 24;                   // the editor: metres between the tiles shown
+    preview = 8;                // the editor: an eighth of the cells across
+}
+```
+
+- Tile (x, z) covers x · size to (x + 1) · size. Every run builds one tile (`context.tile`, a `tile_place`).
+- The **tile** node (Make) is the grid of the tile being built, `cells` quads across, in the graph's world. Every tile's
+  points lie on one grid through the whole world, so neighbours meet exactly. It has `border` quads more on every side
+  in the group `border`: take them off with a `delete` after `normals`, and the normals match across the seam as well
+  (the test checks heights and normals of shared points).
+- Everything else works in the graph's world as it is: a brush at (1200, 0, -800) shapes whichever tiles it reaches.
+- Settings read `$tile_x`, `$tile_z`, `$tile_size`, `$tile_seed` (whole, another per tile: a scatter's seed),
+  `$tile_corner`, `$tile_center` and `$tile_detail` (1 in the game, the preview's in the editor: `count = $boulders /
+  $tile_detail` keeps the preview light).
+- Only the tile node's results are kept per tile; what comes after it has the tile in its key through its input, and
+  what doesn't depend on the tile (an included boulder) is made once for all the tiles.
+- A tiled graph's recipe has three more parameters, `tile_x`, `tile_z` and `tile_detail` (`tile_values`): an entity
+  with those as overrides gets that tile, moved so the tile's middle is at the entity (`graph_program.build`).
+- **The editor** shows every tile at once, `gap` metres apart and `preview` times coarser (View settings › Tiles; saved
+  in the file); the nodes' traces are the first tile's. `graph_time --tiles` builds them the same way.
+- **In the game** a `terrain_tiles` component ("Terrain tiles" in the Inspector) on an entity at the graph's world
+  origin (usually a global one) makes the tiles around the observers (entities with `GLT::world::observer`, else the
+  active camera), each as detailed as the nearest observer is near its square. The bands are in the Inspector:
+  *Full detail within* (`near`, 1000 m: in full, colliding as the terrain says, with levels of detail when `levels`),
+  *Middle detail within* (`middle`, 2200 m, `middle_detail` times coarser, 4) and *Far detail within* (`far`, 5000 m,
+  `far_detail` times coarser, 16; 0: none). A tile keeps its detail until the observer is a tenth of the band (at least
+  32 m) past its edge, so it doesn't flip on a border.
+- Each tile is a global entity of its own (made_at_run_time: never saved) with a `terrain_tile` (its detail too) and a
+  procedural mesh of the graph with the tile as overrides, filed in the World panel's folder *World panel folder*
+  (`folder`, "Terrain"; empty: none). A tile changing detail stays the same entity and shows what it has until the new
+  detail is built: the ground never goes away under the player.
+- **World regions:** while *World regions from the tiles* (`fit_regions`) is on, the terrain puts a
+  `GLT::world::region_grid` on its entity (a cell per tile, called after the graph's file, `archipelago_3_0_m2`, four
+  tiles high) and the world plugin keeps the world file's grids in step with these components, for the entities placed
+  on the land. Another graph (other tiles, another name) remakes them: the old regions go, the new ones come, and every
+  entity of the world goes to the region it is in then (global when none holds it); save the world to keep it. The
+  world file has the grid as an `automatic` block, so a game opens with the regions there:
+
+  ```
+  grid archipelago {
+      origin = (0, 0, 0);         // the grid's middle: 12 cells of 512 m from -3072 to 3072
+      cell = (512, 2048, 512);
+      count = (12, 1, 12);
+      first = (-6, 0, -6);
+      automatic = true;
+  }
+  ```
+- **Seams:** tiles built at different details don't meet exactly at their edges. A `skirt` node (Join) after the
+  border is taken off hangs a wall below every open edge (`depth` metres, with the edge's normals, colours and
+  material), which hides the cracks: `depth = 6 + 2 * $tile_detail;` in the archipelago.
+
+### Areas
+
+An `area_sequence` node (Flow) divides the work of a big terrain into areas: islands, or clusters of them. Each area is
+a step line of its own (`area 0`, `area 1`, … named by `names`, a list split by commas), and a box (`from[k]` to
+`to[k]`, x and z). A tile runs only the areas whose box reaches it (and a tenth of the tile around it, its border), so a
+tile of open sea skips every island and builds in a few milliseconds; without a tile everything runs. The ground goes
+through a geometry variable (`variable`, "ground" by default, declared in Variables): the node sets it to what is
+linked into `source`, each area reads it (`get_variable`), shapes it and sets it again (`set_variable`), and the node's
+output is what it holds after the last area, for the `completed` line (the rest: world-wide noise, normals, the border
+off, colour, scatter). Make an area's box hold everything its brushes reach (radius, wander). To Edax writes each area
+as an `if (GLT::procmesh::area_reaches(ctx.tile, from, to))` block.
+
+```
+start → tile → area_sequence (source: the tile) ─ completed → noise → normals → delete border → colour → output
+                                                 ├ Home island:   get ground → brushes … → set ground
+                                                 ├ Lighthouse:    get ground → brush → set ground
+                                                 └ …
+```
 
 ## Graph to Edax
 
@@ -300,6 +396,27 @@ recipe makes:
 - **Sockets**: `GLT::procmesh::add_socket(mut g, "lamp", at, facing, up)` in a recipe (last: fuse and delete take
   unused points with them) names a frame on the mesh. A child entity with `GLT::procmesh::mesh_socket{ .name = "lamp" }`
   hangs there: its `follow_parent` is set to the socket, and follows the mesh when it changes.
+- **Hanging pieces**: `GLT::procmesh::mark_hanging(mut g, "tyre", at, away)` (the *hang* node, Out) makes a part
+  swing on the entity instead of being part of its mesh: a tyre on its rope over a boat's side. The piece's primitives
+  get the text `hang`, its points where it hangs from (`hang_at`) and which way it may swing away from what it lies
+  against (`hang_away`); `transform` and `mirror` move both with the points, so the piece is placed, copied in a loop
+  and mirrored like any geometry. A build takes the pieces out of the mesh (`take_hanging`: one per name and place it
+  hangs from) and gives each a mesh of its own (`procmesh:<key>~<n>`); the entity gets a child per piece
+  (`hanging_piece`, `made_at_run_time`: never saved, made again when the world is loaded) that swings like a pendulum
+  from where it hangs: pulled by gravity less how fast that place speeds up (it lags when the boat speeds up, swings
+  out when it rolls), drawn back to where the recipe put it, damped, never into what it lies against and never more
+  than 60° from where it rests (`swing_hanging`, every pass). Baking writes each piece's mesh beside the baked one
+  (`<name>_hang<n>.gmesh`) and where they hang in a `.hanging` file. The Procedural mesh editor's preview shows them
+  still, where the recipe put them.
+- **Instances**: `GLT::procmesh::instance_copies(piece, points, group, "world/boulder.gpgraph")` (the *instance* node,
+  Out: link the asset's include in as the piece) makes copies that become entities of their own: boulders on a
+  terrain, crates on a quay. The copies' primitives get the text `instance` (the asset) and their points the copy's
+  frame (`instance_at`, `instance_x`, `instance_y`, `instance_z`), which `transform` and `mirror` move along, so the
+  graph and its preview show them. A build takes them out (`take_instances`: one per asset and place, a mirrored frame
+  turned back into a turn) and the entity gets a child per instance (`instance_child`, `made_at_run_time`) with a
+  `procedural_mesh` of the asset, seeded by its place (each boulder its own shape), built as the entity is (baked, on
+  load, live) and colliding as its recipe says when the entity collides at all. They share variants like any entities:
+  200 boulders of a few seeds are a few builds. Baking writes where they are in a `.instances` file.
 - **Baking**: *Bake* in the Procedural mesh editor writes the recipe's own mesh and every variant the entities use as
   `.gmesh` files next to the recipe, the sockets beside each in a `.sockets` text file (`bake_variants`,
   `write_baked`). Entities that build *baked* load those and build nothing. Bake again after the code changed: a baked
@@ -388,8 +505,8 @@ primitive text `material` (the mesh's slots).
 |---|---|
 | `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude (and in `procmesh::edits`: `solidify`, a surface made a shell, `thickness`, `offset` -1 to 1 for where it lies, `even` thickness; `extend_border`, a surface's open borders on a plane carried straight on past it along the surface, so a half hull's keel and stem go past the middle and a solidify cut at the plane mirrors without a seam), inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
 | `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles, `spline_through` spline points: `spline_point` with its handles, `collinear` and `equal_magnitude`, held together by `held_together`, handles not set flowing naturally by `flowing`), `resample`, `resample_by_length`, `extend` (made longer in a straight line at its ends, on the way it runs or a direction given), `transformed`, `frames_along` (no twisting), `curve_of` a primitive, `section` (a surface cut by a plane: curves with the surface's normals as `N`), `leans_toward` (how far a sweep leans its profile at each point so it lies on a surface); shapes: `polygon`, `h_beam` (an H beam's profile, flat on the surface or `turned` to stand on it; its node takes the depth and width as one `size`), `sweep` (a profile along a path: caps, taper, twist, `lean`), `loft` (through sections: a hull through its frames), `network_surface` (through stringers and ribs crossing each other: Coons patches between them), `revolve` (around y: buoys, bollards, masts), `sphere` |
-| `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, `curvature_attribute` (how sharp an edge each point is on: convex towards 1, concave towards -1), `distance_attribute` (how far each point is from another geometry, at most a reach; a uniform grid of its triangles), `formula_attribute` (an attribute of points, vertices or primitives from a formula: `@P`, `@N`, `@index`, `@name` of any number attribute, `$a` to `$d`), groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
-| `procmesh::output` | `to_mesh`, sockets |
+| `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, `curvature_attribute` (how sharp an edge each point is on: convex towards 1, concave towards -1), `distance_attribute` (how far each point is from another geometry, at most a reach; a uniform grid of its triangles), `formula_attribute` (an attribute of points, vertices or primitives from a formula: `@P`, `@N`, `@index`, `@name` of any number attribute, `$a` to `$d`), `falloff_attribute` (a strength near a place, fading to 0 at a radius, measured square to an axis, set, added, maxed, mined or multiplied into what the attribute holds), `brush` (points near a place, near a curve's segments (`segments_of`) or all of them, moved along a direction: `raise` by an amount, `level` to a height, `dig` only down to it, `fill` only up to it, `noise` of a `noise_kind`, warped; weighted by a falloff whose edge may wander and an optional mask attribute; split over the workers), `noise_at` (smooth, ridged, billow or cells noise at a point), `instance_copies` (copies that become entities, see On entities), groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
+| `procmesh::output` | `to_mesh`, sockets, hanging pieces, instances |
 
 Profiles for sweep and revolve lie in the XY plane (x to the side or out from the axis, y up). Sweep, loft and revolve
 give their shapes texture coordinates (u around the profile, v along the path in metres times `uv_scale`; revolve's v
@@ -513,6 +630,26 @@ closed, facing out, the volume and counts right), the mesh output, generators (p
 and written, the same seed giving the same geometry, the step limit, cancelling, failing), the Content template, and a
 timing: a 100 by 100 grid with every other square extruded and inset, normals, uv and triangulated (60,000 triangles)
 takes about 14 ms in a release build.
+
+## Timing a graph
+
+`graph_time` (`core/tool/graph_time.ed`; `edaxc build graph_time --mode=release` in `core/`, then
+`build/graph_time/release/graph_time`) builds a `.gpgraph` without a window, as the editor does, and prints where the
+time went:
+
+    graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE]
+               [--tile X Z] [--tiles] [--detail N]
+
+Per run: the total, the node runs, the points and primitives and the bounds; after the first run the hanging pieces
+(name, where they hang, which way they swing away) and how many instances of which asset; after the last the slowest
+nodes (time, how often they ran, id and title) and how much of the total the nodes took (the rest is running the
+graph: pulling, settings, variables).
+`--runs` builds it again (the first run also reads the included graphs), `--threads` sets the workers the nodes may
+use (default: all; 1 none), `--node` builds up to that node only, `--top` lists that many nodes (0: all) and `--obj`
+writes what the last run made as an OBJ file to look at elsewhere. A tiled graph builds its first tile, or `--tile X Z`;
+`--tiles` builds every tile once with one cache, as the editor does, and prints each tile's time, points, instances
+and heights (`--obj` writes them all where they are); `--detail` makes them coarser as the editor's preview. For
+Storm Keeper's tug: `graph_time ../../game_idea/storm_keeper/content boat/boat_exterior.gpgraph --runs 3`.
 
 ## Wear masks
 

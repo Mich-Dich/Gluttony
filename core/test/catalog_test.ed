@@ -31,10 +31,8 @@ GLT::catalog::plugin_entry plugin(std::str name, std::str target, i32 priority, 
 
 bool has(std::span<std::string> names, std::str name) {
 
-    for (std::string& n : names) {
-        if (n.as_str() == name) { return true; }
-    }
-    return false;
+    return names.any([&name](std::string& n) { return n.as_str() == name; });
+
 }
 
 
@@ -114,10 +112,10 @@ i32 main() {
         std::array<std::ecs::entity, 1> with = [e];
         std::array<std::ecs::entity, 1> without = [other];
         mut std::archive::writer a = std::archive::writer::make();
-        _ = w.save_entities(with.as_span(), mut a);
+        w.save_entities(with.as_span(), mut a);
         _ = std::filesystem::write_bytes(content / "world" / "lit.region", a.finish().as_span());
         mut std::archive::writer b = std::archive::writer::make();
-        _ = w.save_entities(without.as_span(), mut b);
+        w.save_entities(without.as_span(), mut b);
         _ = std::filesystem::write_bytes(content / "world" / "plain.region", b.finish().as_span());
     }
     _ = std::filesystem::write_text(content / "shine.glim", "x");

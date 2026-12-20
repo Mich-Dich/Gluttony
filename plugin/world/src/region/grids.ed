@@ -1,0 +1,248 @@
+import std;
+import engine::render::scene;
+import engine::world::space;
+import file::world_file;
+import region::store;
+import member::migration;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether two regions are in the same place with the same shape
+    private bool same_place(GLT::world::region_info& a, GLT::world::region_info& b) {
+
+        if (a.place.origin.distance(b.place.origin) > 0.001) { return false; }
+        match (a.shape) {
+            GLT::world::region_shape::box(h) => {
+                match (b.shape) {
+                    GLT::world::region_shape::box(k) => return std::math::length(h - k) < 0.001,
+                    _ => return false,
+                }
+            },
+            GLT::world::region_shape::sphere(r) => {
+                match (b.shape) {
+                    GLT::world::region_shape::sphere(q) => return (r - q).abs() < 0.001,
+                    _ => return false,
+                }
+            },
+        }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::darray<world_plugin::grid_spec> asked_grids(mut std::ecs::world& world, GLT::world::world_map& map,
+        world_plugin::world_document& document) {
+
+        mut std::darray<std::ecs::entity> found = default;
+        world.each([mut &found](std::ecs::entity e, GLT::world::region_grid& g) { found.push(e); });
+        mut std::darray<world_plugin::grid_spec> out = default;
+        for (std::ecs::entity e : found) {
+            GLT::world::region_grid g = world.get<GLT::world::region_grid>(e).clone();
+            if (g.name.is_empty() || g.cell <= 0.0 || g.height <= 0.0 || g.last_x < g.first_x || g.last_z < g.first_z) { continue; }
+            i64 nx = cast<i64>(g.last_x) - cast<i64>(g.first_x) + 1;
+            i64 nz = cast<i64>(g.last_z) - cast<i64>(g.first_z) + 1;
+            if (nx * nz > 4096) { continue; }
+            mut bool taken = false;
+            for (world_plugin::grid_spec& other : document.grids) { if (!other.automatic && other.name == g.name) { taken = true; } }
+            for (world_plugin::grid_spec& other : out) { if (other.name == g.name) { taken = true; } }
+            if (taken) { continue; }
+            GLT::world::region_id in = match (world.find<GLT::world::member>(e)) {
+                std::some(m) => m.region,
+                std::none => GLT::world::region_id::none(),
+            };
+            std::math::vec3 local = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world.c3,
+                std::none => std::math::vec3::zero(),
+            };
+            GLT::world::world_point base = map.frame_of(in).to_world(local);
+            f64 cell = cast<f64>(g.cell);
+            std::math::vec3<f64> middle = std::math::vec3<f64>::make(
+                (cast<f64>(g.first_x) + cast::round<f64>(nx) * 0.5) * cell, 0.0, (cast<f64>(g.first_z) + cast::round<f64>(nz) * 0.5) * cell);
+            out.push(world_plugin::grid_spec{
+                .name = g.name.clone(),
+                .origin = (base + middle).at,
+                .cell = std::math::vec3::make(g.cell, g.height, g.cell),
+                .count = [cast::truncate<u32>(nx), 1, cast::truncate<u32>(nz)],
+                .first = [g.first_x, 0, g.first_z],
+                .automatic = true,
+            });
+        }
+        return out;
+    }
+
+
+    bool same_grids(std::span<world_plugin::grid_spec> a, std::span<world_plugin::grid_spec> b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (world_plugin::grid_spec& x : a) {
+            mut bool found = false;
+            for (world_plugin::grid_spec& y : b) {
+                bool near = std::math::length(x.origin - y.origin) < 0.001 && std::math::length(x.cell - y.cell) < 0.001;
+                if (x.name == y.name && x.parent == y.parent && x.count[0] == y.count[0] && x.count[1] == y.count[1] && x.count[2] == y.count[2]
+                    && x.first[0] == y.first[0] && x.first[1] == y.first[1] && x.first[2] == y.first[2] && near) { found = true; }
+            }
+            if (!found) { return false; }
+        }
+        return true;
+    }
+
+
+    std::result<world_plugin::grid_change, std::string> remake_grids(mut std::ecs::world& world, mut GLT::world::world_map& map,
+        world_plugin::world_document& document, std::span<world_plugin::grid_spec> asked, mut world_plugin::region_store& store,
+        std::filesystem::path& folder, f32 margin) {
+
+        // every region's entities in the world: what it kept in memory, else its file
+        for (mut GLT::world::region_info& r : map.regions) {
+            if (r.state != GLT::world::region_state::unloaded && r.state != GLT::world::region_state::loading) { continue; }
+            std::darray<u8> bytes = match (store.kept(r.id)) {
+                std::some(k) => std::darray<u8>::from(k),
+                std::none => {
+                    std::filesystem::path file = folder / world_plugin::region_file_name(r).as_str();
+                    match (std::filesystem::read_bytes(file)) {
+                        std::ok(b) => move b,
+                        std::error(_) => std::darray<u8>{},
+                    }
+                },
+            };
+            match (store.load(mut world, r.id, move bytes)) {
+                std::ok(count) => {
+                    r.state = GLT::world::region_state::loaded;
+                    r.entities = count;
+                },
+                std::error(problem) => {
+                    std::println(f"world: region {r.name.as_str()}: {problem.as_str()}");
+                    r.state = GLT::world::region_state::loaded;
+                },
+            }
+        }
+
+        // the new map, from the world file with the new grids (the start region may be one that goes)
+        mut world_plugin::world_document next = document.clone();
+        mut std::darray<world_plugin::grid_spec> grids = default;
+        for (world_plugin::grid_spec& g : document.grids) { if (!g.automatic) { grids.push(g.clone()); } }
+        for (world_plugin::grid_spec& g : asked) { grids.push(g.clone()); }
+        next.grids = move grids;
+        std::string start = next.settings.start.clone();
+        next.settings.start = std::string{};
+        mut GLT::world::world_map fresh = GLT::world::world_map::make();
+        mut world_plugin::world_document made = match (world_plugin::read_world(world_plugin::write_world(map, next).as_str(), mut fresh)) {
+            std::ok(doc) => move doc,
+            std::error(problem) => {
+                return std::error(problem.message.clone());
+            },
+        };
+        if (fresh.named(start.as_str()).is_some()) { made.settings.start = move start; }
+        fresh.file = map.file.clone();
+        fresh.name = map.name.clone();
+        fresh.generation = map.generation + 1;
+
+        // the members into the new regions
+        mut std::darray<std::ecs::entity> members = default;
+        world.each([mut &members](std::ecs::entity e, GLT::world::member& m) { members.push(e); });
+        mut usize moved = 0;
+        mut usize global = 0;
+        for (std::ecs::entity e : members) {
+            GLT::world::region_id was = world.get<GLT::world::member>(e).region;
+            GLT::world::frame from = map.frame_of(was);
+            std::option<GLT::world::world_point> at = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => std::some(from.to_world(t.world.c3)),
+                std::none => std::none,
+            };
+            mut std::option<GLT::world::region_id> target = std::none;
+            match (map.find(was)) {
+                std::some(old) => {
+                    match (fresh.named(old.name.as_str())) {
+                        std::some(id) => {
+                            if (world_plugin::same_place(old, fresh.find(id).expect("named"))) { target = std::some(id); }
+                        },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            if (target.is_none()) {
+                if (at is std::some(point)) { target = fresh.locate(point, GLT::world::region_id::none(), margin); }
+            }
+            GLT::world::frame to = match (target) {
+                std::some(id) => fresh.frame_of(id),
+                std::none => GLT::world::frame::identity(),
+            };
+            if (world.has<GLT::render::transform>(e)) {
+                mut GLT::render::transform& t = world.get_mut<GLT::render::transform>(e);
+                t.world = from.into(to, t.world);
+            }
+            match (target) {
+                std::some(id) => {
+                    bool same = match (map.find(was)) {
+                        std::some(old) => old.name == fresh.find(id).expect("found").name,
+                        std::none => false,
+                    };
+                    if (!same) { moved += 1; }
+                    mut GLT::world::member& m = world.get_mut<GLT::world::member>(e);
+                    m.region = id;
+                },
+                std::none => {
+                    world.remove<GLT::world::member>(e);
+                    global += 1;
+                },
+            }
+        }
+
+        // what is loaded now, and which files change
+        world_plugin::count_members(mut world, mut fresh);
+        mut std::darray<std::string> old_files = default;
+        for (GLT::world::region_info& r : map.regions) {
+            std::string name = world_plugin::region_file_name(r);
+            if (std::filesystem::exists(folder / name.as_str()) || r.entities > 0) { old_files.push(move name); }
+        }
+        for (mut GLT::world::region_info& r : fresh.regions) {
+            std::string name = world_plugin::region_file_name(r);
+            bool had = old_files.contains(name);
+            if (r.entities > 0 || had) {
+                r.state = GLT::world::region_state::loaded;
+                r.changed = true;
+            } else {
+                r.state = GLT::world::region_state::unloaded;
+            }
+        }
+        mut std::darray<std::string> gone = default;
+        for (std::string& name : old_files) {
+            mut bool kept = false;
+            for (GLT::world::region_info& r : fresh.regions) { if (world_plugin::region_file_name(r) == name) { kept = true; } }
+            if (!kept) { gone.push(name.clone()); }
+        }
+        store.open(folder.clone(), fresh.regions.length());
+        map = move fresh;
+        return std::ok(world_plugin::grid_change{ .document = move made, .gone_files = move gone, .moved = moved, .global = global });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

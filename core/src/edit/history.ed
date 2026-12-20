@@ -47,7 +47,7 @@ namespace GLT::edit {
 
         mut std::archive::writer out = std::archive::writer::make();
         std::array<std::ecs::entity, 1> one = [e];
-        _ = world.save_entities(one.as_span(), mut out);
+        world.save_entities(one.as_span(), mut out);
         return out.finish();
     }
 
@@ -56,7 +56,7 @@ namespace GLT::edit {
     private void take_in(mut GLT::edit::history& h, mut std::ecs::world& world, std::span<std::ecs::entity> list) {
 
         for (std::ecs::entity e : list) {
-            if (world.alive(e)) { _ = h.known.insert(GLT::edit::key_of(e), GLT::edit::saved(mut world, e)); }
+            if (world.alive(e)) { h.known.insert(GLT::edit::key_of(e), GLT::edit::saved(mut world, e)); }
         }
     }
 
@@ -86,7 +86,7 @@ namespace GLT::edit {
             if (h.pending[i].entity != change.entity) { continue; }
             h.pending[i].after = change.after.clone();
             // made and removed again in one step: nothing happened
-            if (h.pending[i].before.is_empty() && h.pending[i].after.is_empty()) { _ = h.pending.remove(i); }
+            if (h.pending[i].before.is_empty() && h.pending[i].after.is_empty()) { h.pending.remove(i); }
             return;
         }
         h.pending.push(move change);
@@ -124,7 +124,7 @@ namespace GLT::edit {
         std::string label = if (h.label.is_empty()) { GLT::edit::label_of(world, changes.as_span()) } else { std::take(mut h.label) };
         h.done.push(GLT::edit::step{ .label = move label, .changes = move changes });
         h.undone.clear();
-        while (h.done.length() > h.limit) { _ = h.done.remove(0); }
+        while (h.done.length() > h.limit) { h.done.remove(0); }
     }
 
 
@@ -149,7 +149,7 @@ namespace GLT::edit {
             std::darray<u8>& data = if (back) { change.before } else { change.after };
             if (data.is_empty()) {
                 if (world.alive(target)) { world.destroy(target); }
-                _ = h.known.remove(GLT::edit::key_of(target));
+                h.known.remove(GLT::edit::key_of(target));
             } else if (!world.alive(target)) {
                 mut std::archive::reader in = std::archive::reader::of(data.as_span());
                 match (world.load_entities_in_place(mut in, h.renamed.as_span())) {
@@ -157,7 +157,7 @@ namespace GLT::edit {
                         if (!report.entities.is_empty()) {
                             std::ecs::entity made = report.entities[0].to;
                             GLT::edit::rename(mut h, target, made);
-                            _ = h.known.insert(GLT::edit::key_of(made), GLT::edit::saved(mut world, made));
+                            h.known.insert(GLT::edit::key_of(made), GLT::edit::saved(mut world, made));
                         }
                     },
                     std::error(e) => std::log::error(f"undo: an entity couldn't be brought back [{e}]"),
@@ -168,7 +168,7 @@ namespace GLT::edit {
                     std::ok(_) => {},
                     std::error(e) => std::log::error(f"undo: {target} couldn't be put back [{e}]"),
                 }
-                _ = h.known.insert(GLT::edit::key_of(target), GLT::edit::saved(mut world, target));
+                h.known.insert(GLT::edit::key_of(target), GLT::edit::saved(mut world, target));
             }
         }
         h.applying = true;
@@ -197,7 +197,7 @@ namespace GLT::edit {
             // since the last begin: the user's changes (known already) and the world's own
             std::darray<std::ecs::entity> changed = world.changed_entities(h.watched - 1);
             GLT::edit::take_in(mut h, mut world, changed.as_span());
-            if (world.count() != h.known.length()) { _ = GLT::edit::drop_dead(mut h, world); }
+            if (world.count() != h.known.length()) { GLT::edit::drop_dead(mut h, world); }
         }
         h.watched = world.tick();
         h.counted = world.count();
@@ -213,7 +213,7 @@ namespace GLT::edit {
         if (h.applying || !record) {
             // undo or redo did it (it knows), or it isn't the user's
             GLT::edit::take_in(mut h, mut world, changed.as_span());
-            _ = GLT::edit::drop_dead(mut h, world);
+            GLT::edit::drop_dead(mut h, world);
             h.applying = false;
             world.set_resource(move h);
             return;
@@ -232,7 +232,7 @@ namespace GLT::edit {
                 },
             };
             if (GLT::edit::same_bytes(before, after)) { continue; }
-            _ = h.known.insert(k, after.clone());
+            h.known.insert(k, after.clone());
             GLT::edit::join(mut h, GLT::edit::entity_change{ .entity = e, .before = move before, .after = move after });
             grew = true;
         }
@@ -322,6 +322,6 @@ namespace GLT::edit {
     }
 
 
-    void forget(mut std::ecs::world& world) { _ = world.take_resource<GLT::edit::history>(); }
+    void forget(mut std::ecs::world& world) { world.take_resource<GLT::edit::history>(); }
 
 }

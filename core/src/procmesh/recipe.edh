@@ -80,6 +80,8 @@ namespace GLT::procmesh {
         std::static_str                             name = "";
         std::static_str                             description = "";
         bool                                        looks_around = false;   // it reads ctx.world (procmesh::world)
+        std::static_str                             graph = "";             // the graph it was written from (a content path), if one
+        u64                                         graph_key = 0;          // that graph's graph_key when it was written
     }
 
 
@@ -146,6 +148,7 @@ namespace GLT::procmesh {
         group,                                      // one of its groups ("": all of it)
         attribute,                                  // one of its attributes
         enum_item,                                  // one of the items of the enum asset the node's `asset` setting names
+        recipe,                                     // a procedural mesh asset of the content (a content path)
     }
 
 
@@ -203,6 +206,21 @@ namespace GLT::procmesh {
     }
 
 
+    // The tile of a tiled graph a run builds (procmesh::graph, `tiles`): its place in the grid of tiles, its side (m) and
+    // how much coarser than the graph says it is made (1: as written; 8: an eighth of the cells across, a preview)
+    struct tile_place {
+
+        i32                                         x = 0;
+        i32                                         z = 0;
+        f32                                         size = 512.0;
+        u32                                         detail = 1;
+
+        // Its lowest corner and its middle (y 0), in the world of the graph
+        std::math::vec3 corner();
+        std::math::vec3 center();
+    }
+
+
     // What a recipe gets besides its parameters
     struct context {
 
@@ -215,6 +233,10 @@ namespace GLT::procmesh {
         std::option<std::shared_ptr<GLT::procmesh::build_watch>> watch = std::none;
         // the world around the entity it builds for (generators that look around; nothing there otherwise)
         GLT::procmesh::world_access                 world = default;
+        // threads a node may split its work over (a formula over many points); none: it works alone
+        std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        // the tile a tiled graph builds (none: the graph isn't tiled, or it builds its first tile)
+        std::option<GLT::procmesh::tile_place>      tile = std::none;
         u64                                         steps = 0;              // counted so far
         GLT::procmesh::stop_reason                  stopped = GLT::procmesh::stop_reason::none;
         std::string                                 message = default;      // what fail() said, or why it stopped
@@ -254,6 +276,8 @@ namespace GLT::procmesh {
         std::string                                 description = default;
         std::darray<GLT::script::field_info>        parameters = default;
         bool                                        looks_around = false;   // the generator's annotation says so
+        std::string                                 graph = default;        // the graph it is compiled from ("": none)
+        u64                                         graph_key = 0;          // the graph_key of the graph it was compiled from
         std::raw_ptr<u8>                            owner = default;        // an address in the code that registered it
         // the values of a struct made with its defaults
         std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;
@@ -348,7 +372,6 @@ namespace GLT::procmesh {
 
     // The generators of the loaded game code (a service every session shares: GLT::game::services.generators)
     class generator_registry {
-    public:
 
         static GLT::procmesh::generator_registry make();
 
@@ -357,6 +380,10 @@ namespace GLT::procmesh {
 
         // The generator `name`
         std::option<GLT::procmesh::generator_table&> find(std::str name);
+
+        // The generator compiled from the graph at `path` (a content path) when its graph_key was `key`: the game build
+        // writes one for each graph that converts, so the world builds that graph from code instead of interpreting it
+        std::option<GLT::procmesh::generator_table&> find_graph(std::str path, u64 key);
 
         std::span<GLT::procmesh::generator_table> entries();
 

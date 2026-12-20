@@ -35,10 +35,10 @@ namespace GLT::editor {
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 24.0 });
         mut std::ui::painter p = w.painter();
         std::string caps = label.to_upper();
-        _ = p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 5.0 }, caps.as_str(), GLT::editor::ui_label(t.faint));
+        p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 5.0 }, caps.as_str(), GLT::editor::ui_label(t.faint));
         if (!count.is_empty()) {
             f32 cw = GLT::editor::pill_width(mut p, count);
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - cw, .y = r.y + 2.0 }, count, t.muted, t.text.with_alpha(0.06));
+            GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - cw, .y = r.y + 2.0 }, count, t.muted, t.text.with_alpha(0.06));
         }
     }
 
@@ -81,7 +81,7 @@ namespace GLT::editor {
             p.list.draw_icon(symbol, std::ui::rect{ .x = x, .y = r.y + 9.0, .width = 14.0, .height = 14.0 }, fg);
             x += 20.0;
         }
-        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 8.0 }, label, GLT::editor::ui_strong(12.5, fg));
+        p.text(std::ui::vec2{ .x = x, .y = r.y + 8.0 }, label, GLT::editor::ui_strong(12.5, fg));
         return resp.clicked;
     }
 

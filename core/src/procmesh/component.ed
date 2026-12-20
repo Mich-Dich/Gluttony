@@ -13,6 +13,9 @@ import procmesh::output;
 import procmesh::collider;
 import procmesh::world;
 import procmesh::graph;
+import prefab::prefab;
+import world::naming;
+import world::space;
 
 
 
@@ -23,6 +26,10 @@ namespace GLT::procmesh {
     // CONSTANTS =======================================================================================================
 
     private compile_time f64 recipe_poll = 1.0;                     // seconds between looks at the recipe files
+
+    // How hanging pieces swing: gravity (m/s²) and how fast a swing dies down (per second)
+    private compile_time f32 hanging_gravity = 9.81;
+    private compile_time f32 hanging_damping = 1.5;
 
     // MACROS ==========================================================================================================
 
@@ -92,12 +99,13 @@ namespace GLT::procmesh {
         };
         mut GLT::procmesh::recipe_file file = GLT::procmesh::recipe_file{ .modified = modified, .version = version };
         cache.content_root = assets.root() / "";
-        bool graph = path.ends_with(".gpgraph");
+        bool graph = GLT::procmesh::is_graph_path(path);
         match (std::filesystem::read_text(assets.root() / path)) {
             std::ok(text) => if (graph) {
                 match (GLT::procmesh::parse_graph(text.as_str())) {
                     std::ok(g) => {
                         file.recipe = std::some(GLT::procmesh::recipe_asset{ .generator = GLT::procmesh::graph_generator(g), .seed = g.seed });
+                        file.graph_key = GLT::procmesh::graph_key(g);
                         file.graph = std::some(std::shared_ptr<GLT::procmesh::graph_asset>::make(g.clone()));
                     },
                     std::error(p) => { file.problem = std::format(f"{path}: line {p.line}: {p.message.as_str()}"); },
@@ -111,7 +119,7 @@ namespace GLT::procmesh {
             std::error(_) => { file.problem = std::format(f"{path} can't be read"); },
         }
         file.modified = GLT::procmesh::stamp_of(assets, modified, file.graph);
-        _ = cache.recipes.insert(move key, move file);
+        cache.recipes.insert(move key, move file);
     }
 
 
@@ -216,8 +224,38 @@ namespace GLT::procmesh {
                     mut std::string problem = default;
                     if (!same) {
                         match (assets.provide(move mesh, path.as_str(), "")) {
-                            std::ok(_) => { _ = cache.contents.insert(path.clone(), r.content); },
+                            std::ok(_) => { cache.contents.insert(path.clone(), r.content); },
                             std::error(e) => { problem = std::format(f"{path.as_str()} can't be provided: {e.to_text().as_str()}"); },
+                        }
+                    }
+                    // its hanging pieces' meshes beside it
+                    mut std::darray<GLT::procmesh::hanging_mesh> pieces = default;
+                    for (usize k : 0..r.pieces.length()) {
+                        mut GLT::procmesh::hanging_result& h = r.pieces[k];
+                        std::string piece_path = std::format(f"{path.as_str()}~{k}");
+                        match (std::replace(mut h.made, std::error(std::string{}))) {
+                            std::ok(piece_mesh) => {
+                                mut std::darray<std::string> piece_slots = default;
+                                for (GLT::render::material_slot& slot : piece_mesh.slots) { piece_slots.push(slot.name.clone()); }
+                                bool kept = match (cache.contents.get(piece_path)) {
+                                    std::some(c) => c == h.content,
+                                    std::none => false,
+                                };
+                                if (!kept) {
+                                    match (assets.provide(move piece_mesh, piece_path.as_str(), "")) {
+                                        std::ok(_) => { cache.contents.insert(piece_path.clone(), h.content); },
+                                        std::error(e) => {
+                                            std::log::warn(f"procedural mesh: its hanging piece {piece_path.as_str()} can't be provided: {e.to_text().as_str()}");
+                                            continue;
+                                        },
+                                    }
+                                }
+                                mut GLT::procmesh::hanging_mesh shown = h.piece.clone();
+                                shown.path = piece_path.clone();
+                                shown.slots = move piece_slots;
+                                pieces.push(move shown);
+                            },
+                            std::error(why) => { std::log::warn(f"procedural mesh: its hanging piece \"{h.piece.name.as_str()}\": {why.as_str()}"); },
                         }
                     }
                     cache.versions += 1;
@@ -232,6 +270,8 @@ namespace GLT::procmesh {
                         v.version = version;
                         v.sockets = std::take(mut r.sockets);
                         v.colliders = std::take(mut r.colliders);
+                        v.pieces = move pieces;
+                        v.instances = std::take(mut r.instances);
                         v.bounds = bounds;
                         v.slots = move slot_names;
                         v.content = r.content;
@@ -256,7 +296,7 @@ namespace GLT::procmesh {
         u64 recipe_version) {
 
         if (!cache.variants.contains(key)) {
-            _ = cache.variants.insert(key, GLT::procmesh::variant{ .path = std::string::from(path), .recipe = std::string::from(recipe_path) });
+            cache.variants.insert(key, GLT::procmesh::variant{ .path = std::string::from(path), .recipe = std::string::from(recipe_path) });
         }
         {
             GLT::procmesh::variant& v = cache.variants[key];
@@ -286,13 +326,21 @@ namespace GLT::procmesh {
             std::some(file) => file.graph.clone(),
             std::none => std::none,
         };
+        u64 graph_key = match (cache.recipes.get(std::string::from(recipe_path))) {
+            std::some(file) => file.graph_key,
+            std::none => 0,
+        };
         mut std::option<GLT::procmesh::generator_table> found = std::none;
         mut std::string problem = default;
         match (graph) {
             std::some(g) => {
-                match (GLT::procmesh::graph_table_in(*g, recipe_path, generators, cache.workers.clone(), cache.content_root.clone())) {
-                    std::ok(t) => { found = std::some(t.clone()); },
-                    std::error(why) => { problem = why.clone(); },
+                // the game code's generator compiled from this very graph when there is one, else the graph interpreted
+                match (generators.find_graph(recipe_path, graph_key)) {
+                    std::some(t) => { found = std::some(t.clone()); },
+                    std::none => match (GLT::procmesh::graph_table_in(*g, recipe_path, generators, cache.workers.clone(), cache.content_root.clone())) {
+                        std::ok(t) => { found = std::some(t.clone()); },
+                        std::error(why) => { problem = why.clone(); },
+                    },
                 }
             },
             std::none => match (generators.find(recipe.generator.as_str())) {
@@ -327,10 +375,12 @@ namespace GLT::procmesh {
         std::channel<GLT::procmesh::variant_result> channel = std::channel<GLT::procmesh::variant_result>::unbounded();
         std::channel_sender<GLT::procmesh::variant_result> sender = channel.sender();
         std::channel_receiver<GLT::procmesh::variant_result> receiver = channel.receiver();
+        std::option<std::shared_ptr<std::thread_pool>> node_workers = std::some(pool.clone());
         std::thread_pool::task<void> task = (*pool).spawn([move table, move values, seed, move lods, move watch, move sender, move view, key,
-            generation, recipe_version]() {
+            generation, recipe_version, move node_workers]() {
             mut GLT::procmesh::context ctx = GLT::procmesh::context::make(seed);
             ctx.watch = std::some(watch.clone());
+            ctx.workers = node_workers.clone();   // its nodes split big work over the cache's threads too
             match (view) {
                 std::some(v) => { ctx.world = GLT::procmesh::world_access::make(v.clone(), false); },
                 std::none => {},
@@ -345,9 +395,14 @@ namespace GLT::procmesh {
                 .reads = ctx.world.reads(),
             };
             match (made) {
-                std::ok(g) => {
-                    out.sockets = GLT::procmesh::sockets_of(g);
-                    out.colliders = GLT::procmesh::colliders_of(g);
+                std::ok(whole) => {
+                    out.sockets = GLT::procmesh::sockets_of(whole);
+                    out.colliders = GLT::procmesh::colliders_of(whole);
+                    // the hanging pieces out of the mesh, each a mesh of its own
+                    mut GLT::procmesh::geometry g = whole.clone();
+                    std::darray<GLT::procmesh::hung_geometry> hanging = GLT::procmesh::take_hanging(mut g);
+                    out.instances = GLT::procmesh::take_instances(mut g);
+                    for (GLT::procmesh::hung_geometry& h : hanging) { out.pieces.push(GLT::procmesh::hanging_result_of(h)); }
                     out.made = match (GLT::procmesh::to_mesh(g)) {
                         std::ok(mesh) => match (lods) {
                             std::some(x) => match ((*x.inner).build_lods(*mesh.data, GLT::render::lod_settings{})) {
@@ -363,6 +418,7 @@ namespace GLT::procmesh {
                         std::ok(m) => { out.content = GLT::procmesh::content_of(m); },
                         std::error(_) => {},
                     }
+                    for (GLT::procmesh::hanging_result& h : out.pieces) { out.content = ((out.content << 7) | (out.content >> 57)) ^ h.content; }
                 },
                 std::error(why) => { out.made = std::error(why.clone()); },
             }
@@ -401,7 +457,7 @@ namespace GLT::procmesh {
         if (world.has<GLT::render::geometry>(e)) {
             if (geometry_changed || !watch.mesh_bounds.contains(id)) {
                 std::shared_ptr<GLT::render::geometry_data> d = world.get<GLT::render::geometry>(e).data.clone();
-                _ = watch.mesh_bounds.insert(id, GLT::render::bounds_of(*d).box);
+                watch.mesh_bounds.insert(id, GLT::render::bounds_of(*d).box);
             }
             box = GLT::procmesh::placed_box_of(place, watch.mesh_bounds[id]);
         }
@@ -522,7 +578,8 @@ namespace GLT::procmesh {
     // at `sockets`
     private void apply_to(mut std::ecs::world& world, std::ecs::entity e, GLT::procmesh::procedural_mesh& p, std::str path,
         GLT::render::mesh_bounds bounds, std::span<GLT::procmesh::socket> sockets, std::span<GLT::physics::collider_piece> colliders,
-        std::span<std::string> slots, bool fresh) {
+        std::span<std::string> slots, std::span<GLT::procmesh::hanging_mesh> pieces, std::span<GLT::procmesh::placed_instance> instances,
+        bool fresh) {
 
         // set again when `fresh` even when it names the same mesh: a world saved with it names a resident mesh that
         // wasn't there when it was loaded, so the entity's geometry is made now
@@ -530,21 +587,7 @@ namespace GLT::procmesh {
         if (world.has<GLT::render::mesh>(e)) { same = world.get<GLT::render::mesh>(e).asset.path() == path; }
         if (fresh || !same) { world.add(e, GLT::render::mesh::at(path)); }
 
-        // the slots named like materials drawn with them
-        mut bool named = false;
-        for (std::string& s : slots) { if (GLT::procmesh::names_material(s.as_str())) { named = true; } }
-        if (named) {
-            mut GLT::render::material m = if (world.has<GLT::render::material>(e)) { world.get<GLT::render::material>(e).clone() }
-                else { GLT::render::material{} };
-            mut bool changed = !world.has<GLT::render::material>(e);
-            while (m.slots.length() < slots.length()) { m.slots.push(std::string{}); }
-            for (usize i : 0..slots.length()) {
-                if (!GLT::procmesh::names_material(slots[i].as_str()) || m.slots[i] == slots[i]) { continue; }
-                m.slots[i] = slots[i].clone();
-                changed = true;
-            }
-            if (changed) { world.add(e, move m); }
-        }
+        GLT::procmesh::show_slots(mut world, e, slots);
 
         // the collider: its shape from the mesh, the rest of it as it was
         if (p.collision != GLT::procmesh::collision_kind::none) {
@@ -600,6 +643,389 @@ namespace GLT::procmesh {
                 if (!world.has<GLT::render::transform>(c)) { world.add(c, GLT::render::transform{}); }
             }
         }
+
+        // the children it made for its hanging pieces and its instances: one each, the others gone
+        GLT::procmesh::hang_pieces(mut world, e, pieces);
+        GLT::procmesh::place_instances(mut world, e, p, instances);
+    }
+
+
+    // The slots of `e`'s material named like materials drawn with them (the others as they were)
+    private void show_slots(mut std::ecs::world& world, std::ecs::entity e, std::span<std::string> slots) {
+
+        bool named = slots.any([](std::string& s) { return GLT::procmesh::names_material(s.as_str()); });
+        if (!named) { return; }
+        mut GLT::render::material m = if (world.has<GLT::render::material>(e)) { world.get<GLT::render::material>(e).clone() }
+            else { GLT::render::material{} };
+        mut bool changed = !world.has<GLT::render::material>(e);
+        while (m.slots.length() < slots.length()) { m.slots.push(std::string{}); }
+        for (usize i : 0..slots.length()) {
+            if (!GLT::procmesh::names_material(slots[i].as_str()) || m.slots[i] == slots[i]) { continue; }
+            m.slots[i] = slots[i].clone();
+            changed = true;
+        }
+        if (changed) { world.add(e, move m); }
+    }
+
+
+    // A hanging piece of a build as the variant keeps it: its mesh (made on the build's thread), where it hangs and the
+    // way to its middle
+    private GLT::procmesh::hanging_result hanging_result_of(GLT::procmesh::hung_geometry& h) {
+
+        mut std::math::vec3 sum = default;
+        mut u32 count = 0;
+        mut std::darray<bool> used = default;
+        for (u32 q : 0..h.geometry.point_count()) { used.push(false); }
+        for (u32 v : 0..h.geometry.vertex_count()) { used[cast<usize>(h.geometry.vertex_points[cast<usize>(v)])] = true; }
+        for (u32 q : 0..h.geometry.point_count()) {
+            if (!used[cast<usize>(q)]) { continue; }
+            sum = sum + h.geometry.positions[cast<usize>(q)];
+            count += 1;
+        }
+        std::math::vec3 middle = if (count > 0) { sum / cast::round<f32>(count) } else { std::math::vec3::make(0.0, -1.0, 0.0) };
+        f32 far = std::math::length(middle);
+        std::math::vec3 rest = if (far > 1.0e-4) { middle / far } else { std::math::vec3::make(0.0, -1.0, 0.0) };
+        mut GLT::procmesh::hanging_result out = GLT::procmesh::hanging_result{
+            .piece = GLT::procmesh::hanging_mesh{ .name = h.name.clone(), .at = h.at, .away = h.away, .rest = rest,
+                .length = far.max(0.1) },
+            .made = GLT::procmesh::to_mesh(h.geometry),
+        };
+        match (out.made) {
+            std::ok(m) => { out.content = GLT::procmesh::content_of(m); },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    // Where a hanging piece is on its parent while the way to its middle is `down` (turned from where it rests)
+    private std::math::mat4x3 hanging_place(GLT::procmesh::hanging_swing& s) {
+
+        std::math::vec3 axis = std::math::cross(s.rest, s.down);
+        f32 sine = std::math::length(axis);
+        f32 cosine = std::math::dot(s.rest, s.down);
+        if (sine < 1.0e-6) { return std::math::mat4x3::translation(s.at); }
+        std::math::quat turn = std::math::quat::from_axis_angle(axis / sine, std::math::atan2(sine, cosine));
+        return std::math::mat4x3::trs(s.at, turn, std::math::vec3::make(1.0, 1.0, 1.0));
+    }
+
+
+    // A hanging piece's swing at rest where `piece` hangs
+    private GLT::procmesh::hanging_swing resting(GLT::procmesh::hanging_mesh& piece) {
+
+        return GLT::procmesh::hanging_swing{ .at = piece.at, .away = piece.away, .rest = piece.rest, .length = piece.length,
+            .down = piece.rest };
+    }
+
+
+    // The children of `e` for its hanging pieces made, kept up to date or taken away (see the top of the header)
+    private void hang_pieces(mut std::ecs::world& world, std::ecs::entity e, std::span<GLT::procmesh::hanging_mesh> pieces) {
+
+        mut std::darray<std::ecs::entity> had = default;
+        for (std::ecs::entity c : world.children_of(e)) {
+            if (world.alive(c) && world.has<GLT::procmesh::hanging_piece>(c)) { had.push(c); }
+        }
+        mut std::darray<bool> shown = default;
+        for (usize k : 0..pieces.length()) { shown.push(false); }
+        std::math::mat4x3 parent = if (world.has<GLT::render::transform>(e)) { world.get<GLT::render::transform>(e).world }
+            else { std::math::mat4x3::identity() };
+        for (std::ecs::entity c : had) {
+            usize k = cast<usize>(world.get<GLT::procmesh::hanging_piece>(c).index);
+            if (k >= pieces.length() || shown[k]) {
+                world.destroy(c);
+                continue;
+            }
+            shown[k] = true;
+            GLT::procmesh::hanging_mesh& piece = pieces[k];
+            if (world.get<GLT::procmesh::hanging_piece>(c).name != piece.name) {
+                world.get_mut<GLT::procmesh::hanging_piece>(c).name = piece.name.clone();
+                world.add(c, GLT::world::name{ .text = piece.name.clone() });
+            }
+            bool same_mesh = world.has<GLT::render::mesh>(c) && world.get<GLT::render::mesh>(c).asset.path() == piece.path.as_str();
+            if (!same_mesh) { world.add(c, GLT::render::mesh::at(piece.path.as_str())); }
+            GLT::procmesh::show_slots(mut world, c, piece.slots.as_span());
+            // it rests again where the recipe puts it when that changed (a copy made for play has no swing yet)
+            bool same_hang = match (world.find<GLT::procmesh::hanging_swing>(c)) {
+                std::some(was) => was.at == piece.at && was.rest == piece.rest && was.away == piece.away && was.length == piece.length,
+                std::none => false,
+            };
+            if (!same_hang) {
+                GLT::procmesh::hanging_swing swing = GLT::procmesh::resting(piece);
+                world.add(c, GLT::render::follow_parent{ .local = GLT::procmesh::hanging_place(swing) });
+                world.add(c, swing);
+            }
+        }
+        for (usize k : 0..pieces.length()) {
+            if (shown[k]) { continue; }
+            GLT::procmesh::hanging_mesh& piece = pieces[k];
+            GLT::procmesh::hanging_swing swing = GLT::procmesh::resting(piece);
+            std::math::mat4x3 local = GLT::procmesh::hanging_place(swing);
+            std::ecs::entity c = world.spawn(GLT::render::transform{ .world = parent * local }, GLT::render::follow_parent{ .local = local },
+                GLT::render::mesh::at(piece.path.as_str()), GLT::procmesh::hanging_piece{ .name = piece.name.clone(), .index = cast::truncate<u32>(k) },
+                swing, GLT::prefab::made_at_run_time{}, GLT::world::name{ .text = piece.name.clone() });
+            world.set_parent(c, e);
+            GLT::procmesh::show_slots(mut world, c, piece.slots.as_span());
+        }
+    }
+
+
+    // The children of `e` for its instances made, kept up to date or taken away (see the top of the header): each shows
+    // its asset as `e` builds (baked, on load or live) and collides as its recipe says
+    private void place_instances(mut std::ecs::world& world, std::ecs::entity e, GLT::procmesh::procedural_mesh& p,
+        std::span<GLT::procmesh::placed_instance> instances) {
+
+        mut std::darray<std::ecs::entity> had = default;
+        for (std::ecs::entity c : world.children_of(e)) {
+            if (world.alive(c) && world.has<GLT::procmesh::instance_child>(c)) { had.push(c); }
+        }
+        mut std::darray<bool> shown = default;
+        for (usize k : 0..instances.length()) { shown.push(false); }
+        std::math::mat4x3 parent = if (world.has<GLT::render::transform>(e)) { world.get<GLT::render::transform>(e).world }
+            else { std::math::mat4x3::identity() };
+        for (std::ecs::entity c : had) {
+            usize k = cast<usize>(world.get<GLT::procmesh::instance_child>(c).index);
+            if (k >= instances.length() || shown[k]) {
+                world.destroy_recursive(c);
+                continue;
+            }
+            shown[k] = true;
+            GLT::procmesh::placed_instance& it = instances[k];
+            GLT::procmesh::procedural_mesh wanted = GLT::procmesh::instance_mesh(p, it);
+            bool same = world.has<GLT::procmesh::procedural_mesh>(c) && GLT::procmesh::same_settings(world.get<GLT::procmesh::procedural_mesh>(c), wanted);
+            if (!same) { world.add(c, move wanted); }
+            bool placed = world.has<GLT::render::follow_parent>(c) && world.get<GLT::render::follow_parent>(c).local == it.frame;
+            if (!placed) { world.add(c, GLT::render::follow_parent{ .local = it.frame }); }
+        }
+        for (usize k : 0..instances.length()) {
+            if (shown[k]) { continue; }
+            GLT::procmesh::placed_instance& it = instances[k];
+            std::ecs::entity c = world.spawn(GLT::render::transform{ .world = parent * it.frame }, GLT::render::follow_parent{ .local = it.frame },
+                GLT::procmesh::instance_mesh(p, it), GLT::render::material{}, GLT::procmesh::instance_child{ .index = cast::truncate<u32>(k) },
+                GLT::prefab::made_at_run_time{}, GLT::world::name{ .text = GLT::procmesh::instance_title(it.recipe.as_str()) });
+            world.set_parent(c, e);
+        }
+    }
+
+
+    // A tile that should be there: whose (the terrain's entity id), which, in what region, where in the region's frame,
+    // its procedural mesh and its name
+    private struct wanted_tile {
+
+        u64                                         terrain = 0;
+        i32                                         x = 0;
+        i32                                         z = 0;
+        u32                                         detail = 1;
+        std::math::vec3                             at = default;
+        GLT::procmesh::procedural_mesh              mesh = default;
+        std::string                                 name = default;
+        std::string                                 folder = default;
+    }
+
+
+    // Where the observers are: the entities with GLT::world::observer, else the active camera (the one first in order)
+    private std::darray<GLT::world::world_point> observer_points(mut std::ecs::world& world) {
+
+        mut std::darray<std::ecs::entity> found = default;
+        world.each([mut &found](std::ecs::entity e, GLT::world::observer& o, GLT::render::transform& t) { found.push(e); });
+        if (found.is_empty()) {
+            mut std::option<std::ecs::entity> camera = std::none;
+            mut i32 order = 0;
+            world.each([mut &camera, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+                if (c.active && (camera.is_none() || c.order < order)) {
+                    camera = std::some(e);
+                    order = c.order;
+                }
+            });
+            match (camera) {
+                std::some(e) => found.push(e),
+                std::none => {},
+            }
+        }
+        mut std::darray<GLT::world::world_point> out = default;
+        for (std::ecs::entity e : found) { out.push(GLT::world::point_of(world, e)); }
+        return out;
+    }
+
+
+    // The tiles of the terrain `e` (`t`, its graph's tiles `grid`) around the observers `eyes`, each as detailed as its
+    // distance says (`had`: the tiles there now, for their details), added to `out`
+    private void wanted_tiles(std::ecs::world& world, std::ecs::entity e, GLT::procmesh::terrain_tiles& t, GLT::procmesh::graph_tiles& grid,
+        std::span<GLT::world::world_point> eyes, std::span<GLT::procmesh::terrain_tile> had, mut std::darray<GLT::procmesh::wanted_tile>& out) {
+
+        if (eyes.is_empty()) { return; }
+        GLT::world::world_point origin = GLT::world::point_of(world, e);
+        GLT::world::frame global = if (world.has_resource<GLT::world::world_map>()) {
+            world.resource<GLT::world::world_map>().frame_of(GLT::world::region_id::none())
+        } else { GLT::world::frame::identity() };
+        f64 size = cast<f64>(grid.size);
+        std::string title = GLT::procmesh::instance_title(t.recipe.as_str());
+        u64 terrain = GLT::procmesh::entity_id(e);
+        std::string folder = GLT::world::clean_folder(t.folder.as_str());
+        for (GLT::procmesh::tile_place& place : grid.all(1)) {
+            // how far the nearest observer is from the tile's square (along x and z)
+            f64 low_x = origin.at.x + cast::round<f64>(place.x) * size;
+            f64 low_z = origin.at.z + cast::round<f64>(place.z) * size;
+            mut f64 nearest = 1.0e30;
+            for (GLT::world::world_point eye : eyes) {
+                f64 dx = (low_x - eye.at.x).max(0.0).max(eye.at.x - (low_x + size));
+                f64 dz = (low_z - eye.at.z).max(0.0).max(eye.at.z - (low_z + size));
+                nearest = nearest.min((dx * dx + dz * dz).sqrt());
+            }
+            mut u32 before = 0;
+            for (GLT::procmesh::terrain_tile& h : had) {
+                if (h.terrain == terrain && h.x == place.x && h.z == place.z) { before = h.detail; }
+            }
+            u32 detail = GLT::procmesh::detail_for(t, nearest, before);
+            if (detail == 0) { continue; }
+            mut GLT::procmesh::tile_place tile = place;
+            tile.detail = detail;
+            bool full = detail == 1;
+            std::math::vec3 middle = tile.center();
+            GLT::world::world_point at = origin + std::math::vec3<f64>::make(cast<f64>(middle.x), 0.0, cast<f64>(middle.z));
+            mut std::darray<GLT::procmesh::recipe_value> values = t.overrides.clone();
+            for (GLT::procmesh::recipe_value& v : GLT::procmesh::tile_values(tile)) {
+                mut bool set = false;
+                for (mut GLT::procmesh::recipe_value& o : values.as_mut_span()) {
+                    if (o.name == v.name) {
+                        o.text = v.text.clone();
+                        set = true;
+                    }
+                }
+                if (!set) { values.push(v.clone()); }
+            }
+            out.push(GLT::procmesh::wanted_tile{
+                .terrain = terrain, .x = tile.x, .z = tile.z, .detail = detail, .at = global.to_local(at),
+                .mesh = GLT::procmesh::procedural_mesh{ .recipe = t.recipe.clone(), .when = t.when, .overrides = move values, .seed = t.seed,
+                    .levels = t.levels && full, .collision = if (full) { t.collision } else { GLT::procmesh::collision_kind::none } },
+                .name = if (full) { std::format(f"{title.as_str()} {tile.x} {tile.z}") }
+                    else { std::format(f"{title.as_str()} {tile.x} {tile.z} (1/{detail})") },
+                .folder = folder.clone(),
+            });
+        }
+    }
+
+
+    // The regions a terrain asks the world for: a cell per tile, called after its graph's file ("archipelago"), as high as
+    // four tiles are wide
+    private GLT::world::region_grid regions_for(GLT::procmesh::terrain_tiles& t, GLT::procmesh::graph_tiles& grid) {
+
+        std::filesystem::path file = std::filesystem::path::from(t.recipe.as_str());
+        std::str stem = file.stem();
+        std::str lower = "abcdefghijklmnopqrstuvwxyz";
+        mut std::string name = default;
+        for (usize i : 0..stem.length()) {
+            u8 b = stem.byte(i);
+            if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) { name.push_str(stem.slice(i, i + 1)); }
+            else if (b >= 65 && b <= 90) {
+                usize at = cast<usize>(b - 65);
+                name.push_str(lower.slice(at, at + 1));
+            }
+            else { name.push('_'); }
+        }
+        if (name.is_empty() || (name.as_str().byte(0) >= 48 && name.as_str().byte(0) <= 57)) { name = std::format(f"terrain_{name.as_str()}"); }
+        return GLT::world::region_grid{
+            .name = move name, .cell = grid.size, .height = grid.size * 4.0,
+            .first_x = grid.first_x, .first_z = grid.first_z, .last_x = grid.last_x, .last_z = grid.last_z,
+            .source = std::string::from("terrain"),
+        };
+    }
+
+
+    // Gives `e` the region grid its terrain asks for (none: takes away the one it asked for before); only when it differs,
+    // so the world plugin remakes regions only when they change. A grid set by hand stays
+    private void keep_region_grid(mut std::ecs::world& world, std::ecs::entity e, std::option<GLT::world::region_grid> asked) {
+
+        std::option<GLT::world::region_grid> had = match (world.find<GLT::world::region_grid>(e)) {
+            std::some(g) => std::some(g.clone()),
+            std::none => std::none,
+        };
+        match (move asked) {
+            std::some(grid) => {
+                match (had) {
+                    std::some(g) => {
+                        if (g.source.as_str() != "terrain" || g == grid) { return; }
+                    },
+                    std::none => {},
+                }
+                world.add(e, move grid);
+            },
+            std::none => {
+                match (had) {
+                    std::some(g) => { if (g.source.as_str() == "terrain") { world.remove<GLT::world::region_grid>(e); } },
+                    std::none => {},
+                }
+            },
+        }
+    }
+
+
+    // The procedural mesh of an instance of `p`'s: its asset, seeded by its place, built as `p` is, colliding as its recipe says
+    private GLT::procmesh::procedural_mesh instance_mesh(GLT::procmesh::procedural_mesh& p, GLT::procmesh::placed_instance& it) {
+
+        return GLT::procmesh::procedural_mesh{ .recipe = it.recipe.clone(), .when = p.when, .seed = it.seed, .levels = p.levels,
+            .collision = if (p.collision == GLT::procmesh::collision_kind::none) { GLT::procmesh::collision_kind::none }
+                else { GLT::procmesh::collision_kind::recipe } };
+    }
+
+
+    // An instance's entity name: its asset's file name without the folders and the extension
+    private std::string instance_title(std::str recipe) {
+
+        mut usize from = 0;
+        mut usize to = recipe.length();
+        for (usize c : 0..recipe.length()) {
+            if (recipe.byte(c) == 47) { from = c + 1; }
+            if (recipe.byte(c) == 46) { to = c; }
+        }
+        return if (to > from) { std::string::from(recipe.slice(from, to)) } else { std::string::from(recipe) };
+    }
+
+
+    // `v` (a direction in the world) in the space of `m` (its columns square to each other, scaled or not)
+    private std::math::vec3 into_space(std::math::mat4x3 m, std::math::vec3 v) {
+
+        f32 xx = std::math::dot(m.c0, m.c0).max(1.0e-12);
+        f32 yy = std::math::dot(m.c1, m.c1).max(1.0e-12);
+        f32 zz = std::math::dot(m.c2, m.c2).max(1.0e-12);
+        return std::math::vec3::make(std::math::dot(v, m.c0) / xx, std::math::dot(v, m.c1) / yy, std::math::dot(v, m.c2) / zz);
+    }
+
+
+    // `v` without its part along the unit vector `d`
+    private std::math::vec3 across(std::math::vec3 v, std::math::vec3 d) {
+
+        return v - d * std::math::dot(v, d);
+    }
+
+
+    // One step of `h` seconds of a hanging piece's swing with `pull` (gravity less how the place it hangs from speeds up,
+    // in the parent's space): a pendulum drawn back to where it rests, damped, kept out of what it lies against and
+    // within 60 degrees of where it rests
+    private void swing_step(mut GLT::procmesh::hanging_swing& s, std::math::vec3 pull, f32 h) {
+
+        std::math::vec3 still = std::math::vec3::make(0.0, -GLT::procmesh::hanging_gravity, 0.0);
+        f32 stiffness = GLT::procmesh::hanging_gravity / s.length;
+        std::math::vec3 push = GLT::procmesh::across(pull - still, s.down) / s.length
+            + GLT::procmesh::across(s.rest - s.down, s.down) * stiffness - s.turning * GLT::procmesh::hanging_damping;
+        s.turning = GLT::procmesh::across(s.turning + push * h, s.down);
+        s.down = std::math::normalize_or_zero(s.down + s.turning * h);
+        if (std::math::length(s.down) < 0.5) { s.down = s.rest; }
+        s.turning = GLT::procmesh::across(s.turning, s.down);
+        // never into what it lies against: at least as far out as where it rests, bouncing off a little
+        f32 least = std::math::dot(s.rest, s.away);
+        f32 out = std::math::dot(s.down, s.away);
+        if (std::math::length(s.away) > 0.5 && out < least) {
+            s.down = std::math::normalize_or_zero(s.down + s.away * (least - out));
+            f32 inward = std::math::dot(s.turning, s.away);
+            if (inward < 0.0) { s.turning = (s.turning - s.away * (inward * 1.3)) * 0.85; }
+            s.turning = GLT::procmesh::across(s.turning, s.down);
+        }
+        // and never further than 60 degrees from where it rests
+        if (std::math::dot(s.down, s.rest) < 0.5) {
+            std::math::vec3 side = std::math::normalize_or_zero(GLT::procmesh::across(s.down, s.rest));
+            s.down = s.rest * 0.5 + side * 0.8660254;
+            s.turning = GLT::procmesh::across(s.turning, s.down) * 0.5;
+        }
     }
 
 
@@ -634,6 +1060,142 @@ namespace GLT::procmesh {
         world.register_component<GLT::procmesh::procedural_mesh>();
         world.register_component<GLT::procmesh::mesh_socket>();
         world.register_component<GLT::procmesh::procedural_mesh_state>();
+        world.register_component<GLT::procmesh::hanging_piece>();
+        world.register_component<GLT::procmesh::hanging_swing>();
+        world.register_component<GLT::procmesh::instance_child>();
+        world.register_component<GLT::procmesh::terrain_tiles>();
+        world.register_component<GLT::procmesh::terrain_tile>();
+        world.register_component<GLT::procmesh::terrain_tiles_state>();
+    }
+
+
+    u32 detail_for(GLT::procmesh::terrain_tiles& t, f64 nearest, u32 had) {
+
+        f64 near = cast<f64>(t.near.max(0.0));
+        f64 middle = cast<f64>(t.middle).max(near);
+        f64 far = cast<f64>(t.far).max(middle);
+        u32 middle_detail = t.middle_detail.clamp(1, 64);
+        u32 far_detail = t.far_detail.clamp(1, 64);
+        // the bands, finest first: (up to, detail)
+        std::array<f64, 3> reach = [near, middle, far];
+        std::array<u32, 3> details = [1, middle_detail, far_detail];
+        for (usize k : 0..3) {
+            f64 slack = (reach[k] * 0.1).max(32.0);
+            bool kept = had == details[k] && nearest <= reach[k] + slack;
+            if (nearest <= reach[k] || kept) { return details[k]; }
+        }
+        return 0;
+    }
+
+
+    void place_terrain_tiles(mut std::ecs::world& world, std::asset::registry& assets, mut GLT::procmesh::variant_cache& cache) {
+
+        // the region grids of terrains that are gone
+        mut std::darray<std::ecs::entity> left = default;
+        world.each([mut &left, &world](std::ecs::entity e, GLT::world::region_grid& g) {
+            if (g.source.as_str() == "terrain" && !world.has<GLT::procmesh::terrain_tiles>(e)) { left.push(e); }
+        });
+        for (std::ecs::entity e : left) { world.remove<GLT::world::region_grid>(e); }
+        if (world.count_with<GLT::procmesh::terrain_tiles>() == 0 && world.count_with<GLT::procmesh::terrain_tile>() == 0) { return; }
+        mut std::darray<std::ecs::entity> terrains = default;
+        mut std::darray<GLT::procmesh::terrain_tiles> settings = default;
+        world.each([mut &terrains, mut &settings](std::ecs::entity e, GLT::procmesh::terrain_tiles& t) {
+            terrains.push(e);
+            settings.push(t.clone());
+        });
+        bool mapped = world.has_resource<GLT::world::world_map>();
+        std::darray<GLT::world::world_point> eyes = GLT::procmesh::observer_points(mut world);
+
+        // the tiles there now
+        mut std::darray<std::ecs::entity> had = default;
+        mut std::darray<GLT::procmesh::terrain_tile> had_tiles = default;
+        world.each([mut &had, mut &had_tiles](std::ecs::entity c, GLT::procmesh::terrain_tile& tile) {
+            had.push(c);
+            had_tiles.push(tile.clone());
+        });
+
+        // what should be there: per tile its terrain, detail, place and settings
+        mut std::darray<GLT::procmesh::wanted_tile> wanted = default;
+        for (usize i : 0..terrains.length()) {
+            std::ecs::entity e = terrains[i];
+            GLT::procmesh::terrain_tiles& t = settings[i];
+            mut std::string problem = default;
+            mut std::option<GLT::world::region_grid> asked = std::none;
+            if (t.recipe.is_empty()) {
+                problem = std::string::from("no terrain graph");
+            } else {
+                if (!cache.recipes.contains(t.recipe)) { GLT::procmesh::read_recipe(mut cache, assets, t.recipe.as_str()); }
+                GLT::procmesh::recipe_file& file = cache.recipes[t.recipe];
+                std::option<GLT::procmesh::graph_tiles> tiles = match (file.graph) {
+                    std::some(g) => (*g).tiles.clone(),
+                    std::none => std::none,
+                };
+                if (!file.problem.is_empty()) {
+                    problem = file.problem.clone();
+                } else if (tiles.is_none()) {
+                    problem = std::format(f"{t.recipe.as_str()} has no tiles block");
+                } else {
+                    GLT::procmesh::graph_tiles grid = tiles.expect("checked");
+                    if (t.fit_regions && mapped) { asked = std::some(GLT::procmesh::regions_for(t, grid)); }
+                    GLT::procmesh::wanted_tiles(world, e, t, grid, eyes.as_span(), had_tiles.as_span(), mut wanted);
+                }
+            }
+            GLT::procmesh::keep_region_grid(mut world, e, move asked);
+            mut GLT::procmesh::terrain_tiles_state state = if (world.has<GLT::procmesh::terrain_tiles_state>(e)) {
+                world.get<GLT::procmesh::terrain_tiles_state>(e).clone()
+            } else { GLT::procmesh::terrain_tiles_state{} };
+            if (state.problem != problem) {
+                if (!problem.is_empty()) { std::log::warn(f"terrain tiles: {problem.as_str()}"); }
+                state.problem = move problem;
+                world.add(e, move state);
+            }
+        }
+
+        // the tiles there: kept (a tile changing detail stays the same entity and shows what it has until the new
+        // detail is built), changed or taken away
+        mut std::darray<bool> shown = default;
+        for (usize k : 0..wanted.length()) { shown.push(false); }
+        for (usize h : 0..had.length()) {
+            std::ecs::entity c = had[h];
+            if (!world.alive(c)) { continue; }
+            GLT::procmesh::terrain_tile& tile = had_tiles[h];
+            mut std::option<usize> found = std::none;
+            for (usize k : 0..wanted.length()) {
+                GLT::procmesh::wanted_tile& w = wanted[k];
+                if (!shown[k] && w.terrain == tile.terrain && w.x == tile.x && w.z == tile.z) { found = std::some(k); }
+            }
+            match (found) {
+                std::some(k) => {
+                    shown[k] = true;
+                    GLT::procmesh::wanted_tile& w = wanted[k];
+                    // tiles of older terrains were members of regions: global now
+                    if (world.has<GLT::world::member>(c)) { world.remove<GLT::world::member>(c); }
+                    bool same = world.has<GLT::procmesh::procedural_mesh>(c) && GLT::procmesh::same_settings(world.get<GLT::procmesh::procedural_mesh>(c), w.mesh);
+                    if (!same) { world.add(c, w.mesh.clone()); }
+                    if (tile.detail != w.detail) { world.add(c, GLT::procmesh::terrain_tile{ .terrain = w.terrain, .x = w.x, .z = w.z, .detail = w.detail }); }
+                    std::math::mat4x3 place = std::math::mat4x3::translation(w.at);
+                    bool placed = world.has<GLT::render::transform>(c) && world.get<GLT::render::transform>(c).world == place;
+                    if (!placed) { world.add(c, GLT::render::transform{ .world = place }); }
+                    bool named = world.has<GLT::world::name>(c) && world.get<GLT::world::name>(c).text == w.name;
+                    if (!named) { world.add(c, GLT::world::name{ .text = w.name.clone() }); }
+                    bool filed = if (w.folder.is_empty()) { !world.has<GLT::world::folder>(c) }
+                        else { world.has<GLT::world::folder>(c) && world.get<GLT::world::folder>(c).path == w.folder };
+                    if (!filed) {
+                        if (w.folder.is_empty()) { world.remove<GLT::world::folder>(c); }
+                        else { world.add(c, GLT::world::folder{ .path = w.folder.clone() }); }
+                    }
+                },
+                std::none => { world.destroy_recursive(c); },
+            }
+        }
+        for (usize k : 0..wanted.length()) {
+            if (shown[k]) { continue; }
+            GLT::procmesh::wanted_tile& w = wanted[k];
+            std::ecs::entity made = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(w.at) }, w.mesh.clone(), GLT::render::material{},
+                GLT::procmesh::terrain_tile{ .terrain = w.terrain, .x = w.x, .z = w.z, .detail = w.detail },
+                GLT::prefab::made_at_run_time{}, GLT::world::name{ .text = w.name.clone() });
+            if (!w.folder.is_empty()) { world.add(made, GLT::world::folder{ .path = w.folder.clone() }); }
+        }
     }
 
 
@@ -646,8 +1208,21 @@ namespace GLT::procmesh {
         cache.pass_work = 0;
         GLT::procmesh::finish_builds(mut cache, mut assets);
         cache.pass_work = 0;
+        GLT::procmesh::swing_hanging(mut world, seconds);
+        // instances whose entity went (or no longer has a procedural mesh) go with what hangs on them
+        mut std::darray<std::ecs::entity> orphans = default;
+        world.each([mut &orphans, &world](std::ecs::entity c, GLT::procmesh::instance_child& i) {
+            mut bool kept = false;
+            match (world.parent_of(c)) {
+                std::some(x) => { kept = world.alive(x) && world.has<GLT::procmesh::procedural_mesh>(x); },
+                std::none => {},
+            }
+            if (!kept) { orphans.push(c); }
+        });
+        for (std::ecs::entity c : orphans) { if (world.alive(c)) { world.destroy_recursive(c); } }
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut cache);
         if (world.count_with<GLT::procmesh::procedural_mesh>() == 0) {
-            if (world.has_resource<GLT::procmesh::world_watch>()) { _ = world.take_resource<GLT::procmesh::world_watch>(); }
+            if (world.has_resource<GLT::procmesh::world_watch>()) { world.take_resource<GLT::procmesh::world_watch>(); }
             return;
         }
         GLT::procmesh::check_recipes(mut cache, assets);
@@ -666,7 +1241,7 @@ namespace GLT::procmesh {
             if (world.has<GLT::procmesh::procedural_mesh_state>(e) && world.get<GLT::procmesh::procedural_mesh_state>(e).looks) { looking = true; }
         }
         std::darray<GLT::procmesh::world_change> changes = if (looking) { GLT::procmesh::world_changes(mut world) } else {
-            if (world.has_resource<GLT::procmesh::world_watch>()) { _ = world.take_resource<GLT::procmesh::world_watch>(); }
+            if (world.has_resource<GLT::procmesh::world_watch>()) { world.take_resource<GLT::procmesh::world_watch>(); }
             std::darray<GLT::procmesh::world_change>{}
         };
         mut std::darray<u64> procedural_ids = default;
@@ -684,7 +1259,8 @@ namespace GLT::procmesh {
             GLT::procmesh::procedural_mesh& p = settings[i];
             recipes.push(std::none);
             recipe_versions.push(0);
-            if (p.recipe.is_empty()) { continue; }
+            // an instance child taken away by its parent earlier in this pass (its instances changed)
+            if (p.recipe.is_empty() || !world.alive(e)) { continue; }
             bool fresh = !world.has<GLT::procmesh::procedural_mesh_state>(e);
             mut GLT::procmesh::procedural_mesh_state state = if (!fresh) {
                 world.get<GLT::procmesh::procedural_mesh_state>(e).clone()
@@ -789,7 +1365,10 @@ namespace GLT::procmesh {
                     };
                     std::darray<GLT::procmesh::socket> sockets = GLT::procmesh::read_sockets(assets, baked.as_str());
                     std::darray<GLT::physics::collider_piece> colliders = GLT::procmesh::read_colliders(assets, baked.as_str());
-                    GLT::procmesh::apply_to(mut world, e, p, baked.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(), true);
+                    std::darray<GLT::procmesh::hanging_mesh> pieces = GLT::procmesh::read_hanging(mut assets, baked.as_str());
+                    std::darray<GLT::procmesh::placed_instance> instances = GLT::procmesh::read_instances(assets, baked.as_str());
+                    GLT::procmesh::apply_to(mut world, e, p, baked.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(),
+                        pieces.as_span(), instances.as_span(), true);
                     state.applied = 1;
                 }
             } else if (state.problem.is_empty() || state.looks) {
@@ -817,9 +1396,12 @@ namespace GLT::procmesh {
                             std::darray<GLT::procmesh::socket> sockets = v.sockets.clone();
                             std::darray<GLT::physics::collider_piece> colliders = v.colliders.clone();
                             std::darray<std::string> slot_names = v.slots.clone();
+                            std::darray<GLT::procmesh::hanging_mesh> pieces = v.pieces.clone();
+                            std::darray<GLT::procmesh::placed_instance> instances = v.instances.clone();
                             if (v.unchanged) { state.settle = 0; }
                             state.applied = v.version;
-                            GLT::procmesh::apply_to(mut world, e, p, shown.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(), fresh);
+                            GLT::procmesh::apply_to(mut world, e, p, shown.as_str(), bounds, sockets.as_span(), colliders.as_span(), slot_names.as_span(),
+                                pieces.as_span(), instances.as_span(), fresh);
                         }
                         if (state.problem.is_empty() || !v.problem.is_empty()) { state.problem = v.problem.clone(); }
                     },
@@ -830,8 +1412,7 @@ namespace GLT::procmesh {
         }
 
         // the first looking-around entity waiting starts, when none of this session builds (each sees those before)
-        mut bool busy = false;
-        for (GLT::procmesh::variant_build& b : cache.builds) { if (b.looks && b.session == session) { busy = true; } }
+        bool busy = cache.builds.any([&session](GLT::procmesh::variant_build& b) { return b.looks && b.session == session; });
         if (busy || waiting.is_empty()) { return; }
         mut usize first = 0;
         for (usize k : 1..waiting.length()) {
@@ -841,6 +1422,7 @@ namespace GLT::procmesh {
         }
         std::ecs::entity e = waiting[first];
         usize at = waiting_index[first];
+        if (!world.alive(e)) { return; }
         u64 key = world.get<GLT::procmesh::procedural_mesh_state>(e).key;
         GLT::procmesh::recipe_asset recipe = match (recipes[at]) {
             std::some(r) => r.clone(),
@@ -850,6 +1432,62 @@ namespace GLT::procmesh {
         std::string recipe_path = settings[at].recipe.clone();
         GLT::procmesh::start_variant(mut cache, mut generators, processor, key, session, recipe_path.as_str(), recipe,
             recipe_versions[at], settings[at], std::some(move view));
+    }
+
+
+    void swing_hanging(mut std::ecs::world& world, f32 seconds) {
+
+        mut std::darray<std::ecs::entity> pieces = default;
+        world.each([mut &pieces](std::ecs::entity e, GLT::procmesh::hanging_piece& h) { pieces.push(e); });
+        for (std::ecs::entity c : pieces) {
+            // gone with its parent, or its parent's mesh
+            mut bool orphan = true;
+            match (world.parent_of(c)) {
+                std::some(x) => { orphan = !world.alive(x) || !world.has<GLT::procmesh::procedural_mesh>(x); },
+                std::none => {},
+            }
+            if (orphan) {
+                world.destroy(c);
+                continue;
+            }
+            std::ecs::entity parent = world.parent_of(c).expect("a parent");
+            if (seconds <= 0.0 || !world.has<GLT::procmesh::hanging_swing>(c) || !world.has<GLT::render::transform>(parent)) { continue; }
+            mut GLT::procmesh::hanging_swing s = world.get<GLT::procmesh::hanging_swing>(c).clone();
+            std::math::mat4x3 m = world.get<GLT::render::transform>(parent).world;
+            std::math::vec3 now = std::math::transform_point(m, s.at);
+            f32 dt = seconds.min(0.1);
+
+            // how the place it hangs from moves in the world: a jump (teleported) or a first pass starts again
+            if (!s.moved) {
+                s.moved = true;
+                s.velocity = std::math::vec3::make(0.0, 0.0, 0.0);
+                s.acceleration = std::math::vec3::make(0.0, 0.0, 0.0);
+            } else {
+                std::math::vec3 velocity = (now - s.was) / dt;
+                if (std::math::length(velocity) > 80.0) {
+                    s.velocity = std::math::vec3::make(0.0, 0.0, 0.0);
+                    s.acceleration = std::math::vec3::make(0.0, 0.0, 0.0);
+                } else {
+                    std::math::vec3 raw = (velocity - s.velocity) / dt;
+                    s.acceleration = s.acceleration + (raw - s.acceleration) * (dt * 15.0).min(1.0);
+                    s.velocity = velocity;
+                }
+            }
+            s.was = now;
+
+            // what pulls it, in the parent's space: gravity less that acceleration
+            std::math::vec3 pull = GLT::procmesh::into_space(m, std::math::vec3::make(0.0, -GLT::procmesh::hanging_gravity, 0.0) - s.acceleration);
+            u32 steps = cast::saturate<u32>((dt * 240.0).ceil()).max(1);
+            f32 h = dt / cast::round<f32>(steps);
+            for (u32 i : 0..steps) { GLT::procmesh::swing_step(mut s, pull, h); }
+            std::math::mat4x3 local = GLT::procmesh::hanging_place(s);
+            if (world.has<GLT::render::follow_parent>(c)) {
+                if (!(world.get<GLT::render::follow_parent>(c).local == local)) { world.get_mut<GLT::render::follow_parent>(c).local = local; }
+            } else {
+                world.add(c, GLT::render::follow_parent{ .local = local });
+            }
+            world.add(c, move s);
+        }
     }
 
 
@@ -898,14 +1536,14 @@ namespace GLT::procmesh {
                     },
                     std::none => {},
                 }
-                _ = watch.fields.insert(id, move heights);
+                watch.fields.insert(id, move heights);
             }
             if (now.is_empty()) {
-                _ = watch.boxes.remove(id);
-                _ = watch.mesh_bounds.remove(id);
-                _ = watch.fields.remove(id);
+                watch.boxes.remove(id);
+                watch.mesh_bounds.remove(id);
+                watch.fields.remove(id);
             } else {
-                _ = watch.boxes.insert(id, now);
+                watch.boxes.insert(id, now);
             }
             if (!watch.started) { continue; }
             std::math::aabb<f32> changed = match (field) {
@@ -1055,6 +1693,10 @@ namespace GLT::procmesh {
             };
             std::string path = GLT::procmesh::baked_path(recipe_path, key);
             _ = GLT::procmesh::write_baked(mut assets, path.as_str(), move mesh, sockets.as_span(), colliders.as_span())?;
+            std::darray<GLT::procmesh::hanging_mesh> pieces = cache.variants[key].pieces.clone();
+            GLT::procmesh::write_hanging(mut assets, path.as_str(), pieces.as_span())?;
+            std::darray<GLT::procmesh::placed_instance> instances = cache.variants[key].instances.clone();
+            GLT::procmesh::write_instances(mut assets, path.as_str(), instances.as_span())?;
             baked += 1;
         }
         return std::ok(baked);
@@ -1138,6 +1780,138 @@ namespace GLT::procmesh {
             piece.points.push(std::math::vec3::make(numbers[k * 3], numbers[k * 3 + 1], numbers[k * 3 + 2]));
         }
         return std::some(move piece);
+    }
+
+
+    std::result<void, std::string> write_hanging(mut std::asset::registry& assets, std::str path, std::span<GLT::procmesh::hanging_mesh> pieces) {
+
+        std::filesystem::path beside = assets.root() / std::format(f"{path}.hanging").as_str();
+        if (pieces.is_empty()) {
+            if (std::filesystem::exists(beside)) { _ = std::filesystem::remove(beside); }
+            return std::ok();
+        }
+        std::str stem = if (path.ends_with(".gmesh")) { path.slice(0, path.length() - 6) } else { path };
+        mut std::string text = std::string::from("// the hanging pieces of the baked mesh beside this file: where it hangs, which way it swings away, the way to its middle, how far that is, its mesh, its name\n");
+        for (usize k : 0..pieces.length()) {
+            GLT::procmesh::hanging_mesh& piece = pieces[k];
+            GLT::render::mesh_asset mesh = match (assets.load<GLT::render::mesh_asset>(piece.path.as_str())) {
+                std::ok(r) => match (assets.get(r)) {
+                    std::some(a) => a.clone(),
+                    std::none => continue,
+                },
+                std::error(_) => continue,
+            };
+            std::string piece_path = std::format(f"{stem}_hang{k}.gmesh");
+            std::array<GLT::procmesh::socket, 0> no_sockets = [];
+            std::array<GLT::physics::collider_piece, 0> no_colliders = [];
+            _ = GLT::procmesh::write_baked(mut assets, piece_path.as_str(), move mesh, no_sockets.as_span(), no_colliders.as_span())?;
+            text.push_str(std::format(f"{piece.at.x} {piece.at.y} {piece.at.z} {piece.away.x} {piece.away.y} {piece.away.z} {piece.rest.x} {piece.rest.y} {piece.rest.z} {piece.length} {piece_path.as_str()} {piece.name.as_str()}\n").as_str());
+        }
+        if (std::filesystem::write_text(beside, text.as_str()) !is std::ok(_)) {
+            return std::error(std::format(f"{path}.hanging can't be written"));
+        }
+        return std::ok();
+    }
+
+
+    std::darray<GLT::procmesh::hanging_mesh> read_hanging(mut std::asset::registry& assets, std::str path) {
+
+        mut std::darray<GLT::procmesh::hanging_mesh> out = default;
+        std::string text = match (std::filesystem::read_text(assets.root() / std::format(f"{path}.hanging").as_str())) {
+            std::ok(t) => move t,
+            std::error(_) => return out,
+        };
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            if (line.is_empty() || line.starts_with("//")) { continue; }
+            mut std::darray<std::str> words = default;
+            for (std::str w : line.split(' ')) { if (!w.is_empty()) { words.push(w); } }
+            if (words.length() < 12) { continue; }
+            mut std::array<f32, 10> n = default;
+            mut bool read = true;
+            for (usize k : 0..10) {
+                match (words[k].parse<f32>()) {
+                    std::some(x) => { n[k] = x; },
+                    std::none => { read = false; },
+                }
+            }
+            if (!read) { continue; }
+            mut std::string name = std::string::from(words[11]);
+            for (usize k : 12..words.length()) {
+                name.push_str(" ");
+                name.push_str(words[k]);
+            }
+            mut std::darray<std::string> slots = default;
+            match (assets.load<GLT::render::mesh_asset>(words[10])) {
+                std::ok(r) => match (assets.get(r)) {
+                    std::some(a) => { for (GLT::render::material_slot& slot : a.slots) { slots.push(slot.name.clone()); } },
+                    std::none => {},
+                },
+                std::error(_) => {},
+            }
+            out.push(GLT::procmesh::hanging_mesh{ .name = move name, .path = std::string::from(words[10]),
+                .at = std::math::vec3::make(n[0], n[1], n[2]), .away = std::math::vec3::make(n[3], n[4], n[5]),
+                .rest = std::math::vec3::make(n[6], n[7], n[8]), .length = n[9], .slots = move slots });
+        }
+        return out;
+    }
+
+
+    std::result<void, std::string> write_instances(mut std::asset::registry& assets, std::str path, std::span<GLT::procmesh::placed_instance> instances) {
+
+        std::filesystem::path beside = assets.root() / std::format(f"{path}.instances").as_str();
+        if (instances.is_empty()) {
+            if (std::filesystem::exists(beside)) { _ = std::filesystem::remove(beside); }
+            return std::ok();
+        }
+        mut std::string text = std::string::from("// the instances of the baked mesh beside this file: the frame's columns x, y, z and its place, the seed, the asset\n");
+        for (GLT::procmesh::placed_instance& it : instances) {
+            for (f32 x : it.frame.as_span()) { text.push_str(std::format(f"{x} ").as_str()); }
+            text.push_str(std::format(f"{it.seed} {it.recipe.as_str()}\n").as_str());
+        }
+        if (std::filesystem::write_text(beside, text.as_str()) !is std::ok(_)) {
+            return std::error(std::format(f"{path}.instances can't be written"));
+        }
+        return std::ok();
+    }
+
+
+    std::darray<GLT::procmesh::placed_instance> read_instances(std::asset::registry& assets, std::str path) {
+
+        mut std::darray<GLT::procmesh::placed_instance> out = default;
+        std::string text = match (std::filesystem::read_text(assets.root() / std::format(f"{path}.instances").as_str())) {
+            std::ok(t) => move t,
+            std::error(_) => return out,
+        };
+        for (std::str raw : text.as_str().split('\n')) {
+            std::str line = raw.trim();
+            if (line.is_empty() || line.starts_with("//")) { continue; }
+            mut std::darray<std::str> words = default;
+            for (std::str w : line.split(' ')) { if (!w.is_empty()) { words.push(w); } }
+            if (words.length() < 14) { continue; }
+            mut std::array<f32, 12> n = default;
+            mut bool read = true;
+            for (usize k : 0..12) {
+                match (words[k].parse<f32>()) {
+                    std::some(x) => { n[k] = x; },
+                    std::none => { read = false; },
+                }
+            }
+            u64 seed = match (words[12].parse<u64>()) {
+                std::some(x) => x,
+                std::none => 1,
+            };
+            if (!read) { continue; }
+            mut std::string recipe = std::string::from(words[13]);
+            for (usize k : 14..words.length()) {
+                recipe.push_str(" ");
+                recipe.push_str(words[k]);
+            }
+            out.push(GLT::procmesh::placed_instance{ .recipe = move recipe, .seed = seed, .frame = std::math::mat4x3::from_columns(
+                std::math::vec3::make(n[0], n[1], n[2]), std::math::vec3::make(n[3], n[4], n[5]),
+                std::math::vec3::make(n[6], n[7], n[8]), std::math::vec3::make(n[9], n[10], n[11])) });
+        }
+        return out;
     }
 
 

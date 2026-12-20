@@ -254,4 +254,148 @@ namespace GLT::procmesh {
         return out;
     }
 
+
+    void mark_hanging(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away) {
+
+        std::array<f32, 3> zero = [0.0, 0.0, 0.0];
+        GLT::procmesh::handle named = g.add_text_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name, "");
+        GLT::procmesh::handle from = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name, 3, zero.as_span());
+        GLT::procmesh::handle out = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name, 3, zero.as_span());
+        std::math::vec3 way = std::math::normalize_or_zero(away);
+        for (u32 p : 0..g.primitive_count()) { g.set_text(named, p, name); }
+        for (u32 q : 0..g.point_count()) {
+            g.set_vec3(from, q, at);
+            g.set_vec3(out, q, way);
+        }
+    }
+
+
+    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut GLT::procmesh::geometry& g) {
+
+        mut std::darray<GLT::procmesh::hung_geometry> out = default;
+        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
+        GLT::procmesh::handle from = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+        if (!named.valid() || !from.valid() || g.primitive_count() == 0) { return out; }
+        GLT::procmesh::handle out_way = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+
+        // per primitive: which piece (the name and the place it hangs from tell them apart)
+        mut std::darray<u32> piece_of = default;
+        mut std::darray<std::string> names = default;
+        mut std::darray<std::math::vec3> places = default;
+        mut std::darray<std::math::vec3> ways = default;
+        for (u32 p : 0..g.primitive_count()) {
+            std::str name = g.get_text(named, p);
+            if (name.is_empty() || g.size_of(p) == 0) {
+                piece_of.push(0xffffffff);
+                continue;
+            }
+            u32 first = g.point_of(p, 0);
+            std::math::vec3 at = g.get_vec3(from, first);
+            mut u32 found = 0xffffffff;
+            for (usize k : 0..names.length()) {
+                if (names[k].as_str() == name && std::math::distance(places[k], at) < 1.0e-4) { found = cast::truncate<u32>(k); }
+            }
+            if (found == 0xffffffff) {
+                found = cast::truncate<u32>(names.length());
+                names.push(std::string::from(name));
+                places.push(at);
+                ways.push(if (out_way.valid()) { g.get_vec3(out_way, first) } else { std::math::vec3::make(0.0, 0.0, 1.0) });
+            }
+            piece_of.push(found);
+        }
+        if (names.is_empty()) { return out; }
+
+        // each piece: a copy keeping its primitives, moved so it hangs from the origin
+        for (usize k : 0..names.length()) {
+            mut std::darray<bool> keep = default;
+            for (u32 p : 0..g.primitive_count()) { keep.push(piece_of[cast<usize>(p)] == cast::truncate<u32>(k)); }
+            mut GLT::procmesh::geometry piece = g.clone();
+            piece.keep_primitives(keep.as_span());
+            for (mut std::math::vec3& q : piece.positions.as_mut_span()) { q = q - places[k]; }
+            piece.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
+            piece.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+            piece.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+            out.push(GLT::procmesh::hung_geometry{ .name = names[k].clone(), .geometry = move piece, .at = places[k],
+                .away = std::math::normalize_or_zero(ways[k]) });
+        }
+
+        // the rest: its primitives; every point stays (sockets are points no primitive uses: they must stay, and the
+        // pieces' points left over aren't drawn)
+        mut GLT::procmesh::geometry rest = std::take(mut g);
+        mut std::darray<u32> vertex_from = default;
+        mut std::darray<u32> starts = default;
+        mut std::darray<u8> closed = default;
+        mut std::darray<u32> primitive_from = default;
+        for (u32 p : 0..rest.primitive_count()) {
+            if (piece_of[cast<usize>(p)] != 0xffffffff) { continue; }
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            for (u32 i : 0..rest.size_of(p)) { vertex_from.push(rest.first_vertex(p) + i); }
+            closed.push(rest.closed[cast<usize>(p)]);
+            primitive_from.push(p);
+        }
+        rest.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
+        rest.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
+        rest.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+        rest.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+        g = move rest;
+        return out;
+    }
+
+
+    std::darray<GLT::procmesh::placed_instance> take_instances(mut GLT::procmesh::geometry& g) {
+
+        mut std::darray<GLT::procmesh::placed_instance> out = default;
+        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::instance_name);
+        GLT::procmesh::handle at = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_at_name);
+        if (!named.valid() || !at.valid()) { return out; }
+        GLT::procmesh::handle hx = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_x_name);
+        GLT::procmesh::handle hy = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_y_name);
+        GLT::procmesh::handle hz = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_z_name);
+
+        // per primitive whether it belongs to an instance; one instance per asset and place
+        mut std::darray<bool> taken = default;
+        for (u32 p : 0..g.primitive_count()) {
+            std::str recipe = g.get_text(named, p);
+            if (recipe.is_empty() || g.size_of(p) == 0) {
+                taken.push(false);
+                continue;
+            }
+            taken.push(true);
+            u32 first = g.point_of(p, 0);
+            std::math::vec3 place = g.get_vec3(at, first);
+            mut bool known = false;
+            for (GLT::procmesh::placed_instance& seen : out) {
+                if (seen.recipe.as_str() == recipe && std::math::distance(seen.frame.c3, place) < 1.0e-4) { known = true; }
+            }
+            if (known) { continue; }
+            mut std::math::vec3 x = if (hx.valid()) { g.get_vec3(hx, first) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+            std::math::vec3 y = if (hy.valid()) { g.get_vec3(hy, first) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+            std::math::vec3 z = if (hz.valid()) { g.get_vec3(hz, first) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
+            // a mirrored frame turned back into a turn: its x the other way
+            if (std::math::dot(std::math::cross(x, y), z) < 0.0) { x = x * -1.0; }
+            u64 seed = std::hash(std::format(f"{recipe} {place.x} {place.y} {place.z}")) | 1;
+            out.push(GLT::procmesh::placed_instance{ .recipe = std::string::from(recipe),
+                .frame = std::math::mat4x3::from_columns(x, y, z, place), .seed = seed });
+        }
+        if (out.is_empty()) { return out; }
+
+        // the rest: the other primitives; every point stays (sockets and the instances' points aren't drawn)
+        mut GLT::procmesh::geometry rest = std::take(mut g);
+        mut std::darray<u32> vertex_from = default;
+        mut std::darray<u32> starts = default;
+        mut std::darray<u8> closed = default;
+        mut std::darray<u32> primitive_from = default;
+        for (u32 p : 0..rest.primitive_count()) {
+            if (taken[cast<usize>(p)]) { continue; }
+            starts.push(cast::truncate<u32>(vertex_from.length()));
+            for (u32 i : 0..rest.size_of(p)) { vertex_from.push(rest.first_vertex(p) + i); }
+            closed.push(rest.closed[cast<usize>(p)]);
+            primitive_from.push(p);
+        }
+        rest.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
+        rest.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::instance_name);
+        g = move rest;
+        return out;
+    }
+
 }

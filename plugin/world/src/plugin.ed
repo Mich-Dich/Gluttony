@@ -11,6 +11,7 @@ import engine::world::naming;
 import engine::asset::templates;
 import file::world_file;
 import region::store;
+import region::grids;
 import layout::cell;
 import layout::grid;
 import stream::streamer;
@@ -27,7 +28,9 @@ import member::migration;
 // wanted, loads and unloads regions (their files are read on a thread of their own), moves roaming entities between
 // regions and tells what it did with region_loaded / region_unloaded. A save_requested writes the world file (its start
 // region becomes the observers' region, so the world opens where it was left) and every region that changed; unloaded
-// regions keep their changes in memory until then.
+// regions keep their changes in memory until then. The world's grids follow its GLT::world::region_grid components (a
+// terrain asks for a region per tile): when they change, the regions are made again and the entities go to the regions
+// they are in then (region::grids).
 //
 // Test hook: GLT_WORLD_VERBOSE=1 prints what is loaded, unloaded and moved.
 //
@@ -124,7 +127,6 @@ namespace world_plugin {
     // world into the session's GLT::world::world_map and streams it
     @std::ecs::resource
     class session_world {
-    public:
 
         static world_plugin::session_world make(std::filesystem::path file, bool verbose) {
 
@@ -199,6 +201,9 @@ namespace world_plugin {
             // regions whose files were read
             receive_regions(mut world, mut map);
 
+            // the region grids the world's entities ask for
+            fit_grids(mut world, mut map);
+
             // roaming entities that moved into another region
             u32 since = if (seen_tick > 0) { seen_tick - 1 } else { 0 };
             usize moved = world_plugin::migrate_moved(mut world, map, document.settings.margin, since);
@@ -263,7 +268,6 @@ namespace world_plugin {
             engine_poster = std::none;
         }
 
-    private:
         std::option<world_plugin::region_store>                         store = std::none;
         std::option<std::unique_ptr<GLT::world::layout>>                layout = std::none;
         std::option<std::event::inbox<GLT::world::save_requested>>      saves = std::none;
@@ -281,6 +285,8 @@ namespace world_plugin {
         std::darray<u32>                                                loaded_at = default;       // per region: the tick it was loaded
         std::darray<usize>                                              known_counts = default;    // per region: its members last pass
         bool                                                            verbose = false;           // GLT_WORLD_VERBOSE=1
+        std::darray<std::string>                                        stale_files = default;     // region files deleted when the world is saved
+        std::darray<world_plugin::grid_spec>                            refused = default;         // grids asked for that couldn't be made
 
 
         // Reads the world file into the map; nothing without one. A map that already holds this world (the plugin was
@@ -314,17 +320,18 @@ namespace world_plugin {
             match (copy_of) {
                 std::some(original) => {
                     if (original.has_resource<GLT::world::world_map>()) {
+                        // the original's regions, not the file's: its grids may have changed since it was saved, and
+                        // the copied entities are members of its regions
                         GLT::world::world_map& from = original.resource<GLT::world::world_map>();
-                        for (usize i : 0..fresh.regions.length().min(from.regions.length())) {
-                            bool there = from.regions[i].state == GLT::world::region_state::loaded
-                                || from.regions[i].state == GLT::world::region_state::unloading;
-                            fresh.regions[i].state =
-                                if (there) { GLT::world::region_state::loaded }
-                                    else { GLT::world::region_state::unloaded };
-                            fresh.regions[i].lod = from.regions[i].lod;
-                            fresh.regions[i].entities = from.regions[i].entities;
+                        fresh.regions = from.regions.clone();
+                        fresh.links = from.links.clone();
+                        for (mut GLT::world::region_info& r : fresh.regions) {
+                            bool there = r.state == GLT::world::region_state::loaded || r.state == GLT::world::region_state::unloading;
+                            r.state = if (there) { GLT::world::region_state::loaded } else { GLT::world::region_state::unloaded };
+                            r.changed = false;
                         }
                         fresh.folders = from.folders.clone();
+                        fresh.generation = from.generation;
                     }
                     can_save = false;
                 },
@@ -449,6 +456,8 @@ namespace world_plugin {
             layout = std::none;
             streams = world_plugin::streamer::make();
             document = default;
+            stale_files = std::darray<std::string>{};
+            refused = std::darray<world_plugin::grid_spec>{};
             opened = false;
             seen_tick = world.tick();
             world_file = next.clone();
@@ -550,6 +559,58 @@ namespace world_plugin {
         }
 
 
+        // Makes the world's grids the ones its GLT::world::region_grid components ask for (only where the world can be
+        // saved: a copy keeps the regions it was made with). When they differ: every region's entities come into the
+        // world, the map is made again from the world file with the new grids, and each member goes to its region if
+        // that is still where it was, else to the region holding its position (global when none does). The regions with
+        // members, and those whose file has to change, are loaded and changed; the files of regions that went are
+        // deleted when the world is saved
+        void fit_grids(mut std::ecs::world& world, mut GLT::world::world_map& map) mut {
+
+            if (!can_save) { return; }
+            std::darray<world_plugin::grid_spec> asked = world_plugin::asked_grids(mut world, map, document);
+            mut std::darray<world_plugin::grid_spec> automatic = default;
+            for (world_plugin::grid_spec& g : document.grids) { if (g.automatic) { automatic.push(g.clone()); } }
+            if (world_plugin::same_grids(automatic.as_span(), asked.as_span())) { return; }
+            if (!refused.is_empty() && world_plugin::same_grids(refused.as_span(), asked.as_span())) { return; }
+            mut world_plugin::region_store s = match (std::take(mut store)) {
+                std::some(found) => move found,
+                std::none => return,
+            };
+
+            std::result<world_plugin::grid_change, std::string> done =
+                world_plugin::remake_grids(mut world, mut map, document, asked.as_span(), mut s, folder, document.settings.margin);
+            match (move done) {
+                std::ok(found) => {
+                    mut world_plugin::grid_change change = move found;
+                    refused = std::darray<world_plugin::grid_spec>{};
+                    for (std::string& name : change.gone_files) {
+                        if (!stale_files.contains(name)) { stale_files.push(name.clone()); }
+                    }
+                    streams.reset(map.regions.length());
+                    loaded_at = std::darray<u32>{};
+                    loaded_at.resize(map.regions.length(), world.tick());
+                    known_counts = std::darray<usize>{};
+                    for (GLT::world::region_info& r : map.regions) { known_counts.push(r.entities); }
+                    mut std::string names = default;
+                    for (world_plugin::grid_spec& g : asked) {
+                        if (!names.is_empty()) { names.push_str(", "); }
+                        names.push_str(g.name.as_str());
+                    }
+                    if (names.is_empty()) { names = std::string::from("none"); }
+                    std::println(
+                        f"world: the region grids are {names.as_str()} now ({map.regions.length()} regions): {change.moved} entities changed region, {change.global} became global; save the world to keep it");
+                    document = std::take(mut change.document);
+                },
+                std::error(problem) => {
+                    std::println(f"world: the region grids asked for can't be made: {problem.as_str()}");
+                    refused = std::darray<world_plugin::grid_spec>::from(asked.as_span());
+                },
+            }
+            store = std::some(move s);
+        }
+
+
         void request_region(GLT::world::region_info& region) mut {
 
             match (mut store) {
@@ -611,7 +672,7 @@ namespace world_plugin {
 
         void unload_region(mut std::ecs::world& world, mut GLT::world::world_map& map, GLT::world::region_id id) mut {
 
-            _ = world_plugin::migrate_out_of(mut world, map, id, document.settings.margin);
+            world_plugin::migrate_out_of(mut world, map, id, document.settings.margin);
             bool changed = match (map.find(id)) {
                 std::some(r) => r.changed,
                 std::none => false,
@@ -666,7 +727,7 @@ namespace world_plugin {
             std::darray<std::ecs::entity> own = GLT::prefab::saved_entities(world, globals.as_span());
             if (!own.is_empty()) {
                 mut std::archive::writer out = std::archive::writer::make();
-                _ = world.save_entities(own.as_span(), mut out);
+                world.save_entities(own.as_span(), mut out);
                 std::filesystem::path file = global_file();
                 if (std::filesystem::write_bytes(file, out.finish().as_span()).is_error()) {
                     failed.push(std::string::from(file.as_str()));
@@ -693,6 +754,16 @@ namespace world_plugin {
                 s.saved(r.id);
                 r.changed = false;
             }
+            // the files of regions a region grid took away
+            for (std::string& name : stale_files) {
+                mut bool used = false;
+                for (GLT::world::region_info& r : map.regions) { if (world_plugin::region_file_name(r) == name) { used = true; } }
+                std::filesystem::path file = folder / name.as_str();
+                if (!used && std::filesystem::exists(file) && std::filesystem::remove(file).is_error()) {
+                    failed.push(std::string::from(file.as_str()));
+                }
+            }
+            stale_files = std::darray<std::string>{};
             bool ok = failed.is_empty();
             std::string message = if (ok) { std::format(f"Saved {map.name.as_str()}: {written} region files written") }
                 else { std::format(f"Saving {map.name.as_str()} failed: {failed[0].as_str()} can't be written") };
@@ -708,7 +779,6 @@ namespace world_plugin {
 
     @std::plugin_entry
     class world_plugin_entry : GLT::api::module {
-    public:
 
         static world_plugin_entry make() { return world_plugin_entry{}; }
 
@@ -785,7 +855,6 @@ namespace world_plugin {
             }
         }
 
-    private:
         std::filesystem::path                                           start = default;    // the project's start world ("": none)
         bool                                                            verbose = false;    // GLT_WORLD_VERBOSE=1
     }

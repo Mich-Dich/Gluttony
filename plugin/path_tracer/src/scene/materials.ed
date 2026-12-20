@@ -39,8 +39,8 @@ namespace path_tracer {
 
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
-    // The hash of `items` as bytes (plain structs without padding)
-    private template<type T>
+    // The hash of `items` as bytes: plain bits, so no padding byte takes part (std::plain_bits)
+    private template<type T : std::plain_bits>
     u64 hash_items(std::span<T> items) {
 
         if (items.is_empty()) { return 0; }
@@ -195,11 +195,11 @@ namespace path_tracer {
                 s.variant_any_hit.push(any_hit);
                 s.variant_refracts.push(refracts);
                 usize index = s.variants.length() - 1;
-                _ = s.variant_of.insert(id, path_tracer::variant_state::ready(index));
+                s.variant_of.insert(id, path_tracer::variant_state::ready(index));
                 return std::some(index);
             },
             std::error(message) => {
-                _ = s.variant_of.insert(id, path_tracer::variant_state::failed);
+                s.variant_of.insert(id, path_tracer::variant_state::failed);
                 std::log::warn(f"path tracer: material {name} doesn't compile: {message.as_str()}");
                 ctx.reports.report(name, m.base().serial(), "path_tracer", message.as_str());
                 return std::none;
@@ -267,7 +267,7 @@ namespace path_tracer {
         for (u32 level : 0..t.mip_count()) { ctx.uploads.copy_to_image(image, t.mip(level), level, 0); }
         uploaded = true;
         u32 index = s.table.add_sampled_image(image.view());
-        _ = s.textures.insert(t.serial(), path_tracer::gpu_texture{
+        s.textures.insert(t.serial(), path_tracer::gpu_texture{
             .image = move image,
             .index = index,
             .used = ctx.frame
@@ -387,11 +387,11 @@ namespace path_tracer {
                         };
                         s.background_pipelines.push(vk::pipeline<GLT::platform::vulkan>::make_compute(g, layout, shader.handle(), "main", 0)?);
                         usize index = s.background_pipelines.length() - 1;
-                        _ = s.background_variant_of.insert(id, path_tracer::variant_state::ready(index));
+                        s.background_variant_of.insert(id, path_tracer::variant_state::ready(index));
                         index
                     },
                     std::error(message) => {
-                        _ = s.background_variant_of.insert(id, path_tracer::variant_state::failed);
+                        s.background_variant_of.insert(id, path_tracer::variant_state::failed);
                         std::log::warn(f"path tracer: background {name} doesn't compile: {message.as_str()}");
                         ctx.reports.report(name, m.base().serial(), "path_tracer", message.as_str());
                         return std::ok();
@@ -695,7 +695,7 @@ namespace path_tracer {
                     path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types, instance_flags));
                 s.triangles += cast<u64>(triangles);
             }
-            _ = block_hashes.insert(p.entity, move part_hashes);
+            block_hashes.insert(p.entity, move part_hashes);
         }
         s.block_hashes = move block_hashes;
         if (uploaded) { _ = ctx.uploads.submit()?; }
@@ -735,7 +735,7 @@ namespace path_tracer {
                 std::none => {},
             }
         }
-        for (usize i : 0..s.emission_jobs.length()) { s.emission_jobs[i].block = base + s.emission_jobs[i].block; }
+        for (mut path_tracer::emission_job& emission_job : s.emission_jobs.as_mut_span()) { emission_job.block = base + emission_job.block; }
         // (and room for the particles' instance, after them)
         usize count = s.instances.length() + 1;
         mut usize capacity = s.slots[at].instance_capacity;

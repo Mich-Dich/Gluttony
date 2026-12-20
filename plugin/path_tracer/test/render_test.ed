@@ -169,10 +169,10 @@ std::image::rgba8 read_back(vk::device<GLT::platform::vulkan>& gpu, GLT::api::of
         .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
         .imageExtent = vk::VkExtent3D{ .width = shown.width, .height = shown.height, .depth = 1 },
     };
-    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, shown.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, &region); }
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, shown.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, std::raw::address_of(region)); }
     vk::image_barrier(gpu.vk(), f.commands, shown.image, all, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
-    _ = frames.end(f).expect("submit");
+    frames.end(f).expect("submit");
     frames.wait_all();
     return std::image::rgba8{
         .width = shown.width,
@@ -260,32 +260,32 @@ std::exit_code main() {
     mut GLT::game::services services = GLT::game::services::make(move content);
     mut std::ecs::world world = std::ecs::world::make();
     GLT::render::register_components(mut world);
-    _ = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(6.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
-    _ = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.0, 48, 24) }, placed_at(std::math::vec3::make(0.0, 1.0, 0.0)),
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(6.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.0, 48, 24) }, placed_at(std::math::vec3::make(0.0, 1.0, 0.0)),
         GLT::render::material{ .asset = std::string::from("engine:standard"),
             .overrides = std::darray<GLT::render::parameter_override>::from([set("base_color", GLT::render::parameter_value::vector(std::math::vec4::make(0.9, 0.05, 0.05, 1.0))),
                           set("roughness", GLT::render::parameter_value::number(0.35))]) });
-    _ = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.4, 0.4, 0.4)) },
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.4, 0.4, 0.4)) },
         placed_at(std::math::vec3::make(2.2, 0.4, 0.5)),
         GLT::render::material{ .asset = std::string::from("engine:standard"),
             .overrides = std::darray<GLT::render::parameter_override>::from([set("emissive", GLT::render::parameter_value::vector(std::math::vec4::make(0.2, 0.6, 1.0, 1.0))),
                           set("emissive_intensity", GLT::render::parameter_value::number(4.0))]) });
     // the sun from the right, low: the sphere's shadow falls on the floor to its left, around (-1.5, 0, 0)
-    _ = world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+    world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
         looking(std::math::vec3::make(6.0, 4.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0)));
     GLT::render::transform eye = looking(std::math::vec3::make(0.0, 2.2, 6.0), std::math::vec3::make(0.0, 0.8, 0.0));
-    _ = world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, eye,
+    world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, eye,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = world.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
+    world.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
     // a pane over the sky, up and to the right (turned to face the camera)
     services.materials.add_material("test:glass", GLT::render::parse_material(glass).expect("the glass material reads"));
     mut GLT::render::transform pane = looking(std::math::vec3::make(2.0, 3.0, 2.0), std::math::vec3::make(2.0, 3.0 - 1.0, 2.0 + 0.0001));
-    _ = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(0.4, 1.0) }, pane,
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(0.4, 1.0) }, pane,
         GLT::render::material{ .asset = std::string::from("test:glass") });
     // a small plane on the floor at the front left, lifted 1.2 m by its material's vertex()
     services.materials.add_material("test:lifting", GLT::render::parse_material(lifting).expect("the lifting material reads"));
-    _ = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(0.5, 1.0) }, placed_at(std::math::vec3::make(-2.0, 0.02, 2.0)),
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(0.5, 1.0) }, placed_at(std::math::vec3::make(-2.0, 0.02, 2.0)),
         GLT::render::material{ .asset = std::string::from("test:lifting") });
     // debug lines: a green one behind the sphere (hidden where the sphere is in front), a yellow one on top
     mut GLT::render::debug_batch behind = GLT::render::debug_batch{};
@@ -510,19 +510,19 @@ std::exit_code main() {
     // darker then: the history's firefly limit cuts its rare bright samples)
     mut std::ecs::world lamps = std::ecs::world::make();
     GLT::render::register_components(mut lamps);
-    _ = lamps.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(8.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
+    lamps.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(8.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
     for (u32 i : 0..64) {
         f32 x = -3.5 + cast::round<f32>(i % 8);
         f32 z = -3.5 + cast::round<f32>(i / 8);
         std::math::vec3 hue = std::math::vec3::make(0.3 + 0.7 * cast::round<f32>(i % 3) * 0.5, 0.3 + 0.7 * cast::round<f32>((i / 3) % 3) * 0.5, 1.0);
-        _ = lamps.spawn(GLT::render::light{ .kind = GLT::render::light_kind::point, .color = hue, .intensity = 0.6, .range = 6.0 },
+        lamps.spawn(GLT::render::light{ .kind = GLT::render::light_kind::point, .color = hue, .intensity = 0.6, .range = 6.0 },
             placed_at(std::math::vec3::make(x, 0.4, z)));
     }
     GLT::render::transform overhead = looking(std::math::vec3::make(0.0, 6.0, 0.01), std::math::vec3::make(0.0, 0.0, 0.0));
-    _ = lamps.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, overhead,
+    lamps.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, overhead,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = lamps.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+    lamps.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
     std::array<u32, 3> lamp_modes = [0, 1, 2];        // reused, one at random, resampled alone
     mut std::darray<f32> lamp_spreads = default;
     mut std::darray<f32> lamp_means = default;
@@ -579,17 +579,17 @@ std::exit_code main() {
     // far less noisy after 8 frames than when only paths that happen to meet it see its light
     mut std::ecs::world glow_room = std::ecs::world::make();
     GLT::render::register_components(mut glow_room);
-    _ = glow_room.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(8.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
-    _ = glow_room.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.3, 0.05, 0.3)) },
+    glow_room.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(8.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
+    glow_room.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.3, 0.05, 0.3)) },
         placed_at(std::math::vec3::make(0.0, 1.0, 0.0)),
         GLT::render::material{ .asset = std::string::from("engine:standard"),
             .overrides = std::darray<GLT::render::parameter_override>::from([set("emissive", GLT::render::parameter_value::vector(std::math::vec4::make(1.0, 0.9, 0.7, 1.0))),
                           set("emissive_intensity", GLT::render::parameter_value::number(20.0))]) });
     GLT::render::transform room_eye = looking(std::math::vec3::make(0.0, 3.0, 3.0), std::math::vec3::make(0.0, 0.0, 0.0));
-    _ = glow_room.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, room_eye,
+    glow_room.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, room_eye,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = glow_room.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+    glow_room.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
     std::math::vec2 under_box = pixel_of(room_eye, std::math::vec3::make(0.0, 0.0, 0.6));
     u32 gx = cast::saturate<u32>(under_box.x);
     u32 gy = cast::saturate<u32>(under_box.y);
@@ -708,10 +708,10 @@ std::exit_code main() {
     services.materials.add_material("test:waving", GLT::render::parse_material(waving).expect("the waving material reads"));
     mut std::ecs::world sea = std::ecs::world::make();
     GLT::render::register_components(mut sea);
-    _ = sea.spawn(GLT::render::geometry{ .data = wall() }, placed_at(std::math::vec3::make(0.0, 0.0, -1.0)),
+    sea.spawn(GLT::render::geometry{ .data = wall() }, placed_at(std::math::vec3::make(0.0, 0.0, -1.0)),
         GLT::render::material{ .asset = std::string::from("test:waving") });
     GLT::render::transform side = looking(std::math::vec3::make(0.0, 1.0, 4.0), std::math::vec3::make(0.0, 1.0, -1.0));
-    _ = sea.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, side,
+    sea.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, side,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
     mut path_tracer::tracer waves = path_tracer::tracer::make();
@@ -756,12 +756,12 @@ std::exit_code main() {
     GLT::render::register_components(mut spray);
     GLT::render::register_particles(mut spray);
     GLT::render::transform front = looking(std::math::vec3::make(0.0, 1.0, 4.0), std::math::vec3::make(0.0, 1.0, 0.0));
-    _ = spray.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, front,
+    spray.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) }, front,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = spray.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+    spray.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
         looking(std::math::vec3::make(0.0, 3.0, 6.0), std::math::vec3::make(0.0, 0.0, 0.0)));
-    _ = spray.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
+    spray.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
     std::array<std::math::vec3, 4> spots = [std::math::vec3::make(-1.2, 1.0, 0.0), std::math::vec3::make(0.0, 1.0, 0.0),
         std::math::vec3::make(1.2, 1.0, 0.0), std::math::vec3::make(0.0, 2.2, 0.0)];
     std::array<GLT::render::particle_look, 4> looks = [GLT::render::particle_look::droplet, GLT::render::particle_look::spot,
@@ -773,7 +773,7 @@ std::exit_code main() {
         // the last one flies sideways at 10 m/s: stretched along x by 0.1 s of it (0.5 m each way more)
         one.push(GLT::render::particle{ .position = spots[i], .life = 100.0,
             .velocity = if (i == 3) { std::math::vec3::make(10.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 0.0, 0.0) } });
-        _ = spray.spawn(GLT::render::particle_emitter{
+        spray.spawn(GLT::render::particle_emitter{
                 .emitting = false,
                 .start_size = 0.6,
                 .end_size = 0.6,
@@ -839,24 +839,24 @@ std::exit_code main() {
     services.materials.add_material("test:stripes", GLT::render::parse_material(stripes).expect("the stripes material reads"));
     mut std::ecs::world lens = std::ecs::world::make();
     GLT::render::register_components(mut lens);
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(8.0, 4.0, 0.1)) },
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(8.0, 4.0, 0.1)) },
         placed_at(std::math::vec3::make(0.0, 1.0, -2.0)), GLT::render::material{ .asset = std::string::from("test:stripes") });
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.6, 48, 24) }, placed_at(std::math::vec3::make(0.0, 1.0, 0.0)),
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.6, 48, 24) }, placed_at(std::math::vec3::make(0.0, 1.0, 0.0)),
         GLT::render::material{ .asset = std::string::from("test:crystal") });
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.8, 0.8, 0.8)) },
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.8, 0.8, 0.8)) },
         placed_at(std::math::vec3::make(2.2, 1.0, 0.0)), GLT::render::material{ .asset = std::string::from("test:cyan_glass") });
     // the shadows' floor, under the wall: a glass ball and a white one under a sun from straight above
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, -0.5, 0.0)));
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.3, 48, 24) }, placed_at(std::math::vec3::make(-1.5, 0.0, 0.5)),
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, -0.5, 0.0)));
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.3, 48, 24) }, placed_at(std::math::vec3::make(-1.5, 0.0, 0.5)),
         GLT::render::material{ .asset = std::string::from("engine:glass") });
-    _ = lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.3, 48, 24) }, placed_at(std::math::vec3::make(1.5, 0.0, 0.5)));
-    _ = lens.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+    lens.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.3, 48, 24) }, placed_at(std::math::vec3::make(1.5, 0.0, 0.5)));
+    lens.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
         looking(std::math::vec3::make(0.0, 10.0, 0.001), std::math::vec3::make(0.0, 0.0, 0.0)));
     GLT::render::transform lens_eye = looking(std::math::vec3::make(0.0, 1.0, 4.0), std::math::vec3::make(0.0, 1.0, 0.0));
-    _ = lens.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, lens_eye,
+    lens.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, lens_eye,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = lens.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+    lens.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
     services.settings.set(path_tracer::trace_settings{ .render_scale = 1.0, .bounces = 6, .denoise = false, .anti_aliasing = false });
     mut path_tracer::tracer glass_tracer = path_tracer::tracer::make();
     match (glass_tracer.attach(actx)) {
@@ -908,21 +908,21 @@ std::exit_code main() {
     services.materials.add_material("test:black", GLT::render::parse_material(black).expect("the black material reads"));
     mut std::ecs::world pool = std::ecs::world::make();
     GLT::render::register_components(mut pool);
-    _ = pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
-    _ = pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.2, 0.005, 1.2)) },
+    pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)));
+    pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.2, 0.005, 1.2)) },
         placed_at(std::math::vec3::make(1.3, 0.005, 0.0)), GLT::render::material{ .asset = std::string::from("test:black") });
     // (the water's bottom just under the ground, so the ground is what a path inside meets)
-    _ = pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
+    pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
         placed_at(std::math::vec3::make(-1.3, 0.49, 0.0)), GLT::render::material{ .asset = std::string::from("test:clear_water") });
-    _ = pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
+    pool.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
         placed_at(std::math::vec3::make(1.3, 0.49, 0.0)), GLT::render::material{ .asset = std::string::from("test:blue_water") });
-    _ = pool.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+    pool.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
         looking(std::math::vec3::make(2.0, 10.0, 3.0), std::math::vec3::make(0.0, 0.0, 0.0)));
     GLT::render::transform pool_eye = looking(std::math::vec3::make(0.0, 3.5, 5.0), std::math::vec3::make(0.0, 0.3, 0.0));
-    _ = pool.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, pool_eye,
+    pool.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, pool_eye,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = pool.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+    pool.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
     std::math::vec2 under_clear = pixel_of(pool_eye, std::math::vec3::make(-1.3, 0.99, 0.0));
     std::math::vec2 by_pool = pixel_of(pool_eye, std::math::vec3::make(-1.3, 0.0, 1.8));
     std::math::vec2 in_blue = pixel_of(pool_eye, std::math::vec3::make(1.3, 0.99, 0.0));
@@ -970,14 +970,14 @@ std::exit_code main() {
     // looks cyan and dark (the water takes red, 2 per metre) where it is white above water
     mut std::ecs::world dive = std::ecs::world::make();
     GLT::render::register_components(mut dive);
-    _ = dive.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, -1.0, 0.0)));
-    _ = dive.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(3.0, 2.0, 0.1)) },
+    dive.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, -1.0, 0.0)));
+    dive.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(3.0, 2.0, 0.1)) },
         placed_at(std::math::vec3::make(0.0, 0.5, -3.0)), GLT::render::material{ .asset = std::string::from("test:stripes") });
     GLT::render::transform diver = looking(std::math::vec3::make(2.5, 0.5, 0.0), std::math::vec3::make(2.5, 0.5, -3.0));
-    _ = dive.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, diver,
+    dive.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, diver,
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .tonemapper = GLT::render::tonemapper::neutral });
-    _ = dive.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+    dive.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
     std::math::vec2 wall_ahead = pixel_of(diver, std::math::vec3::make(2.5, 0.5, -2.9));
     mut std::darray<std::math::vec3> dive_seen = default;
     std::array<bool, 2> diving_modes = [false, true];
@@ -1024,19 +1024,19 @@ std::exit_code main() {
         GLT::render::register_components(mut foggy);
         bool lit_fog = k >= 2;
         if (!lit_fog) {
-            _ = foggy.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(20.0, 20.0, 0.1)) },
+            foggy.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(20.0, 20.0, 0.1)) },
                 placed_at(std::math::vec3::make(0.0, 0.0, -10.0)),
                 GLT::render::material{ .asset = std::string::from(if (k == 0) { "test:void" } else { "test:fog_grey" }) });
         } else {
-            _ = foggy.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+            foggy.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
                 looking(std::math::vec3::make(0.0, 3.0, -10.0), std::math::vec3::make(0.0, 0.0, 0.0)));
         }
         GLT::render::transform fog_eye = looking(std::math::vec3::make(0.0, 0.0, 0.0),
             std::math::vec3::make(0.0, 0.0, if (k == 3) { 1.0 } else { -1.0 }));
-        _ = foggy.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, fog_eye,
+        foggy.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, fog_eye,
             GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
                 .tonemapper = GLT::render::tonemapper::neutral });
-        _ = foggy.spawn(GLT::render::environment{
+        foggy.spawn(GLT::render::environment{
             .sky = GLT::render::sky_kind::color,
             .ambient_intensity = 0.0,
             .fog_color = if (lit_fog) { std::math::vec3::make(0.0, 0.0, 0.0) } else { std::math::vec3::make(0.2, 0.2, 0.2) },
@@ -1096,20 +1096,20 @@ std::exit_code main() {
         mut std::ecs::world layered = std::ecs::world::make();
         GLT::render::register_components(mut layered);
         if (k == 0) {
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)),
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(30.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)),
                 GLT::render::material{ .asset = std::string::from("test:white_light") });
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
                 placed_at(std::math::vec3::make(-1.3, 0.49, 0.0)), GLT::render::material{ .asset = std::string::from("test:clear_water") });
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.6, 0.04, 0.6)) },
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.6, 0.04, 0.6)) },
                 placed_at(std::math::vec3::make(-1.3, 0.9, 0.0)), GLT::render::material{ .asset = std::string::from("test:crystal") });
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.5, 1.0)) },
                 placed_at(std::math::vec3::make(1.3, 0.6, 0.0)), GLT::render::material{ .asset = std::string::from("test:fog_box") });
         } else {
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(1.5, 1.0) }, placed_at(std::math::vec3::make(-1.3, 2.0, 0.0)),
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(1.5, 1.0) }, placed_at(std::math::vec3::make(-1.3, 2.0, 0.0)),
                 GLT::render::material{ .asset = std::string::from("test:leaf") });
-            _ = layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(1.5, 1.0) }, placed_at(std::math::vec3::make(1.3, 2.0, 0.0)),
+            layered.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(1.5, 1.0) }, placed_at(std::math::vec3::make(1.3, 2.0, 0.0)),
                 GLT::render::material{ .asset = std::string::from("test:dull_leaf") });
-            _ = layered.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+            layered.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
                 looking(std::math::vec3::make(0.0, 10.0, 0.5), std::math::vec3::make(0.0, 0.0, 0.0)));
         }
         GLT::render::transform layered_eye = if (k == 0) {
@@ -1117,10 +1117,10 @@ std::exit_code main() {
         } else {
             looking(std::math::vec3::make(0.0, 0.0, 0.01), std::math::vec3::make(0.0, 2.0, 0.0))
         };
-        _ = layered.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, layered_eye,
+        layered.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.0, 0.0, 0.0, 1.0) }, layered_eye,
             GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
                 .tonemapper = GLT::render::tonemapper::neutral });
-        _ = layered.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
+        layered.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 0.0 });
         services.settings.set(path_tracer::trace_settings{ .render_scale = 1.0, .bounces = 6, .denoise = false, .anti_aliasing = false });
         mut path_tracer::tracer layered_tracer = path_tracer::tracer::make();
         match (layered_tracer.attach(actx)) {
@@ -1161,15 +1161,15 @@ std::exit_code main() {
         services.materials.add_material("test:sea_water", GLT::render::parse_material(blue_water).expect("the blue water material reads"));
         mut std::ecs::world ocean_world = std::ecs::world::make();
         GLT::render::register_components(mut ocean_world);
-        _ = ocean_world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(400.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)),
+        ocean_world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(400.0, 1.0) }, placed_at(std::math::vec3::make(0.0, 0.0, 0.0)),
             GLT::render::material{ .asset = std::string::from("test:sea_water") });
-        _ = ocean_world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 4.0 },
+        ocean_world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 4.0 },
             looking(std::math::vec3::make(3.0, 10.0, -6.0), std::math::vec3::make(0.0, 0.0, 0.0)));
         GLT::render::transform ocean_eye = looking(std::math::vec3::make(0.0, 2.0, 4.0), std::math::vec3::make(0.0, 0.5, -10.0));
-        _ = ocean_world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.4, 0.6, 0.9, 1.0) }, ocean_eye,
+        ocean_world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.4, 0.6, 0.9, 1.0) }, ocean_eye,
             GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
                 .tonemapper = GLT::render::tonemapper::neutral });
-        _ = ocean_world.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
+        ocean_world.spawn(GLT::render::environment{ .sky = GLT::render::sky_kind::color, .ambient_intensity = 1.0 });
         services.settings.set(path_tracer::trace_settings{ .render_scale = 1.0, .bounces = 4, .denoise = false });
         mut path_tracer::tracer ocean_tracer = path_tracer::tracer::make();
         match (ocean_tracer.attach(actx)) {

@@ -52,6 +52,20 @@ namespace GLT::editor {
             GLT::editor::icon::empty => "empty.png",
             GLT::editor::icon::relation => "relation.png",
             GLT::editor::icon::material => "material.png",
+            GLT::editor::icon::procmesh_big => "procmesh_big.png",
+            GLT::editor::icon::graph_big => "graph_big.png",
+            GLT::editor::icon::terrain_big => "terrain_big.png",
+            GLT::editor::icon::enum_big => "enum_big.png",
+            GLT::editor::icon::prefab_big => "prefab_big.png",
+            GLT::editor::icon::region_big => "region_big.png",
+            GLT::editor::icon::shader_big => "shader_big.png",
+            GLT::editor::icon::config_big => "config_big.png",
+            GLT::editor::icon::material_instance_big => "material_instance_big.png",
+            GLT::editor::icon::procmesh => "procmesh.png",
+            GLT::editor::icon::terrain => "terrain.png",
+            GLT::editor::icon::prefab => "prefab.png",
+            GLT::editor::icon::input_action_big => "input_action_big.png",
+            GLT::editor::icon::input_mapping_big => "input_mapping_big.png",
             GLT::editor::icon::count => "",
         };
     }
@@ -65,7 +79,7 @@ namespace GLT::editor {
         mut GLT::editor::icon_images out = default;
         mut std::string missing = default;
         // in the enum's order: pictures[i] is icon i
-        std::array<GLT::editor::icon, 25> all = [
+        std::array<GLT::editor::icon, 39> all = [
             GLT::editor::icon::translate, GLT::editor::icon::rotate, GLT::editor::icon::scale,
             GLT::editor::icon::folder,
             GLT::editor::icon::folder_open, GLT::editor::icon::folder_big, GLT::editor::icon::file_big,
@@ -74,7 +88,11 @@ namespace GLT::editor {
             GLT::editor::icon::show, GLT::editor::icon::hide, GLT::editor::icon::folder_add, GLT::editor::icon::world,
             GLT::editor::icon::camera, GLT::editor::icon::point_light, GLT::editor::icon::spot_light,
             GLT::editor::icon::sun, GLT::editor::icon::mesh, GLT::editor::icon::empty, GLT::editor::icon::relation,
-            GLT::editor::icon::material,
+            GLT::editor::icon::material, GLT::editor::icon::procmesh_big, GLT::editor::icon::graph_big,
+            GLT::editor::icon::terrain_big, GLT::editor::icon::enum_big, GLT::editor::icon::prefab_big,
+            GLT::editor::icon::region_big, GLT::editor::icon::shader_big, GLT::editor::icon::config_big,
+            GLT::editor::icon::material_instance_big, GLT::editor::icon::procmesh, GLT::editor::icon::terrain,
+            GLT::editor::icon::prefab, GLT::editor::icon::input_action_big, GLT::editor::icon::input_mapping_big,
         ];
         for (GLT::editor::icon which : all) {
             std::static_str name = GLT::editor::file_of(which);

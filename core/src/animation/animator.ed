@@ -106,10 +106,8 @@ namespace GLT::animation {
 
     bool changed_asset(std::span<std::asset::change> changes, std::uuid id) {
 
-        for (std::asset::change& c : changes) {
-            if (c.asset == id && c.what != std::asset::change_kind::loaded) { return true; }
-        }
-        return false;
+        return changes.any([&id](std::asset::change& c) { return c.asset == id && c.what != std::asset::change_kind::loaded; });
+
     }
 
 
@@ -132,7 +130,7 @@ namespace GLT::animation {
         std::thread_pool& workers, f32 seconds, bool running) {
 
         if (world.count_with<GLT::animation::skeleton>() == 0) { return; }
-        _ = GLT::animation::forget_changed(mut world, changes);
+        GLT::animation::forget_changed(mut world, changes);
         // skeletons that are new or changed (or whose asset changed or was never loaded) get their rest pose
         std::ecs::filter changed = std::ecs::filter::make().changed<GLT::animation::skeleton>();
         mut std::darray<std::ecs::entity> renewed = default;

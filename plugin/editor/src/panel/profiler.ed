@@ -109,14 +109,14 @@ namespace GLT::editor {
             if (GLT::editor::button(mut bar, t, record_icon, record_label, !recording, std::hash("profiler record"))) {
                 GLT::editor::request(mut st, GLT::editor::action::toggle_recording);
             }
-            _ = bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+            bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
             std::ui::rect chip_at = bar.allocate(std::ui::vec2{ .x = 74.0, .y = 30.0 });
             if (GLT::editor::chip(mut bar, t,
                 std::ui::rect{ .x = chip_at.x, .y = chip_at.y + 2.0, .width = chip_at.width, .height = 26.0 }, "Follow",
                 st.trace_view.follow, std::hash("profiler follow"))) {
                 st.trace_view.follow = !st.trace_view.follow;
             }
-            _ = bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+            bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
             if (GLT::editor::button(mut bar, t, std::ui::icon::trash, "Clear", false, std::hash("profiler clear"))) {
                 capture_of(mut st).clear();
                 st.trace_view = std::ui::profiler::view_state{};
@@ -148,7 +148,7 @@ namespace GLT::editor {
             if (recording) {
                 p.list.circle(std::ui::vec2{ .x = at.x - 8.0, .y = at.y + 15.0 }, 4.0, t.danger);
             }
-            _ = p.text(std::ui::vec2{ .x = at.x, .y = at.y + 8.0 }, summary.as_str(), GLT::editor::ui_text(12.0, t.muted));
+            p.text(std::ui::vec2{ .x = at.x, .y = at.y + 8.0 }, summary.as_str(), GLT::editor::ui_text(12.0, t.muted));
         }
         std::ui::styled::gap(mut w, 6.0);
         f32 room = w.available_height().max(260.0);

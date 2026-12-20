@@ -38,18 +38,17 @@ namespace mesh_optimizer {
 
     // clodBuild's output for one group: the group, then its clusters with their indices copied (`context` is the
     // cluster_lod being filled). Returns the group's index, which clusters made from it keep as `refined`
-    private i32 take_group(std::raw_ptr<mut u8> context, std::raw_ptr<mo::clodGroup> group,
-        std::raw_ptr<mo::clodCluster> clusters, usize cluster_count) {
+    private i32 take_group(std::raw_ptr<mut u8> context, mo::clodGroup group, std::raw_ptr<mo::clodCluster> clusters,
+        usize cluster_count) {
 
         std::raw_ptr<mut mesh_optimizer::cluster_lod> filled =
             unsafe { cast::reinterpret<std::raw_ptr<mut mesh_optimizer::cluster_lod>>(context) };
         mut mesh_optimizer::cluster_lod& out = unsafe { *filled };
-        mo::clodGroup g = unsafe { *group };
         i32 index = cast::truncate<i32>(out.groups.length());
         out.groups.push(mesh_optimizer::lod_group{
-            .depth = cast::truncate<u32>(g.depth),
-            .sphere = mesh_optimizer::sphere_of(g.simplified),
-            .error = g.simplified.error
+            .depth = cast::truncate<u32>(group.depth),
+            .sphere = mesh_optimizer::sphere_of(group.simplified),
+            .error = group.simplified.error
         });
         for (usize c : 0..cluster_count) {
             mo::clodCluster cluster = unsafe { *clusters.offset(c) };
@@ -94,7 +93,7 @@ namespace mesh_optimizer {
         mut std::darray<u32> out = default;
         if (indices.is_empty()) { return out; }
         out.resize(indices.length(), 0);
-        unsafe { mo::meshopt_optimizeVertexCache(mut &out[0], indices.as_ptr(), indices.length(), vertex_count); }
+        unsafe { mo::meshopt_optimizeVertexCache(std::raw::address_of(mut out[0]), indices.as_ptr(), indices.length(), vertex_count); }
         return out;
     }
 
@@ -107,9 +106,9 @@ namespace mesh_optimizer {
         out.indices.resize(indices.length(), 0);
         u32 options = if (lock_borders) { cast::truncate<u32>(mo::meshopt_SimplifyLockBorder) } else { 0 };
         mut f32 error = 0.0;
-        usize kept = unsafe { mo::meshopt_simplify(mut &out.indices[0], indices.as_ptr(), indices.length(),
+        usize kept = unsafe { mo::meshopt_simplify(std::raw::address_of(mut out.indices[0]), indices.as_ptr(), indices.length(),
             mesh_optimizer::floats_of(positions), positions.length(), 12, target_indices, target_error, options,
-            mut &error) };
+            std::raw::address_of(mut error)) };
         out.indices.truncate(kept);
         out.error = error;
         return out;
@@ -126,7 +125,7 @@ namespace mesh_optimizer {
         made.resize(bound, mo::meshopt_Meshlet{});
         out.vertices.resize(bound * max_vertices, 0);
         out.triangles.resize(bound * max_triangles * 3, 0);
-        usize count = unsafe { mo::meshopt_buildMeshlets(mut &made[0], mut &out.vertices[0], mut &out.triangles[0],
+        usize count = unsafe { mo::meshopt_buildMeshlets(std::raw::address_of(mut made[0]), std::raw::address_of(mut out.vertices[0]), std::raw::address_of(mut out.triangles[0]),
             indices.as_ptr(), indices.length(), mesh_optimizer::floats_of(positions), positions.length(), 12,
             max_vertices, max_triangles, 0.0) };
         for (usize i : 0..count) {
@@ -159,8 +158,8 @@ namespace mesh_optimizer {
             .vertex_positions = mesh_optimizer::floats_of(positions),
             .vertex_positions_stride = 12
         };
-        mo::glt_clod_output output = std::some(mesh_optimizer::take_group);
-        unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
+        mo::clodOutput output = std::some(mesh_optimizer::take_group);
+        unsafe { mo::clodBuild(config, mesh, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out)), output); }
         return out;
     }
 
@@ -182,7 +181,7 @@ namespace mesh_optimizer {
         usize bound = unsafe { mo::clodBuildHierarchyBound(groups.length(), width, level_count) };
         mut std::darray<mo::clodNode> nodes = default;
         nodes.resize(bound, mo::clodNode{});
-        usize made = unsafe { mo::clodBuildHierarchy(mut &nodes[0], given.as_span().as_ptr(), groups.length(), width, level_count) };
+        usize made = unsafe { mo::clodBuildHierarchy(std::raw::address_of(mut nodes[0]), given.as_span().as_ptr(), groups.length(), width, level_count) };
         for (usize i : 0..made) {
             mo::clodNode n = nodes[i];
             out.push(mesh_optimizer::lod_node{
@@ -217,8 +216,8 @@ namespace mesh_optimizer {
             .attribute_weights = if (has_attributes) { weights.as_ptr() } else { nullptr },
             .attribute_count = if (has_attributes) { attribute_count } else { 0 }
         };
-        mo::glt_clod_output output = std::some(mesh_optimizer::take_group);
-        unsafe { mo::glt_clod_build(&config, &mesh, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), output); }
+        mo::clodOutput output = std::some(mesh_optimizer::take_group);
+        unsafe { mo::clodBuild(config, mesh, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out)), output); }
         return out;
     }
 

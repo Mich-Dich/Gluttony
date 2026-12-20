@@ -13,10 +13,15 @@ import procmesh::edits;
 import procmesh::solid;
 import procmesh::convert;
 import procmesh::component;
+import asset::templates;
+import procmesh::output;
+import prefab::prefab;
 import render::mesh;
 import render::scene;
 import render::follow;
 import physics::body;
+import world::space;
+import world::naming;
 
 // The expressions graphs' settings are written in
 void expressions() {
@@ -97,7 +102,7 @@ GLT::procmesh::geometry post_in_code(f32 height) {
 
     mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(0.3, height, 0.3));
     GLT::procmesh::transform(mut g, std::math::mat4x3::translation(std::math::vec3::make(0.0, height / 2.0, 0.0)), "");
-    _ = GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::make(0.0, 1.0, 0.0), 10.0);
+    GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::make(0.0, 1.0, 0.0), 10.0);
     GLT::procmesh::extrude(mut g, "top", GLT::procmesh::extrude_settings{ .distance = height * 0.1, .inset = 0.05, .separate = true });
     GLT::procmesh::normals(mut g, 30.0);
     return g;
@@ -596,6 +601,11 @@ void values_and_points() {
     run_time check (std::math::length(moved - still - std::math::vec3::make(1.0, 1.0, 0.0)) < 1.0e-4) else f"up, then across ({moved.x}, {moved.y}, {moved.z})";
     GLT::procmesh::graph_asset sequenced = GLT::procmesh::parse_graph("procedural_graph {\n    seed = 1;\n}\nnode 1 sequence at (0, 0) {\n    steps = 3;\n}\nnode 2 null at (200, 0) {\n}\nstep 1.4 -> 2;\n").expect("it reads");
     run_time check (GLT::procmesh::sequence_count(sequenced, 1) == 5) else f"a step linked at 4 shows 5 ({GLT::procmesh::sequence_count(sequenced, 1)})";
+    // up to 30 steps: more are cut back to 30, a step linked at 29 shows them all
+    GLT::procmesh::graph_asset long_line = GLT::procmesh::parse_graph("procedural_graph {\n    seed = 1;\n}\nnode 1 sequence at (0, 0) {\n    steps = 40;\n}\n").expect("it reads");
+    run_time check (GLT::procmesh::sequence_count(long_line, 1) == 30) else f"a sequence has at most 30 steps ({GLT::procmesh::sequence_count(long_line, 1)})";
+    GLT::procmesh::graph_asset last_step = GLT::procmesh::parse_graph("procedural_graph {\n    seed = 1;\n}\nnode 1 sequence at (0, 0) {\n}\nnode 2 null at (200, 0) {\n}\nstep 1.29 -> 2;\n").expect("it reads");
+    run_time check (GLT::procmesh::sequence_count(last_step, 1) == 30) else f"a step linked at 29 shows 30 ({GLT::procmesh::sequence_count(last_step, 1)})";
 
     // a vector node of any type: a vec2<i32> rounds its parts and has no z
     std::str typed_vector = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 vector at (0, 0) {\n    type = vec2<i32>;\n    x = 2.6;\n    y = -1;\n    z = 9;\n}\nnode 3 vector at (0, 200) {\n    type = vec4<f64>;\n    w = 0.5;\n}\n";
@@ -941,6 +951,430 @@ void default_material() {
 }
 
 
+// A small island: a grid raised by a brush, posts scattered on it as instances of the post graph
+private compile_time std::static_str isle_graph = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 grid at (200, 0) {\n    size = (40, 40);\n    columns = 8;\n    rows = 8;\n}\nnode 3 brush at (400, 0) {\n    radius = 15;\n    amount = 3;\n}\nnode 4 scatter at (600, 0) {\n    count = 5;\n    seed = 2;\n}\nnode 5 include at (800, 0) {\n    recipe = \"props/post.gpgraph\";\n}\nnode 6 instance at (1000, 0) {\n    recipe = \"props/post.gpgraph\";\n}\nnode 7 merge at (1200, 0) {\n}\nnode 8 output at (1400, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nstep 6 -> 7;\nstep 7 -> 8;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 5 -> 6.0;\nlink 4 -> 6.1;\nlink 3 -> 7.0;\nlink 6 -> 7.0;\nlink 7 -> 8.0;\n";
+
+
+// Terrain graphs (.gterrain): the template's island, brushes and falloffs, instances that become entities of their own
+void terrains_and_instances() {
+
+    // brushes on a grid: raise in the middle (not past the radius), level to a height, a falloff's numbers
+    mut GLT::procmesh::geometry ground = GLT::procmesh::grid(std::math::vec2::make(20.0, 20.0), 20, 20);
+    GLT::procmesh::brush(mut ground, GLT::procmesh::brush_mode::raise, std::math::vec3::make(0.0, 0.0, 0.0), 5.0, 0.5,
+        std::math::vec3::make(0.0, 1.0, 0.0), 2.0, GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "");
+    std::math::aabb<f32> raised = ground.bounds();
+    run_time check ((raised.max.y - 2.0).abs() < 1.0e-5 && raised.min.y.abs() < 1.0e-5) else f"raised in the middle only ({raised.min.y}, {raised.max.y})";
+    GLT::procmesh::brush(mut ground, GLT::procmesh::brush_mode::level, std::math::vec3::make(0.0, 0.0, 0.0), 3.0, 0.0,
+        std::math::vec3::make(0.0, 1.0, 0.0), 1.0, GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "");
+    mut f32 middle = 0.0;
+    mut f32 outside = 0.0;
+    for (std::math::vec3 q : ground.positions) {
+        f32 d = std::math::length(std::math::vec3::make(q.x, 0.0, q.z));
+        if (d < 0.01) { middle = q.y; }
+        if (d > 3.5 && d < 4.0) { outside = outside.max(q.y); }
+    }
+    run_time check ((middle - 1.0).abs() < 1.0e-5 && outside > 1.0) else f"levelled inside, the slope outside it stays ({middle}, {outside})";
+    GLT::procmesh::falloff_attribute(mut ground, "near", std::math::vec3::make(0.0, 0.0, 0.0), 5.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
+        1.0, GLT::procmesh::mask_combine::set);
+    GLT::procmesh::handle near = ground.find(GLT::procmesh::owner::point, "near");
+    mut f32 most = 0.0;
+    mut f32 far_out = 1.0;
+    for (u32 i : 0..ground.point_count()) {
+        std::math::vec3 q = ground.positions[cast<usize>(i)];
+        f32 d = std::math::length(std::math::vec3::make(q.x, 0.0, q.z));
+        if (d < 0.01) { most = ground.get_f32(near, i); }
+        if (d > 9.0) { far_out = far_out.min(1.0 - ground.get_f32(near, i)); }
+    }
+    run_time check ((most - 1.0).abs() < 1.0e-5 && (far_out - 1.0).abs() < 1.0e-5) else "1 in the middle, 0 past the radius";
+
+    // falloffs added up into one mask: noise over everything, stronger where the mask is higher, none where it is 0
+    mut GLT::procmesh::geometry rough = GLT::procmesh::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
+    GLT::procmesh::falloff_attribute(mut rough, "rugged", std::math::vec3::make(-30.0, 0.0, 0.0), 15.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
+        1.0, GLT::procmesh::mask_combine::add);
+    GLT::procmesh::falloff_attribute(mut rough, "rugged", std::math::vec3::make(30.0, 0.0, 0.0), 15.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
+        3.0, GLT::procmesh::mask_combine::add);
+    std::array<GLT::procmesh::noise_kind, 4> kinds = [GLT::procmesh::noise_kind::smooth, GLT::procmesh::noise_kind::ridged,
+        GLT::procmesh::noise_kind::billow, GLT::procmesh::noise_kind::cells];
+    for (GLT::procmesh::noise_kind kind : kinds) {
+        mut GLT::procmesh::geometry patch = rough.clone();
+        GLT::procmesh::brush(mut patch, GLT::procmesh::brush_mode::noise, std::math::vec3::make(0.0, 0.0, 0.0), 0.0, 0.0,
+            std::math::vec3::make(0.0, 1.0, 0.0), 2.0, kind, 6.0, 4, 0.5, 4.0, 3, "rugged");
+        mut f32 west = 0.0;
+        mut f32 east = 0.0;
+        mut f32 between = 0.0;
+        for (std::math::vec3 q : patch.positions) {
+            if (q.x < -25.0 && q.x > -35.0 && q.z.abs() < 5.0) { west = west.max(q.y.abs()); }
+            if (q.x > 25.0 && q.x < 35.0 && q.z.abs() < 5.0) { east = east.max(q.y.abs()); }
+            if (q.x.abs() < 5.0) { between = between.max(q.y.abs()); }
+        }
+        run_time check (between == 0.0 && west > 0.05 && east > west) else f"masked noise: none between, more where the mask is higher ({between}, {west}, {east})";
+    }
+
+    // the template: a hill on rough ground
+    std::filesystem::path project = std::filesystem::temp_dir() / std::format(f"glt-terrain-{std::uuid::time_ordered().to_text().as_str()}").as_str();
+    _ = std::filesystem::create_directories(project / "world");
+    _ = std::filesystem::create_directories(project / "props");
+    _ = std::filesystem::write_text(project / "props" / "post.gpgraph", post_graph);
+    mut GLT::asset::template_registry templates = GLT::asset::template_registry::make();
+    GLT::procmesh::register_graph_templates(mut templates);
+    std::string made = templates.create("Terrain (graph)", (project / "world").as_str()).expect("made");
+    run_time check (made.as_str().ends_with(".gterrain") && GLT::procmesh::is_graph_path(made.as_str())) else f"a .gterrain ({made.as_str()})";
+    GLT::procmesh::graph_asset terrain = GLT::procmesh::parse_graph(std::filesystem::read_text(std::filesystem::path::from(made.as_str())).expect("written").as_str())
+        .expect("it reads");
+    GLT::procmesh::generator_registry registry = test_registry();
+    GLT::procmesh::graph_program program = GLT::procmesh::program_in(terrain, "world/terrain.gterrain", registry, std::none, project.clone()).expect("its nodes");
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    std::darray<GLT::script::field_value> values = program.defaults();
+    GLT::procmesh::graph_result island = GLT::procmesh::evaluate_graph(program, values.as_span(), 0, mut cache, mut ctx);
+    run_time check (island.problem.is_empty()) else f"the template builds: {island.problem.as_str()}";
+    GLT::procmesh::geometry land = island.made.clone().expect("ground");
+    std::math::aabb<f32> lb = land.bounds();
+    run_time check (land.point_count() == 129 * 129 && lb.max.y > 15.0 && lb.min.y < 0.0 && lb.min.y > -6.0 && lb.min.x.abs() < 0.01
+        && (lb.max.x - 256.0).abs() < 0.01) else f"tile (0, 0): a hill, rough all over ({land.point_count()} points, {lb.min.y} to {lb.max.y})";
+
+    // instances: copies in the graph; on an entity, children with the post's procedural mesh each
+    _ = std::filesystem::write_text(project / "world" / "isle.gterrain", isle_graph);
+    GLT::procmesh::graph_asset isle = GLT::procmesh::parse_graph(isle_graph).expect("it reads");
+    GLT::procmesh::graph_program isle_program = GLT::procmesh::program_in(isle, "world/isle.gterrain", registry, std::none, project.clone()).expect("its nodes");
+    mut GLT::procmesh::graph_cache isle_cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context isle_ctx = GLT::procmesh::context::make(1);
+    GLT::procmesh::graph_result built = GLT::procmesh::evaluate_graph(isle_program, values.as_span(), 0, mut isle_cache, mut isle_ctx);
+    run_time check (built.problem.is_empty()) else f"the isle builds: {built.problem.as_str()}";
+    mut GLT::procmesh::geometry whole = built.made.clone().expect("made");
+    u32 everything = whole.primitive_count();
+    std::darray<GLT::procmesh::placed_instance> taken = GLT::procmesh::take_instances(mut whole);
+    run_time check (taken.length() == 5 && whole.primitive_count() == 64 && everything > 64) else f"5 posts taken out ({taken.length()}, {whole.primitive_count()} of {everything} left)";
+    run_time check (taken[0].recipe.as_str() == "props/post.gpgraph" && taken[0].seed != taken[1].seed) else "each with the asset and a seed of its own";
+    {
+        mut std::asset::registry assets = std::asset::registry::make(project.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        mut GLT::procmesh::generator_registry generators = test_registry();
+        mut GLT::procmesh::variant_cache variants = GLT::procmesh::variant_cache{};
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::render::register_follow(mut world);
+        GLT::physics::register_components(mut world);
+        world.register_component<GLT::render::mesh>();
+        GLT::procmesh::register_components(mut world);
+        GLT::prefab::register_components(mut world);
+        std::ecs::entity e = world.spawn(GLT::render::transform{}, GLT::procmesh::procedural_mesh{ .recipe = std::string::from("world/isle.gterrain"),
+            .when = GLT::procmesh::build_when::live, .collision = GLT::procmesh::collision_kind::mesh });
+        mut bool all_built = false;
+        for (u32 i : 0..2000) {
+            GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut variants, 1, 0.016, false);
+            world.update();
+            mut usize shown = 0;
+            for (std::ecs::entity c : world.children_of(e)) {
+                if (world.has<GLT::procmesh::instance_child>(c) && world.has<GLT::render::mesh>(c)) { shown += 1; }
+            }
+            if (shown == 5) {
+                all_built = true;
+                break;
+            }
+            std::thread::sleep(std::time::duration::milliseconds(5));
+        }
+        run_time check (all_built) else "five posts, each an entity with its own mesh";
+        for (std::ecs::entity c : world.children_of(e)) {
+            run_time check (world.get<GLT::procmesh::procedural_mesh>(c).recipe.as_str() == "props/post.gpgraph"
+                && world.get<GLT::procmesh::procedural_mesh>(c).collision == GLT::procmesh::collision_kind::recipe
+                && world.has<GLT::prefab::made_at_run_time>(c)) else "the post's recipe, colliding as it says, never saved";
+        }
+        world.destroy(e);
+        GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut variants, 1, 0.016, false);
+        mut usize left = 0;
+        world.each([mut &left](std::ecs::entity c, GLT::procmesh::instance_child& i) { left += 1; });
+        run_time check (left == 0) else f"they go with their entity ({left})";
+        GLT::procmesh::finish_variant_builds(mut variants);
+    }
+    _ = std::filesystem::remove_all(project);
+}
+
+
+// A small tiled terrain: 3 x 2 tiles of 64 m, 16 quads across, noise over the world, its border off after normals
+private compile_time std::static_str tiled_graph = "procedural_graph {\n    seed = 1;\n}\ntiles {\n    size = 64;\n    first = (-1, -1);\n    last = (1, 0);\n    gap = 4;\n    preview = 2;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 tile at (200, 0) {\n    cells = 16;\n}\nnode 3 brush at (400, 0) {\n    mode = noise;\n    radius = 0;\n    amount = 5;\n    size = 20;\n    seed = 3;\n}\nnode 4 normals at (600, 0) {\n}\nnode 5 delete at (800, 0) {\n    group = \"border\";\n}\nnode 6 output at (1000, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 2 -> 3.0;\nlink 3 -> 4.0;\nlink 4 -> 5.0;\nlink 5 -> 6.0;\n";
+
+
+// A key of a place on the ground (x and z in centimetres)
+i64 place_key(std::math::vec3 p) {
+
+    return cast::truncate<i64>(std::math::round(cast<f64>(p.x) * 100.0)) * 10000000 + cast::truncate<i64>(std::math::round(cast<f64>(p.z) * 100.0));
+}
+
+
+// Tiled graphs: read and written, the tile node, tiles meeting without seams, a tile built as a recipe around its
+// middle, brushes along a curve, and terrain tiles made for the loaded regions of the world that fit them
+void tiled_terrains() {
+
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(tiled_graph).expect("it reads");
+    GLT::procmesh::graph_tiles tiles = asset.tiles.clone().expect("tiled");
+    run_time check (tiles.size == 64.0 && tiles.first_x == -1 && tiles.first_z == -1 && tiles.last_x == 1 && tiles.last_z == 0 && tiles.gap == 4.0
+        && tiles.preview == 2 && tiles.count() == 6) else "the tiles block read";
+    std::string written = GLT::procmesh::write_graph(asset);
+    run_time check (GLT::procmesh::write_graph(GLT::procmesh::parse_graph(written.as_str()).expect("again")).as_str() == written.as_str())
+        else f"written back the same:\n{written.as_str()}";
+    mut GLT::procmesh::graph_asset shown_apart = asset.clone();
+    shown_apart.tiles = std::some(GLT::procmesh::graph_tiles{ .size = 64.0, .first_x = -1, .first_z = -1, .last_x = 1, .last_z = 0, .gap = 30.0, .preview = 8 });
+    mut GLT::procmesh::graph_asset bigger = asset.clone();
+    bigger.tiles = std::some(GLT::procmesh::graph_tiles{ .size = 128.0, .first_x = -1, .first_z = -1, .last_x = 1, .last_z = 0 });
+    run_time check (GLT::procmesh::graph_key(shown_apart) == GLT::procmesh::graph_key(asset) && GLT::procmesh::graph_key(bigger) != GLT::procmesh::graph_key(asset))
+        else "where the tiles are is in the key, how the editor shows them isn't";
+    run_time check (tiles.first_tile().x == 0 && tiles.first_tile().z == 0 && GLT::procmesh::tile_seed(1, 0) != GLT::procmesh::tile_seed(0, 1))
+        else "the first tile at the origin, a seed per tile";
+
+    // every tile with one cache: each at its place, the neighbours meeting exactly (heights and normals)
+    GLT::procmesh::generator_registry registry = test_registry();
+    GLT::procmesh::graph_program program = GLT::procmesh::program_of(asset, registry, std::none).expect("its nodes");
+    std::darray<GLT::script::field_value> none = default;
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{ .shared = true };
+    cache.results.begin();
+    mut std::darray<GLT::procmesh::geometry> made = default;
+    for (GLT::procmesh::tile_place& t : tiles.all(1)) {
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+        ctx.tile = std::some(t);
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, none.as_span(), 0, mut cache, mut ctx);
+        run_time check (r.problem.is_empty()) else f"tile ({t.x}, {t.z}) builds: {r.problem.as_str()}";
+        made.push(r.made.clone().expect("made"));
+    }
+    cache.results.sweep();
+    std::math::aabb<f32> b5 = made[5].bounds();
+    run_time check (made.length() == 6 && made[0].point_count() == 17 * 17 && made[0].primitive_count() == 16 * 16) else f"17 x 17 points a tile ({made[0].point_count()})";
+    run_time check ((b5.min.x - 64.0).abs() < 1.0e-3 && (b5.max.x - 128.0).abs() < 1.0e-3 && b5.min.z.abs() < 1.0e-3 && (b5.max.z - 64.0).abs() < 1.0e-3)
+        else f"tile (1, 0) from (64, 0) to (128, 64) ({b5.min.x}, {b5.min.z}, {b5.max.x}, {b5.max.z})";
+    mut std::hash_map<i64, std::math::vec3> heights = default;
+    mut std::hash_map<i64, std::math::vec3> normals = default;
+    mut usize shared = 0;
+    mut usize differ = 0;
+    for (GLT::procmesh::geometry& g : made) {
+        GLT::procmesh::handle n = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name);
+        run_time check (n.valid()) else "vertex normals";
+        // each point's normal from its first vertex (smooth ground: its vertices agree), once per tile
+        mut std::hash_map<i64, bool> here = default;
+        for (u32 prim : 0..g.primitive_count()) {
+            for (u32 k : 0..g.size_of(prim)) {
+                std::math::vec3 p = g.positions[cast<usize>(g.point_of(prim, k))];
+                std::math::vec3 normal = g.get_vec3(n, g.first_vertex(prim) + k);
+                i64 key = place_key(p);
+                if (here.contains(key)) { continue; }
+                here.insert(key, true);
+                match (heights.get(key)) {
+                    std::some(seen) => {
+                        shared += 1;
+                        std::math::vec3 other = normals.get(key).expect("both");
+                        if ((seen.y - p.y).abs() > 1.0e-5 || std::math::length(other - normal) > 1.0e-4) { differ += 1; }
+                    },
+                    std::none => {
+                        heights.insert(key, p);
+                        normals.insert(key, normal);
+                    },
+                }
+            }
+        }
+    }
+    run_time check (shared > 0 && differ == 0) else f"the tiles meet: {shared} points shared, {differ} different";
+    {
+        mut GLT::procmesh::context coarse = GLT::procmesh::context::make(1);
+        coarse.tile = std::some(tiles.place(0, 0, 2));
+        mut GLT::procmesh::graph_cache own = GLT::procmesh::graph_cache{};
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, none.as_span(), 0, mut own, mut coarse);
+        run_time check (r.made.clone().expect("made").point_count() == 9 * 9) else "half the cells in a coarser preview";
+    }
+
+    // a tile as a recipe (an entity's mesh): the values name it, it lies around its middle
+    GLT::procmesh::generator_table table = GLT::procmesh::graph_table(asset, "world/tiled.gterrain", registry, std::none).expect("a table");
+    mut std::darray<std::string> problems = default;
+    GLT::procmesh::recipe_asset named = GLT::procmesh::recipe_asset{ .generator = table.name.clone(), .values = GLT::procmesh::tile_values(tiles.place(1, 0, 1)) };
+    std::darray<GLT::script::field_value> values = GLT::procmesh::values_of(table, named, mut problems);
+    run_time check (problems.is_empty()) else "tile_x and tile_z read as values";
+    mut GLT::procmesh::context as_recipe = GLT::procmesh::context::make(1);
+    GLT::procmesh::geometry local = GLT::procmesh::run(table, values.as_span(), mut as_recipe).expect("built");
+    std::math::aabb<f32> lb = local.bounds();
+    run_time check ((lb.min.x + 32.0).abs() < 1.0e-3 && (lb.max.x - 32.0).abs() < 1.0e-3 && (lb.min.z + 32.0).abs() < 1.0e-3
+        && (lb.min.y - b5.min.y).abs() < 1.0e-4 && (lb.max.y - b5.max.y).abs() < 1.0e-4) else f"tile (1, 0) around its middle ({lb.min.x}, {lb.max.x})";
+
+    // brushes along a curve: dig a channel (only down), its edge wandering when asked
+    mut GLT::procmesh::geometry flat = GLT::procmesh::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
+    GLT::procmesh::transform(mut flat, std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.0, 0.0)), "");
+    std::array<std::math::vec3, 2> ends = [std::math::vec3::make(-40.0, 0.0, 0.0), std::math::vec3::make(40.0, 0.0, 0.0)];
+    std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
+    mut GLT::procmesh::geometry dug = flat.clone();
+    GLT::procmesh::brush(mut dug, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 0.0, up, -3.0,
+        GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
+    mut bool channel = true;
+    for (std::math::vec3 q : dug.positions) {
+        bool inside = q.z.abs() < 4.9 && q.x.abs() < 40.0;
+        bool away = q.z.abs() > 5.1 || q.x.abs() > 45.1;
+        if (inside && (q.y + 3.0).abs() > 1.0e-4) { channel = false; }
+        if (away && (q.y - 2.0).abs() > 1.0e-4) { channel = false; }
+    }
+    run_time check (channel) else "a channel 3 m deep along the line, the rest as it was";
+    mut GLT::procmesh::geometry not_up = flat.clone();
+    GLT::procmesh::brush(mut not_up, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 0.0, up, 10.0,
+        GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
+    run_time check ((not_up.bounds().max.y - 2.0).abs() < 1.0e-5) else "dig never raises";
+    mut GLT::procmesh::geometry ragged = flat.clone();
+    GLT::procmesh::brush(mut ragged, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 8.0, up, -3.0,
+        GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
+    mut usize moved_edge = 0;
+    for (usize k : 0..dug.positions.length()) { if ((dug.positions[k].y - ragged.positions[k].y).abs() > 1.0e-4) { moved_edge += 1; } }
+    run_time check (moved_edge > 0) else "a wandering edge";
+
+    // a skirt: a wall below every open edge of a 2 x 2 grid (8 of them), facing out, its points 5 m lower
+    mut GLT::procmesh::skirt_node skirt = GLT::procmesh::skirt_node{ .source = GLT::procmesh::grid(std::math::vec2::make(10.0, 10.0), 2, 2), .depth = 5.0 };
+    mut GLT::procmesh::context skirt_ctx = GLT::procmesh::context::make(1);
+    GLT::procmesh::geometry skirted = skirt.build(mut skirt_ctx);
+    run_time check (skirted.primitive_count() == 12 && skirted.point_count() == 9 + 8) else f"8 walls ({skirted.primitive_count()})";
+    run_time check ((skirted.bounds().min.y + 5.0).abs() < 1.0e-5) else "5 m deep";
+    mut bool outward = true;
+    for (u32 p : 4..12) {
+        std::math::vec3 n = skirted.primitive_normal(p);
+        std::math::vec3 c = skirted.primitive_center(p);
+        if (n.x * c.x + n.z * c.z <= 0.0) { outward = false; }
+    }
+    run_time check (outward) else "the walls face out";
+
+    // terrain tiles: as detailed as the camera is near, global entities in a folder; a tile changing detail stays the same
+    // entity
+    std::filesystem::path project = std::filesystem::temp_dir() / std::format(f"glt-tiles-{std::uuid::time_ordered().to_text().as_str()}").as_str();
+    _ = std::filesystem::create_directories(project / "world");
+    _ = std::filesystem::write_text(project / "world" / "tiled.gterrain", tiled_graph);
+    {
+        mut std::asset::registry assets = std::asset::registry::make(project.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        mut GLT::procmesh::generator_registry generators = test_registry();
+        mut GLT::procmesh::variant_cache variants = GLT::procmesh::variant_cache{};
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::render::register_follow(mut world);
+        GLT::physics::register_components(mut world);
+        world.register_component<GLT::render::mesh>();
+        GLT::procmesh::register_components(mut world);
+        GLT::prefab::register_components(mut world);
+        GLT::world::register_components(mut world);
+        world.set_resource(GLT::world::world_map::make());
+        std::ecs::entity camera = world.spawn(GLT::render::transform{}, GLT::render::camera{});
+        std::ecs::entity terrain = world.spawn(GLT::render::transform{}, GLT::procmesh::terrain_tiles{ .recipe = std::string::from("world/tiled.gterrain"),
+            .when = GLT::procmesh::build_when::live, .collision = GLT::procmesh::collision_kind::none, .near = 10.0, .middle = 100.0,
+            .middle_detail = 4, .far = 0.0 });
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut variants);
+        world.update();
+        mut usize full = 0;
+        mut usize coarse = 0;
+        mut bool right = true;
+        world.each([mut &full, mut &coarse, mut &right, &world](std::ecs::entity c, GLT::procmesh::terrain_tile& t) {
+            if (t.detail == 1) { full += 1; } else if (t.detail == 4) { coarse += 1; }
+            if ((t.detail == 1) != (t.x <= 0)) { right = false; }
+            if (world.has<GLT::world::member>(c) || !world.has<GLT::prefab::made_at_run_time>(c)) { right = false; }
+            if (!world.has<GLT::world::folder>(c) || world.get<GLT::world::folder>(c).path.as_str() != "Terrain") { right = false; }
+            GLT::procmesh::procedural_mesh& p = world.get<GLT::procmesh::procedural_mesh>(c);
+            mut bool says_tile = false;
+            for (GLT::procmesh::recipe_value& v : p.overrides) {
+                if (v.name.as_str() == "tile_detail" && v.text != std::format(f"{t.detail}")) { right = false; }
+                if (v.name.as_str() == "tile_x" && v.text == std::format(f"{t.x}")) { says_tile = true; }
+            }
+            if (!says_tile) { right = false; }
+        });
+        run_time check (full == 4 && coarse == 2 && right) else f"4 tiles in full by the camera, 2 coarser, global, in the folder Terrain ({full}, {coarse})";
+        GLT::world::region_grid asked = world.get<GLT::world::region_grid>(terrain).clone();
+        run_time check (asked.name.as_str() == "tiled" && asked.cell == 64.0 && asked.first_x == -1 && asked.last_x == 1
+            && asked.first_z == -1 && asked.last_z == 0 && asked.source.as_str() == "terrain") else "the terrain asks the world for a region per tile";
+        mut bool shown = false;
+        for (u32 i : 0..2000) {
+            GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut variants, 1, 0.016, false);
+            world.update();
+            mut usize meshes = 0;
+            world.each([mut &meshes, &world](std::ecs::entity c, GLT::procmesh::terrain_tile& t) { if (world.has<GLT::render::mesh>(c)) { meshes += 1; } });
+            if (meshes == 6) {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::duration::milliseconds(5));
+        }
+        run_time check (shown) else "every tile gets its mesh";
+
+        // the camera moves 150 m along x: the middle tiles get coarser but stay (showing what they have), the far ones go
+        mut std::option<std::ecs::entity> middle_tile = std::none;
+        world.each([mut &middle_tile](std::ecs::entity c, GLT::procmesh::terrain_tile& t) { if (t.x == 0 && t.z == 0) { middle_tile = std::some(c); } });
+        world.get_mut<GLT::render::transform>(camera).world = std::math::mat4x3::translation(std::math::vec3::make(150.0, 0.0, 0.0));
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut variants);
+        world.update();
+        mut usize left_now = 0;
+        mut usize coarser = 0;
+        world.each([mut &left_now, mut &coarser](std::ecs::entity c, GLT::procmesh::terrain_tile& t) {
+            left_now += 1;
+            if (t.detail == 4) { coarser += 1; }
+        });
+        run_time check (left_now == 4 && coarser == 4) else f"4 tiles within 100 m, all coarser ({left_now}, {coarser})";
+        std::ecs::entity kept_tile = middle_tile.expect("the tile at 0 0");
+        run_time check (world.alive(kept_tile) && world.has<GLT::render::mesh>(kept_tile)) else "the tile changing detail is the same entity and still shows its mesh";
+
+        // the edge of a band: a tile keeps its detail a little past it
+        GLT::procmesh::terrain_tiles bands = GLT::procmesh::terrain_tiles{ .near = 100.0, .middle = 200.0, .middle_detail = 4, .far = 0.0 };
+        run_time check (GLT::procmesh::detail_for(bands, 110.0, 1) == 1 && GLT::procmesh::detail_for(bands, 110.0, 4) == 4
+            && GLT::procmesh::detail_for(bands, 140.0, 1) == 4 && GLT::procmesh::detail_for(bands, 250.0, 0) == 0) else "bands with a margin";
+
+        // without world regions: it asks for none
+        world.get_mut<GLT::procmesh::terrain_tiles>(terrain).fit_regions = false;
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut variants);
+        run_time check (!world.has<GLT::world::region_grid>(terrain)) else "without regions it asks for none";
+        world.get_mut<GLT::procmesh::terrain_tiles>(terrain).fit_regions = true;
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut variants);
+        world.remove<GLT::procmesh::terrain_tiles>(terrain);
+        GLT::procmesh::place_terrain_tiles(mut world, assets, mut variants);
+        run_time check (!world.has<GLT::world::region_grid>(terrain)) else "its grid goes with the terrain";
+        world.destroy(terrain);
+        GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut variants, 1, 0.016, false);
+        world.update();
+        mut usize left = 0;
+        world.each([mut &left](std::ecs::entity c, GLT::procmesh::terrain_tile& t) { left += 1; });
+        run_time check (left == 0) else f"the tiles go with their terrain ({left})";
+        GLT::procmesh::finish_variant_builds(mut variants);
+    }
+    _ = std::filesystem::remove_all(project);
+}
+
+
+// An area sequence of two islands over two tiles: each tile runs only the islands on it
+private compile_time std::static_str areas_graph = "procedural_graph {\n    seed = 1;\n}\ntiles {\n    size = 64;\n    first = (0, 0);\n    last = (1, 0);\n}\nvariable ground {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 tile at (200, 0) {\n    cells = 16;\n}\nnode 3 area_sequence at (400, 0) called \"islands\" {\n    variable = \"ground\";\n    steps = 2;\n    names = \"West, East\";\n    from = [(0, 0, 0), (90, 0, 0)];\n    to = [(40, 0, 64), (128, 0, 64)];\n}\nnode 4 get_variable at (600, 200) {\n    variable = \"ground\";\n}\nnode 5 brush at (800, 200) {\n    at = (20, 0, 32);\n    radius = 10;\n    amount = 5;\n}\nnode 6 brush at (1000, 200) called \"misplaced\" {\n    at = (110, 0, 32);\n    radius = 10;\n    amount = 100;\n}\nnode 7 set_variable at (1200, 200) {\n    variable = \"ground\";\n}\nnode 8 get_variable at (600, 400) {\n    variable = \"ground\";\n}\nnode 9 brush at (800, 400) {\n    at = (110, 0, 32);\n    radius = 10;\n    amount = 7;\n}\nnode 10 set_variable at (1000, 400) {\n    variable = \"ground\";\n}\nnode 11 output at (600, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 11;\nstep 3.1 -> 5;\nstep 5 -> 6;\nstep 6 -> 7;\nstep 3.2 -> 9;\nstep 9 -> 10;\nlink 2 -> 3.0;\nlink 4 -> 5.0;\nlink 5 -> 6.0;\nlink 6 -> 7.0;\nlink 8 -> 9.0;\nlink 9 -> 10.0;\nlink 3 -> 11.0;\n";
+
+
+// The area sequence: the work of each area only where its box reaches the tile, the ground through its variable, the
+// steps named after the areas, written as Edax with a check per area
+void area_sequences() {
+
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(areas_graph).expect("it reads");
+    GLT::procmesh::generator_registry registry = test_registry();
+    GLT::procmesh::graph_program program = GLT::procmesh::program_of(asset, registry, std::none).expect("its nodes");
+    std::darray<GLT::script::field_value> none = default;
+    GLT::procmesh::graph_tiles tiles = asset.tiles.clone().expect("tiled");
+    mut std::darray<f32> tops = default;
+    for (GLT::procmesh::tile_place& t : tiles.all(1)) {
+        mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+        ctx.tile = std::some(t);
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, none.as_span(), 0, mut cache, mut ctx);
+        run_time check (r.problem.is_empty()) else f"tile ({t.x}, {t.z}): {r.problem.as_str()}";
+        tops.push(r.made.clone().expect("made").bounds().max.y);
+    }
+    // West's misplaced brush (in East's tile) never runs: tile 1 runs East only
+    run_time check (tops.length() == 2 && (tops[0] - 5.0).abs() < 1.0e-3 && (tops[1] - 7.0).abs() < 1.0e-3) else f"each tile its own islands ({tops[0]}, {tops[1]})";
+    std::option<GLT::procmesh::tile_place> no_tile = std::none;
+    std::option<GLT::procmesh::tile_place> first = std::some(tiles.place(0, 0, 1));
+    run_time check (GLT::procmesh::area_reaches(no_tile, std::math::vec3::make(500.0, 0.0, 500.0), std::math::vec3::make(600.0, 0.0, 600.0))
+        && GLT::procmesh::area_reaches(first, std::math::vec3::make(66.0, 0.0, 0.0), std::math::vec3::make(80.0, 0.0, 10.0))
+        && !GLT::procmesh::area_reaches(first, std::math::vec3::make(72.0, 0.0, 0.0), std::math::vec3::make(80.0, 0.0, 10.0)))
+        else "an area reaches a tile and a tenth around it; everything without a tile";
+    std::darray<std::string> names = GLT::procmesh::area_names(asset, 3);
+    run_time check (GLT::procmesh::area_count(asset, 3) == 2 && names[0].as_str() == "West" && names[1].as_str() == "East" && names[2].as_str() == "area 2")
+        else "two areas, named";
+    GLT::procmesh::node_shape shape = GLT::procmesh::shape_of(GLT::procmesh::area_sequence_node, registry.find_node(GLT::procmesh::area_sequence_node).expect("registered"));
+    run_time check (shape.step_outs[0].as_str() == "completed" && shape.outputs.length() == 1) else "completed first, the result out";
+    std::string code = GLT::procmesh::graph_to_edax(asset, registry, "islands", GLT::procmesh::convert_settings{}).expect("it converts").body.clone();
+    run_time check (code.as_str().contains("GLT::procmesh::area_reaches(ctx.tile, std::math::vec3::make(90, 0, 0), std::math::vec3::make(128, 0, 64))")
+        && code.as_str().contains("// West")) else f"a check per area:\n{code.as_str()}";
+}
+
+
 i32 main() {
 
     default_material();
@@ -960,6 +1394,9 @@ i32 main() {
     split_spline_points();
     enums_and_results();
     rays_and_ghosts();
+    terrains_and_instances();
+    tiled_terrains();
+    area_sequences();
     std::println("procmesh_graph_test: passed");
     return 0;
 }

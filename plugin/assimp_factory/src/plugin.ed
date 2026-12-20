@@ -51,7 +51,6 @@ namespace assimp_factory {
 
     @std::plugin_entry
     class assimp_factory_entry : GLT::api::module {
-    public:
 
         static assimp_factory_entry make() { return assimp_factory_entry{}; }
 
@@ -79,7 +78,6 @@ namespace assimp_factory {
             };
         }
 
-    private:
         std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>> processing =
             std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>>::make(std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>::make(std::none));
     }

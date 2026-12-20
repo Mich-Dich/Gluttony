@@ -77,7 +77,7 @@ namespace GLT::editor {
         {
             std::ui::rect all = std::ui::rect{ .width = size.x, .height = size.y };
             mut std::ui::immediate::scope back = f.panel(std::hash("enum backdrop"), all, 1000000000, 0.0, false);
-            _ = back.interact(std::hash("enum backdrop"), all);
+            back.interact(std::hash("enum backdrop"), all);
             mut std::ui::painter p = back.painter();
             p.list.fill(all, t.base.with_alpha(0.6), 0.0);
         }
@@ -127,7 +127,7 @@ namespace GLT::editor {
         match (remove) {
             std::some(i) => {
                 if (doc.asset.items.length() > 1) {
-                    _ = doc.asset.items.remove(i);
+                    doc.asset.items.remove(i);
                     doc.dirty = true;
                 }
             },
@@ -159,7 +159,7 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope row = w.row();
             row.placeholder("new item");
-            _ = row.width(std::ui::px(name_width)).input_text("", mut doc.new_item);
+            row.width(std::ui::px(name_width)).input_text("", mut doc.new_item);
             if (row.button("Add")) {
                 mut std::string word = GLT::editor::item_word(doc.new_item.as_str());
                 if (word.is_empty()) { word = std::string::from("item"); }

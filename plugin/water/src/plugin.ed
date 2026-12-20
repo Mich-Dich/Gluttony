@@ -134,7 +134,7 @@ namespace water {
         std::ecs::entity camera = world.spawn(
             GLT::render::transform{ .world = water::demo_view_of(view) },
             GLT::render::camera{ .far = 6000.0, .clear_color = std::math::vec4::make(0.22, 0.42, 0.78, 1.0) });
-        _ = world.spawn(
+        world.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::from_quat(std::math::quat::rotation_y(std::math::deg(-130.0)) *
                 std::math::quat::rotation_x(std::math::deg(-35.0))) },
             GLT::render::light{
@@ -142,7 +142,7 @@ namespace water {
                 .color = std::math::vec3::make(1.0, 0.95, 0.85),
                 .intensity = 4.0
             });
-        _ = world.spawn(GLT::render::environment{
+        world.spawn(GLT::render::environment{
             .sky = GLT::render::sky_kind::color,
             .sun_size = 1.0,
             .ambient_above = std::math::vec3::make(0.35, 0.45, 0.6),
@@ -183,10 +183,10 @@ namespace water {
             sea.breaker_height = breakers[1];
             sea.preset = water::preset::custom;
         }
-        _ = world.spawn(GLT::render::transform{}, move sea);
+        world.spawn(GLT::render::transform{}, move sea);
         // GLT_WATER_DEMO_WAKE: a boat's wake without the boat (on_session_update moves it)
         if (water::numbers_of("GLT_WATER_DEMO_WAKE").length() == 2) {
-            _ = world.spawn(GLT::render::transform{}, water::wake{});
+            world.spawn(GLT::render::transform{}, water::wake{});
         }
         return camera;
     }
@@ -195,11 +195,11 @@ namespace water {
     // The demo's sea floor
     private void spawn_floor(mut std::ecs::world& world) {
 
-        _ = world.spawn(
+        world.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, -12.0, 0.0)) },
             GLT::render::geometry{ .data = GLT::render::shapes::plane(1000.0, 400.0) },
             water::tinted(std::math::vec4::make(0.76, 0.66, 0.46, 1.0)));
-        _ = world.spawn(
+        world.spawn(
             GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(30.0, -12.0, -55.0), std::math::quat::identity(),
                 std::math::vec3::make(1.0, 0.26, 1.0)) },
             GLT::render::geometry{ .data = GLT::render::shapes::sphere(40.0, 64, 32) },
@@ -207,7 +207,7 @@ namespace water {
         for (u32 i : 0..8) {
             std::math::radians a = std::math::rad(cast::round<f32>(i) * 0.8);
             std::math::vec3 at = std::math::vec3::make(std::math::cos(a) * 18.0 - 4.0, -11.0, -14.0 - std::math::sin(a) * 14.0);
-            _ = world.spawn(
+            world.spawn(
                 GLT::render::transform{ .world = std::math::mat4x3::translation(at) },
                 GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.5 + 0.6 * cast::round<f32>(i % 3), 24, 12) },
                 water::tinted(std::math::vec4::make(0.35, 0.33, 0.3, 1.0)));
@@ -218,7 +218,6 @@ namespace water {
 
     @std::plugin_entry
     class water_entry : GLT::api::module {
-    public:
 
         static water_entry make() { return water_entry{}; }
 
@@ -313,7 +312,7 @@ namespace water {
                 if (!ctx.world.alive(entry.key) || !ctx.world.has<water::ocean>(entry.key)) { gone.push(entry.key); }
             }
             for (std::ecs::entity e : gone) {
-                _ = state.oceans.remove(e);
+                state.oceans.remove(e);
                 if (ctx.world.alive(e)) {
                     ctx.world.remove<GLT::render::geometry>(e);
                     ctx.world.remove<GLT::render::material>(e);
@@ -419,7 +418,7 @@ namespace water {
                         std::some(d) => if (new_waves) { water::sea_of(o) } else { d.sea.clone() },
                         std::none => water::sea_of(o),
                     };
-                    _ = state.oceans.insert(e, water::drawn{ .made = o, .layout = wanted, .sea = move waves });
+                    state.oceans.insert(e, water::drawn{ .made = o, .layout = wanted, .sea = move waves });
                 } else {
                     state.oceans.get_mut(e).expect("drawn").made = o;
                 }
@@ -446,7 +445,7 @@ namespace water {
             }
             ctx.world.set_resource(move state);
             // for the renderer: what is under the water, and whether a camera is
-            if (bodies.volumes.is_empty()) { _ = ctx.world.take_resource<GLT::render::water_volumes>(); }
+            if (bodies.volumes.is_empty()) { ctx.world.take_resource<GLT::render::water_volumes>(); }
             else { ctx.world.set_resource(move bodies); }
 
             // the demo's camera stays where it was put (the session's spectator would turn it with the mouse)
@@ -463,12 +462,11 @@ namespace water {
 
         void on_session_end(mut GLT::api::session_context& ctx) mut override {
 
-            _ = ctx.world.take_resource<water::clock>();
-            _ = ctx.world.take_resource<water::drawn_oceans>();
-            _ = ctx.world.take_resource<GLT::render::water_volumes>();
+            ctx.world.take_resource<water::clock>();
+            ctx.world.take_resource<water::drawn_oceans>();
+            ctx.world.take_resource<GLT::render::water_volumes>();
         }
 
-    private:
         bool                                                            demo = false;           // GLT_WATER_DEMO=1
         u32                                                             demo_view = 0;          // GLT_WATER_DEMO_VIEW
         u32                                                             demo_buoys = 0;         // GLT_WATER_DEMO_BUOYS

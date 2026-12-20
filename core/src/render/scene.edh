@@ -254,8 +254,7 @@ namespace GLT::render {
     // The CPU data of a geometry: streams of elements, optional indices, a topology. Shared by every entity that shows
     // it (GLT::render::geometry holds a std::shared_ptr) and never changed once shared: a changed geometry is a new
     // geometry_data, so a renderer can keep the old one on its thread until it has uploaded the new one
-    class geometry_data : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class geometry_data {
 
         // A geometry with one stream ("elements") of `T`s (a struct std::graphics::layout can describe)
         template<type T>

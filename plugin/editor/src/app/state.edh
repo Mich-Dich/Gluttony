@@ -19,8 +19,12 @@ import engine::procmesh::recipe;
 import engine::procmesh::types;
 import engine::procmesh::world;
 import engine::procmesh::graph;
+import engine::input::definition;
 import engine::graph::runtime;
 import engine::graph::look;
+import engine::graph::document;
+import engine::graph::library;
+import graph::canvas;
 
 
 
@@ -280,6 +284,8 @@ namespace GLT::editor {
         std::darray<u32>                            open_regions = default;    // the World panel lists their entities
         std::string                                 status = default;          // "Dungeon · 4/6 regions"
         bool                                        flying = false;            // right button held over the Scene: the camera flies
+        // the window the cursor is held in now (none: no window holds it), as route_input set it last
+        std::option<GLT::platform::window_handle>  cursor_held_in = std::none;
         bool                                        scene_hovered = false;     // the cursor was over the Scene last frame
         bool                                        saving = false;            // asked for, no answer yet
         std::string                                 open_request = default;    // a .world to open (absolute; "": none)
@@ -631,6 +637,16 @@ namespace GLT::editor {
         // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost nodes' edges
         std::option<GLT::procmesh::graph_cache>     cache = std::none;
         std::darray<GLT::graph::node_report>        reports = default;
+        // While the graph is drawn (`frame_cached`): each node's table and shape and where its report is in `reports`,
+        // worked out once at the start of the frame, which node_table_of, shape_of_node and the drawing read instead of
+        // working them out again. And the checks of the math nodes' formulas, kept between frames by formula, types and
+        // the graph's names (`formula_names`)
+        bool                                        frame_cached = false;
+        std::hash_map<u64, GLT::procmesh::node_table> frame_tables = default;
+        std::hash_map<u64, GLT::procmesh::node_shape> frame_shapes = default;
+        std::hash_map<u64, usize>                   frame_reports = default;
+        std::string                                 formula_names = default;
+        std::hash_map<std::string, GLT::procmesh::formula_check> formula_checks = default;
         std::darray<GLT::procmesh::node_trace>      traces = default;   // what each node read and gave
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
@@ -748,6 +764,16 @@ namespace GLT::editor {
         std::option<GLT::procmesh::graph_cache>     graph_cache = std::some(GLT::procmesh::graph_cache{});
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
         std::darray<GLT::graph::node_report>        reports = default;
+        // While the graph is drawn (`frame_cached`): each node's table and shape and where its report is in `reports`,
+        // worked out once at the start of the frame, which node_table_of, shape_of_node and the drawing read instead of
+        // working them out again. And the checks of the math nodes' formulas, kept between frames by formula, types and
+        // the graph's names (`formula_names`)
+        bool                                        frame_cached = false;
+        std::hash_map<u64, GLT::procmesh::node_table> frame_tables = default;
+        std::hash_map<u64, GLT::procmesh::node_shape> frame_shapes = default;
+        std::hash_map<u64, usize>                   frame_reports = default;
+        std::string                                 formula_names = default;
+        std::hash_map<std::string, GLT::procmesh::formula_check> formula_checks = default;
         std::darray<GLT::procmesh::node_trace>      traces = default;
         u64                                         failed_node = 0;
         u64                                         node_runs = 0;
@@ -755,32 +781,18 @@ namespace GLT::editor {
         std::darray<std::math::vec3>                ghost_pairs = default;  // the same as debug lines' ends (through geometry)
         bool                                        ghost_on_top_shown = false; // the debug lines are set
         bool                                        ghost_lines_shown = false;  // and hold the latest ghosts
-        // the node the cursor rests on and since when (its card of what it read and gave shows after a moment)
-        u64                                         hover_node = 0;
-        f64                                         hover_since = 0.0;
         std::ecs::entity                            ghost = std::ecs::entity::null();
-        // the Graph panel: its view, the add menu (where it opens, a link dropped there, the search), why the last edit
-        // was refused, undo (the graph's text before each step, the steps undone) and the setting last typed in (one
-        // step while typing)
+        // a terrain graph (.gterrain): opened as the Terrain editor
+        bool                                        is_terrain = false;
+        // the Graph panel: its view (the canvas draws with it), why the last edit was refused, undo (the graph's text
+        // before each step, the steps undone) and the setting last typed in (one step while typing)
         std::ui::nodes::view_state                  graph_view = default;
-        u64                                         look_version = 0;       // the settings' version its style was made from
+        // the general graph editor's canvas it draws with, the graph's node kinds as its library, and each node's own
+        // kind as this window works it out (the library's shape reads them; made again every frame)
+        GLT::editor::graph_canvas                   canvas = default;
+        GLT::graph::library                         library = default;
+        std::option<std::shared_ptr<std::hash_map<u64, GLT::graph::node_kind>>> kinds_shown = std::none;
         std::darray<GLT::procmesh::node_table>      node_kinds = default;   // the registry's nodes when the graph was looked at
-        std::option<std::ui::vec2>                  menu_at = std::none;
-        std::ui::vec2                               menu_screen = default;
-        std::option<std::ui::nodes::canvas_drop>    menu_drop = std::none;
-        bool                                        menu_flip = false;
-        std::string                                 menu_search = default;
-        // a node's right-click menu (its node, where it opens, opened this frame) and what it asked for that runs with
-        // the next frame's edits (duplicate, delete, a comment around it)
-        u64                                         node_menu = 0;
-        u64                                         node_menu_pin = 0;      // the pin right-clicked (split, recombine), 0: none
-        std::ui::vec2                               node_menu_screen = default;
-        bool                                        node_menu_flip = false;
-        bool                                        duplicate_next = false;
-        bool                                        delete_next = false;
-        bool                                        comment_next = false;
-        // the nodes moved while the mouse is down: let go inside a comment, they join it
-        std::darray<u64>                            dragged = default;
         // a parameter's or a local variable's right-click menu in Parameters (its row: k + 1 for parameter k, 100001 + k
         // for variable k; where it opens; opened this frame) and the row whose type is being changed (the same numbers)
         u64                                         row_menu = 0;
@@ -793,11 +805,9 @@ namespace GLT::editor {
         std::string                                 new_variable = default;
         GLT::procmesh::data_type                    new_variable_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
         // the list of types (or of names) that is open, the setting typed as an expression in place of its control ("":
-        // none), and the item the arrow keys chose in the add menu and in a field's list of $names
+        // none), and the item the arrow keys chose in a field's list of $names
         u64                                         dropdown = 0;
         std::string                                 expression_setting = default;
-        usize                                       menu_choice = 0;
-        bool                                        menu_arrowed = false;
         usize                                       names_choice = 0;
         // the content folder (include nodes read their assets there), what the last build read for each include node,
         // and the procedural mesh assets in the content folder (for an include node's recipe; listed when one is picked)
@@ -819,9 +829,7 @@ namespace GLT::editor {
         bool                                        undo_request = false;
         bool                                        redo_request = false;
         bool                                        convert_request = false;    // written as an Edax recipe next frame
-        // copy, cut and paste asked for (the window has the focus); the comment whose text is typed (and whether its
-        // field takes the keyboard next frame), the comment picked (Parameters shows it) and the last click on a
-        // comment's title (a second one soon after edits its text)
+        // copy, cut and paste asked for (the window has the focus), and the comment picked (Node details shows it)
         bool                                        copy_request = false;
         bool                                        cut_request = false;
         bool                                        paste_request = false;
@@ -830,11 +838,7 @@ namespace GLT::editor {
         std::string                                 refocus_field = default;
         usize                                       refocus_caret = 0;
         u64                                         names_popup = 0;        // the setting whose $ list is open
-        std::option<u64>                            comment_editing = std::none;
-        bool                                        comment_focus = false;
         u64                                         picked_comment = 0;
-        u64                                         comment_clicked = 0;
-        f64                                         comment_clicked_at = -10.0;
     }
 
 
@@ -1008,6 +1012,53 @@ namespace GLT::editor {
     }
 
 
+    // A mapping context leading keys to an open input action: its path, and each key's label and direction
+    struct input_use {
+
+        std::string                                 context = default;
+        std::darray<std::string>                    keys = default;
+        std::darray<std::string>                    directions = default;
+    }
+
+
+    // An input action (.gaction) or mapping context (.gmapping) open in its window: where it is (absolute, and
+    // content-relative as shown), which of the two, what it holds as edited, the file's text as last read or written
+    // (it changed when they differ), why the file couldn't be read or written ("" when it could), its windows, the
+    // mapping picked (its Details show it), the actions added to a context that have no key yet, the name and value
+    // type of a new action being made, the value types of the actions it names, (an action) the contexts leading keys
+    // to it, and the content's input actions (its pickers offer them); those are read again now and then
+    struct input_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        bool                                        is_mapping = false;
+        GLT::input::input_action                    action = default;
+        GLT::input::mapping_context                 context = default;
+        std::string                                 saved = default;
+        std::string                                 problem = default;
+        GLT::editor::document_names                 names = default;
+        std::option<usize>                          picked = std::none;
+        std::darray<std::string>                    keyless = default;
+        std::string                                 new_action = default;
+        usize                                       new_type = 2;
+        std::hash_map<std::string, GLT::input::value_type> types = default;
+        std::darray<GLT::editor::input_use>         used_by = default;
+        std::darray<std::string>                    action_files = default;
+        f64                                         read_at = -100.0;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+    }
+
+
+    // The input files open in their windows, and the one whose panels draw
+    struct input_window {
+
+        std::darray<GLT::editor::input_document>    open = default;
+        usize                                       active = 0;
+    }
+
+
     // An enum asset open in its window: where it is (absolute, and content-relative as shown), its items as edited, whether
     // they differ from the file, and why the file couldn't be read or written ("" when it could)
     struct enum_document {
@@ -1021,6 +1072,36 @@ namespace GLT::editor {
     }
 
 
+    // A graph open in the general graph editor (a script graph): where it is (absolute, and content-relative), the
+    // document as edited with the library of its kind, the canvas, its window, the version of the canvas it was saved
+    // at, why it couldn't be read or written, the further settings of the picked node (by what they were read for),
+    // and what was asked of its window
+    struct graph_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        GLT::graph::document                        doc = default;
+        GLT::graph::library                         library = default;
+        GLT::editor::graph_canvas                   canvas = default;
+        GLT::editor::document_names                 names = default;
+        u64                                         saved_version = 1;
+        std::string                                 problem = default;
+        std::string                                 extra_for = default;
+        std::darray<GLT::graph::parameter>          extra = default;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+    }
+
+
+    // The graphs open in the general graph editor, and the one whose panels draw
+    struct graph_window {
+
+        std::darray<GLT::editor::graph_document>    open = default;
+        usize                                       active = 0;
+    }
+
+
     struct state {
 
         std::ui::styled::settings                   look = default;
@@ -1030,9 +1111,8 @@ namespace GLT::editor {
         std::string                                 settings_search = default;
         usize                                       settings_filter = 0;          // 0 every section, else its number
         usize                                       settings_shown = 0;           // rows matching the search this frame
-        // Settings › Game input: why a binding ("type.field") can't be changed, the binding waiting for a key, and
-        // the key's name once one was pressed (the row adds it)
-        std::hash_map<std::string, std::string>     action_problems = default;
+        // Settings › Game input: the mapping waiting for a key ("context#name"), and the key's name once one was
+        // pressed (the row rebinds it)
         std::option<std::string>                    binding_capture = std::none;
         std::option<std::string>                    binding_captured = std::none;
         std::ui::vec2                               binding_moved = default;      // the mouse's movement since it waits
@@ -1064,11 +1144,13 @@ namespace GLT::editor {
         GLT::editor::material_view                  material = default;
         GLT::editor::mesh_window                    mesh = default;
         GLT::editor::procmesh_window                procmesh = default;
+        GLT::editor::graph_window                   graphs = default;
         u64                                         plugins = 0;                  // active plugins (application_ready)
         std::string                                 code_status = default;        // the game code's build: "", building, built, failed
         std::string                                 code_output = default;        // what the last build of the game code wrote
         u64                                         code_builds = 0;              // the game code's builds finished (code_output's)
         bool                                        code_wanted = false;          // Build game code asked for (the menu, a new script)
+        bool                                        mesh_code_wanted = false;     // a proc-mesh graph saved: the game code's copy of it written again
         std::string                                 script_name = default;        // the Content browser's New › Script field
         std::option<GLT::editor::script_language>   script_request = std::none;   // a new script of script_name asked for
         f32                                         frame_ms = 0.0;               // the last pass, smoothed
@@ -1088,6 +1170,8 @@ namespace GLT::editor {
         std::string                                 editor_world = default;
         std::darray<std::string>                    world_choices = default;
         f64                                         world_choices_at = -100.0;
+        std::darray<std::string>                    mapping_files = default;      // the content's .gmapping files (Settings › Game input)
+        f64                                         mapping_files_at = -100.0;
         // the game settings window's search and section chip (the editor settings window has settings_search/_filter)
         std::string                                 game_settings_search = default;
         usize                                       game_settings_filter = 0;
@@ -1108,6 +1192,7 @@ namespace GLT::editor {
         std::string                                 prefab_open = default;  // a .gprefab to open (content-relative), asked this frame
         // the enum asset open in its window (none: closed)
         std::option<GLT::editor::enum_document>     enum_open = std::none;
+        GLT::editor::input_window                   inputs = default;
         GLT::editor::editor_input                   input = default;
     }
 

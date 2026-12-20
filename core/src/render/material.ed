@@ -232,7 +232,7 @@ namespace GLT::render {
 
     private std::result<f32, GLT::render::source_problem> read_number(mut GLT::render::scanner& s) {
 
-        _ = GLT::render::peek(mut s);
+        GLT::render::peek(mut s);
         usize from = s.at;
         while (s.at < s.text.length()) {
             u8 b = s.text.byte(s.at);
@@ -523,7 +523,7 @@ namespace GLT::render {
             }
             if (GLT::render::take(mut s, GLT::render::byte_open_brace)) {
                 GLT::render::attributes(mut s, mut p)?;
-                _ = GLT::render::take(mut s, GLT::render::byte_semicolon);
+                GLT::render::take(mut s, GLT::render::byte_semicolon);
             } else {
                 GLT::render::expect(mut s, GLT::render::byte_semicolon, "';' or the attributes in '{ }'")?;
             }
@@ -737,60 +737,81 @@ namespace GLT::render {
     }
 
 
-    // An sRGB-encoded byte as linear light, and back
-    private f32 to_linear(u8 b) {
+    // An sRGB-encoded byte as linear light
+    private compile_time run_time f32 to_linear(u8 b) {
 
         f32 c = cast::round<f32>(b) / 255.0;
         return if (c <= 0.04045) { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) };
     }
 
 
-    private u8 to_srgb(f32 linear) {
+    // to_linear of every byte, worked out when the engine is compiled
+    private compile_time std::array<f32, 256> linear_of_byte() {
 
-        f32 c = linear.clamp(0.0, 1.0);
-        f32 e = if (c <= 0.0031308) { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 };
-        return cast::saturate<u8>((e * 255.0).round());
+        mut std::array<f32, 256> out = default;
+        for (usize b : 0..256) { out[b] = GLT::render::to_linear(cast::truncate<u8>(b)); }
+        return out;
+    }
+
+    private compile_time std::array<f32, 256> linear_table = GLT::render::linear_of_byte();
+
+
+    // Linear light back to sRGB, four channels at once (the fourth is passed through)
+    private f32x4 to_srgb(f32x4 linear) {
+
+        f32x4 c = linear.clamp(f32x4::splat(0.0), f32x4::splat(1.0));
+        f32x4 curve = f32x4::splat(1.055) * c.pow(f32x4::splat(1.0 / 2.4)) - f32x4::splat(0.055);
+        f32x4 encoded = (c <= f32x4::splat(0.0031308)).select(c * f32x4::splat(12.92), curve);
+        return encoded.with(3, linear[3]);
     }
 
 
-    // The next mip of `pixels` (`w` x `h`): each texel the average of the up to 2 x 2 it covers. Colours are averaged
-    // as linear light, normals renormalized
+    // The texel at `at` as four numbers from 0 to 1: colours as linear light (alpha stays as it is)
+    private f32x4 texel(std::span<u8> pixels, usize at, bool color) {
+
+        f32 a = cast::round<f32>(pixels[at + 3]) / 255.0;
+        if (color) {
+            return [GLT::render::linear_table[cast<usize>(pixels[at])], GLT::render::linear_table[cast<usize>(pixels[at + 1])],
+                GLT::render::linear_table[cast<usize>(pixels[at + 2])], a];
+        }
+        f32x4 bytes = [cast::round<f32>(pixels[at]), cast::round<f32>(pixels[at + 1]), cast::round<f32>(pixels[at + 2]), cast::round<f32>(pixels[at + 3])];
+        return bytes / f32x4::splat(255.0);
+    }
+
+
+    // The next mip of `pixels` (`w` x `h`): each texel the average of the up to 2 x 2 it covers, its four channels at
+    // once. Colours are averaged as linear light, normals renormalized
     private std::darray<u8> next_mip(std::span<u8> pixels, u32 w, u32 h, GLT::render::texture_usage usage) {
 
         u32 nw = (w / 2).max(1);
         u32 nh = (h / 2).max(1);
+        bool color = usage == GLT::render::texture_usage::color;
+        bool normal = usage == GLT::render::texture_usage::normal;
         mut std::darray<u8> out = std::darray<u8>::with_capacity(cast<usize>(nw * nh * 4));
+        f32x4 to_byte = f32x4::splat(255.0);
         for (u32 y : 0..nh) {
+            u32 y0 = (y * 2).min(h - 1);
+            u32 y1 = (y * 2 + 1).min(h - 1);
             for (u32 x : 0..nw) {
-                mut std::array<f32, 4> sum = [0.0, 0.0, 0.0, 0.0];
-                mut f32 count = 0.0;
-                for (u32 dy : 0..2) {
-                    for (u32 dx : 0..2) {
-                        u32 sx = (x * 2 + dx).min(w - 1);
-                        u32 sy = (y * 2 + dy).min(h - 1);
-                        usize at = cast<usize>((sy * w + sx) * 4);
-                        for (usize c : 0..4) {
-                            sum[c] += if (usage == GLT::render::texture_usage::color && c < 3) {
-                                GLT::render::to_linear(pixels[at + c])
-                            }
-                                else { cast::round<f32>(pixels[at + c]) / 255.0 };
-                        }
-                        count += 1.0;
-                    }
+                u32 x0 = (x * 2).min(w - 1);
+                u32 x1 = (x * 2 + 1).min(w - 1);
+                f32x4 sum = GLT::render::texel(pixels, cast<usize>((y0 * w + x0) * 4), color) + GLT::render::texel(pixels, cast<usize>((y0 * w + x1) * 4), color)
+                    + GLT::render::texel(pixels, cast<usize>((y1 * w + x0) * 4), color) + GLT::render::texel(pixels, cast<usize>((y1 * w + x1) * 4), color);
+                mut f32x4 mean = sum / f32x4::splat(4.0);
+                if (normal) {
+                    f32x4 n = (mean * f32x4::splat(2.0) - f32x4::splat(1.0)).with(3, 0.0);
+                    f32 length = (n * n).reduce_add().sqrt();
+                    f32x4 unit = if (length > 1e-5) { n * f32x4::splat(1.0 / length) } else { [0.0, 0.0, 1.0, 0.0] };
+                    mean = (unit * f32x4::splat(0.5) + f32x4::splat(0.5)).with(3, mean[3]);
                 }
-                for (usize c : 0..4) { sum[c] /= count; }
-                if (usage == GLT::render::texture_usage::normal) {
-                    std::math::vec3 n = std::math::vec3::make(sum[0] * 2.0 - 1.0, sum[1] * 2.0 - 1.0, sum[2] * 2.0 - 1.0);
-                    f32 length = std::math::length(n);
-                    std::math::vec3 unit = if (length > 1e-5) { n * (1.0 / length) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
-                    sum[0] = unit.x * 0.5 + 0.5;
-                    sum[1] = unit.y * 0.5 + 0.5;
-                    sum[2] = unit.z * 0.5 + 0.5;
-                }
-                for (usize c : 0..4) {
-                    out.push(if (usage == GLT::render::texture_usage::color && c < 3) { GLT::render::to_srgb(sum[c]) }
-                        else { cast::saturate<u8>((sum[c] * 255.0).round()) });
-                }
+                if (color) { mean = GLT::render::to_srgb(mean); }
+                // rounded half away from zero, as the scalar round, from a truncating conversion (rounding instructions
+                // need SSE4.1); the values are 0 to 255 here, negative ones clamp to 0
+                f32x4 scaled = (mean * to_byte).max(f32x4::splat(0.0));
+                i32x4 whole = cast::truncate<i32x4>(scaled);
+                std::simd::mask<4> up = scaled - cast::round<f32x4>(whole) >= f32x4::splat(0.5);
+                i32x4 bytes = up.select(whole + i32x4::splat(1), whole);
+                for (usize c : 0..4) { out.push(cast::saturate<u8>(bytes[c])); }
             }
         }
         return out;
@@ -1068,7 +1089,7 @@ namespace GLT::render {
             } else {
                 return std::error(GLT::render::problem_at(s, "expected an instance { } or parameters { } block (instances have no code)"));
             }
-            _ = GLT::render::take(mut s, GLT::render::byte_semicolon);
+            GLT::render::take(mut s, GLT::render::byte_semicolon);
         }
         if (out.parent.is_empty()) {
             return std::error(GLT::render::source_problem{
@@ -1328,7 +1349,7 @@ namespace GLT::render {
         mut GLT::render::material& m = world.get_mut<GLT::render::material>(e);
         for (usize i : 0..m.overrides.length()) {
             if (m.overrides[i].name.as_str() == name) {
-                _ = m.overrides.remove(i);
+                m.overrides.remove(i);
                 return;
             }
         }
@@ -1383,7 +1404,6 @@ namespace GLT::render {
 
 
     class texture_data {
-    public:
 
         static std::shared_ptr<GLT::render::texture_data> make(std::str called, std::image::rgba8 image,
             GLT::render::texture_usage usage, u64 serial) {
@@ -1426,7 +1446,6 @@ namespace GLT::render {
         u32 mip_height(u32 level) { return heights[cast<usize>(level)]; }
         std::span<u8> mip(u32 level) { return levels[cast<usize>(level)].as_span(); }
 
-    private:
         std::string                                 label = default;
         u64                                         number = 0;
         GLT::render::texture_usage                  kind = GLT::render::texture_usage::color;
@@ -1437,7 +1456,6 @@ namespace GLT::render {
 
 
     class material_asset {
-    public:
 
         static std::shared_ptr<GLT::render::material_asset> make(std::str called, GLT::render::material_source source, u64 serial) {
 
@@ -1471,10 +1489,7 @@ namespace GLT::render {
 
         std::option<usize> index_of(std::str wanted) {
 
-            for (usize i : 0..text.parameters.length()) {
-                if (text.parameters[i].name.as_str() == wanted) { return std::some(i); }
-            }
-            return std::none;
+            return text.parameters.position([&wanted](GLT::render::parameter& p) { return p.name.as_str() == wanted; });
         }
 
 
@@ -1494,7 +1509,6 @@ namespace GLT::render {
             return true;
         }
 
-    private:
         std::string                                 label = default;
         u64                                         number = 0;
         GLT::render::material_source                text = default;
@@ -1505,7 +1519,6 @@ namespace GLT::render {
 
 
     class material_instance {
-    public:
 
         static std::shared_ptr<GLT::render::material_instance> make(std::str called,
             std::shared_ptr<GLT::render::material_asset> base,
@@ -1638,7 +1651,6 @@ namespace GLT::render {
             return out;
         }
 
-    private:
         std::string                                                                 label = default;
         std::shared_ptr<GLT::render::material_asset>                                asset;
         std::darray<GLT::render::parameter_value>                                   chosen = default;       // per parameter of the asset
@@ -1652,7 +1664,6 @@ namespace GLT::render {
 
 
     class material_reports {
-    public:
 
         static std::shared_ptr<GLT::render::material_reports> make() {
 
@@ -1669,7 +1680,7 @@ namespace GLT::render {
                 if ((*list).items[i].material.as_str() == material && (*list).items[i].serial == serial
                     && (*list).items[i].renderer.as_str() == renderer) {
                     if ((*list).items[i].message.as_str() == message) { return; }
-                    if (message.is_empty()) { _ = (*list).items.remove(i); }
+                    if (message.is_empty()) { (*list).items.remove(i); }
                     else { (*list).items[i].message = std::string::from(message); }
                     (*list).version += 1;
                     return;
@@ -1717,13 +1728,11 @@ namespace GLT::render {
             return (*list).version;
         }
 
-    private:
         std::mutex<GLT::render::report_list>        shared;
     }
 
 
     class material_library {
-    public:
 
         static GLT::render::material_library make() {
 
@@ -1754,8 +1763,8 @@ namespace GLT::render {
                 std::some(parts) => make_instance(wanted, parts.asset.clone(), parts.values.clone(), parts.settings, false, mut issues),
                 std::none => broken_instance(wanted),
             };
-            _ = resolved.insert(key.clone(), made.clone());
-            _ = resolve_problems.insert(move key, move issues);
+            resolved.insert(key.clone(), made.clone());
+            resolve_problems.insert(move key, move issues);
             return made;
         }
 
@@ -1882,7 +1891,7 @@ namespace GLT::render {
 
         void add_instance(std::str name, GLT::render::instance_source source) mut {
 
-            _ = entries_by_name.insert(std::string::from(name),
+            entries_by_name.insert(std::string::from(name),
                 GLT::render::library_entry{
                     .is_instance = true,
                     .instance = std::some(move source)
@@ -1893,15 +1902,14 @@ namespace GLT::render {
 
         void add_texture(std::str name, std::image::rgba8 image) mut {
 
-            mut bool known = false;
-            for (std::string& a : added_textures) { if (a.as_str() == name) { known = true; } }
+            bool known = added_textures.any([&name](std::string& a) { return a.as_str() == name; });
             if (!known) { added_textures.push(std::string::from(name)); }
             std::array<GLT::render::texture_usage, 3> usages = [GLT::render::texture_usage::color,
                 GLT::render::texture_usage::linear,
                 GLT::render::texture_usage::normal];
             for (GLT::render::texture_usage usage : usages) {
                 serials += 1;
-                _ = textures.insert(GLT::render::material_library::texture_key(name, usage), GLT::render::texture_entry{
+                textures.insert(GLT::render::material_library::texture_key(name, usage), GLT::render::texture_entry{
                     .data = GLT::render::texture_data::make(name, image.clone(), usage, serials) 
                 });
             }
@@ -1923,7 +1931,7 @@ namespace GLT::render {
         void edit_instance(std::str name, GLT::render::instance_source source) mut {
 
             bool file = !GLT::render::is_named(name);
-            _ = entries_by_name.insert(std::string::from(name), GLT::render::library_entry{
+            entries_by_name.insert(std::string::from(name), GLT::render::library_entry{
                 .is_instance = true,
                 .is_file = file,
                 .edited = file,
@@ -1984,7 +1992,7 @@ namespace GLT::render {
         void revert(std::str name) mut {
 
             if (GLT::render::is_named(name)) { return; }
-            _ = entries_by_name.remove(std::string::from(name));
+            entries_by_name.remove(std::string::from(name));
             changes += 1;
         }
 
@@ -2010,7 +2018,7 @@ namespace GLT::render {
                 std::ok(_) => {},
                 std::error(e) => return std::error(std::format(f"{name} wasn't written: {e.to_text().as_str()}")),
             }
-            _ = material_refs.insert(std::string::from(name), move made);
+            material_refs.insert(std::string::from(name), move made);
             add_material_entry(name, move source, true);
             relist(assets);
             return std::ok();
@@ -2029,8 +2037,8 @@ namespace GLT::render {
                 std::ok(_) => {},
                 std::error(e) => return std::error(std::format(f"{name} wasn't written: {e.to_text().as_str()}")),
             }
-            _ = instance_refs.insert(std::string::from(name), move made);
-            _ = entries_by_name.insert(std::string::from(name),
+            instance_refs.insert(std::string::from(name), move made);
+            entries_by_name.insert(std::string::from(name),
                 GLT::render::library_entry{
                     .is_instance = true,
                     .is_file = true,
@@ -2052,7 +2060,7 @@ namespace GLT::render {
                     std::none => false,
                 };
                 if (!waiting) { continue; }
-                _ = entries_by_name.remove(key);
+                entries_by_name.remove(key);
                 read_file(mut assets, name.as_str());
             }
             for (GLT::render::texture_request& t : std::take(mut requested_textures)) {
@@ -2076,7 +2084,7 @@ namespace GLT::render {
                 }
                 for (std::string& n : names) {
                     if (is_edited(n.as_str())) { continue; }
-                    _ = entries_by_name.remove(n);
+                    entries_by_name.remove(n);
                     read_file(mut assets, n.as_str());
                 }
                 mut std::darray<std::string> images = default;
@@ -2105,7 +2113,6 @@ namespace GLT::render {
         u64 generation() { return changes; }
         std::shared_ptr<GLT::render::material_reports> reports() { return reported.clone(); }
 
-    private:
         std::shared_ptr<GLT::render::material_reports> reported;
 
         std::hash_map<std::string, GLT::render::library_entry> entries_by_name =
@@ -2225,7 +2232,7 @@ namespace GLT::render {
             }
             std::shared_ptr<GLT::render::material_asset> asset = GLT::render::material_asset::make(name, source.clone(), serial);
             std::darray<GLT::render::source_problem> issues = check(asset.clone());
-            _ = entries_by_name.insert(move key,
+            entries_by_name.insert(move key,
                 GLT::render::library_entry{
                     .is_instance = false,
                     .is_file = file,
@@ -2300,14 +2307,14 @@ namespace GLT::render {
             std::str ext = GLT::render::extension_of(name);
             bool instance = ext == GLT::render::instance_extension;
             if (!instance && ext != GLT::render::material_extension) {
-                _ = entries_by_name.insert(move key,
+                entries_by_name.insert(move key,
                     GLT::render::library_entry{
                         .is_file = true,
                         .problems = GLT::render::material_library::one_problem(name, "a material is a .gmat file, an instance a .gminst file (import .material and .minst sources)")
                     });
                 return;
             }
-            _ = entries_by_name.insert(key.clone(), GLT::render::library_entry{
+            entries_by_name.insert(key.clone(), GLT::render::library_entry{
                 .is_instance = instance,
                 .is_file = true,
                 .pending = true
@@ -2328,15 +2335,15 @@ namespace GLT::render {
                             std::some(v) => std::some(v.clone()),
                             std::none => std::none,
                         };
-                        _ = instance_refs.insert(key.clone(), move r);
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                        instance_refs.insert(key.clone(), move r);
+                        entries_by_name.insert(move key, GLT::render::library_entry{
                             .is_instance = true,
                             .is_file = true,
                             .instance = move source
                         });
                     },
                     std::error(e) => {
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                        entries_by_name.insert(move key, GLT::render::library_entry{
                             .is_instance = true,
                             .is_file = true,
                             .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str())
@@ -2350,11 +2357,11 @@ namespace GLT::render {
                             std::some(v) => v.clone(),
                             std::none => GLT::render::material_source{},
                         };
-                        _ = material_refs.insert(key.clone(), move r);
+                        material_refs.insert(key.clone(), move r);
                         add_material_entry(name, move source, true);
                     },
                     std::error(e) => {
-                        _ = entries_by_name.insert(move key, GLT::render::library_entry{
+                        entries_by_name.insert(move key, GLT::render::library_entry{
                             .is_file = true,
                             .problems = GLT::render::material_library::one_problem(name, e.to_text().as_str())
                         });
@@ -2371,7 +2378,7 @@ namespace GLT::render {
             std::string key = std::string::from(name);
             if (!texture_refs.contains(key)) {
                 match (assets.load<GLT::render::texture_asset>(name)) {
-                    std::ok(r) => { _ = texture_refs.insert(key.clone(), move r); },
+                    std::ok(r) => { texture_refs.insert(key.clone(), move r); },
                     std::error(_) => {},
                 }
             }
@@ -2395,7 +2402,7 @@ namespace GLT::render {
                     })
                 },
             };
-            _ = textures.insert(GLT::render::material_library::texture_key(name, usage), move made);
+            textures.insert(GLT::render::material_library::texture_key(name, usage), move made);
             changes += 1;
         }
 
@@ -2408,11 +2415,11 @@ namespace GLT::render {
             if (!textures.contains(key)) {
                 serials += 1;
                 if (name.starts_with("engine:")) {
-                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
+                    textures.insert(key.clone(), GLT::render::texture_entry{
                         .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(name), usage, serials)
                     });
                 } else if (GLT::render::is_named(name)) {
-                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
+                    textures.insert(key.clone(), GLT::render::texture_entry{
                         .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials),
                         .problem = std::some(GLT::render::source_problem{
                             .file = std::string::from(name),
@@ -2425,7 +2432,7 @@ namespace GLT::render {
                         .name = std::string::from(name),
                         .usage = usage
                     });
-                    _ = textures.insert(key.clone(), GLT::render::texture_entry{
+                    textures.insert(key.clone(), GLT::render::texture_entry{
                         .data = GLT::render::texture_data::make(name, GLT::render::builtin_image(GLT::render::fallback_texture(usage)), usage, serials)
                     });
                 }

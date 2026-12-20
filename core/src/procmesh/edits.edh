@@ -36,6 +36,37 @@ namespace GLT::procmesh {
 
     // TYPES ===========================================================================================================
 
+    // What a noise looks like (noise_at)
+    enum noise_kind : u8 {
+
+        smooth = 0,                                 // rolling hills: fractal Perlin noise
+        ridged,                                     // sharp crests and valleys between them: mountain ranges, dunes
+        billow,                                     // round puffy bumps with creases between: boulder fields, clouds
+        cells,                                      // cells with ridges along their borders: cracked mud, crags, basalt
+    }
+
+
+    // How a falloff's numbers go together with what the attribute already holds
+    enum mask_combine : u8 {
+
+        set = 0,                                    // replaced (the attribute is made anew)
+        add,                                        // added to it: overlapping falloffs make more
+        max,                                        // the larger of both
+        min,                                        // the smaller of both
+        multiply,                                   // multiplied with it (an attribute not there yet counts as 1)
+    }
+
+
+    // How a brush moves the points it covers
+    enum brush_mode : u8 {
+
+        raise = 0,                                  // by `amount` along the direction (below 0: lowers)
+        level,                                      // towards the height `amount` along the direction (flattens to it)
+        noise,                                      // by noise of `amount` along the direction
+        dig,                                        // as level, only what is above the height goes down (a channel, a basin)
+        fill,                                       // as level, only what is below the height comes up (a plateau, a causeway)
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -80,6 +111,12 @@ namespace GLT::procmesh {
     GLT::procmesh::geometry copy_to_points(GLT::procmesh::geometry& piece, GLT::procmesh::geometry& points, std::str group);
 
 
+    // copy_to_points whose copies are instances of the procedural mesh asset `recipe` (procmesh::output): each copy is
+    // marked with the asset and its frame, so where it is built for an entity it becomes an entity of its own showing the
+    // asset (its own variant, collider and all) while the graph and its preview show the copies
+    GLT::procmesh::geometry instance_copies(GLT::procmesh::geometry& piece, GLT::procmesh::geometry& points, std::str group, std::str recipe);
+
+
     // Copies of `piece` along `path` every `spacing` metres, its +z along the path and its +y towards `up`
     GLT::procmesh::geometry array_along(GLT::procmesh::geometry& piece, GLT::procmesh::curve& path, f32 spacing, std::math::vec3 up);
 
@@ -115,6 +152,46 @@ namespace GLT::procmesh {
     void displace_by_noise(mut GLT::procmesh::geometry& g, std::str group, f32 size, f32 amplitude, u32 octaves, u32 seed);
 
 
+    // The number attribute `name` of the points: `strength` near `at`, fading to 0 at `radius` (a smooth step over the
+    // outer `softness` of it: 0 a hard edge, 1 a fade from the middle), measured across the plane square to `axis` (the
+    // x-z plane for +y: a round patch of ground whatever its height; a zero axis measures in 3D), combined with what the
+    // attribute holds as `combine` says: several falloffs added up paint one mask (more roughness here, less there)
+    void falloff_attribute(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, f32 radius, f32 softness, std::math::vec3 axis,
+        f32 strength, GLT::procmesh::mask_combine combine);
+
+
+    // Noise of `kind` at `p` (features about 1 apart: scale the position to size them), `octaves` layers each twice as
+    // fine and `roughness` times as strong as the one before (0.5 is the usual), about -1 to 1; the same for the same
+    // input on every machine
+    f32 noise_at(GLT::procmesh::noise_kind kind, std::math::vec3 p, u32 octaves, f32 roughness, u32 seed);
+
+
+    // A brush: the points within `radius` of `at` (measured square to `direction`, as falloff_attribute does; a radius
+    // of 0 or less: every point) moved along `direction` as `mode` says, each by its weight: 1 inside, fading out over
+    // the outer `softness`, times the number attribute `mask` when it is named and there (a mask over 1 moves them
+    // further). The noise is `kind` with features `size` metres apart, `octaves` layers, `roughness` and `seed`, its
+    // positions pushed about by noise `warp` metres first (0: none) so its features wander instead of lining up. A
+    // height brush on a grid raises a hill, a level brush flattens a plateau, a noise brush roughens it (over all of it,
+    // stronger where a mask says); on a mesh it bulges, dents and roughens a patch
+    void brush(mut GLT::procmesh::geometry& g, GLT::procmesh::brush_mode mode, std::math::vec3 at, f32 radius, f32 softness,
+        std::math::vec3 direction, f32 amount, GLT::procmesh::noise_kind kind, f32 size, u32 octaves, f32 roughness, f32 warp, u32 seed,
+        std::str mask);
+
+
+    // As brush, along `path` in place of around `at` when it isn't empty (pairs of points: the ends of a curve's
+    // segments, segments_of): the points within `radius` of the curve, measured square to `direction` (a river, a road,
+    // a ridge line). `wander` metres of noise on how far a point is, so the edge wanders in and out (a coast with bays
+    // and headlands; 0: a clean edge). The points split over `workers` when there are many
+    void brush(mut GLT::procmesh::geometry& g, GLT::procmesh::brush_mode mode, std::math::vec3 at, std::span<std::math::vec3> path,
+        f32 radius, f32 softness, f32 wander, std::math::vec3 direction, f32 amount, GLT::procmesh::noise_kind kind, f32 size, u32 octaves,
+        f32 roughness, f32 warp, u32 seed, std::str mask, std::option<std::shared_ptr<std::thread_pool>> workers);
+
+
+    // The segments of `curve` as pairs of their ends: each primitive's run of points (a closed one back to its start);
+    // points without primitives in their order
+    std::darray<std::math::vec3> segments_of(GLT::procmesh::geometry& curve);
+
+
     // The colour "Cd" of the primitives in `group`
     void color_group(mut GLT::procmesh::geometry& g, std::str group, std::math::vec3 color);
 
@@ -130,14 +207,24 @@ namespace GLT::procmesh {
     // nothing is closer than that. Walls standing on a deck get 0 at their foot, a hull its distance to a reef
     void distance_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::geometry& target, std::str name, f32 reach);
 
+    // The same with the points split over `workers` when there are many (the result is the same)
+    void distance_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::geometry& target, std::str name, f32 reach,
+        std::option<std::shared_ptr<std::thread_pool>> workers);
+
 
     // The attribute `name` (`width` numbers, 1 to 4) of every element of `o` (points, vertices or primitives) set to
     // `formula` worked out for it: @P where it is (a vertex's point, a primitive's centre), @N its normal (the
     // attribute "N" of the element or its point, else the polygons' normal), @index its number, @name any number
     // attribute of the element (a vertex also reads its point's), $a to $d the values `values` gives. A formula of fewer
-    // numbers fills the rest with its last; the error names the element it failed at
+    // numbers fills the rest with its last; the error names the element it failed at. "P" of the points is where they
+    // are: setting it moves them
     std::result<void, std::string> formula_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, u32 width,
         std::str formula, std::array<f32, 4> values);
+
+    // The same with the elements split over `workers` when there are many (the result is the same, the error the first
+    // element's that fails)
+    std::result<void, std::string> formula_attribute(mut GLT::procmesh::geometry& g, GLT::procmesh::owner o, std::str name, u32 width,
+        std::str formula, std::array<f32, 4> values, std::option<std::shared_ptr<std::thread_pool>> workers);
 
 
     // GROUPS ----------------------------------------------------------------------------------------------------------

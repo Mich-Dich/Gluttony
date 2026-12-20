@@ -38,10 +38,8 @@ namespace GLT::catalog {
     // Whether `names` holds `name`
     private bool holds(std::span<std::string> names, std::str name) {
 
-        for (std::string& n : names) {
-            if (n.as_str() == name) { return true; }
-        }
-        return false;
+        return names.any([&name](std::string& n) { return n.as_str() == name; });
+
     }
 
 
@@ -145,10 +143,7 @@ namespace GLT::catalog {
 
     std::option<usize> find(std::span<GLT::catalog::plugin_entry> plugins, std::str name) {
 
-        for (usize i : 0..plugins.length()) {
-            if (plugins[i].name.as_str() == name) { return std::some(i); }
-        }
-        return std::none;
+        return plugins.position([&name](GLT::catalog::plugin_entry& p) { return p.name.as_str() == name; });
     }
 
 
@@ -262,7 +257,7 @@ namespace GLT::catalog {
                             if (p == out.plugins[at]) { p = std::string{}; }
                         }
                         left_out.push(out.plugins[at].clone());
-                        _ = out.plugins.remove(at);
+                        out.plugins.remove(at);
                         changed = true;
                     },
                     std::none => { at += 1; },
@@ -340,8 +335,8 @@ namespace GLT::catalog {
 
     bool features_known(std::span<GLT::catalog::plugin_feature> features, std::str plugin) {
 
-        for (GLT::catalog::plugin_feature& f : features) { if (f.plugin.as_str() == plugin) { return true; } }
-        return false;
+        return features.any([&plugin](GLT::catalog::plugin_feature& f) { return f.plugin.as_str() == plugin; });
+
     }
 
 

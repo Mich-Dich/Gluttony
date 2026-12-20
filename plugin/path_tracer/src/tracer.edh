@@ -112,8 +112,7 @@ namespace path_tracer {
     // Bounces. GLSL is embedded and compiled with std::graphics::shaders; buffers reach the shaders through device
     // addresses. GLT_VALIDATION=1 turns on the validation layer (own device), GLT_PATH_TRACER_VIEW=<n> picks a view in a
     // window. The plugin (plugin.ed) hands the engine's calls to it; a test drives it without the engine
-    class tracer : unsafe std::sendable {
-    public:
+    class tracer {
 
         static path_tracer::tracer make();
 

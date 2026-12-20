@@ -173,7 +173,6 @@ namespace forward_plus {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class forward_plus_plugin : GLT::api::renderer {
-    public:
 
         static forward_plus_plugin make() { return forward_plus_plugin{}; }
 
@@ -874,7 +873,6 @@ namespace forward_plus {
 
         ~forward_plus_plugin() { detach(); }
 
-    private:
         // Field order: what is made from the device is destroyed before it
         std::option<vk::device<GLT::platform::vulkan>>          gpu = std::none;
         std::option<vk::swapchain<GLT::platform::vulkan>>       swapchain = std::none;          // drawing into the window
@@ -1179,7 +1177,7 @@ namespace forward_plus {
             u64 seen = (*t).seen();
             mut usize i = 0;
             while (i < retired.length()) {
-                if (retired[i].generation < seen) { _ = retired.swap_remove(i); } else { i += 1; }
+                if (retired[i].generation < seen) { retired.swap_remove(i); } else { i += 1; }
             }
             // a new image when the host shows it at another size
             u32 width = framebuffer.width.max(1);
@@ -1616,7 +1614,7 @@ namespace forward_plus {
                     std::none => {},
                 }
                 match (forward_plus::make_mesh(g, mut s, *u.data)) {
-                    std::ok(mesh) => { _ = s.meshes.insert(u.entity, move mesh); },
+                    std::ok(mesh) => { s.meshes.insert(u.entity, move mesh); },
                     std::error(why) => {
                         if (!warned.contains(u.entity)) {
                             std::log::warn(f"forward+: entity {u.entity} isn't drawn: {why.as_str()}");
@@ -1734,7 +1732,7 @@ namespace forward_plus {
                 // a new geometry can have other material slots
                 std::ecs::filter reshaped = std::ecs::filter::make().changed<GLT::render::geometry>();
                 ctx.world.each(reshaped, [mut &stale](std::ecs::entity e, GLT::render::geometry& g) { stale.push(e); });
-                for (std::ecs::entity e : stale) { _ = material_cache.remove(e); }
+                for (std::ecs::entity e : stale) { material_cache.remove(e); }
             }
             // what the entities without a cached material name: read first, resolved with the library after
             mut std::darray<GLT::render::material> wanted = default;
@@ -1775,7 +1773,7 @@ namespace forward_plus {
                 for (usize slot : 0..slot_counts[i]) {
                     found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
                 }
-                _ = material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
+                material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
             background_material = match (surroundings) {
                 std::some(env) => if (env.sky == GLT::render::sky_kind::material) {
@@ -1825,7 +1823,7 @@ namespace forward_plus {
 
             mut usize i = 0;
             while (i < preview_retired.length()) {
-                if (preview_retired[i].generation < seen) { _ = preview_retired.swap_remove(i); } else { i += 1; }
+                if (preview_retired[i].generation < seen) { preview_retired.swap_remove(i); } else { i += 1; }
             }
             u32 size = match (wanted_preview) {
                 std::some(job) => job.size,

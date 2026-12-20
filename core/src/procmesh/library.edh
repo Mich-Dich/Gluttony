@@ -1,0 +1,55 @@
+import std;
+import script::script;
+import graph::document;
+import graph::library;
+import procmesh::recipe;
+import procmesh::types;
+import procmesh::graph;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Procedural meshes and terrains as a kind of graph of the general system (graph::library): every node the generators
+// registry has (the engine's and the game's) as a node kind with its pins and settings, the procedural mesh types with
+// their colours and how they link (procmesh::types' links_into), and the pins of the nodes whose pins follow their
+// settings: a variable node takes and gives its variable's type, a vector node has the parts of the type it is set to.
+// Nodes whose further settings come from elsewhere (an include node's recipe parameters, a math node's names) take any
+// setting. Their runner stays procmesh::graph's (cached by key, on worker threads, tiles).
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The add menu's groups in their order (the game's and the plugins' groups come after them)
+    compile_time std::array<std::static_str, 15> graph_categories = ["Make", "Curves", "Points", "Operations", "Values", "Variables",
+        "Change", "Join", "Solids", "Copy", "Attributes", "Groups", "Out", "Flow", "Code"];
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The node kind of a node table: its step pins and outputs (procmesh::graph's shape_of), its geometry inputs, its
+    // settings with their types and defaults; with a shape of its own (one node's, as the editor works it out)
+    GLT::graph::node_kind kind_of_table(GLT::procmesh::node_table& table);
+    GLT::graph::node_kind kind_of_shape(GLT::procmesh::node_table& table, GLT::procmesh::node_shape& shape);
+
+    // The same with the node tables `tables` (an editor's, as the registry had them)
+    GLT::graph::library graph_library_from(std::span<GLT::procmesh::node_table> tables, std::str extension);
+
+    // Procedural mesh graphs (.gpgraph, and .gterrain with `extension`) as the general system has them, with the nodes
+    // `generators` has now
+    GLT::graph::library graph_library(GLT::procmesh::generator_registry& generators, std::str extension);
+
+    // Node `n` of `doc` with the pins its settings give it (the library's shape)
+    GLT::graph::node_kind shape_node(GLT::graph::document& doc, GLT::graph::node& n, GLT::graph::node_kind kind);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

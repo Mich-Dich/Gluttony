@@ -72,8 +72,8 @@ namespace GLT::inspect {
     // C's entry: its label, `draw`, `add` (none: managed) and removing it, made in the caller's code
     private template<type C>
     GLT::inspect::component_entry entry_of(
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw,
-        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)>> add) {
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw,
+        std::option<std::fn_ptr<void(std::any_mut, std::ecs::entity)>> add) {
 
         std::string label = if compile_time (std::meta::has_annotation<GLT::inspect::label, C>()) {
             std::string::from(std::meta::annotation<GLT::inspect::label, C>().expect("checked").text)
@@ -88,39 +88,64 @@ namespace GLT::inspect {
             .label = move label,
             .draw = draw,
             .add = add,
-            .remove = [](std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
+            .remove = [](std::any_mut world_at, std::ecs::entity e) {
 
-                unsafe {
-                    mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
-                    if (w.alive(e)) { w.remove<C>(e); }
-                }
+                mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+                if (w.alive(e)) { w.remove<C>(e); }
             },
         };
     }
 
 
+    // Whether a field of C is an asset field (@asset)
+    private template<type C>
+    compile_time bool has_asset_fields() {
+
+        mut bool found = false;
+        for compile_time (std::meta::field f : std::meta::fields<C>()) {
+            if compile_time (f.has<GLT::inspect::asset>()) { found = true; }
+        }
+        return found;
+    }
+
+
     // The reflected drawing of C's fields
     private template<type C>
-    std::ui::edit draw_fields(std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
+    std::ui::edit draw_fields(std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) {
 
-        unsafe {
-            mut std::ui::immediate::scope& s = *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at);
-            mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
-            if (!w.has<C>(e)) { return std::ui::edit{}; }
-            // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
-            mut C& value = w.get_mut_unmarked<C>(e);
-            std::ui::edit done = s.inspect_fields(mut value);
-            if (done.changed) { w.touch<C>(e); }
-            return done;
+        mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+        mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+        if (!w.has<C>(e)) { return std::ui::edit{}; }
+        // edited in place; marked changed (for the tools that follow changes) only when a widget changed it
+        mut C& value = w.get_mut_unmarked<C>(e);
+        mut std::ui::edit done = std::ui::edit{};
+        if compile_time (GLT::inspect::has_asset_fields<C>()) {
+            // field by field: the asset fields as drop-downs of the content's assets
+            for compile_time (std::meta::field f : std::meta::fields<C>()) {
+                if compile_time (f.has<GLT::inspect::asset>()) {
+                    std::str label = if compile_time (f.has<std::ui::label>()) { f.annotation<std::ui::label>().expect("has").text }
+                        else { std::ui::label_of(f.name) };
+                    mut std::string& text = f.get(mut value);
+                    std::ui::edit one = GLT::inspect::asset_field(mut s, mut w, label, mut text, f.annotation<GLT::inspect::asset>().expect("has").extensions);
+                    if (one.changed) { done = move one; }
+                } else {
+                    std::ui::edit one = s.field(mut value, f.name);
+                    if (one.changed) { done = move one; }
+                }
+            }
+        } else {
+            done = s.inspect_fields(mut value);
         }
+        if (done.changed) { w.touch<C>(e); }
+        return done;
     }
 
 
     template<type C>
     void register_managed_component(mut GLT::inspect::registry& registry) {
 
-        GLT::inspect::register_managed_component_with<C>(mut registry, [](std::raw_ptr<mut u8> scope_at,
-            std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+        GLT::inspect::register_managed_component_with<C>(mut registry, [](std::any_mut scope_at,
+            std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
             return GLT::inspect::draw_fields<C>(scope_at, world_at, e);
         });
     }
@@ -128,7 +153,7 @@ namespace GLT::inspect {
 
     template<type C>
     void register_managed_component_with(mut GLT::inspect::registry& registry,
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw) {
 
         registry.add(GLT::inspect::entry_of<C>(draw, std::none));
     }
@@ -137,8 +162,8 @@ namespace GLT::inspect {
     template<type C>
     void register_component(mut GLT::inspect::registry& registry) {
 
-        GLT::inspect::register_component_with<C>(mut registry, [](std::raw_ptr<mut u8> scope_at,
-            std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+        GLT::inspect::register_component_with<C>(mut registry, [](std::any_mut scope_at,
+            std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
             return GLT::inspect::draw_fields<C>(scope_at, world_at, e);
         });
     }
@@ -146,21 +171,146 @@ namespace GLT::inspect {
 
     template<type C>
     void register_component_with(mut GLT::inspect::registry& registry,
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw) {
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw) {
 
-        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> add = [](std::raw_ptr<mut u8> world_at, std::ecs::entity e) {
+        std::fn_ptr<void(std::any_mut, std::ecs::entity)> add = [](std::any_mut world_at, std::ecs::entity e) {
 
-            unsafe {
-                mut std::ecs::world& w = *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at);
-                if (!w.alive(e) || w.has<C>(e)) { return; }
-                C made = default;
-                w.add(e, move made);
-            }
+            mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+            if (!w.alive(e) || w.has<C>(e)) { return; }
+            C made = default;
+            w.add(e, move made);
         };
         registry.add(GLT::inspect::entry_of<C>(draw, std::some(add)));
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool fits_extensions(std::str path, std::str extensions) {
+
+        for (std::str one : extensions.split(' ')) {
+            std::str wanted = one.trim();
+            if (wanted.is_empty()) { continue; }
+            if (path.ends_with(std::format(f".{wanted}").as_str())) { return true; }
+        }
+        return false;
+    }
+
+
+    std::darray<std::string> content_files(mut GLT::inspect::content_view& view, std::str extensions) {
+
+        u64 wanted = std::hash(extensions);
+        if (view.files_for != wanted) {
+            view.files = std::darray<std::string>{};
+            view.files_for = wanted;
+            std::str root = view.root.as_str();
+            if (!root.is_empty()) {
+                match (std::filesystem::walk_all(view.root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+                    std::ok(entries) => {
+                        for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                            std::str p = e.path.as_str();
+                            if (!GLT::inspect::fits_extensions(p, extensions) || !p.starts_with(root)) { continue; }
+                            mut usize from = root.length();
+                            while (from < p.length() && p.byte(from) == 47) { from += 1; }       // past '/'
+                            view.files.push(std::string::from(p.slice(from, p.length())));
+                        }
+                    },
+                    std::error(_) => {},
+                }
+            }
+            view.files.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+        }
+        return view.files.clone();
+    }
+
+
+    std::darray<GLT::inspect::asset_choice> file_choices(mut GLT::inspect::content_view& view, std::str extensions) {
+
+        mut std::darray<GLT::inspect::asset_choice> out = default;
+        for (std::string& f : GLT::inspect::content_files(mut view, extensions)) { out.push(GLT::inspect::asset_choice{ .value = f.clone() }); }
+        return out;
+    }
+
+
+    std::ui::edit pick_asset(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<GLT::inspect::asset_choice> choices,
+        std::str none, mut GLT::inspect::content_view& view, std::str extensions) {
+
+        mut std::ui::edit done = std::ui::edit{};
+        std::string now = value.clone();
+        mut std::darray<std::string> stored = default;
+        mut std::darray<std::str> items = default;
+        mut usize at = 0;
+        mut bool found = false;
+        if (!none.is_empty()) {
+            items.push(none);
+            stored.push(std::string{});
+            found = now.is_empty();
+        }
+        for (GLT::inspect::asset_choice& c : choices) {
+            if (!found && c.value.as_str() == now.as_str()) {
+                at = items.length();
+                found = true;
+            }
+            items.push(if (c.label.is_empty()) { c.value.as_str() } else { c.label.as_str() });
+            stored.push(c.value.clone());
+        }
+        if (!found) {
+            // chosen, but not offered (a missing file): listed as it is
+            at = items.length();
+            items.push(now.as_str());
+            stored.push(now.clone());
+        }
+        std::string hint = if (extensions.is_empty()) { std::string::from("Search…") } else { std::format(f"Search {extensions}…") };
+        std::ui::rect before = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
+        mut std::string search = std::take(mut view.search);
+        bool picked = s.search_combo(label, mut at, items.as_span(), mut search, hint.as_str(), if (none.is_empty()) { "-" } else { none });
+        view.search = move search;
+        std::ui::rect after = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
+        if (picked && stored[at].as_str() != now.as_str()) {
+            value = stored[at].clone();
+            done.changed = true;
+            done.committed = true;
+        }
+        // an asset of the Content browser dragged over the field, and let go on it
+        if (extensions.is_empty()) { return done; }
+        std::ui::rect r = std::ui::rect{ .x = before.x, .y = before.y, .width = (after.right() - before.x).max(s.available_width()),
+            .height = (after.y - before.y).max(1.0) };
+        bool fits = !view.dragged.is_empty() && GLT::inspect::fits_extensions(view.dragged.as_str(), extensions);
+        if (fits && r.contains(view.cursor)) {
+            mut std::ui::painter p = s.painter();
+            p.list.stroke(r, s.ctx.look.colors.primary, 4.0, 1.5);
+            s.tooltip("Let go to use this asset");
+        }
+        if (!view.dropped.is_empty() && r.contains(view.dropped_at) && GLT::inspect::fits_extensions(view.dropped.as_str(), extensions)) {
+            std::string dropped = std::take(mut view.dropped);
+            view.taken = true;
+            mut std::string chosen = dropped.clone();
+            for (GLT::inspect::asset_choice& c : choices) {
+                if (c.value.as_str() == dropped.as_str() || c.label.as_str() == dropped.as_str()) { chosen = c.value.clone(); }
+            }
+            if (chosen.as_str() != now.as_str()) {
+                value = move chosen;
+                done.changed = true;
+                done.committed = true;
+            }
+        }
+        return done;
+    }
+
+
+    std::ui::edit asset_field(mut std::ui::immediate::scope& s, mut std::ecs::world& world, std::str label, mut std::string& path,
+        std::str extensions) {
+
+        if (!world.has_resource<GLT::inspect::content_view>()) {
+            mut std::ui::edit done = std::ui::edit{};
+            done.changed = s.input_text(label, mut path);
+            done.committed = done.changed;
+            return done;
+        }
+        mut GLT::inspect::content_view& view = world.resource_mut<GLT::inspect::content_view>();
+        std::darray<GLT::inspect::asset_choice> choices = GLT::inspect::file_choices(mut view, extensions);
+        return GLT::inspect::pick_asset(mut s, label, mut path, choices.as_span(), "None", mut view, extensions);
+    }
+
 
     std::string label_of(std::str type_name) {
 
@@ -240,7 +390,6 @@ namespace GLT::inspect {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class registry {
-    public:
 
         static GLT::inspect::registry make() { return GLT::inspect::registry{}; }
 
@@ -279,7 +428,6 @@ namespace GLT::inspect {
             return before - list.length();
         }
 
-    private:
         std::darray<GLT::inspect::component_entry>  list = default;
     }
 

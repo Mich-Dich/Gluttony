@@ -55,7 +55,6 @@ namespace physics_plugin {
 
     @std::plugin_entry
     class physics_plugin_entry : GLT::api::module {
-    public:
 
         static physics_plugin_entry make() { return physics_plugin_entry{}; }
 
@@ -118,7 +117,6 @@ namespace physics_plugin {
             }
         }
 
-    private:
         bool                                                            verbose = false;    // GLT_PHYSICS_VERBOSE=1
     }
 

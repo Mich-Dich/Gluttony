@@ -48,7 +48,6 @@ namespace GLT::asset {
 
     // The templates registered, in the order they came (one per extension and label)
     class template_registry {
-    public:
 
         static GLT::asset::template_registry make();
 

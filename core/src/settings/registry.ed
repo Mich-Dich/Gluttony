@@ -154,19 +154,19 @@ namespace GLT::settings {
                 }
                 move found
             },
-            .draw = [](std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> entry_at) -> std::ui::edit {
+            .draw = [](std::any_mut scope_at, std::any_mut entry_at) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                mut GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::settings::settings_entry>>(entry_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("the scope");
+                mut GLT::settings::settings_entry& e = entry_at.get<GLT::settings::settings_entry>().expect("the settings entry");
                 mut T value = T{};
                 _ = std::archive::load(e.value.as_span(), mut value);
                 std::ui::edit done = s.inspect_fields(mut value);
                 if (done.changed) { e.value = std::archive::save(value); }
                 return done;
             },
-            .to_text = [](std::raw_ptr<u8> entry_at) -> std::string {
+            .to_text = [](std::any_ref entry_at) -> std::string {
 
-                GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<GLT::settings::settings_entry>>(entry_at) };
+                GLT::settings::settings_entry& e = entry_at.get<GLT::settings::settings_entry>().expect("the settings entry");
                 mut T value = T{};
                 _ = std::archive::load(e.value.as_span(), mut value);
                 mut std::string out = default;
@@ -179,10 +179,10 @@ namespace GLT::settings {
                 }
                 return out;
             },
-            .from_text = [](std::raw_ptr<mut u8> entry_at, std::raw_ptr<u8> lines_at) -> void {
+            .from_text = [](std::any_mut entry_at, std::any_ref lines_at) -> void {
 
-                mut GLT::settings::settings_entry& e = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::settings::settings_entry>>(entry_at) };
-                std::hash_map<std::string, std::string>& lines = unsafe { *cast::reinterpret<std::raw_ptr<std::hash_map<std::string, std::string>>>(lines_at) };
+                mut GLT::settings::settings_entry& e = entry_at.get<GLT::settings::settings_entry>().expect("the settings entry");
+                std::hash_map<std::string, std::string>& lines = lines_at.get<std::hash_map<std::string, std::string>>().expect("the file's lines");
                 mut T value = T{};
                 _ = std::archive::load(e.value.as_span(), mut value);
                 for compile_time (std::meta::field f : std::meta::fields<T>()) {
@@ -241,7 +241,6 @@ namespace GLT::settings {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class settings_registry {
-    public:
 
         static GLT::settings::settings_registry make() { return GLT::settings::settings_registry{}; }
 
@@ -267,7 +266,7 @@ namespace GLT::settings {
             }
             path = std::some(move file);
             for (mut GLT::settings::settings_entry& e : list) {
-                unsafe { (e.from_text)(cast::reinterpret<std::raw_ptr<mut u8>>(&e), cast::reinterpret<std::raw_ptr<u8>>(&stored)); }
+                (e.from_text)(std::any_mut::of(mut e), std::any_ref::of(stored));
                 e.version += 1;
             }
         }
@@ -282,7 +281,7 @@ namespace GLT::settings {
             mut std::string text = std::string::from("# Settings of the engine's plugins (written by the tools' settings windows)\n");
             mut std::hash_map<std::string, bool> written = default;
             for (GLT::settings::settings_entry& e : list) {
-                std::string lines = unsafe { (e.to_text)(cast::reinterpret<std::raw_ptr<u8>>(&e)) };
+                std::string lines = (e.to_text)(std::any_ref::of(e));
                 text.push_str(lines.as_str());
                 for (std::str raw : lines.as_str().split('\n')) {
                     match (raw.find("=")) {
@@ -344,9 +343,7 @@ namespace GLT::settings {
         std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut {
 
             if (i >= list.length()) { return std::ui::edit{}; }
-            std::ui::edit done = unsafe {
-                (list[i].draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&s), cast::reinterpret<std::raw_ptr<mut u8>>(&list[i]))
-            };
+            std::ui::edit done = (list[i].draw)(std::any_mut::of(mut s), std::any_mut::of(mut list[i]));
             if (done.changed) {
                 list[i].version += 1;
                 match (this.save()) {
@@ -361,7 +358,7 @@ namespace GLT::settings {
         std::string field_text(usize i, usize field) {
 
             if (i >= list.length() || field >= list[i].fields.length()) { return std::string{}; }
-            std::string lines = unsafe { (list[i].to_text)(cast::reinterpret<std::raw_ptr<u8>>(&list[i])) };
+            std::string lines = (list[i].to_text)(std::any_ref::of(list[i]));
             std::string start = std::format(f"{list[i].type_name}.{list[i].fields[field].name.as_str()} = ");
             for (std::str line : lines.as_str().split('\n')) {
                 if (line.starts_with(start.as_str())) { return std::string::from(line.slice(start.length(), line.length())); }
@@ -374,8 +371,8 @@ namespace GLT::settings {
 
             if (i >= list.length() || field >= list[i].fields.length()) { return; }
             mut std::hash_map<std::string, std::string> one = default;
-            _ = one.insert(std::format(f"{list[i].type_name}.{list[i].fields[field].name.as_str()}"), std::string::from(text));
-            unsafe { (list[i].from_text)(cast::reinterpret<std::raw_ptr<mut u8>>(&list[i]), cast::reinterpret<std::raw_ptr<u8>>(&one)); }
+            one.insert(std::format(f"{list[i].type_name}.{list[i].fields[field].name.as_str()}"), std::string::from(text));
+            (list[i].from_text)(std::any_mut::of(mut list[i]), std::any_ref::of(one));
             list[i].version += 1;
             match (this.save()) {
                 std::ok(_) => {},
@@ -387,7 +384,7 @@ namespace GLT::settings {
         void insert(GLT::settings::settings_entry entry) mut {
 
             mut GLT::settings::settings_entry e = move entry;
-            unsafe { (e.from_text)(cast::reinterpret<std::raw_ptr<mut u8>>(&e), cast::reinterpret<std::raw_ptr<u8>>(&stored)); }
+            (e.from_text)(std::any_mut::of(mut e), std::any_ref::of(stored));
             for (mut GLT::settings::settings_entry& known : list) {
                 if (known.id == e.id) {
                     e.version = known.version + 1;
@@ -409,7 +406,6 @@ namespace GLT::settings {
             return before - list.length();
         }
 
-    private:
         std::darray<GLT::settings::settings_entry>  list = default;
         std::hash_map<std::string, std::string>     stored = default;       // the file's lines: key and value
         std::option<std::filesystem::path>          path = std::none;

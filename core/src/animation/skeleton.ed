@@ -75,10 +75,7 @@ namespace GLT::animation {
 
         std::option<usize> find(std::str name) {
 
-            for (usize i : 0..this.bones.length()) {
-                if (this.bones[i].name.as_str() == name) { return std::some(i); }
-            }
-            return std::none;
+            return this.bones.position([&name](GLT::animation::bone& b) { return b.name.as_str() == name; });
         }
 
 

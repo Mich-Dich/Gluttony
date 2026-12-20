@@ -125,12 +125,39 @@ void ground() {
 }
 
 
+// heights_of and vertices_of work on eight samples at a time: the heights are height_at's, bit for bit, with the island
+// and the edge slope on; the time a 1024 x 1024 field takes is printed
+void eight_at_a_time() {
+
+    terrain::field f = terrain::field{ .size = 300.0, .resolution = 136, .island_radius = 60.0, .edge_width = 0.2, .seed = 5 };
+    terrain::heights h = terrain::heights_of(f);
+    f32 start = -f.size * 0.5;
+    mut u32 differ = 0;
+    for (u32 z : 0..h.side) {
+        for (u32 x : 0..h.side) {
+            f32 one = terrain::height_at(f, start + h.spacing * cast::round<f32>(x), start + h.spacing * cast::round<f32>(z));
+            if (one != h.values[cast<usize>(z * h.side + x)]) { differ += 1; }
+        }
+    }
+    run_time check (differ == 0) else f"{differ} heights differ from height_at";
+    terrain::field big = terrain::field{ .size = 1024.0, .resolution = 1024, .island_radius = 200.0 };
+    mut std::time::instant started = std::time::instant::now();
+    terrain::heights bh = terrain::heights_of(big);
+    f64 heights_ms = started.elapsed().as_seconds_f64() * 1000.0;
+    started = std::time::instant::now();
+    std::darray<terrain::vertex> vertices = terrain::vertices_of(big, bh);
+    f64 vertices_ms = started.elapsed().as_seconds_f64() * 1000.0;
+    std::println(f"a 1024 x 1024 field: heights in {heights_ms} ms, vertices in {vertices_ms} ms ({vertices.length()})");
+}
+
+
 i32 main() {
 
     heights();
     mesh();
     island();
     ground();
+    eight_at_a_time();
     std::println("terrain: all passed");
     return 0;
 }

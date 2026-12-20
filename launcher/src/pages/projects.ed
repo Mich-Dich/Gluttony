@@ -51,10 +51,8 @@ namespace GLT::launcher::pages {
         if (needle.is_empty()) { return true; }
         if (p.name.as_str().contains(needle) || p.description.as_str().contains(needle)
             || p.root.as_str().contains(needle)) { return true; }
-        for (std::string& tag : p.tags) {
-            if (tag.as_str().contains(needle)) { return true; }
-        }
-        return false;
+        return p.tags.any([&needle](std::string& tag) { return tag.as_str().contains(needle); });
+
     }
 
 
@@ -102,7 +100,7 @@ namespace GLT::launcher::pages {
         std::string summary = std::format(f"{st.projects.length()} REGISTERED · {st.engines.length()} ENGINES");
         std::ui::text_style style = std::ui::styled::caps(t.faint);
         f32 w = p.measure(summary.as_str(), style).x;
-        _ = p.text(std::ui::vec2{ .x = r.right() - w, .y = r.y + 8.0 }, summary.as_str(), style);
+        p.text(std::ui::vec2{ .x = r.right() - w, .y = r.y + 8.0 }, summary.as_str(), style);
     }
 
 
@@ -154,12 +152,12 @@ namespace GLT::launcher::pages {
             p.list.fill(std::ui::rect{ .x = thumb.x, .y = thumb.bottom(), .width = thumb.width, .height = 1.0 }, t.line, 0.0);
             std::string pid = if (index < 9) { std::format(f"PRJ-0{index + 1}") }
                 else { std::format(f"PRJ-{index + 1}") };
-            _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.x + 8.0, .y = thumb.y + 8.0 }, pid.as_str(),
+            std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.x + 8.0, .y = thumb.y + 8.0 }, pid.as_str(),
                 std::ui::styled::tone::neutral);
             std::string cat = if (pr.missing) { std::string::from("MISSING") }
                 else { pr.category.as_str().to_upper() };
             f32 cat_width = std::ui::styled::tag_width(mut p, cat.as_str());
-            _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.right() - 8.0 - cat_width, .y = thumb.y + 8.0 },
+            std::ui::styled::tag(mut p, std::ui::vec2{ .x = thumb.right() - 8.0 - cat_width, .y = thumb.y + 8.0 },
                 cat.as_str(),
                 if (pr.missing) { std::ui::styled::tone::danger }
                 else { std::ui::styled::tone::neutral });
@@ -171,14 +169,14 @@ namespace GLT::launcher::pages {
                 else { t.accent.with_alpha(0.55) };
             std::ui::styled::dot(mut p, std::ui::vec2{ .x = x + 3.0, .y = y + 10.0 }, state_color);
             p.list.push_clip(std::ui::rect{ .x = x, .y = y, .width = r.width - 28.0, .height = 24.0 });
-            _ = p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, pr.name.as_str(), std::ui::styled::display(16.0, t.text));
+            p.text(std::ui::vec2{ .x = x + 14.0, .y = y }, pr.name.as_str(), std::ui::styled::display(16.0, t.text));
             p.list.pop_clip();
             y += 26.0;
             p.list.push_clip(std::ui::rect{ .x = x, .y = y, .width = r.width - 28.0, .height = 36.0 });
             std::str description = if (pr.missing) { "the project folder or its project.edp is gone" }
                 else if (pr.description.is_empty()) { "no description" }
                 else { pr.description.as_str() };
-            _ = p.list.paragraph(mut p.faces, std::ui::vec2{ .x = x, .y = y }, r.width - 28.0, description,
+            p.list.paragraph(mut p.faces, std::ui::vec2{ .x = x, .y = y }, r.width - 28.0, description,
                 std::ui::styled::body(12.5, t.muted));
             p.list.pop_clip();
             f32 footer = r.bottom() - 28.0;
@@ -187,7 +185,7 @@ namespace GLT::launcher::pages {
             std::string version = std::format(f"V{pr.version}");
             std::ui::text_style data = std::ui::styled::mono(10.5, t.faint);
             f32 vw = p.text(std::ui::vec2{ .x = x, .y = footer + 8.0 }, version.as_str(), data);
-            _ = p.text(std::ui::vec2{ .x = x + vw + 8.0, .y = footer + 8.0 }, "|", std::ui::styled::mono(10.5, t.line_strong));
+            p.text(std::ui::vec2{ .x = x + vw + 8.0, .y = footer + 8.0 }, "|", std::ui::styled::mono(10.5, t.line_strong));
             std::string engine = match (GLT::launcher::engine_for(st.engines.as_span(), pr.engine, st.settings.default_engine)) {
                 std::some(e) => st.engines[e].label.as_str().to_upper(),
                 std::none => std::string::from("NO ENGINE"),
@@ -200,9 +198,9 @@ namespace GLT::launcher::pages {
                 .width = (r.right() - 14.0 - aw - 10.0 - x).max(0.0),
                 .height = 28.0
             });
-            _ = p.text(std::ui::vec2{ .x = x + vw + 20.0, .y = footer + 8.0 }, engine.as_str(), std::ui::styled::mono(10.5, t.muted));
+            p.text(std::ui::vec2{ .x = x + vw + 20.0, .y = footer + 8.0 }, engine.as_str(), std::ui::styled::mono(10.5, t.muted));
             p.list.pop_clip();
-            _ = p.text(std::ui::vec2{ .x = r.right() - 14.0 - aw, .y = footer + 8.0 }, age.as_str(), data);
+            p.text(std::ui::vec2{ .x = r.right() - 14.0 - aw, .y = footer + 8.0 }, age.as_str(), data);
 
             // the overlay
             if (hover > 0.01) {
@@ -255,7 +253,7 @@ namespace GLT::launcher::pages {
             std::ui::styled::page_header(mut bar, "01 · workspace", "Projects", "");
             bar.spacer();
             bar.placeholder("> search projects_");
-            _ = bar.width(std::ui::px(260.0)).input_text("", mut st.search);
+            bar.width(std::ui::px(260.0)).input_text("", mut st.search);
             if (std::ui::styled::button(mut bar, std::ui::icon::folder, "Add existing", std::ui::variant::ghost, 0.0)) {
                 if (st.no_dialog) { st.adding = !st.adding; }
                 else { GLT::launcher::ask(mut st, GLT::launcher::dialog_use::add_project); }
@@ -268,7 +266,7 @@ namespace GLT::launcher::pages {
             std::ui::styled::gap(mut s, 6.0);
             mut std::ui::immediate::scope bar = s.row();
             bar.placeholder("/home/me/projects/my_game/project.edp  (or its folder)");
-            _ = bar.width(std::ui::fill(1.0)).input_text("", mut st.add_path);
+            bar.width(std::ui::fill(1.0)).input_text("", mut st.add_path);
             if (std::ui::styled::button(mut bar, std::ui::icon::checkmark, "Add", std::ui::variant::primary, 0.0)) {
                 std::string path = st.add_path.clone();
                 GLT::launcher::add_existing(mut st, path.as_str());

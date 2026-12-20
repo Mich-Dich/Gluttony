@@ -1,4 +1,5 @@
 import std;
+import engine::procmesh::recipe;
 
 
 
@@ -82,11 +83,15 @@ namespace GLT::editor {
 
     // Looks at the files every half second; a change starts a build on a thread once nothing changed for a moment
     // (only when `may_start`: another build runs meanwhile). The build that finished this pass, if one did
-    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start);
+    // (`generators`: the loaded game code's, for build_code)
+    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start,
+        GLT::procmesh::generator_registry& generators);
 
 
-    // Starts a build now (one runs already: another follows it)
-    void build_code(mut GLT::editor::code_watch& w);
+    // Starts a build now (one runs already: another follows it). The game code's first gets the project's graphs as
+    // Edax: the script graphs and the proc-mesh graphs that convert (with the nodes of `generators`), so the game runs
+    // them compiled
+    void build_code(mut GLT::editor::code_watch& w, GLT::procmesh::generator_registry& generators);
 
 
     // Makes code/ from the templates when the project has none: build.ed (naming this engine), src/plugin.ed and a
@@ -100,8 +105,9 @@ namespace GLT::editor {
         GLT::editor::script_language language, std::str name);
 
 
-    // Writes code/src/scripts.edh, which imports every module of code/src (plugin.ed imports it, so the game plugin's
-    // GLT::script::register_all sees every class); only when it changed
+    // Writes the content's script graphs as Edax into code/src/graph (script::compile), then code/src/scripts.edh, which
+    // imports every module of code/src (plugin.ed imports it, so the game plugin's GLT::script::register_all sees every
+    // class and compiled graph); only what changed
     void write_scripts_module(GLT::editor::code_watch& w);
 
     // TEMPLATE DECLARATION ============================================================================================

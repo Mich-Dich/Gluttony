@@ -34,14 +34,14 @@ namespace GLT::util {
     void install_default_sinks(mut std::log::session& log, std::filesystem::path& absolute_path_to_log_dir,
         std::static_str file_name, std::log::level log_level) {
 
-        _ = log.add(std::log::console::make(), std::log::sink_options{
+        log.add(std::log::console::make(), std::log::sink_options{
             .pattern = log_pattern.clone(),
             .min_level = log_level
         });
         _ = std::filesystem::create_directories(absolute_path_to_log_dir);
         match (std::file::create(absolute_path_to_log_dir / file_name)) {
             std::ok(f) => {
-                _ = log.add(std::log::writer_sink::make(move f, std::log::writer_options{}),
+                log.add(std::log::writer_sink::make(move f, std::log::writer_options{}),
                     std::log::sink_options{ .pattern = log_pattern.clone() });
             },
             std::error(e) => std::log::error(f"failed to create log file and install file sink [{e}]"),
@@ -67,7 +67,6 @@ namespace GLT::util {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class event_sink {
-    public:
 
         static std::unique_ptr<GLT::util::event_sink> make(std::event::poster target) {
 
@@ -94,7 +93,6 @@ namespace GLT::util {
 
         void flush() mut override {}
 
-    private:
         std::event::poster                                  target;
     }
 

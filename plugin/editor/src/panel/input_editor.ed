@@ -1,0 +1,1274 @@
+import std;
+import app::state;
+import engine::input::definition;
+import engine::inspect::registry;
+import settings_page::rows;
+import ui::skin;
+import ui::widgets;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The sources Rebind can't take by pressing (the left button selects, movement and the wheel have no press)
+    private compile_time std::array<std::static_str, 8> picked_sources = ["Pick a source…", "mouse_left", "mouse_right", "mouse_middle",
+        "mouse_x", "mouse_y", "mouse_delta", "wheel"];
+
+    // The ways a key can push an axis action: +X, -X, +Y, -Y, +Z, -Z (what its swizzle and negate modifiers make of it)
+    private compile_time std::array<std::static_str, 6> direction_names = ["+X  right", "-X  left", "+Y  forward", "-Y  back", "+Z  up", "-Z  down"];
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The direction a mapping's leading modifiers give it (see direction_names), and how many modifiers that takes
+    private struct key_direction {
+
+        usize                                       which = 0;
+        usize                                       used = 0;
+    }
+
+
+    // A set of keys an axis action can take at once: each key, its direction and the word its name ends in
+    private struct preset_key {
+
+        std::static_str                             key = "";
+        usize                                       which = 0;
+        std::static_str                             word = "";
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A source as the editor names it: "W", "Left shift", "Right button", "Mouse movement", "Wheel"
+    private std::string source_label(GLT::input::source s) {
+
+        return match (s.kind) {
+            GLT::input::source_kind::key => GLT::inspect::label_of(GLT::input::source_name(s).as_str()),
+            GLT::input::source_kind::button => {
+                std::string name = GLT::input::source_name(s);
+                std::format(f"{GLT::inspect::label_of(name.as_str().slice(6, name.length())).as_str()} button")
+            },
+            GLT::input::source_kind::mouse_delta => std::string::from("Mouse movement"),
+            GLT::input::source_kind::mouse_x => std::string::from("Mouse X"),
+            GLT::input::source_kind::mouse_y => std::string::from("Mouse Y"),
+            GLT::input::source_kind::wheel => std::string::from("Wheel"),
+        };
+    }
+
+
+    // What an action's value is, shortly
+    private std::static_str value_label(GLT::input::value_type v) {
+
+        return match (v) {
+            GLT::input::value_type::digital => "Button",
+            GLT::input::value_type::axis1 => "1D axis",
+            GLT::input::value_type::axis2 => "2D axis",
+            GLT::input::value_type::axis3 => "3D axis",
+        };
+    }
+
+
+    // Whether a source is on or off (a key or a button), so that it pushes an axis action in one direction
+    private bool directional(GLT::input::source s) {
+
+        return s.kind == GLT::input::source_kind::key || s.kind == GLT::input::source_kind::button;
+    }
+
+
+    // How many directions an action of value `v` has (0: a button has none)
+    private usize direction_count(GLT::input::value_type v) {
+
+        return match (v) {
+            GLT::input::value_type::digital => 0,
+            GLT::input::value_type::axis1 => 2,
+            GLT::input::value_type::axis2 => 4,
+            GLT::input::value_type::axis3 => 6,
+        };
+    }
+
+
+    // A direction as shown for an action of value `v` ("+  more" on a 1D axis, "+Y  forward" on a vector)
+    private std::static_str direction_text(GLT::input::value_type v, usize which) {
+
+        if (v == GLT::input::value_type::axis1) { return if (which % 2 == 0) { "+  more" } else { "-  less" }; }
+        return GLT::editor::direction_names[which.min(5)];
+    }
+
+
+    // The direction the leading modifiers of `mods` give a key: a swizzle putting x on y (yxz) or on z (zyx), then a
+    // negate of every axis
+    private GLT::editor::key_direction direction_of(std::darray<GLT::input::input_step>& mods) {
+
+        mut GLT::editor::key_direction out = GLT::editor::key_direction{};
+        if (!mods.is_empty() && mods[0].kind.as_str() == "swizzle") {
+            std::string order = mods[0].text("order", "yxz");
+            if (order.as_str() == "yxz") {
+                out.which = 2;
+                out.used = 1;
+            } else if (order.as_str() == "zyx") {
+                out.which = 4;
+                out.used = 1;
+            } else {
+                return out;
+            }
+        }
+        if (mods.length() > out.used && mods[out.used].kind.as_str() == "negate") {
+            GLT::input::input_step& n = mods[out.used];
+            if (n.text("x", "true").as_str() == "true" && n.text("y", "true").as_str() == "true" && n.text("z", "true").as_str() == "true") {
+                out.which += 1;
+                out.used += 1;
+            }
+        }
+        return out;
+    }
+
+
+    // The modifiers making direction `which` (none for +X)
+    private std::darray<GLT::input::input_step> direction_steps(usize which) {
+
+        mut std::darray<GLT::input::input_step> out = default;
+        if (which >= 2) {
+            mut GLT::input::input_step swizzle = GLT::input::input_step{ .kind = std::string::from("swizzle") };
+            swizzle.set("order", if (which >= 4) { "zyx" } else { "yxz" });
+            out.push(move swizzle);
+        }
+        if (which % 2 == 1) { out.push(GLT::input::input_step{ .kind = std::string::from("negate") }); }
+        return out;
+    }
+
+
+    // `mods` with direction `which` in place of the one it has
+    private void set_direction(mut std::darray<GLT::input::input_step>& mods, usize which) {
+
+        GLT::editor::key_direction now = GLT::editor::direction_of(mods);
+        mut std::darray<GLT::input::input_step> out = GLT::editor::direction_steps(which);
+        for (usize i : now.used..mods.length()) { out.push(mods[i].clone()); }
+        mods = move out;
+    }
+
+
+    // A modifier or trigger in a few words: "Pressed", "Hold 0.5 s", "Dead zone"
+    private std::string step_summary(GLT::input::input_step& step, bool trigger) {
+
+        std::option<GLT::input::step_kind> kind = if (trigger) { GLT::input::trigger_kind(step.kind.as_str()) }
+            else { GLT::input::modifier_kind(step.kind.as_str()) };
+        return match (kind) {
+            std::some(k) => {
+                mut std::string out = std::string::from(k.title);
+                for (GLT::input::step_param& p : k.params) {
+                    if (p.name == "seconds") {
+                        out.push_str(std::format(f" {step.text("seconds", p.text).as_str()} s").as_str());
+                    }
+                }
+                out
+            },
+            std::none => step.kind.clone(),
+        };
+    }
+
+
+    // The name of the capture Rebind starts for mapping `index` of the open file `doc`
+    private std::string capture_name(GLT::editor::input_document& doc, usize index) {
+
+        return std::format(f"input editor#{doc.names.id}#{index}");
+    }
+
+
+    // Whether Rebind waits for a key for mapping `index` of `doc`
+    private bool capturing(GLT::editor::state& st, GLT::editor::input_document& doc, usize index) {
+
+        std::string name = GLT::editor::capture_name(doc, index);
+        return match (st.binding_capture) {
+            std::some(c) => c == name,
+            std::none => false,
+        };
+    }
+
+
+    // Waits for the next key for mapping `index` of `doc` (the next frame takes it)
+    private void start_capture(mut GLT::editor::state& st, GLT::editor::input_document& doc, usize index) {
+
+        st.binding_capture = std::some(GLT::editor::capture_name(doc, index));
+        st.binding_captured = std::none;
+        st.binding_moved = std::ui::vec2{};
+    }
+
+
+    // The key Rebind took for one of `doc`'s mappings, put in. Whether one was
+    private bool take_capture(mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        if (st.binding_captured.is_none()) { return false; }
+        for (usize i : 0..doc.context.mappings.length()) {
+            if (!GLT::editor::capturing(st, doc, i)) { continue; }
+            std::string captured = std::take(mut st.binding_captured).expect("captured");
+            st.binding_capture = std::none;
+            std::str name = if (captured.as_str().ends_with("+") || captured.as_str().ends_with("-")) { captured.as_str().slice(0, captured.length() - 1) }
+                else { captured.as_str() };
+            return match (GLT::input::source_of(name)) {
+                std::ok(s) => {
+                    doc.context.mappings[i].key = s;
+                    true
+                },
+                std::error(_) => false,
+            };
+        }
+        return false;
+    }
+
+
+    // The file's text as it would be written now
+    private std::string text_of(GLT::editor::input_document& doc) {
+
+        return if (doc.is_mapping) { GLT::input::write_mapping(doc.context) } else { GLT::input::write_action(doc.action) };
+    }
+
+
+    // The value type the action at the content path `path` has (none: it can't be read)
+    private std::option<GLT::input::value_type> value_of_file(GLT::editor::state& st, std::str path) {
+
+        std::string file = std::format(f"{st.content_root.as_str()}/{path}");
+        return match (std::filesystem::read_text(std::filesystem::path::from(file.as_str()))) {
+            std::ok(text) => match (GLT::input::parse_action(text.as_str())) {
+                std::ok(a) => std::some(a.value),
+                std::error(_) => std::none,
+            },
+            std::error(_) => std::none,
+        };
+    }
+
+
+    // The actions a context's keys lead to, in the order they first come, then the ones added that have no key yet
+    private std::darray<std::string> action_groups(GLT::editor::input_document& doc) {
+
+        mut std::darray<std::string> out = default;
+        for (GLT::input::key_mapping& m : doc.context.mappings) {
+            if (!out.contains(m.action)) { out.push(m.action.clone()); }
+        }
+        for (std::string& a : doc.keyless) {
+            if (!out.contains(a)) { out.push(a.clone()); }
+        }
+        return out;
+    }
+
+
+    // Reads again, now and then, the value types of a context's actions, or the contexts leading keys to an action
+    private void read_around(mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        if (st.clock - doc.read_at < 2.0) { return; }
+        doc.read_at = st.clock;
+        doc.action_files = GLT::editor::content_files_of(st.content_root, GLT::input::action_extension);
+        if (doc.is_mapping) {
+            doc.types.clear();
+            std::darray<std::string> groups = GLT::editor::action_groups(doc);
+            for (std::string& a : groups) {
+                if (a.is_empty()) { continue; }
+                match (GLT::editor::value_of_file(st, a.as_str())) {
+                    std::some(v) => { doc.types.insert(a.clone(), v); },
+                    std::none => {},
+                }
+            }
+            return;
+        }
+        doc.used_by.clear();
+        std::darray<std::string> contexts = GLT::editor::content_files_of(st.content_root, GLT::input::mapping_extension);
+        for (std::string& c : contexts) {
+            std::string file = std::format(f"{st.content_root.as_str()}/{c.as_str()}");
+            match (std::filesystem::read_text(std::filesystem::path::from(file.as_str()))) {
+                std::ok(text) => match (GLT::input::parse_mapping(text.as_str())) {
+                    std::ok(read) => {
+                        mut GLT::editor::input_use found = GLT::editor::input_use{ .context = c.clone() };
+                        for (GLT::input::key_mapping& m : read.mappings) {
+                            if (m.action != doc.path) { continue; }
+                            found.keys.push(GLT::editor::source_label(m.key));
+                            bool shows = GLT::editor::directional(m.key) && doc.action.value != GLT::input::value_type::digital;
+                            found.directions.push(if (shows) {
+                                std::string::from(GLT::editor::direction_text(doc.action.value, GLT::editor::direction_of(m.modifiers).which))
+                            } else { std::string{} });
+                        }
+                        if (!found.keys.is_empty()) { doc.used_by.push(move found); }
+                    },
+                    std::error(_) => {},
+                },
+                std::error(_) => {},
+            }
+        }
+    }
+
+
+    // `name` as a file name: lower case, spaces as underscores, nothing but letters, digits and underscores
+    private std::string file_name_of(std::str name) {
+
+        std::str lower = "abcdefghijklmnopqrstuvwxyz";
+        mut std::string out = default;
+        for (usize i : 0..name.length()) {
+            u8 b = name.byte(i);
+            if (b >= 65 && b <= 90) {
+                usize at = cast<usize>(b - 65);
+                out.push_str(lower.slice(at, at + 1));
+            } else if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+                out.push_str(name.slice(i, i + 1));
+            } else if (b == 32 || b == 45) {
+                out.push_str("_");
+            }
+        }
+        return out;
+    }
+
+
+    // The content's input actions as a picker offers them
+    private std::darray<GLT::inspect::asset_choice> action_choices(GLT::editor::input_document& doc) {
+
+        mut std::darray<GLT::inspect::asset_choice> out = default;
+        for (std::string& f : doc.action_files) { out.push(GLT::inspect::asset_choice{ .value = f.clone() }); }
+        return out;
+    }
+
+
+    // A section's title over what follows, with a line saying what it is
+    private void section_title(mut std::ui::immediate::scope& w, std::ui::styled::tokens& t, std::str title, std::str note) {
+
+        f32 k = t.density;
+        std::ui::styled::gap(mut w, 16.0);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (44.0 * k).round() });
+        mut std::ui::painter p = w.painter();
+        p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y }, title, GLT::editor::ui_strong(15.0, t.text));
+        p.list.push_clip(r);
+        p.text(std::ui::vec2{ .x = r.x + 2.0, .y = r.y + (22.0 * k).round() }, note, GLT::editor::ui_text(12.5, t.muted));
+        p.list.pop_clip();
+    }
+
+
+    // A card of settings as the engine's settings page has them: each row its title and what it does on the left, its
+    // control on the right (under them when the card is narrow). The rects the controls go in
+    private std::darray<std::ui::rect> setting_card(mut std::ui::immediate::scope& w, std::ui::styled::tokens& t, std::span<std::str> titles,
+        std::span<std::str> notes) {
+
+        f32 k = t.density;
+        f32 width = w.available_width();
+        bool stacked = width < 760.0 * k;
+        f32 control_h = (36.0 * k).round();
+        f32 room = (10.0 * k).round();                  // under the control: its spacing, so the region doesn't scroll
+        f32 row_h = if (stacked) { (110.0 * k).round() } else { (64.0 * k).round() };
+        std::ui::rect c = w.allocate(std::ui::vec2{ .x = width, .y = row_h * cast::round<f32>(titles.length()) });
+        f32 text_w = if (stacked) { width - 32.0 } else { (width * 0.5).clamp(150.0 * k, 440.0 * k).round() };
+        mut std::darray<std::ui::rect> out = default;
+        mut std::ui::painter p = w.painter();
+        GLT::editor::card(mut p, t, c);
+        for (usize i : 0..titles.length()) {
+            f32 y = c.y + row_h * cast::round<f32>(i);
+            if (i > 0) { p.list.fill(std::ui::rect{ .x = c.x + 16.0, .y = y, .width = c.width - 32.0, .height = 1.0 }, t.line, 0.0); }
+            p.list.push_clip(std::ui::rect{ .x = c.x + 16.0, .y = y, .width = if (stacked) { text_w } else { text_w - 28.0 }, .height = row_h });
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = y + (13.0 * k).round() }, titles[i], GLT::editor::ui_strong(13.0, t.text));
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = y + (34.0 * k).round() }, notes[i], GLT::editor::ui_text(12.0, t.faint));
+            p.list.pop_clip();
+            if (stacked) {
+                out.push(std::ui::rect{ .x = c.x + 18.0, .y = y + (60.0 * k).round(), .width = c.width - 36.0, .height = control_h + room });
+            } else {
+                out.push(std::ui::rect{ .x = c.x + text_w, .y = (y + (row_h - control_h) * 0.5).round(), .width = c.width - text_w - 18.0,
+                    .height = control_h + room });
+            }
+        }
+        return out;
+    }
+
+
+    // The modifiers or triggers `steps` as cards: each its kind, what it does and its settings; then a list adding one.
+    // Whether anything changed
+    private bool steps_cards(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::darray<GLT::input::input_step>& steps,
+        bool trigger, u64 salt, std::span<GLT::inspect::asset_choice> offered) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        std::darray<GLT::input::step_kind> kinds = if (trigger) { GLT::input::trigger_kinds() } else { GLT::input::modifier_kinds() };
+        mut bool changed = false;
+        mut std::option<usize> remove = std::none;
+        for (usize i : 0..steps.length()) {
+            usize kind = kinds.position([&steps, i](GLT::input::step_kind& sk) { return sk.name == steps[i].kind.as_str(); }).value_or(0);
+            GLT::input::step_kind& about = kinds[kind];
+            f32 head = (54.0 * k).round();
+            f32 line = (48.0 * k).round();
+            f32 width = w.available_width();
+            std::ui::rect c = w.allocate(std::ui::vec2{ .x = width, .y = head + line * cast::round<f32>(about.params.length()) + (6.0 * k).round() });
+            f32 text_w = (width * 0.42).clamp(130.0 * k, 260.0 * k).round();
+            {
+                mut std::ui::painter p = w.painter();
+                GLT::editor::card(mut p, t, c);
+                GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = c.x + 14.0, .y = c.y + (12.0 * k).round(), .width = (30.0 * k).round(),
+                    .height = (30.0 * k).round() }, if (trigger) { std::ui::icon::bolt } else { std::ui::icon::scale }, trigger);
+                p.list.push_clip(std::ui::rect{ .x = c.x, .y = c.y, .width = c.width - (52.0 * k).round(), .height = head });
+                p.text(std::ui::vec2{ .x = c.x + (56.0 * k).round(), .y = c.y + (10.0 * k).round() }, about.title, GLT::editor::ui_strong(13.5, t.text));
+                p.text(std::ui::vec2{ .x = c.x + (56.0 * k).round(), .y = c.y + (30.0 * k).round() }, about.description,
+                    GLT::editor::ui_text(12.0, t.faint));
+                p.list.pop_clip();
+            }
+            {
+                mut std::ui::immediate::scope bin = w.region(std::hash_combine(salt, std::hash_combine(cast<u64>(i), 0xb1)),
+                    std::ui::rect{ .x = c.x + c.width - (46.0 * k).round(), .y = c.y + (12.0 * k).round(), .width = (36.0 * k).round(),
+                        .height = (40.0 * k).round() }, 0.0);
+                if (bin.icon_button(std::ui::icon::trash, if (trigger) { "Remove the trigger" } else { "Remove the modifier" })) { remove = std::some(i); }
+            }
+            for (usize j : 0..about.params.length()) {
+                GLT::input::step_param& param = about.params[j];
+                f32 y = c.y + head + line * cast::round<f32>(j);
+                {
+                    mut std::ui::painter p = w.painter();
+                    p.list.fill(std::ui::rect{ .x = c.x + 16.0, .y = y, .width = c.width - 32.0, .height = 1.0 }, t.line, 0.0);
+                    p.text(std::ui::vec2{ .x = c.x + 18.0, .y = y + (15.0 * k).round() }, GLT::inspect::label_of(param.name).as_str(),
+                        GLT::editor::ui_text(12.5, t.muted));
+                }
+                u64 id = std::hash_combine(salt, std::hash_combine(cast<u64>(i), std::hash(param.name)));
+                mut std::ui::immediate::scope field = w.region(id,
+                    std::ui::rect{ .x = c.x + text_w, .y = y + (4.0 * k).round(), .width = c.width - text_w - 18.0, .height = (44.0 * k).round() }, 0.0);
+                std::string now = steps[i].text(param.name, param.text);
+                if (param.value_type == "bool") {
+                    std::array<std::str, 2> labels = ["No", "Yes"];
+                    mut usize on = if (now.as_str() == "true") { 1 } else { 0 };
+                    if (GLT::editor::segmented(mut field, t, labels.as_span(), mut on, id)) {
+                        steps[i].set(param.name, if (on == 1) { "true" } else { "false" });
+                        changed = true;
+                    }
+                } else if (param.value_type == "choice") {
+                    mut std::darray<std::str> choices = default;
+                    for (std::str ch : param.choices.split(' ')) { choices.push(ch); }
+                    mut usize at = choices.position([&now](std::str ch) { return ch == now.as_str(); }).value_or(0);
+                    if (GLT::editor::segmented(mut field, t, choices.as_span(), mut at, id)) {
+                        steps[i].set(param.name, choices[at]);
+                        changed = true;
+                    }
+                } else if (param.value_type == "action") {
+                    mut std::string picked = now.clone();
+                    if (GLT::inspect::pick_asset(mut field, "", mut picked, offered, "", mut st.content.view, GLT::input::action_extension).changed) {
+                        steps[i].set(param.name, picked.as_str());
+                        changed = true;
+                    }
+                } else {
+                    mut f32 value = now.as_str().parse<f32>().value_or(0.0);
+                    if (field.width(std::ui::px(field.available_width().min(180.0 * k))).drag("", mut value, 0.01)) {
+                        steps[i].set(param.name, std::format(f"{value}").as_str());
+                        changed = true;
+                    }
+                }
+                field.tooltip(param.tooltip);
+            }
+            std::ui::styled::gap(mut w, 8.0);
+        }
+        match (remove) {
+            std::some(i) => {
+                steps.remove(i);
+                changed = true;
+            },
+            std::none => {},
+        }
+        mut std::darray<std::str> adding = default;
+        adding.push(if (trigger) { "Add a trigger…" } else { "Add a modifier…" });
+        for (GLT::input::step_kind& sk : kinds) { adding.push(sk.title); }
+        mut usize picked = 0;
+        mut std::ui::immediate::scope add = w.id(std::hash_combine(salt, 0xadd));
+        if (add.width(std::ui::px(220.0 * k)).combo("", mut picked, adding.as_span()) && picked > 0) {
+            steps.push(GLT::input::input_step{ .kind = std::string::from(kinds[picked - 1].name) });
+            changed = true;
+        }
+        add.tooltip(if (trigger) { "When the action fires (none: while its value isn't 0)" } else { "What shapes the value, in order" });
+        return changed;
+    }
+
+
+    // The file's title, kind, path and description, with Save. Whether the description changed
+    private bool input_header(mut std::ui::immediate::scope& w, std::ui::styled::tokens& t, mut GLT::editor::input_document& doc) {
+
+        f32 k = t.density;
+        bool dirty = GLT::editor::input_dirty(doc);
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (62.0 * k).round() });
+        f32 save_w = (92.0 * k).round();
+        {
+            mut std::ui::painter p = w.painter();
+            f32 tile = (44.0 * k).round();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + (8.0 * k).round(), .width = tile, .height = tile },
+                if (doc.is_mapping) { std::ui::icon::layers } else { std::ui::icon::bolt }, true);
+            std::string title = GLT::editor::input_title(doc);
+            p.text(std::ui::vec2{ .x = r.x + tile + 14.0, .y = r.y + (8.0 * k).round() }, title.as_str(), GLT::editor::ui_strong(19.0, t.text));
+            std::string sub = std::format(f"{if (doc.is_mapping) { "Mapping context" } else { "Input action" }}   ·   {doc.path.as_str()}");
+            p.text(std::ui::vec2{ .x = r.x + tile + 14.0, .y = r.y + (36.0 * k).round() }, sub.as_str(), GLT::editor::ui_text(12.5, t.muted));
+            if (dirty) {
+                std::str note = "Not saved";
+                f32 pw = GLT::editor::pill_width(mut p, note);
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + r.width - save_w - pw - 12.0, .y = r.y + (21.0 * k).round() }, note, t.warn,
+                    t.warn.with_alpha(0.14));
+            }
+        }
+        {
+            mut std::ui::immediate::scope bar = w.region(std::hash_combine(doc.names.id, std::hash("input save")),
+                std::ui::rect{ .x = r.x + r.width - save_w, .y = r.y + (15.0 * k).round(), .width = save_w, .height = (44.0 * k).round() }, 0.0);
+            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", dirty, std::hash_combine(doc.names.id, std::hash("input save button")))) {
+                doc.save_request = true;
+            }
+            bar.tooltip("Writes it to its file (Ctrl+S); the game reads it again at once");
+        }
+        if (!doc.problem.is_empty()) {
+            std::ui::rect pr = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (22.0 * k).round() });
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = pr.x, .y = pr.y + 2.0 }, std::format(f"The file: {doc.problem.as_str()}").as_str(),
+                GLT::editor::ui_text(12.5, t.danger));
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        mut std::string description = if (doc.is_mapping) { doc.context.description.clone() } else { doc.action.description.clone() };
+        mut bool changed = false;
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.placeholder(if (doc.is_mapping) { "What this context is for (driving, a menu, …)" } else { "What the player does with it" });
+            if (row.width(std::ui::px(row.available_width())).input_text("", mut description)) { changed = true; }
+        }
+        if (changed) {
+            if (doc.is_mapping) { doc.context.description = move description; } else { doc.action.description = move description; }
+        }
+        return changed;
+    }
+
+
+    // A preset key's mapping on `action`: its key and direction, rebindable as the action's label and the key's word
+    private GLT::input::key_mapping preset_mapping(std::str action, std::str label, GLT::editor::preset_key key, std::str suffix) {
+
+        return GLT::input::key_mapping{
+            .name = std::format(f"{label} {key.word}{suffix}"),
+            .action = std::string::from(action),
+            .key = GLT::input::source_of(key.key).expect("a key"),
+            .modifiers = GLT::editor::direction_steps(key.which),
+        };
+    }
+
+
+    // One action of a context as a card: its name, value type and keys. Whether anything changed
+    private bool action_card(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc,
+        std::str action, usize group) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut std::darray<usize> rows = default;
+        for (usize i : 0..doc.context.mappings.length()) {
+            if (doc.context.mappings[i].action.as_str() == action) { rows.push(i); }
+        }
+        std::string key_of = std::string::from(action);
+        std::option<GLT::input::value_type> known = match (doc.types.get(key_of)) {
+            std::some(v) => std::some(v),
+            std::none => std::none,
+        };
+        GLT::input::value_type value = known.value_or(GLT::input::value_type::digital);
+        std::string label = if (action.is_empty()) { std::string::from("No action") }
+            else { GLT::inspect::label_of(std::filesystem::path::from(action).stem()) };
+        f32 head = (62.0 * k).round();
+        f32 row_h = (46.0 * k).round();
+        f32 foot = (54.0 * k).round();
+        f32 empty = if (rows.is_empty()) { (36.0 * k).round() } else { 0.0 };
+        u64 salt = std::hash_combine(doc.names.id, std::hash(action));
+        std::ui::rect c = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = head + row_h * cast::round<f32>(rows.length()) + empty + foot });
+        {
+            mut std::ui::painter p = w.painter();
+            GLT::editor::card(mut p, t, c);
+            f32 tile = (36.0 * k).round();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = c.x + 16.0, .y = c.y + (13.0 * k).round(), .width = tile, .height = tile },
+                std::ui::icon::bolt, true);
+            f32 tx = c.x + 16.0 + tile + 14.0;
+            p.text(std::ui::vec2{ .x = tx, .y = c.y + (11.0 * k).round() }, label.as_str(), GLT::editor::ui_strong(15.5, t.text));
+            f32 nw = p.measure(label.as_str(), GLT::editor::ui_strong(15.5, t.text)).x;
+            if (!action.is_empty()) {
+                if (known.is_some()) {
+                    GLT::editor::pill(mut p, std::ui::vec2{ .x = tx + nw + 10.0, .y = c.y + (12.0 * k).round() }, GLT::editor::value_label(value),
+                        t.accent, t.accent.with_alpha(0.14));
+                } else {
+                    GLT::editor::pill(mut p, std::ui::vec2{ .x = tx + nw + 10.0, .y = c.y + (12.0 * k).round() }, "Can't be read",
+                        t.danger, t.danger.with_alpha(0.14));
+                }
+            }
+            std::string count = if (rows.length() == 1) { std::string::from("1 key") } else { std::format(f"{rows.length()} keys") };
+            p.text(std::ui::vec2{ .x = tx, .y = c.y + (35.0 * k).round() }, std::format(f"{count.as_str()}   ·   {action}").as_str(),
+                GLT::editor::ui_text(12.0, t.faint));
+            p.list.fill(std::ui::rect{ .x = c.x, .y = c.y + head - 1.0, .width = c.width, .height = 1.0 }, t.line, 0.0);
+        }
+        mut bool changed = false;
+        mut bool remove_group = false;
+        mut std::option<usize> remove_key = std::none;
+        {
+            mut std::ui::immediate::scope bar = w.region(std::hash_combine(salt, 0xba),
+                std::ui::rect{ .x = c.x + c.width - (84.0 * k).round(), .y = c.y + (15.0 * k).round(), .width = (76.0 * k).round(),
+                    .height = (40.0 * k).round() }, 0.0);
+            mut std::ui::immediate::scope row = bar.row();
+            if (!action.is_empty()) {
+                if (row.icon_button(std::ui::icon::file, "Open the action: its value, and its own triggers and modifiers")) {
+                    std::string file = std::format(f"{st.content_root.as_str()}/{action}");
+                    GLT::editor::open_input(mut st, file.as_str(), action);
+                }
+            }
+            if (row.icon_button(std::ui::icon::trash, "Take the action out of this context, with its keys")) { remove_group = true; }
+        }
+
+        // its keys
+        mut f32 y = c.y + head;
+        for (usize i : rows) {
+            std::ui::rect rr = std::ui::rect{ .x = c.x + 6.0, .y = y + 3.0, .width = c.width - 12.0 - (44.0 * k).round(), .height = row_h - 6.0 };
+            bool selected = match (doc.picked) {
+                std::some(p) => p == i,
+                std::none => false,
+            };
+            std::ui::immediate::response resp = GLT::editor::selectable_row(mut w, st, std::hash_combine(salt, std::hash_combine(cast<u64>(i), 0x5e1)),
+                rr, selected);
+            if (resp.clicked) { doc.picked = std::some(i); }
+            {
+                mut std::ui::painter p = w.painter();
+                GLT::input::key_mapping& m = doc.context.mappings[i];
+                f32 mid = rr.y + rr.height * 0.5;
+                if (GLT::editor::capturing(st, doc, i)) {
+                    GLT::editor::pill(mut p, std::ui::vec2{ .x = rr.x + 12.0, .y = (mid - 10.0).round() }, "Press a key…", t.on_accent, t.accent);
+                } else {
+                    std::string shown = GLT::editor::source_label(m.key);
+                    GLT::editor::keys(mut p, t, std::ui::vec2{ .x = rr.x + 12.0, .y = (mid - 12.0).round() }, shown.as_str());
+                }
+                mut f32 x = rr.x + (150.0 * k).round();
+                if (GLT::editor::directional(m.key) && value != GLT::input::value_type::digital) {
+                    std::str dir = GLT::editor::direction_text(value, GLT::editor::direction_of(m.modifiers).which);
+                    x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = (mid - 10.0).round() }, dir, t.accent, t.accent.with_alpha(0.12)) + 8.0;
+                } else if (value != GLT::input::value_type::digital) {
+                    x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = (mid - 10.0).round() }, "As it moves", t.muted, t.text.with_alpha(0.07)) + 8.0;
+                }
+                x = x.max(rr.x + (270.0 * k).round());
+                usize skip = if (GLT::editor::directional(m.key) && value != GLT::input::value_type::digital) { GLT::editor::direction_of(m.modifiers).used }
+                    else { 0 };
+                std::string rebind = if (m.name.is_empty()) { std::string::from("Fixed") } else { m.name.clone() };
+                f32 rebind_w = p.measure(rebind.as_str(), GLT::editor::ui_text(12.5, t.muted)).x;
+                f32 right = rr.x + rr.width - 12.0;
+                p.list.push_clip(std::ui::rect{ .x = x, .y = rr.y, .width = (right - rebind_w - 16.0 - x).max(0.0), .height = rr.height });
+                for (GLT::input::input_step& s : m.triggers) {
+                    std::string text = GLT::editor::step_summary(s, true);
+                    x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = (mid - 10.0).round() }, text.as_str(), t.text, t.text.with_alpha(0.08)) + 6.0;
+                }
+                for (usize s : skip..m.modifiers.length()) {
+                    std::string text = GLT::editor::step_summary(m.modifiers[s], false);
+                    x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = (mid - 10.0).round() }, text.as_str(), t.muted, t.text.with_alpha(0.05)) + 6.0;
+                }
+                p.list.pop_clip();
+                p.text(std::ui::vec2{ .x = right - rebind_w, .y = (mid - 8.0).round() }, rebind.as_str(),
+                    GLT::editor::ui_text(12.5, if (m.name.is_empty()) { t.faint } else { t.muted }));
+            }
+            {
+                mut std::ui::immediate::scope bin = w.region(std::hash_combine(salt, std::hash_combine(cast<u64>(i), 0xb1)),
+                    std::ui::rect{ .x = rr.x + rr.width + 4.0, .y = (rr.y + (rr.height - 32.0 * k) * 0.5).round() + 3.0, .width = (36.0 * k).round(),
+                        .height = (40.0 * k).round() }, 0.0);
+                if (bin.icon_button(std::ui::icon::trash, "Remove the key")) { remove_key = std::some(i); }
+            }
+            y += row_h;
+        }
+        if (rows.is_empty()) {
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = c.x + (66.0 * k).round(), .y = y + (10.0 * k).round() },
+                if (value == GLT::input::value_type::digital) { "No key leads to it yet: add one" }
+                else { "No key leads to it yet: add one, or a set of keys (each pushes it one way)" },
+                GLT::editor::ui_text(12.5, t.faint));
+            y += empty;
+        }
+
+        // adding keys
+        mut bool add_key = false;
+        mut usize preset = 0;
+        {
+            mut std::ui::immediate::scope foot_area = w.region(std::hash_combine(salt, 0xf0),
+                std::ui::rect{ .x = c.x + 16.0, .y = y + (10.0 * k).round(), .width = c.width - 32.0, .height = (44.0 * k).round() }, 0.0);
+            mut std::ui::immediate::scope row = foot_area.row();
+            if (GLT::editor::button(mut row, t, std::ui::icon::plus, "Add a key", false, std::hash_combine(salt, 0xa1))) { add_key = true; }
+            row.tooltip("Adds a key and takes the next one pressed (Escape keeps Space)");
+            if (value == GLT::input::value_type::axis2 || value == GLT::input::value_type::axis3) {
+                if (GLT::editor::button(mut row, t, std::ui::icon::none, "W A S D", false, std::hash_combine(salt, 0xa2))) { preset = 1; }
+                row.tooltip("Four keys: W forward (+Y), S back, A left (-X), D right; each one the player can rebind");
+                if (GLT::editor::button(mut row, t, std::ui::icon::none, "Arrow keys", false, std::hash_combine(salt, 0xa3))) { preset = 2; }
+                row.tooltip("The four arrow keys, the same way as W A S D");
+            }
+            if (value == GLT::input::value_type::axis3) {
+                if (GLT::editor::button(mut row, t, std::ui::icon::none, "E / Q", false, std::hash_combine(salt, 0xa4))) { preset = 3; }
+                row.tooltip("E up (+Z), Q down (-Z)");
+            }
+            if (value == GLT::input::value_type::axis1) {
+                if (GLT::editor::button(mut row, t, std::ui::icon::none, "D / A", false, std::hash_combine(salt, 0xa5))) { preset = 4; }
+                row.tooltip("D more (+), A less (-)");
+            }
+        }
+        _ = group;
+
+        if (add_key) {
+            // the first direction no key of the action pushes yet
+            mut usize which = 0;
+            usize count = GLT::editor::direction_count(value);
+            mut bool found = false;
+            for (usize d : 0..count) {
+                if (found) { continue; }
+                mut bool taken = false;
+                for (usize i : rows) {
+                    if (GLT::editor::direction_of(doc.context.mappings[i].modifiers).which == d) { taken = true; }
+                }
+                if (!taken) {
+                    which = d;
+                    found = true;
+                }
+            }
+            doc.context.mappings.push(GLT::input::key_mapping{
+                .action = std::string::from(action),
+                .key = GLT::input::source_of("space").expect("a key"),
+                .modifiers = GLT::editor::direction_steps(which),
+            });
+            usize added = doc.context.mappings.length() - 1;
+            doc.picked = std::some(added);
+            GLT::editor::start_capture(mut st, doc, added);
+            changed = true;
+        }
+        if (preset > 0) {
+            mut std::darray<GLT::editor::preset_key> keys_of = default;
+            std::str suffix = if (preset == 2) { " (arrows)" } else { "" };
+            if (preset == 1) {
+                keys_of.push(GLT::editor::preset_key{ .key = "w", .which = 2, .word = "forward" });
+                keys_of.push(GLT::editor::preset_key{ .key = "s", .which = 3, .word = "back" });
+                keys_of.push(GLT::editor::preset_key{ .key = "a", .which = 1, .word = "left" });
+                keys_of.push(GLT::editor::preset_key{ .key = "d", .which = 0, .word = "right" });
+            } else if (preset == 2) {
+                keys_of.push(GLT::editor::preset_key{ .key = "up", .which = 2, .word = "forward" });
+                keys_of.push(GLT::editor::preset_key{ .key = "down", .which = 3, .word = "back" });
+                keys_of.push(GLT::editor::preset_key{ .key = "left", .which = 1, .word = "left" });
+                keys_of.push(GLT::editor::preset_key{ .key = "right", .which = 0, .word = "right" });
+            } else if (preset == 3) {
+                keys_of.push(GLT::editor::preset_key{ .key = "e", .which = 4, .word = "up" });
+                keys_of.push(GLT::editor::preset_key{ .key = "q", .which = 5, .word = "down" });
+            } else {
+                keys_of.push(GLT::editor::preset_key{ .key = "d", .which = 0, .word = "more" });
+                keys_of.push(GLT::editor::preset_key{ .key = "a", .which = 1, .word = "less" });
+            }
+            for (GLT::editor::preset_key& pk : keys_of) {
+                std::string wanted = GLT::input::source_name(GLT::input::source_of(pk.key).expect("a key"));
+                mut bool there = false;
+                for (usize i : rows) {
+                    if (GLT::input::source_name(doc.context.mappings[i].key) == wanted) { there = true; }
+                }
+                if (!there) {
+                    doc.context.mappings.push(GLT::editor::preset_mapping(action, label.as_str(), pk, suffix));
+                    changed = true;
+                }
+            }
+        }
+        match (remove_key) {
+            std::some(i) => {
+                doc.context.mappings.remove(i);
+                doc.picked = match (doc.picked) {
+                    std::some(p) => if (p == i) { std::none } else if (p > i) { std::some(p - 1) } else { std::some(p) },
+                    std::none => std::none,
+                };
+                // an action whose last key went stays in the context
+                mut bool left = false;
+                for (GLT::input::key_mapping& m : doc.context.mappings) {
+                    if (m.action.as_str() == action) { left = true; }
+                }
+                if (!left && !doc.keyless.contains(key_of)) { doc.keyless.push(key_of.clone()); }
+                changed = true;
+            },
+            std::none => {},
+        }
+        if (remove_group) {
+            mut usize i = doc.context.mappings.length();
+            while (i > 0) {
+                i -= 1;
+                if (doc.context.mappings[i].action.as_str() == action) { doc.context.mappings.remove(i); }
+            }
+            mut usize j = doc.keyless.length();
+            while (j > 0) {
+                j -= 1;
+                if (doc.keyless[j].as_str() == action) { doc.keyless.remove(j); }
+            }
+            doc.picked = std::none;
+            changed = true;
+        }
+        std::ui::styled::gap(mut w, 12.0);
+        return changed;
+    }
+
+
+    // The card adding an action to a context: one of the content's, or a new one made next to the context. Whether
+    // one was added
+    private bool add_action_card(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        std::ui::rect c = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (164.0 * k).round() });
+        f32 label_w = (90.0 * k).round();
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::box(mut p, c, t.text.with_alpha(0.025), GLT::editor::surface_cut);
+            std::ui::styled::outline(mut p, c, t.line, GLT::editor::surface_cut, 1.0);
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = c.y + (14.0 * k).round() }, "Add an action", GLT::editor::ui_strong(14.0, t.text));
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = c.y + (34.0 * k).round() },
+                "Something the player does (move, jump, look). Its keys go in its card above", GLT::editor::ui_text(12.0, t.faint));
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = c.y + (72.0 * k).round() }, "Existing", GLT::editor::ui_text(12.5, t.muted));
+            p.text(std::ui::vec2{ .x = c.x + 18.0, .y = c.y + (124.0 * k).round() }, "New", GLT::editor::ui_text(12.5, t.muted));
+        }
+        mut bool added = false;
+        std::darray<std::string> groups = GLT::editor::action_groups(doc);
+        {
+            mut std::ui::immediate::scope pick = w.region(std::hash_combine(doc.names.id, std::hash("input add existing")),
+                std::ui::rect{ .x = c.x + 18.0 + label_w, .y = c.y + (64.0 * k).round(), .width = (c.width - 36.0 - label_w).min(460.0 * k),
+                    .height = (48.0 * k).round() }, 0.0);
+            mut std::string picked = std::string{};
+            std::darray<GLT::inspect::asset_choice> offered = GLT::editor::action_choices(doc);
+            if (GLT::inspect::pick_asset(mut pick, "", mut picked, offered.as_span(), "Pick an action…", mut st.content.view,
+                GLT::input::action_extension).changed && !picked.is_empty() && !groups.contains(picked)) {
+                doc.keyless.push(move picked);
+                added = true;
+            }
+        }
+        {
+            mut std::ui::immediate::scope make = w.region(std::hash_combine(doc.names.id, std::hash("input add new")),
+                std::ui::rect{ .x = c.x + 18.0 + label_w, .y = c.y + (114.0 * k).round(), .width = c.width - 36.0 - label_w,
+                    .height = (48.0 * k).round() }, 0.0);
+            mut std::ui::immediate::scope row = make.row();
+            row.placeholder("name, e.g. Move");
+            row.width(std::ui::px(180.0 * k)).input_text("", mut doc.new_action);
+            std::array<std::str, 4> types = ["Button", "1D", "2D", "3D"];
+            GLT::editor::segmented(mut row, t, types.as_span(), mut doc.new_type, std::hash_combine(doc.names.id, std::hash("input new type")));
+            row.tooltip("Button: on or off (jump). 1D: a number (zoom). 2D: x and y (move, look). 3D: x, y and z (fly)");
+            std::string file_name = GLT::editor::file_name_of(doc.new_action.as_str());
+            if (GLT::editor::button(mut row, t, std::ui::icon::plus, "Create", !file_name.is_empty(), std::hash_combine(doc.names.id, std::hash("input create")))
+                && !file_name.is_empty()) {
+                std::filesystem::path at = std::filesystem::path::from(doc.path.as_str());
+                std::string folder = if (at.parent().as_str().is_empty()) { std::string::from(at.stem()) }
+                    else { std::format(f"{at.parent().as_str()}/{at.stem()}") };
+                std::string rel = std::format(f"{folder.as_str()}/{file_name.as_str()}.{GLT::input::action_extension}");
+                std::string file = std::format(f"{st.content_root.as_str()}/{rel.as_str()}");
+                std::filesystem::path dir = std::filesystem::path::from(file.as_str()).parent();
+                _ = std::filesystem::create_directories(dir);
+                if (!std::filesystem::exists(std::filesystem::path::from(file.as_str()))) {
+                    GLT::input::input_action made = GLT::input::input_action{
+                        .value = match (doc.new_type) {
+                            0 => GLT::input::value_type::digital,
+                            1 => GLT::input::value_type::axis1,
+                            2 => GLT::input::value_type::axis2,
+                            _ => GLT::input::value_type::axis3,
+                        },
+                    };
+                    match (std::filesystem::write_text(std::filesystem::path::from(file.as_str()), GLT::input::write_action(made).as_str())) {
+                        std::ok(_) => { GLT::editor::notify(mut st, std::format(f"Made {rel.as_str()}").as_str(), false); },
+                        std::error(_) => { GLT::editor::notify(mut st, std::format(f"{rel.as_str()} can't be written").as_str(), true); },
+                    }
+                }
+                if (!groups.contains(rel)) { doc.keyless.push(rel.clone()); }
+                doc.new_action = std::string{};
+                doc.read_at = -100.0;
+                added = true;
+            }
+            row.tooltip("Makes the action's file next to this context, and adds it here");
+        }
+        return added;
+    }
+
+
+    // A mapping context's main panel: its actions as cards, then adding one
+    private void mapping_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (GLT::editor::input_header(mut w, t, mut doc)) {}
+        GLT::editor::section_title(mut w, t, "Actions and their keys",
+            "Each action gets the keys in its card. Several keys can push one action, each its own way: W, A, S and D move one Move action");
+        std::darray<std::string> groups = GLT::editor::action_groups(doc);
+        for (usize g : 0..groups.length()) {
+            mut std::ui::immediate::scope one = w.id(std::hash_combine(doc.names.id, std::hash(groups[g].as_str())));
+            if (GLT::editor::action_card(mut one, mut st, mut doc, groups[g].as_str(), g)) { doc.read_at = -100.0; }
+        }
+        if (GLT::editor::add_action_card(mut w, mut st, mut doc)) {}
+        std::ui::styled::gap(mut w, 24.0);
+    }
+
+
+    // A mapping context's Details: the key picked
+    private void mapping_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        usize i = match (doc.picked) {
+            std::some(p) => p,
+            std::none => doc.context.mappings.length(),
+        };
+        if (i >= doc.context.mappings.length()) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (120.0 * k).round() });
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = r.x + 4.0, .y = r.y + (20.0 * k).round() }, "No key picked", GLT::editor::ui_strong(15.0, t.text));
+            p.list.paragraph(mut p.faces, std::ui::vec2{ .x = r.x + 4.0, .y = r.y + (46.0 * k).round() }, r.width - 8.0,
+                "Pick a key in an action's card to set its source, the direction it pushes the action, when it fires and whether the player can rebind it.",
+                GLT::editor::ui_text(12.5, t.muted));
+            return;
+        }
+        std::string key_of = doc.context.mappings[i].action.clone();
+        GLT::input::value_type value = match (doc.types.get(key_of)) {
+            std::some(v) => v,
+            std::none => GLT::input::value_type::digital,
+        };
+
+        // the key: its caps, Rebind and the sources that can't be pressed
+        bool waiting = GLT::editor::capturing(st, doc, i);
+        std::ui::rect head = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (84.0 * k).round() });
+        f32 caps_w = {
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = head.x + 2.0, .y = head.y + 4.0 }, "KEY", GLT::editor::ui_label(t.faint));
+            std::string shown = GLT::editor::source_label(doc.context.mappings[i].key);
+            if (waiting) {
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = head.x + 2.0, .y = head.y + (34.0 * k).round() }, "Press a key or a mouse button",
+                    t.on_accent, t.accent)
+            } else {
+                GLT::editor::keys(mut p, t, std::ui::vec2{ .x = head.x + 2.0, .y = head.y + (32.0 * k).round() }, shown.as_str())
+            }
+        };
+        mut bool changed = false;
+        {
+            mut std::ui::immediate::scope bar = w.region(std::hash_combine(doc.names.id, std::hash("input key bar")),
+                std::ui::rect{ .x = head.x + caps_w + 18.0, .y = head.y + (28.0 * k).round(), .width = (head.width - caps_w - 18.0).max(10.0),
+                    .height = (44.0 * k).round() }, 0.0);
+            mut std::ui::immediate::scope row = bar.row();
+            if (GLT::editor::button(mut row, t, std::ui::icon::cursor, if (waiting) { "Cancel" } else { "Rebind" }, !waiting,
+                std::hash_combine(doc.names.id, std::hash("input rebind")))) {
+                if (waiting) { st.binding_capture = std::none; } else { GLT::editor::start_capture(mut st, doc, i); }
+            }
+            row.tooltip("Takes the next key or mouse button pressed (Escape cancels)");
+            mut std::darray<std::str> sources = default;
+            for (std::static_str s : GLT::editor::picked_sources) { sources.push(s); }
+            mut usize picked = 0;
+            if (row.width(std::ui::px(170.0 * k)).combo("", mut picked, sources.as_span()) && picked > 0) {
+                match (GLT::input::source_of(sources[picked])) {
+                    std::ok(s) => {
+                        doc.context.mappings[i].key = s;
+                        changed = true;
+                    },
+                    std::error(_) => {},
+                }
+            }
+            row.tooltip("The left button, the mouse's movement (both axes or one) or the wheel");
+        }
+
+        // what it leads to
+        bool shows_direction = GLT::editor::directional(doc.context.mappings[i].key) && value != GLT::input::value_type::digital;
+        bool rebindable = !doc.context.mappings[i].name.is_empty();
+        mut std::darray<std::str> titles = default;
+        mut std::darray<std::str> notes = default;
+        titles.push("Action");
+        notes.push("What the key does");
+        if (shows_direction) {
+            titles.push("Direction");
+            notes.push("Which way the key pushes the action's value");
+        }
+        titles.push("Rebinding");
+        notes.push("Whether the game's input settings list it for the player");
+        if (rebindable) {
+            titles.push("Shown as");
+            notes.push("Its name in the settings, one of its own");
+        }
+        std::darray<std::ui::rect> at = GLT::editor::setting_card(mut w, t, titles.as_span(), notes.as_span());
+        mut usize n = 0;
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("input key action")), at[n], 0.0);
+            mut std::string action = doc.context.mappings[i].action.clone();
+            std::darray<GLT::inspect::asset_choice> offered = GLT::editor::action_choices(doc);
+            if (GLT::inspect::pick_asset(mut field, "", mut action, offered.as_span(), "No action", mut st.content.view, GLT::input::action_extension).changed) {
+                doc.context.mappings[i].action = move action;
+                doc.read_at = -100.0;
+                changed = true;
+            }
+            n += 1;
+        }
+        if (shows_direction) {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("input key direction")), at[n], 0.0);
+            mut std::darray<std::str> labels = default;
+            for (usize d : 0..GLT::editor::direction_count(value)) { labels.push(GLT::editor::direction_text(value, d)); }
+            mut usize which = GLT::editor::direction_of(doc.context.mappings[i].modifiers).which.min(labels.length() - 1);
+            bool picked_one = if (labels.length() <= 4) {
+                GLT::editor::segmented(mut field, t, labels.as_span(), mut which, std::hash_combine(doc.names.id, std::hash("input direction")))
+            } else {
+                field.width(std::ui::px(field.available_width().min(260.0 * k))).combo("", mut which, labels.as_span())
+            };
+            if (picked_one) {
+                GLT::editor::set_direction(mut doc.context.mappings[i].modifiers, which);
+                changed = true;
+            }
+            field.tooltip("W forward, S back, A left, D right: four keys on one 2D action");
+            n += 1;
+        }
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("input key rebinding")), at[n], 0.0);
+            std::array<std::str, 2> labels = ["Fixed", "Player can rebind"];
+            mut usize on = if (rebindable) { 1 } else { 0 };
+            if (GLT::editor::segmented(mut field, t, labels.as_span(), mut on, std::hash_combine(doc.names.id, std::hash("input rebindable")))) {
+                doc.context.mappings[i].name = if (on == 1) {
+                    std::string action_label = if (key_of.is_empty()) { std::string::from("Key") }
+                        else { GLT::inspect::label_of(std::filesystem::path::from(key_of.as_str()).stem()) };
+                    std::format(f"{action_label.as_str()} ({GLT::editor::source_label(doc.context.mappings[i].key).as_str()})")
+                } else { std::string{} };
+                changed = true;
+            }
+            n += 1;
+        }
+        if (rebindable) {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("input key name")), at[n], 0.0);
+            mut std::string name = doc.context.mappings[i].name.clone();
+            if (field.width(std::ui::px(field.available_width())).input_text("", mut name) && !name.is_empty()) {
+                doc.context.mappings[i].name = move name;
+                changed = true;
+            }
+        }
+
+        std::darray<GLT::inspect::asset_choice> choices = GLT::editor::action_choices(doc);
+        GLT::editor::section_title(mut w, t, "Triggers", "When the action fires for this key. None: every frame while it is down");
+        if (GLT::editor::steps_cards(mut w, mut st, mut doc.context.mappings[i].triggers, true, std::hash_combine(doc.names.id, 0x7121), choices.as_span())) { changed = true; }
+        GLT::editor::section_title(mut w, t, "Modifiers",
+            if (shows_direction) { "What shapes the key's value after its direction, in order" } else { "What shapes the key's value, in order" });
+        if (shows_direction) {
+            GLT::editor::key_direction dir = GLT::editor::direction_of(doc.context.mappings[i].modifiers);
+            mut std::darray<GLT::input::input_step> rest = default;
+            for (usize s : dir.used..doc.context.mappings[i].modifiers.length()) { rest.push(doc.context.mappings[i].modifiers[s].clone()); }
+            if (GLT::editor::steps_cards(mut w, mut st, mut rest, false, std::hash_combine(doc.names.id, 0x30d1), choices.as_span())) {
+                mut std::darray<GLT::input::input_step> all = GLT::editor::direction_steps(dir.which);
+                for (GLT::input::input_step& s : rest) { all.push(s.clone()); }
+                doc.context.mappings[i].modifiers = move all;
+                changed = true;
+            }
+        } else if (GLT::editor::steps_cards(mut w, mut st, mut doc.context.mappings[i].modifiers, false, std::hash_combine(doc.names.id, 0x30d1), choices.as_span())) {
+            changed = true;
+        }
+        _ = changed;
+        std::ui::styled::gap(mut w, 24.0);
+    }
+
+
+    // An input action's main panel: its value, how its keys combine, and its own triggers and modifiers
+    private void action_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        std::ui::styled::tokens t = st.tokens;
+        if (GLT::editor::input_header(mut w, t, mut doc)) {}
+        GLT::editor::section_title(mut w, t, "Value", "What scripts and code get from it, and how its keys come together");
+        std::array<std::str, 3> titles = ["Value type", "Keys combine", "Takes its keys"];
+        std::array<std::str, 3> notes = ["Button: on or off. A stick, W A S D or the mouse: a vector",
+            "When several are down: the one farthest from 0 on each axis, or their sum", "Contexts of lower priority don't get them while they are down"];
+        std::darray<std::ui::rect> at = GLT::editor::setting_card(mut w, t, titles.as_span(), notes.as_span());
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("action value")), at[0], 0.0);
+            std::array<std::str, 4> types = ["Button", "1D axis", "2D axis", "3D axis"];
+            mut usize which = cast<usize>(cast<u8>(doc.action.value));
+            if (GLT::editor::segmented(mut field, t, types.as_span(), mut which, std::hash_combine(doc.names.id, std::hash("action value type")))) {
+                doc.action.value = match (which) {
+                    0 => GLT::input::value_type::digital,
+                    1 => GLT::input::value_type::axis1,
+                    2 => GLT::input::value_type::axis2,
+                    _ => GLT::input::value_type::axis3,
+                };
+                doc.read_at = -100.0;
+            }
+        }
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("action combine")), at[1], 0.0);
+            std::array<std::str, 2> ways = ["Highest", "Add up"];
+            mut usize way = cast<usize>(cast<u8>(doc.action.accumulate));
+            if (GLT::editor::segmented(mut field, t, ways.as_span(), mut way, std::hash_combine(doc.names.id, std::hash("action ways")))) {
+                doc.action.accumulate = if (way == 0) { GLT::input::accumulation::highest } else { GLT::input::accumulation::add };
+            }
+        }
+        {
+            mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("action consume")), at[2], 0.0);
+            std::array<std::str, 2> labels = ["No", "Yes"];
+            mut usize on = if (doc.action.consume) { 1 } else { 0 };
+            if (GLT::editor::segmented(mut field, t, labels.as_span(), mut on, std::hash_combine(doc.names.id, std::hash("action consumes")))) {
+                doc.action.consume = on == 1;
+            }
+        }
+        std::darray<GLT::inspect::asset_choice> choices = GLT::editor::action_choices(doc);
+        GLT::editor::section_title(mut w, t, "Triggers", "When it fires, after its keys' own triggers. None: while its value isn't 0");
+        if (GLT::editor::steps_cards(mut w, mut st, mut doc.action.triggers, true, std::hash_combine(doc.names.id, 0x7121), choices.as_span())) {}
+        GLT::editor::section_title(mut w, t, "Modifiers", "What shapes its value after its keys' own modifiers, in order");
+        if (GLT::editor::steps_cards(mut w, mut st, mut doc.action.modifiers, false, std::hash_combine(doc.names.id, 0x30d1), choices.as_span())) {}
+        std::ui::styled::gap(mut w, 24.0);
+    }
+
+
+    // An input action's Details: the contexts leading keys to it
+    private void action_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::input_document& doc) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        GLT::editor::section_title(mut w, t, "Keys leading to it", "The mapping contexts in the content that have keys for it");
+        if (doc.used_by.is_empty()) {
+            std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (40.0 * k).round() });
+            mut std::ui::painter p = w.painter();
+            p.list.paragraph(mut p.faces, std::ui::vec2{ .x = r.x + 2.0, .y = r.y + 4.0 }, r.width - 4.0,
+                "None yet: open a mapping context and add this action there.", GLT::editor::ui_text(12.5, t.faint));
+            return;
+        }
+        mut std::option<std::string> open = std::none;
+        for (usize u : 0..doc.used_by.length()) {
+            GLT::editor::input_use& use = doc.used_by[u];
+            f32 head = (56.0 * k).round();
+            f32 line = (38.0 * k).round();
+            std::ui::rect c = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = head + line * cast::round<f32>(use.keys.length()) + 8.0 });
+            {
+                mut std::ui::painter p = w.painter();
+                GLT::editor::card(mut p, t, c);
+                std::string title = GLT::inspect::label_of(std::filesystem::path::from(use.context.as_str()).stem());
+                p.text(std::ui::vec2{ .x = c.x + 16.0, .y = c.y + (11.0 * k).round() }, title.as_str(), GLT::editor::ui_strong(14.0, t.text));
+                p.text(std::ui::vec2{ .x = c.x + 16.0, .y = c.y + (31.0 * k).round() }, use.context.as_str(), GLT::editor::ui_text(12.0, t.faint));
+                p.list.fill(std::ui::rect{ .x = c.x, .y = c.y + head - 1.0, .width = c.width, .height = 1.0 }, t.line, 0.0);
+                for (usize j : 0..use.keys.length()) {
+                    f32 y = c.y + head + line * cast::round<f32>(j) + (7.0 * k).round();
+                    f32 kw = GLT::editor::keys(mut p, t, std::ui::vec2{ .x = c.x + 16.0, .y = y }, use.keys[j].as_str());
+                    if (!use.directions[j].is_empty()) {
+                        GLT::editor::pill(mut p, std::ui::vec2{ .x = c.x + 16.0 + kw.max(110.0 * k) + 12.0, .y = y + 2.0 }, use.directions[j].as_str(),
+                            t.accent, t.accent.with_alpha(0.12));
+                    }
+                }
+            }
+            {
+                mut std::ui::immediate::scope bar = w.region(std::hash_combine(doc.names.id, std::hash_combine(cast<u64>(u), 0x09e)),
+                    std::ui::rect{ .x = c.x + c.width - (46.0 * k).round(), .y = c.y + (12.0 * k).round(), .width = (36.0 * k).round(),
+                        .height = (40.0 * k).round() }, 0.0);
+                if (bar.icon_button(std::ui::icon::file, "Open the context")) { open = std::some(use.context.clone()); }
+            }
+            std::ui::styled::gap(mut w, 10.0);
+        }
+        match (open) {
+            std::some(path) => {
+                std::string file = std::format(f"{st.content_root.as_str()}/{path.as_str()}");
+                GLT::editor::open_input(mut st, file.as_str(), path.as_str());
+            },
+            std::none => {},
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_input(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (mut GLT::editor::input_document& open : st.inputs.open.as_mut_span()) {
+            if (open.file.as_str() == file) {
+                open.show_request = true;
+                return;
+            }
+        }
+        mut GLT::editor::input_document doc = GLT::editor::input_document{ .file = std::string::from(file), .path = std::string::from(path),
+            .is_mapping = path.ends_with(std::format(f".{GLT::input::mapping_extension}").as_str()) };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => {
+                if (doc.is_mapping) {
+                    match (GLT::input::parse_mapping(text.as_str())) {
+                        std::ok(read) => { doc.context = move read; },
+                        std::error(p) => { doc.problem = std::format(f"line {p.line}: {p.message.as_str()}"); },
+                    }
+                } else {
+                    match (GLT::input::parse_action(text.as_str())) {
+                        std::ok(read) => { doc.action = move read; },
+                        std::error(p) => { doc.problem = std::format(f"line {p.line}: {p.message.as_str()}"); },
+                    }
+                }
+            },
+            std::error(_) => { doc.problem = std::string::from("it can't be read"); },
+        }
+        // what it holds as read: it changed once it differs (a file that didn't read isn't written back unless edited)
+        doc.saved = GLT::editor::text_of(doc);
+        st.inputs.open.push(move doc);
+        st.inputs.active = st.inputs.open.length() - 1;
+    }
+
+
+    bool is_input_path(std::str path) {
+
+        return path.ends_with(std::format(f".{GLT::input::action_extension}").as_str()) || path.ends_with(std::format(f".{GLT::input::mapping_extension}").as_str());
+    }
+
+
+    bool input_dirty(GLT::editor::input_document& doc) {
+
+        return GLT::editor::text_of(doc) != doc.saved;
+    }
+
+
+    bool save_input(mut GLT::editor::state& st, usize index) {
+
+        if (index >= st.inputs.open.length()) { return false; }
+        std::string text = GLT::editor::text_of(st.inputs.open[index]);
+        std::string file = st.inputs.open[index].file.clone();
+        std::string path = st.inputs.open[index].path.clone();
+        match (std::filesystem::write_text(std::filesystem::path::from(file.as_str()), text.as_str())) {
+            std::ok(_) => {
+                st.inputs.open[index].saved = text.clone();
+                st.inputs.open[index].problem = std::string{};
+                GLT::editor::notify(mut st, std::format(f"Saved {path.as_str()}").as_str(), false);
+                return true;
+            },
+            std::error(_) => {
+                st.inputs.open[index].problem = std::string::from("it can't be written");
+                GLT::editor::notify(mut st, std::format(f"{path.as_str()} can't be written").as_str(), true);
+                return false;
+            },
+        }
+    }
+
+
+    bool capturing_input(GLT::editor::state& st) {
+
+        return match (st.binding_capture) {
+            std::some(c) => c.as_str().starts_with("input editor#"),
+            std::none => false,
+        };
+    }
+
+
+    std::string input_title(GLT::editor::input_document& doc) {
+
+        return GLT::inspect::label_of(std::filesystem::path::from(doc.path.as_str()).stem());
+    }
+
+
+    void input_editor_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.inputs.active;
+        if (at >= st.inputs.open.length()) { return; }
+        st.content.refresh_view(w.ctx.in.cursor, st.clock);
+        mut GLT::editor::input_document doc = std::take(mut st.inputs.open[at]);
+        if (doc.is_mapping && GLT::editor::take_capture(mut st, mut doc)) {}
+        GLT::editor::read_around(mut st, mut doc);
+        {
+            mut std::ui::immediate::scope body = w.scroll(w.available_height());
+            if (doc.is_mapping) { GLT::editor::mapping_main(mut body, mut st, mut doc); } else { GLT::editor::action_main(mut body, mut st, mut doc); }
+        }
+        st.inputs.open[at] = move doc;
+    }
+
+
+    void input_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.inputs.active;
+        if (at >= st.inputs.open.length()) { return; }
+        mut GLT::editor::input_document doc = std::take(mut st.inputs.open[at]);
+        {
+            mut std::ui::immediate::scope body = w.scroll(w.available_height());
+            if (doc.is_mapping) { GLT::editor::mapping_details(mut body, mut st, mut doc); } else { GLT::editor::action_details(mut body, mut st, mut doc); }
+        }
+        st.inputs.open[at] = move doc;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

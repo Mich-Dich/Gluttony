@@ -26,7 +26,6 @@ namespace world_plugin {
     // wanted, more the closer it is, at a coarser level of detail the farther it is (`lods` levels over the radius). A
     // loaded region stays until it is a quarter of the radius farther, so it doesn't flicker at the edge
     class grid_layout : GLT::world::layout {
-    public:
 
         static world_plugin::grid_layout make(f32 radius);
 

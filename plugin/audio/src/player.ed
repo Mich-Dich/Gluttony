@@ -30,7 +30,6 @@ namespace audio_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class player {
-    public:
 
         static audio_plugin::player make(std::audio::mixer mixer) {
 
@@ -100,7 +99,7 @@ namespace audio_plugin {
             while (i < this.voices.length()) {
                 if (this.voices[i].path.as_str() == request.sound.as_str()) {
                     this.output.stop(this.voices[i].voice, fade);
-                    _ = this.voices.swap_remove(i);
+                    this.voices.swap_remove(i);
                 } else {
                     i += 1;
                 }
@@ -122,7 +121,7 @@ namespace audio_plugin {
                             this.sounds[i].decoded = std::none;
                             i += 1;
                         },
-                        std::asset::change_kind::unloaded => { _ = this.sounds.swap_remove(i); },
+                        std::asset::change_kind::unloaded => { this.sounds.swap_remove(i); },
                         std::asset::change_kind::loaded => { i += 1; },
                     }
                 }
@@ -138,7 +137,7 @@ namespace audio_plugin {
                 if (this.output.playing(this.voices[i].voice)) {
                     i += 1;
                 } else {
-                    _ = this.voices.swap_remove(i);
+                    this.voices.swap_remove(i);
                 }
             }
         }
@@ -156,7 +155,6 @@ namespace audio_plugin {
 
         mut std::audio::mixer& mixer() mut { return this.output; }
 
-    private:
         std::audio::mixer                           output;
         std::darray<audio_plugin::known_sound>      sounds;
         std::darray<audio_plugin::started_voice>    voices;
@@ -164,9 +162,8 @@ namespace audio_plugin {
         // The index of the known sound `path`, loading it the first time
         std::option<usize> find(mut std::asset::registry& assets, std::str path) mut {
 
-            for (usize i : 0..this.sounds.length()) {
-                if (this.sounds[i].path.as_str() == path) { return std::some(i); }
-            }
+            std::option<usize> known = this.sounds.position([&path](audio_plugin::known_sound& s) { return s.path.as_str() == path; });
+            if (known.is_some()) { return known; }
             std::asset::ref<GLT::audio::sound_asset> loaded = match (assets.load<GLT::audio::sound_asset>(path)) {
                 std::ok(r) => move r,
                 std::error(e) => {

@@ -30,7 +30,6 @@ namespace GLT {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class dedicated_thread {
-    public:
 
         static GLT::dedicated_thread start(std::static_str name) {
 
@@ -68,7 +67,6 @@ namespace GLT {
             queue.close();     // the thread drains the queue; destroying `thread` (declared last, so first) joins it
         }
 
-    private:
 
         std::static_str                     label = "";
         std::channel<GLT::job>              queue = std::channel<GLT::job>::unbounded();

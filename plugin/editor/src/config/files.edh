@@ -16,6 +16,16 @@ namespace GLT::editor {
 
     // TYPES ===========================================================================================================
 
+    // What the Scene's right-click menu shows: the statistics overlay, the regions and their links, the selection's
+    // outlines, the icons of entities without a mesh
+    struct view_flags {
+
+        bool                                        statistics = false;
+        bool                                        regions = true;
+        bool                                        outlines = true;
+        bool                                        icons = true;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -52,10 +62,16 @@ namespace GLT::editor {
     std::darray<GLT::editor::asset_kind> load_hidden_kinds();
 
 
-    // Writes editor.cfg: the key bindings, how windows open, the gizmo's settings, the Inspector's closed sections and the
-    // kinds of files the Content browser hides
+    // What the Scene's right-click menu shows (editor.cfg: `view.statistics`, `view.regions`, `view.outlines`,
+    // `view.icons` = on | off); the defaults for what isn't there
+    GLT::editor::view_flags load_view_flags();
+
+
+    // Writes editor.cfg: the key bindings, how windows open, the gizmo's settings, the Inspector's closed sections, the
+    // kinds of files the Content browser hides and what the Scene shows
     std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating,
-        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden);
+        GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden,
+        GLT::editor::view_flags& view);
 
 
     // Where every window is, in the main dockspace and the ones inside windows (editor.layout); none when there is no

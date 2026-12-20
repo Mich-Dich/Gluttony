@@ -169,8 +169,8 @@ namespace path_tracer {
     }
 
 
-    // The hash of `items` as bytes (plain structs without padding)
-    private template<type T>
+    // The hash of `items` as bytes: plain bits, so no padding byte takes part (std::plain_bits)
+    private template<type T : std::plain_bits>
     u64 hash_items(std::span<T> items) {
 
         if (items.is_empty()) { return 0; }
@@ -184,7 +184,6 @@ namespace path_tracer {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class tracer {
-    public:
 
         static path_tracer::tracer make() { return path_tracer::tracer{}; }
 
@@ -488,7 +487,6 @@ namespace path_tracer {
 
         ~tracer() { detach(); }
 
-    private:
         // Field order: what is made from the device is destroyed before it
         std::option<vk::device<GLT::platform::vulkan>>          gpu = std::none;
         std::option<vk::swapchain<GLT::platform::vulkan>>       swapchain = std::none;          // drawing into the window
@@ -583,7 +581,7 @@ namespace path_tracer {
                 for (std::ecs::entity e : ctx.world.removed<GLT::render::geometry>()) { stale.push(e); }
                 std::ecs::filter reshaped = std::ecs::filter::make().changed<GLT::render::geometry>();
                 ctx.world.each(reshaped, [mut &stale](std::ecs::entity e, GLT::render::geometry& g) { stale.push(e); });
-                for (std::ecs::entity e : stale) { _ = material_cache.remove(e); }
+                for (std::ecs::entity e : stale) { material_cache.remove(e); }
             }
             // what the entities without a cached material name: read first, resolved with the library after
             mut std::darray<GLT::render::material> wanted = default;
@@ -633,7 +631,7 @@ namespace path_tracer {
                 for (usize slot : 0..slot_counts[i]) {
                     found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
                 }
-                _ = material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
+                material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
             fallback = std::some(library.find(GLT::render::error_material));
             reports = std::some(library.reports());
@@ -661,7 +659,7 @@ namespace path_tracer {
                 }
             }
             previous_models = std::hash_map<std::ecs::entity, std::math::mat4x3>::with_capacity(where.length().max(16));
-            for (path_tracer::located& l : where) { _ = previous_models.insert(l.entity, l.model); }
+            for (path_tracer::located& l : where) { previous_models.insert(l.entity, l.model); }
             placements = move placed;
         }
 
@@ -1100,10 +1098,10 @@ namespace path_tracer {
                 reset = false;
             }
             for (std::ecs::entity e : removals) {
-                _ = s.meshes.remove(e);
+                s.meshes.remove(e);
                 mut usize i = 0;
                 while (i < s.unbuilt.length()) {
-                    if (s.unbuilt[i] == e) { _ = s.unbuilt.remove(i); } else { i += 1; }
+                    if (s.unbuilt[i] == e) { s.unbuilt.remove(i); } else { i += 1; }
                 }
             }
             removals.clear();
@@ -1111,11 +1109,11 @@ namespace path_tracer {
                 s.mesh_serial += 1;
                 match (path_tracer::make_mesh(g, *u.data, s.mesh_serial)) {
                     std::ok(mesh) => {
-                        _ = s.meshes.insert(u.entity, move mesh);
+                        s.meshes.insert(u.entity, move mesh);
                         s.unbuilt.push(u.entity);
                     },
                     std::error(why) => {
-                        _ = s.meshes.remove(u.entity);
+                        s.meshes.remove(u.entity);
                         mut bool told = false;
                         for (std::ecs::entity w : warned) { if (w == u.entity) { told = true; } }
                         if (!told) {
@@ -1169,7 +1167,7 @@ namespace path_tracer {
             u64 seen = (*t).seen();
             mut usize i = 0;
             while (i < retired.length()) {
-                if (retired[i].generation < seen) { _ = retired.swap_remove(i); } else { i += 1; }
+                if (retired[i].generation < seen) { retired.swap_remove(i); } else { i += 1; }
             }
             // a new image when the host shows it at another size
             u32 width = framebuffer.width.max(1);
@@ -1397,7 +1395,7 @@ namespace path_tracer {
 
             mut usize i = 0;
             while (i < preview_retired.length()) {
-                if (preview_retired[i].generation < seen) { _ = preview_retired.swap_remove(i); } else { i += 1; }
+                if (preview_retired[i].generation < seen) { preview_retired.swap_remove(i); } else { i += 1; }
             }
             u32 size = match (wanted_preview) {
                 std::some(job) => job.size,

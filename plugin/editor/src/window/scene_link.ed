@@ -381,8 +381,7 @@ namespace GLT::editor {
                 // the players' images: textures of this window for the views still there, the others released
                 mut std::darray<GLT::editor::player_image> kept = default;
                 for (mut GLT::editor::player_image& old : current.players) {
-                    mut bool there = false;
-                    for (GLT::editor::player_view& v : players) { if (v.view == old.view) { there = true; } }
+                    bool there = players.any([&old](GLT::editor::player_view& v) { return v.view == old.view; });
                     if (there) { kept.push(std::take(mut old)); }
                     else {
                         match (std::take(mut old.texture)) {

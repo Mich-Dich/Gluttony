@@ -251,7 +251,7 @@ will be and spawn_harbour what its spawners will do, so P0 and P1 replace both w
   (`water::...`, `terrain::...`), so game code makes oceans and fields directly.
 - The chase camera is the engine's `camera_boom` with `user_orbit`: the mouse turns it around the boat, the wheel zooms
   between `min_length` and `max_length`, the pitch stays between `min_pitch` and `max_pitch`, and after `return_delay`
-  seconds without input it swings back behind the boat (`GLT::game::chase_actions`, `GLT::game::steer_booms`,
+  seconds without input it swings back behind the boat (the camera actions of `input::runtime`, `GLT::game::steer_booms`,
   `GLT::render::orbit_boom`; tested in core's `chase_test`).
 - The wind is a step hook (`storm_wind`) with the air's drag on the area each body shows the wind, gusting, veering and
   rising per minute. The rope is a distance joint from the stern to the crate's top. The drop zone takes a crate that

@@ -32,7 +32,6 @@ namespace GLT {
     // one from the world on the main thread, and hands the renderer to the render thread, which renders while the main
     // thread runs the next pass. The renderer object moves to the render thread and back, so only one thread has it
     class render_system {
-    public:
 
         // Starts the render thread; no renderer yet
         static GLT::render_system make();

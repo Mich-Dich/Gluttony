@@ -171,9 +171,9 @@ namespace assimp_factory {
             std::raw_ptr<ai::aiMaterial> material = unsafe { *(*scene).mMaterials.offset(cast<usize>(index)) };
             mut ai::aiString name = default;
             ai::aiReturn found = unsafe { ai::aiGetMaterialString(material,
-                cast::reinterpret<std::raw_ptr<i8>>(c"?mat.name"), 0, 0, mut &name) };
+                cast::reinterpret<std::raw_ptr<i8>>(c"?mat.name"), 0, 0, std::raw::address_of(mut name)) };
             if (found == ai::aiReturn::aiReturn_SUCCESS && name.length > 0) {
-                return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&name.data),
+                return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(name.data)),
                     cast<usize>(name.length)) });
             }
         }
@@ -528,7 +528,7 @@ namespace assimp_factory {
 
     private std::string name_of(ai::aiString& s) {
 
-        return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&s.data), cast<usize>(s.length)) });
+        return std::string::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(s.data)), cast<usize>(s.length)) });
     }
 
 
@@ -610,7 +610,7 @@ namespace assimp_factory {
         if (sc.mNumAnimations == 0) { return std::error(std::string::from("no animations")); }
         mut std::hash_map<usize, std::math::mat4x3> places = default;
         mut std::hash_map<usize, std::string> names = default;
-        _ = assimp_factory::bones_of(scene, s, mut places, mut names);
+        assimp_factory::bones_of(scene, s, mut places, mut names);
         mut GLT::animation::animation_asset out = default;
         for (u32 a : 0..sc.mNumAnimations) {
             ai::aiAnimation& anim = unsafe { **sc.mAnimations.offset(cast<usize>(a)) };
@@ -671,7 +671,7 @@ namespace assimp_factory {
                 if (mesh == nullptr) { continue; }
                 out.push(assimp_factory::mesh_instance{
                     .mesh = mesh,
-                    .node = names.get(key).value_or(std::string::from("node")),
+                    .node = names.get(key).value_or(std::string::from("node")).clone(),
                     .place = places.get(key).value_or(std::math::mat4x3::identity())
                 });
             }
@@ -724,7 +724,7 @@ namespace assimp_factory {
 
         mut std::hash_map<usize, std::math::mat4x3> places = default;
         mut std::hash_map<usize, std::string> names = default;
-        _ = assimp_factory::bones_of(scene, settings, mut places, mut names);
+        assimp_factory::bones_of(scene, settings, mut places, mut names);
         std::darray<assimp_factory::mesh_instance> all = assimp_factory::instances_of(scene, places, names);
         std::math::mat4x3 u = assimp_factory::matrix_of(assimp_factory::placement(settings));
         std::math::mat4x3 u_inverse = std::math::inverse(u);
@@ -807,8 +807,8 @@ namespace assimp_factory {
         std::darray<std::asset::binding> bindings() override {
 
             mut ai::aiString list = default;
-            unsafe { ai::aiGetExtensionList(mut &list); }
-            std::str text = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&list.data), cast<usize>(list.length)) };
+            unsafe { ai::aiGetExtensionList(std::raw::address_of(mut list)); }
+            std::str text = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(list.data)), cast<usize>(list.length)) };
             mut std::darray<std::asset::binding> out = default;
             for (std::str entry : text.split(';')) {
                 // "*.obj"

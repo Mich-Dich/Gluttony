@@ -14,6 +14,88 @@ namespace terrain {
         return (std::math::noise::fbm(p, octaves, 2.0, gain, seed) * 2.0).clamp(-1.0, 1.0);
     }
 
+    // layered for eight points (x[k], y[k]): the same values lane by lane
+    private f32x8 layered(f32x8 x, f32x8 y, u32 octaves, f32 gain, u32 seed) {
+
+        return (std::math::noise::fbm(x, y, octaves, 2.0, gain, seed) * f32x8::splat(2.0)).clamp(f32x8::splat(-1.0), f32x8::splat(1.0));
+    }
+
+
+    // height_at for eight points (x[k], z[k]), worked out the same way, so the values are the same
+    private f32x8 heights_at(terrain::field& f, f32x8 x, f32x8 z) {
+
+        f32 feature = f.feature_size.max(1.0);
+        f32x8 px = x / f32x8::splat(feature);
+        f32x8 pz = z / f32x8::splat(feature);
+        u32 octaves = f.octaves.clamp(1, 10);
+        f32 gain = f.roughness.clamp(0.2, 0.8);
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 zero = f32x8::splat(0.0);
+
+        f32x8 hills = terrain::layered(px, pz, octaves, gain, f.seed);
+        f32x8 folded = one - terrain::layered(px * f32x8::splat(1.7) + f32x8::splat(31.7), pz * f32x8::splat(1.7) + f32x8::splat(-12.3), octaves, gain,
+            f.seed +% 101).abs();
+        f32x8 ridged = folded * folded * f32x8::splat(2.0) - one;
+        f32x8 shape = hills + (ridged - hills) * f32x8::splat(f.ridges.clamp(0.0, 1.0));
+        f32x8 flattened = (shape < zero).select(shape * f32x8::splat(1.0 - 0.75 * f.plains.clamp(0.0, 1.0)), shape);
+        mut f32x8 ground = f32x8::splat(f.height) + f32x8::splat(f.relief) * flattened;
+
+        if (f.island_radius > 0.0) {
+            f32 wobble_size = f.island_radius * 0.8;
+            f32x8 wobble = terrain::layered(x / f32x8::splat(wobble_size), z / f32x8::splat(wobble_size), 3, 0.5, f.seed +% 211);
+            f32x8 reach = f32x8::splat(f.island_radius) * (one + f32x8::splat(f.coast_wander.clamp(0.0, 1.0) * 0.6) * wobble);
+            f32x8 s = (x * x + z * z).sqrt() / reach.max(one);
+            f32x8 bumps = (ground - f32x8::splat(f.height)) * f32x8::splat(f.island_hills.clamp(0.0, 1.0)) * (one - s).clamp(zero, one);
+            ground = ground.max(f32x8::splat(f.island_height) * (one - s * s) + bumps);
+        }
+
+        f32 width = f.edge_width.clamp(0.0, 0.5);
+        if (width <= 0.0) { return ground; }
+        f32x8 out = (x.abs().max(z.abs()) / f32x8::splat(f.size.max(1.0) * 0.5)).clamp(zero, one);
+        f32 edge0 = 1.0 - width;
+        f32x8 t = ((out - f32x8::splat(edge0)) / f32x8::splat(1.0 - edge0)).clamp(zero, one);
+        f32x8 fall = t * t * (f32x8::splat(3.0) - f32x8::splat(2.0) * t);
+        return ground + (f32x8::splat(f.edge_height).min(ground) - ground) * fall;
+    }
+
+
+    // The heights of a side x side grid `spacing` apart from (start, start), x fastest, eight at a time (with AVX2
+    // where the CPU has it)
+    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    private void fill_heights(terrain::field& f, u32 side, f32 spacing, f32 start, mut std::darray<f32>& values) {
+
+        f32x8 lanes = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        for (u32 z : 0..side) {
+            f32x8 pz = f32x8::splat(start + spacing * cast::round<f32>(z));
+            mut u32 x = 0;
+            while (x < side) {
+                f32x8 px = f32x8::splat(start) + f32x8::splat(spacing) * (f32x8::splat(cast::round<f32>(x)) + lanes);
+                f32x8 got = terrain::heights_at(f, px, pz);
+                for (u32 l : 0..(side - x).min(8)) { values.push(got[cast<usize>(l)]); }
+                x += 8;
+            }
+        }
+    }
+
+
+    // The weed patches' noise of vertices_of for every sample, eight at a time
+    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    private void fill_patches(u32 side, f32 spacing, f32 start, u32 seed, mut std::darray<f32>& values) {
+
+        f32x8 lanes = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        f32x8 scale = f32x8::splat(0.04);
+        for (u32 z : 0..side) {
+            f32x8 pz = f32x8::splat(start + spacing * cast::round<f32>(z)) * scale;
+            mut u32 x = 0;
+            while (x < side) {
+                f32x8 px = (f32x8::splat(start) + f32x8::splat(spacing) * (f32x8::splat(cast::round<f32>(x)) + lanes)) * scale;
+                f32x8 got = std::math::noise::fbm(px, pz, 3, 2.0, 0.5, seed) * f32x8::splat(2.0);
+                for (u32 l : 0..(side - x).min(8)) { values.push(got[cast<usize>(l)]); }
+                x += 8;
+            }
+        }
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     f32 height_at(terrain::field& f, f32 x, f32 z) {
@@ -60,11 +142,7 @@ namespace terrain {
         f32 start = -f.size.max(1.0) * 0.5;
         mut terrain::heights h = terrain::heights{ .side = side, .spacing = spacing };
         h.values.reserve(cast<usize>(side) * cast<usize>(side));
-        for (u32 z : 0..side) {
-            for (u32 x : 0..side) {
-                h.values.push(terrain::height_at(f, start + spacing * cast::round<f32>(x), start + spacing * cast::round<f32>(z)));
-            }
-        }
+        terrain::fill_heights(f, side, spacing, start, mut h.values);
         return h;
     }
 
@@ -75,6 +153,8 @@ namespace terrain {
         f32 start = -f.size.max(1.0) * 0.5;
         mut std::darray<terrain::vertex> vertices = default;
         vertices.reserve(side * side);
+        mut std::darray<f32> weed_noise = std::darray<f32>::with_capacity(side * side);
+        terrain::fill_patches(h.side, h.spacing, start, f.seed +% 7, mut weed_noise);
         for (usize z : 0..side) {
             for (usize x : 0..side) {
                 f32 y = h.values[z * side + x];
@@ -92,7 +172,7 @@ namespace terrain {
                 // sand, rock where it is steep, weed in patches on the sand; the low ground a little darker
                 f32 steep = 1.0 - normal.y;
                 f32 rock = std::math::smoothstep(f.rock_slope * 0.25, f.rock_slope * 0.25 + 0.08, steep);
-                f32 patches = std::math::noise::fbm(std::math::vec2::make(px, pz) * 0.04, 3, 2.0, 0.5, f.seed +% 7) * 2.0;
+                f32 patches = weed_noise[z * side + x];
                 f32 weedy = std::math::smoothstep(1.0 - f.weed * 1.6, 1.15 - f.weed * 1.6, patches * 0.5 + 0.5) * (1.0 - rock);
                 f32 low = ((y - f.height) / f.relief.max(0.01)).clamp(-1.0, 1.0) * 0.12;
                 std::math::vec3 ground = std::math::lerp(std::math::lerp(f.sand_color, f.weed_color, weedy), f.rock_color, rock) * (1.0 + low);

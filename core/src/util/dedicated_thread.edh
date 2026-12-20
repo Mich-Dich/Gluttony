@@ -14,7 +14,7 @@ namespace GLT {
     // TYPES ===========================================================================================================
 
     // Work handed to another thread: it owns what it captures, so it can move there
-    compile_time type job = std::function<void(), std::sendable>;
+    type job = std::function<void(), std::sendable>;
 
     // STATIC VARIABLES ================================================================================================
 
@@ -28,7 +28,6 @@ namespace GLT {
     // were posted. For work that blocks (file and network IO) or that must stay on one thread, so it never stalls the
     // worker pool. Destroying it closes the queue: the thread finishes what is queued and is joined
     class dedicated_thread {
-    public:
 
         static GLT::dedicated_thread start(std::static_str name);
 

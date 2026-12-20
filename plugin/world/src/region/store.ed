@@ -78,7 +78,6 @@ namespace world_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class region_store {
-    public:
 
         static world_plugin::region_store make() {
 
@@ -257,7 +256,6 @@ namespace world_plugin {
 
         ~region_store() { stop(); }
 
-    private:
         std::option<std::channel_sender<world_plugin::read_request>>    requests = std::none;
         std::option<std::channel_receiver<world_plugin::read_answer>>   answers = std::none;
         std::option<std::channel<world_plugin::read_request>>           request_channel = std::none;

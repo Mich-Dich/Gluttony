@@ -45,17 +45,17 @@ namespace GLT::launcher::pages {
         {
             mut std::ui::immediate::scope a = s.region(std::hash("name"),
                 std::ui::rect{ .x = r.x, .y = r.y, .width = left, .height = r.height }, 0.0);
-            _ = std::ui::styled::text_field(mut a, "name", mut name, "");
+            std::ui::styled::text_field(mut a, "name", mut name, "");
         }
         mut std::ui::immediate::scope b = s.region(std::hash("version"),
             std::ui::rect{ .x = r.x + left + 14.0, .y = r.y, .width = numbers, .height = r.height }, 0.0);
         std::ui::styled::line(mut b, "VERSION", std::ui::styled::caps(t.faint));
         mut std::ui::immediate::scope row = b.row();
-        _ = row.width(std::ui::px(number_width)).drag("", mut version.major, 0.05);
+        row.width(std::ui::px(number_width)).drag("", mut version.major, 0.05);
         std::ui::styled::text(mut row, ".", std::ui::styled::mono(13.0, t.faint));
-        _ = row.width(std::ui::px(number_width)).drag("", mut version.minor, 0.05);
+        row.width(std::ui::px(number_width)).drag("", mut version.minor, 0.05);
         std::ui::styled::text(mut row, ".", std::ui::styled::mono(13.0, t.faint));
-        _ = row.width(std::ui::px(number_width)).drag("", mut version.patch, 0.05);
+        row.width(std::ui::px(number_width)).drag("", mut version.patch, 0.05);
     }
 
 
@@ -93,7 +93,7 @@ namespace GLT::launcher::pages {
         std::ui::styled::tokens t = st.tokens;
         std::ui::styled::section(mut s, "01", "identity");
         name_and_version(mut s, t, mut st.draft.name, mut st.draft.version);
-        _ = std::ui::styled::text_field(mut s, "description", mut st.draft.description, "What the project is, in a sentence");
+        std::ui::styled::text_field(mut s, "description", mut st.draft.description, "What the project is, in a sentence");
         small_label(mut s, t, "category");
         std::array<std::str, 3> categories = ["game", "demo", "tool"];
         mut usize category = 0;
@@ -103,7 +103,7 @@ namespace GLT::launcher::pages {
         if (std::ui::styled::options(mut s, categories.as_span(), mut category)) {
             st.draft.category = std::string::from(categories[category]);
         }
-        _ = std::ui::styled::text_field(mut s, "tags", mut st.draft_tags, "comma separated: vulkan, rendering");
+        std::ui::styled::text_field(mut s, "tags", mut st.draft_tags, "comma separated: vulkan, rendering");
         std::ui::styled::gap(mut s, 10.0);
 
         std::ui::styled::section(mut s, "02", "location & runtime");
@@ -113,7 +113,7 @@ namespace GLT::launcher::pages {
                 std::ui::styled::line(mut s, st.draft.root.as_str(), std::ui::styled::mono(12.0, t.text));
             },
             std::none => {
-                _ = std::ui::styled::text_field(mut s, "location", mut st.new_location, "the folder the project folder goes into");
+                std::ui::styled::text_field(mut s, "location", mut st.new_location, "the folder the project folder goes into");
                 if (!st.no_dialog && std::ui::styled::button(mut s, std::ui::icon::folder, "Browse…", std::ui::variant::ghost, 0.0)) {
                     GLT::launcher::ask(mut st, GLT::launcher::dialog_use::project_location);
                 }
@@ -132,7 +132,7 @@ namespace GLT::launcher::pages {
                 st.draft.engine = std::some(st.engines[chosen].dir.clone());
             }
         }
-        _ = std::ui::styled::text_field(mut s, "launch arguments", mut st.draft.args, "extra arguments for the engine: --frames 600");
+        std::ui::styled::text_field(mut s, "launch arguments", mut st.draft.args, "extra arguments for the engine: --frames 600");
         std::string where = if (st.draft.root.is_empty()) {
             std::format(f"> written to {st.new_location}/{st.draft.name}/{GLT::launcher::project_file}")
         }
@@ -160,7 +160,7 @@ namespace GLT::launcher::pages {
             p.list.brackets(picture, 10.0, 1.0, t.text.with_alpha(0.5));
         }
         if (st.no_dialog) {
-            _ = std::ui::styled::text_field(mut s, "image in the project folder", mut st.draft.thumbnail, "thumbnail.png (PNG or JPEG)");
+            std::ui::styled::text_field(mut s, "image in the project folder", mut st.draft.thumbnail, "thumbnail.png (PNG or JPEG)");
         } else {
             mut std::ui::immediate::scope buttons = s.row();
             if (std::ui::styled::button(mut buttons, std::ui::icon::folder, "Choose image…", std::ui::variant::ghost, 0.0)) {

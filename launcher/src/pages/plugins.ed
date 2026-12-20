@@ -21,10 +21,8 @@ namespace GLT::launcher::pages {
     // Whether `names` holds `name`
     private bool names_hold(std::span<std::string> names, std::str name) {
 
-        for (std::string& n : names) {
-            if (n.as_str() == name) { return true; }
-        }
-        return false;
+        return names.any([&name](std::string& n) { return n.as_str() == name; });
+
     }
 
 
@@ -72,22 +70,22 @@ namespace GLT::launcher::pages {
         // name, version, tags
         std::ui::text_style name_style = std::ui::styled::display(14.0, t.text);
         f32 x = r.x + 38.0;
-        _ = painter.text(std::ui::vec2{ .x = x, .y = r.y + 13.0 }, p.display_name.as_str(), name_style);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 13.0 }, p.display_name.as_str(), name_style);
         mut f32 after = x + painter.measure(p.display_name.as_str(), name_style).x + 8.0;
         std::string version = std::format(f"v{p.version}");
-        _ = painter.text(std::ui::vec2{ .x = after, .y = r.y + 15.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
+        painter.text(std::ui::vec2{ .x = after, .y = r.y + 15.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
         if (automatic) {
             f32 w = std::ui::styled::tag_width(mut painter, "AUTO");
-            _ = std::ui::styled::tag(mut painter, std::ui::vec2{ .x = r.right() - w - 12.0, .y = r.y + 12.0 }, "AUTO",
+            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = r.right() - w - 12.0, .y = r.y + 12.0 }, "AUTO",
                 std::ui::styled::tone::ok);
         }
         // the description, then where it comes from
         std::ui::text_style about = std::ui::styled::body(12.0, t.muted);
         std::string line = GLT::launcher::pages::fitted(mut painter, p.description.as_str(), about, r.width - 50.0);
-        _ = painter.text(std::ui::vec2{ .x = x, .y = r.y + 37.0 }, line.as_str(), about);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 37.0 }, line.as_str(), about);
         std::string extra = if (p.renderer) { std::format(f"{p.name} · priority {p.renderer_priority}") }
             else { std::format(f"{p.name}") };
-        _ = painter.text(std::ui::vec2{ .x = x, .y = r.y + 58.0 }, extra.as_str(), std::ui::styled::mono(10.5, t.faint));
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 58.0 }, extra.as_str(), std::ui::styled::mono(10.5, t.faint));
         return resp.clicked;
     }
 
@@ -116,14 +114,14 @@ namespace GLT::launcher::pages {
         // name, version, category
         f32 x = r.x + 42.0;
         std::ui::text_style name_style = std::ui::styled::display(14.0, if (on) { t.text } else { t.muted });
-        _ = painter.text(std::ui::vec2{ .x = x, .y = r.y + 11.0 }, p.display_name.as_str(), name_style);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 11.0 }, p.display_name.as_str(), name_style);
         mut f32 after = x + painter.measure(p.display_name.as_str(), name_style).x + 8.0;
         std::string version = std::format(f"v{p.version}");
-        _ = painter.text(std::ui::vec2{ .x = after, .y = r.y + 13.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
+        painter.text(std::ui::vec2{ .x = after, .y = r.y + 13.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
         after += painter.measure(version.as_str(), std::ui::styled::mono(11.0, t.faint)).x + 10.0;
         if (!p.category.is_empty()) {
             std::string category = p.category.as_str().to_upper();
-            _ = std::ui::styled::tag(mut painter, std::ui::vec2{ .x = after, .y = r.y + 10.0 }, category.as_str(),
+            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = after, .y = r.y + 10.0 }, category.as_str(),
                 std::ui::styled::tone::neutral);
         }
         // right: who needs it, what it needs
@@ -132,7 +130,7 @@ namespace GLT::launcher::pages {
             std::string by = std::format(f"NEEDED BY {needers.to_upper()}");
             f32 w = std::ui::styled::tag_width(mut painter, by.as_str());
             right -= w;
-            _ = std::ui::styled::tag(mut painter, std::ui::vec2{ .x = right, .y = r.y + 10.0 }, by.as_str(),
+            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = right, .y = r.y + 10.0 }, by.as_str(),
                 std::ui::styled::tone::warn);
             right -= 10.0;
         }
@@ -144,12 +142,12 @@ namespace GLT::launcher::pages {
             }
             std::ui::text_style style = std::ui::styled::mono(11.0, t.faint);
             f32 w = painter.measure(needs.as_str(), style).x;
-            _ = painter.text(std::ui::vec2{ .x = r.right() - 12.0 - w, .y = r.y + 36.0 }, needs.as_str(), style);
+            painter.text(std::ui::vec2{ .x = r.right() - 12.0 - w, .y = r.y + 36.0 }, needs.as_str(), style);
         }
         // the description below the name
         std::ui::text_style about = std::ui::styled::body(12.0, t.muted);
         std::string line = GLT::launcher::pages::fitted(mut painter, p.description.as_str(), about, (r.right() - x - 320.0).max(120.0));
-        _ = painter.text(std::ui::vec2{ .x = x, .y = r.y + 35.0 }, line.as_str(), about);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 35.0 }, line.as_str(), about);
         return resp.clicked && !locked;
     }
 
@@ -350,10 +348,7 @@ namespace GLT::launcher::pages {
         }
 
         // ---- what the engine will do with it ----
-        mut bool problems = false;
-        for (std::string& note : chosen.notes) {
-            if (!note.as_str().contains("picked automatically")) { problems = true; }
-        }
+        bool problems = chosen.notes.any([](std::string& note) { return !note.as_str().contains("picked automatically"); });
         if (problems) {
             std::ui::styled::gap(mut list, 12.0);
             std::ui::styled::section(mut list, "!", "left out");

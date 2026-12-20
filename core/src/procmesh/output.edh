@@ -17,6 +17,19 @@ import procmesh::geometry;
 // rope): points no primitive uses, named by the point text attribute "socket", facing the point attribute "socket_z"
 // with "socket_y" up. add_socket makes one; sockets_of finds them. Add them last: operations that take away unused
 // points (fuse, delete_primitives) take sockets with them
+//
+// Hanging pieces are parts that swing on the entity instead of being part of its mesh (a tyre on its rope over a
+// boat's side): primitives with the primitive text attribute "hang" (the piece's name), their points carrying where
+// the piece hangs from ("hang_at") and the way it may swing away from what it lies against ("hang_away"; it doesn't
+// swing the other way, into it). mark_hanging makes one of a whole geometry; transform and mirror move both along, so
+// a piece is placed and copied like any geometry. take_hanging takes them out of a geometry: one piece per name and
+// place it hangs from, so copies of one piece in a loop or mirrored are pieces of their own
+//
+// Instances are copies of another procedural mesh asset that become entities of their own (boulders scattered on a
+// terrain, crates on a quay): primitives with the primitive text attribute "instance" (the asset's content path), their
+// points carrying the copy's frame ("instance_at" where it is, "instance_x", "instance_y", "instance_z" its axes with
+// their sizes). instance_copies (procmesh::edits) makes them from a piece and points; transform and mirror move the frames
+// along. take_instances takes them out: one per asset and place, its frame as a turn, a place and a size per axis
 
 namespace GLT::procmesh {
 
@@ -41,6 +54,27 @@ namespace GLT::procmesh {
         std::math::mat4x3                           frame = std::math::mat4x3::identity();
     }
 
+
+    // An instance taken out of a geometry: the asset it shows and where (in the geometry's space: a turn and a size per
+    // axis, no mirroring), and a number of its own (its place's hash) to seed it
+    struct placed_instance {
+
+        std::string                                 recipe = default;
+        std::math::mat4x3                           frame = std::math::mat4x3::identity();
+        u64                                         seed = 1;
+    }
+
+
+    // A piece taken out of a geometry to hang: its geometry with the place it hangs from as the origin (not turned),
+    // that place and the way it swings away (in the geometry's space)
+    struct hung_geometry {
+
+        std::string                                 name = default;
+        GLT::procmesh::geometry                     geometry = default;
+        std::math::vec3                             at = default;
+        std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -55,5 +89,18 @@ namespace GLT::procmesh {
 
     // The sockets of `g`, in the order of their points
     std::darray<GLT::procmesh::socket> sockets_of(GLT::procmesh::geometry& g);
+
+
+    // Makes all of `g` the hanging piece `name`, hanging from `at` and swinging away towards `away`
+    void mark_hanging(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away);
+
+
+    // Takes the hanging pieces out of `g` (see the top), in the order their first primitives come; `g` keeps the rest,
+    // its sockets too
+    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut GLT::procmesh::geometry& g);
+
+
+    // Takes the instances out of `g` (see the top), in the order their first primitives come; `g` keeps the rest
+    std::darray<GLT::procmesh::placed_instance> take_instances(mut GLT::procmesh::geometry& g);
 
 }

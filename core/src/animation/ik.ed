@@ -211,7 +211,7 @@ namespace GLT::animation {
             usize b = cast::truncate<usize>(cast<i64>(limb[1]));
             usize c = cast::truncate<usize>(cast<i64>(limb[2]));
             std::math::vec3 target = st.foot_at[i] + GLT::animation::upward * st.lift[i];
-            _ = GLT::animation::solve_two_bone(skeleton, mut p, a, b, c, target, std::none, settings.weight);
+            GLT::animation::solve_two_bone(skeleton, mut p, a, b, c, target, std::none, settings.weight);
             if (settings.align) {
                 GLT::animation::model_rotations(skeleton, p, mut rotations);
                 std::math::quat tilt = std::math::rotation_between(GLT::animation::upward, std::math::normalize_or_zero(st.slope[i]));
@@ -235,7 +235,7 @@ namespace GLT::animation {
                 GLT::animation::ik_kind::two_bone => {
                     if (bones[0] < 0) { continue; }
                     std::option<std::math::vec3> pole = if (goal.use_pole) { std::some(std::math::transform_point(into, goal.pole)) } else { std::none };
-                    _ = GLT::animation::solve_two_bone(skeleton, mut p, cast::truncate<usize>(cast<i64>(bones[0])),
+                    GLT::animation::solve_two_bone(skeleton, mut p, cast::truncate<usize>(cast<i64>(bones[0])),
                         cast::truncate<usize>(cast<i64>(bones[1])), cast::truncate<usize>(cast<i64>(bones[2])), target, pole, goal.weight);
                 },
                 GLT::animation::ik_kind::look_at => {
@@ -245,7 +245,7 @@ namespace GLT::animation {
                 },
                 GLT::animation::ik_kind::chain => {
                     if (st.chains[g].length() < 2) { continue; }
-                    _ = GLT::animation::solve_chain(skeleton, mut p, st.chains[g].as_span(), target, goal.iterations.max(1), 0.001, goal.weight);
+                    GLT::animation::solve_chain(skeleton, mut p, st.chains[g].as_span(), target, goal.iterations.max(1), 0.001, goal.weight);
                 },
             }
         }

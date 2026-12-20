@@ -46,7 +46,6 @@ namespace path_tracer {
 
     @std::plugin_entry
     class path_tracer_plugin : GLT::api::renderer {
-    public:
 
         static path_tracer_plugin make() { return path_tracer_plugin{}; }
 
@@ -78,7 +77,6 @@ namespace path_tracer {
 
         void detach() mut override { traced.detach(); }
 
-    private:
         path_tracer::tracer                                     traced = path_tracer::tracer::make();
     }
 

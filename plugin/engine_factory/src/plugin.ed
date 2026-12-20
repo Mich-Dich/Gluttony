@@ -54,7 +54,6 @@ namespace engine_factory {
 
     @std::plugin_entry
     class engine_factory_entry : GLT::api::module {
-    public:
 
         static engine_factory_entry make() { return engine_factory_entry{}; }
 

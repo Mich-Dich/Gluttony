@@ -32,7 +32,7 @@ u32 midpoint(mut sphere_mesh& m, mut std::hash_map<u64, u32>& made, u32 a, u32 b
     std::math::vec3 p = std::math::normalize_or_zero(m.positions[cast<usize>(a)] + m.positions[cast<usize>(b)]);
     u32 at = cast::truncate<u32>(m.positions.length());
     m.positions.push(p);
-    _ = made.insert(key, at);
+    made.insert(key, at);
     return at;
 }
 

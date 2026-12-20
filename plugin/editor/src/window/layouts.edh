@@ -77,6 +77,12 @@ namespace GLT::editor {
 
     // The layout for pictures of the result (GLT_EDITOR_PROCMESH_BIG_VIEW): the view seven tenths wide with the
     // parameters, the node details and the spreadsheet as tabs behind it, the graph (or code) right
+    // A general graph's window: the canvas, three quarters wide, beside the Details over the Members
+    std::ui::dock::layout graph_document_layout(std::str canvas, std::str details, std::str members);
+
+    // The layout an input file's window starts with: its main panel left, Details right
+    std::ui::dock::layout input_document_layout(std::str main, std::str details);
+
     std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details);
 
 

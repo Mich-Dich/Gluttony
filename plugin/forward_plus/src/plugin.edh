@@ -132,7 +132,6 @@ namespace forward_plus {
     // window.
     @std::plugin_entry
     class forward_plus_plugin : GLT::api::renderer {
-    public:
 
         static forward_plus_plugin make();
 

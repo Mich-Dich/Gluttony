@@ -3,7 +3,7 @@ import std;
 import game::session;
 import game::spectator;
 import game::chase;
-import input::action;
+import input::runtime;
 import render::scene;
 import render::mesh;
 import world::space;
@@ -17,6 +17,7 @@ import animation::animator;
 import animation::graph;
 import animation::ik;
 import procmesh::component;
+import script::graph;
 
 
 
@@ -60,15 +61,14 @@ namespace GLT::game {
         GLT::animation::register_ik_components(mut world);
         world.register_component<GLT::render::mesh>();
         world.register_component<GLT::script::scripts>();
+        GLT::script::register_script_graphs(mut world);
         world.register_component<GLT::input::possessed>();
         world.register_component<GLT::game::spectator>();
-        world.register_component<GLT::game::spectator_actions>();
-        world.register_component<GLT::game::chase_actions>();
         world.set_resource(GLT::world::world_map::make());             // empty until the world plugin opens a world
         world.set_resource(GLT::game::session_clock{
             .simulating = role != GLT::game::session_role::editor && role != GLT::game::session_role::preview });
         mut GLT::input::players players = GLT::input::players::make();
-        _ = players.ensure(0);
+        players.ensure(0);
         world.set_resource(move players);
     }
 
@@ -79,7 +79,7 @@ namespace GLT::game {
         from.each([mut &all](std::ecs::entity e) { all.push(e); });
         if (all.is_empty()) { return std::darray<std::ecs::moved_entity>{}; }
         mut std::archive::writer writer = std::archive::writer::make();
-        _ = from.save_entities(all.as_span(), mut writer);
+        from.save_entities(all.as_span(), mut writer);
         std::darray<u8> bytes = writer.finish();
         mut std::archive::reader reader = std::archive::reader::of(bytes.as_span());
         match (mut to.load_entities(mut reader)) {
@@ -94,7 +94,6 @@ namespace GLT::game {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class session_manager {
-    public:
 
         static GLT::game::session_manager make() {
 
@@ -270,7 +269,6 @@ namespace GLT::game {
             }
         }
 
-    private:
 
         std::darray<std::option<std::unique_ptr<GLT::game::session>>>       slots = default;
         std::darray<u32>                                                    generations = default;  // per slot: the generation in it or last

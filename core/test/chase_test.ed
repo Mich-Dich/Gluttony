@@ -1,5 +1,5 @@
 import std;
-import input::action;
+import input::runtime;
 import game::session;
 import game::session_manager;
 import game::chase;
@@ -8,7 +8,7 @@ import render::follow;
 
 
 
-// The chase camera without a window: a possessed boat with a user-orbited boom gets the chase actions, the mouse turns
+// The chase camera without a window: a possessed boat with a user-orbited boom, its player's camera actions: the mouse turns
 // the boom around the boat and the wheel zooms it within its limits, and it swings back behind the boat after its
 // return delay. `edaxc test` in core runs it
 
@@ -22,12 +22,12 @@ GLT::input::frame_input mouse_of(f32 dx, f32 dy, f32 wheel) {
 }
 
 
-// One pass: the input fed, the actions written, the booms turned and placed `seconds` later
-void pass(mut std::ecs::world& world, mut GLT::input::action_registry& actions, GLT::input::frame_input input, f32 seconds) {
+// One pass: the input fed, the actions worked out, the booms turned and placed `seconds` later
+void pass(mut std::ecs::world& world, mut GLT::input::input_library& actions, GLT::input::frame_input input, f32 seconds) {
 
     world.resource_mut<GLT::input::players>().clear_input();
     world.resource_mut<GLT::input::players>().feed(0, input);
-    actions.evaluate(mut world);
+    actions.evaluate(mut world, seconds);
     GLT::game::steer_booms(mut world);
     GLT::render::update_hierarchy(mut world, seconds, false);
 }
@@ -43,8 +43,8 @@ f32 heading_around(std::ecs::world& world, std::ecs::entity camera) {
 
 i32 main() {
 
-    mut GLT::input::action_registry actions = GLT::input::action_registry::make();
-    GLT::input::register_actions<GLT::game::chase_actions>(mut actions);
+    mut GLT::input::input_library actions = GLT::input::input_library::make();
+    GLT::input::add_engine_input(mut actions);
     mut std::ecs::world world = std::ecs::world::make();
     GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
     std::ecs::entity boat = world.spawn(GLT::render::transform{}, GLT::input::possessed{ .player = 0 });
@@ -62,9 +62,9 @@ i32 main() {
     });
     world.set_parent(camera, boat);
 
-    // the first pass gives the boat the actions
+    // the player has the engine's camera context on from the start
     pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.016);
-    run_time check (world.has<GLT::game::chase_actions>(boat)) else "the boat gets the chase actions";
+    run_time check (world.resource<GLT::input::players>().has_context(0, GLT::input::camera_context)) else "the camera context is on";
     run_time check (heading_around(world, camera).abs() < 0.001) else "it starts behind the boat";
 
     // the mouse to the right turns the view right: the camera goes round to the boat's left (-x)

@@ -21,219 +21,252 @@ namespace GLT::graph {
 
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
-    // The parts of the grammar, lowest binding first; each reads from `at` on and leaves `at` after what it read
+    // Part `i` of `c` worked out with `lookup` (and the parts it needs); the same errors reading it as it goes would give
     private template<type F>
-    std::result<GLT::graph::value, std::string> read_or(std::str text, mut usize& at, F& lookup) {
+    std::result<GLT::graph::value, std::string> run_part(GLT::graph::expression& c, u32 i, F& lookup) {
 
-        mut GLT::graph::value left = GLT::graph::read_and(text, mut at, lookup)?;
+        GLT::graph::expression_part& p = c.parts[cast<usize>(i)];
+        match (p.kind) {
+            GLT::graph::expression_kind::constant => { return std::ok(p.value.clone()); },
+            GLT::graph::expression_kind::parameter => {
+                return match (lookup(p.name.as_str(), false)) {
+                    std::some(v) => std::ok(v.clone()),
+                    std::none => std::error(std::format(f"there is no ${p.name.as_str()}")),
+                };
+            },
+            GLT::graph::expression_kind::detail => {
+                return match (lookup(p.name.as_str(), true)) {
+                    std::some(v) => std::ok(v.clone()),
+                    std::none => std::error(std::format(f"the input has no detail attribute @{p.name.as_str()}")),
+                };
+            },
+            _ => {
+                mut std::darray<GLT::graph::value> args = default;
+                for (u32 at : p.args) { args.push(GLT::graph::run_part(c, at, lookup)?); }
+                return GLT::graph::apply_part(p.kind, p.op, p.name.as_str(), args.as_span());
+            },
+        }
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The parts of the grammar read into `c` (lowest binding first, as read_or and the rest): each reads from `at` on,
+    // leaves `at` after what it read and gives the index of the part it made
+    private u32 add_part(mut GLT::graph::expression& c, GLT::graph::expression_kind kind, std::darray<u32> args) {
+
+        c.parts.push(GLT::graph::expression_part{ .kind = kind, .args = move args });
+        return cast::truncate<u32>(c.parts.length() - 1);
+    }
+
+
+    private std::result<u32, std::string> compile_or(std::str text, mut usize& at, mut GLT::graph::expression& c) {
+
+        mut u32 left = GLT::graph::compile_and(text, mut at, mut c)?;
         while (GLT::graph::take(text, mut at, "||")) {
-            GLT::graph::value right = GLT::graph::read_and(text, mut at, lookup)?;
-            left = GLT::graph::value::number(if (left.truth() || right.truth()) { 1.0 } else { 0.0 });
+            u32 right = GLT::graph::compile_and(text, mut at, mut c)?;
+            left = GLT::graph::add_part(mut c, GLT::graph::expression_kind::either, std::darray<u32>::from([left, right]));
         }
-        return std::ok(move left);
+        return std::ok(left);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_and(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_and(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
-        mut GLT::graph::value left = GLT::graph::read_compare(text, mut at, lookup)?;
+        mut u32 left = GLT::graph::compile_compare(text, mut at, mut c)?;
         while (GLT::graph::take(text, mut at, "&&")) {
-            GLT::graph::value right = GLT::graph::read_compare(text, mut at, lookup)?;
-            left = GLT::graph::value::number(if (left.truth() && right.truth()) { 1.0 } else { 0.0 });
+            u32 right = GLT::graph::compile_compare(text, mut at, mut c)?;
+            left = GLT::graph::add_part(mut c, GLT::graph::expression_kind::both, std::darray<u32>::from([left, right]));
         }
-        return std::ok(move left);
+        return std::ok(left);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_compare(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_compare(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
-        GLT::graph::value left = GLT::graph::read_sum(text, mut at, lookup)?;
+        u32 left = GLT::graph::compile_sum(text, mut at, mut c)?;
         std::array<std::static_str, 6> signs = ["<=", ">=", "==", "!=", "<", ">"];
         for (std::static_str sign : signs) {
             if (GLT::graph::take(text, mut at, sign)) {
-                GLT::graph::value right = GLT::graph::read_sum(text, mut at, lookup)?;
-                return std::ok(GLT::graph::value::number(if (GLT::graph::compare(left, right, sign)) { 1.0 } else { 0.0 }));
+                u32 right = GLT::graph::compile_sum(text, mut at, mut c)?;
+                u32 made = GLT::graph::add_part(mut c, GLT::graph::expression_kind::compared, std::darray<u32>::from([left, right]));
+                c.parts[cast<usize>(made)].name = std::string::from(sign);
+                return std::ok(made);
             }
         }
-        return std::ok(move left);
+        return std::ok(left);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_sum(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_sum(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
-        mut GLT::graph::value left = GLT::graph::read_product(text, mut at, lookup)?;
+        mut u32 left = GLT::graph::compile_product(text, mut at, mut c)?;
         while (true) {
             GLT::graph::skip_space(text, mut at);
             if (at >= text.length()) { break; }
-            u8 c = text.byte(at);
-            if (c != 43 && c != 45) { break; }
+            u8 ch = text.byte(at);
+            if (ch != 43 && ch != 45) { break; }
             at += 1;
-            GLT::graph::value right = GLT::graph::read_product(text, mut at, lookup)?;
-            left = GLT::graph::combine(left, right, c)?;
+            u32 right = GLT::graph::compile_product(text, mut at, mut c)?;
+            left = GLT::graph::add_part(mut c, GLT::graph::expression_kind::arithmetic, std::darray<u32>::from([left, right]));
+            c.parts[cast<usize>(left)].op = ch;
         }
-        return std::ok(move left);
+        return std::ok(left);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_product(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_product(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
-        mut GLT::graph::value left = GLT::graph::read_unary(text, mut at, lookup)?;
+        mut u32 left = GLT::graph::compile_unary(text, mut at, mut c)?;
         while (true) {
             GLT::graph::skip_space(text, mut at);
             if (at >= text.length()) { break; }
-            u8 c = text.byte(at);
-            if (c != 42 && c != 47 && c != 37) { break; }
+            u8 ch = text.byte(at);
+            if (ch != 42 && ch != 47 && ch != 37) { break; }
             at += 1;
-            GLT::graph::value right = GLT::graph::read_unary(text, mut at, lookup)?;
-            left = GLT::graph::combine(left, right, c)?;
+            u32 right = GLT::graph::compile_unary(text, mut at, mut c)?;
+            left = GLT::graph::add_part(mut c, GLT::graph::expression_kind::arithmetic, std::darray<u32>::from([left, right]));
+            c.parts[cast<usize>(left)].op = ch;
         }
-        return std::ok(move left);
+        return std::ok(left);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_unary(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_unary(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
         GLT::graph::skip_space(text, mut at);
         if (at < text.length() && text.byte(at) == 45) {
             at += 1;
-            GLT::graph::value inner = GLT::graph::read_unary(text, mut at, lookup)?;
-            return GLT::graph::combine(GLT::graph::value::number(0.0), inner, 45);
+            u32 inner = GLT::graph::compile_unary(text, mut at, mut c)?;
+            return std::ok(GLT::graph::add_part(mut c, GLT::graph::expression_kind::negated, std::darray<u32>::from([inner])));
         }
         if (at < text.length() && text.byte(at) == 33 && !(at + 1 < text.length() && text.byte(at + 1) == 61)) {
             at += 1;
-            GLT::graph::value inner = GLT::graph::read_unary(text, mut at, lookup)?;
-            return std::ok(GLT::graph::value::number(if (inner.truth()) { 0.0 } else { 1.0 }));
+            u32 inner = GLT::graph::compile_unary(text, mut at, mut c)?;
+            return std::ok(GLT::graph::add_part(mut c, GLT::graph::expression_kind::opposite, std::darray<u32>::from([inner])));
         }
-        mut GLT::graph::value v = GLT::graph::read_primary(text, mut at, lookup)?;
-        // .x .y .z .w: one part; [i]: an item of a list (or a part of a vector), [key]: a map's value
+        mut u32 v = GLT::graph::compile_primary(text, mut at, mut c)?;
         while (at < text.length()) {
             if (text.byte(at) == 91) {
                 at += 1;
-                GLT::graph::value index = GLT::graph::read_or(text, mut at, lookup)?;
+                u32 index = GLT::graph::compile_or(text, mut at, mut c)?;
                 if (!GLT::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
-                v = GLT::graph::item_of(v, index)?;
+                v = GLT::graph::add_part(mut c, GLT::graph::expression_kind::indexed, std::darray<u32>::from([v, index]));
                 continue;
             }
             if (text.byte(at) != 46 || at + 1 >= text.length()) { break; }
-            u8 c = text.byte(at + 1);
-            u32 part = if (c == 120) { 0 } else if (c == 121) { 1 } else if (c == 122) { 2 } else if (c == 119) { 3 } else { 9 };
+            u8 ch = text.byte(at + 1);
+            u8 part = if (ch == 120) { 0 } else if (ch == 121) { 1 } else if (ch == 122) { 2 } else if (ch == 119) { 3 } else { 9 };
             if (part == 9) { break; }
-            if (v.is_text() || v.is_container() || part >= v.width) { return std::error(std::format(f"\".{text.slice(at + 1, at + 2)}\" of a value without it")); }
-            v = GLT::graph::value::number(v.numbers[cast<usize>(part)]);
+            v = GLT::graph::add_part(mut c, GLT::graph::expression_kind::component, std::darray<u32>::from([v]));
+            c.parts[cast<usize>(v)].op = part;
+            c.parts[cast<usize>(v)].name = std::string::from(text.slice(at + 1, at + 2));
             at += 2;
         }
-        return std::ok(move v);
+        return std::ok(v);
     }
 
 
-    private template<type F>
-    std::result<GLT::graph::value, std::string> read_primary(std::str text, mut usize& at, F& lookup) {
+    private std::result<u32, std::string> compile_primary(std::str text, mut usize& at, mut GLT::graph::expression& c) {
 
         GLT::graph::skip_space(text, mut at);
         if (at >= text.length()) { return std::error(std::string::from("the expression ends early")); }
-        u8 c = text.byte(at);
+        u8 ch = text.byte(at);
         // a vector or parentheses
-        if (c == 40) {
+        if (ch == 40) {
             at += 1;
-            mut std::darray<GLT::graph::value> parts = default;
-            parts.push(GLT::graph::read_or(text, mut at, lookup)?);
-            while (GLT::graph::take(text, mut at, ",")) { parts.push(GLT::graph::read_or(text, mut at, lookup)?); }
+            mut std::darray<u32> parts = default;
+            parts.push(GLT::graph::compile_or(text, mut at, mut c)?);
+            while (GLT::graph::take(text, mut at, ",")) { parts.push(GLT::graph::compile_or(text, mut at, mut c)?); }
             if (!GLT::graph::take(text, mut at, ")")) { return std::error(std::string::from("a ( without its )")); }
-            if (parts.length() == 1) { return std::ok(parts[0].clone()); }
+            if (parts.length() == 1) { return std::ok(parts[0]); }
             if (parts.length() > 4) { return std::error(std::string::from("a vector of more than 4 parts")); }
-            mut std::darray<f64> numbers = default;
-            for (GLT::graph::value& p : parts) {
-                if (p.is_text() || p.width != 1) { return std::error(std::string::from("a vector's parts must be numbers")); }
-                numbers.push(p.numbers[0]);
-            }
-            return std::ok(GLT::graph::value::vector(numbers.as_span()));
+            return std::ok(GLT::graph::add_part(mut c, GLT::graph::expression_kind::vector, move parts));
         }
         // a list
-        if (c == 91) {
+        if (ch == 91) {
             at += 1;
-            mut std::darray<GLT::graph::value> items = default;
+            mut std::darray<u32> items = default;
             if (!GLT::graph::take(text, mut at, "]")) {
-                items.push(GLT::graph::read_or(text, mut at, lookup)?);
-                while (GLT::graph::take(text, mut at, ",")) { items.push(GLT::graph::read_or(text, mut at, lookup)?); }
+                items.push(GLT::graph::compile_or(text, mut at, mut c)?);
+                while (GLT::graph::take(text, mut at, ",")) { items.push(GLT::graph::compile_or(text, mut at, mut c)?); }
                 if (!GLT::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
             }
-            return std::ok(GLT::graph::value::list(move items));
+            return std::ok(GLT::graph::add_part(mut c, GLT::graph::expression_kind::list, move items));
         }
         // a map
-        if (c == 123) {
+        if (ch == 123) {
             at += 1;
-            mut GLT::graph::value made = GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{});
+            mut std::darray<u32> pairs = default;
             if (!GLT::graph::take(text, mut at, "}")) {
                 while (true) {
-                    GLT::graph::value key = GLT::graph::read_or(text, mut at, lookup)?;
+                    pairs.push(GLT::graph::compile_or(text, mut at, mut c)?);
                     if (!GLT::graph::take(text, mut at, ":")) { return std::error(std::string::from("a map's key without its : and value")); }
-                    GLT::graph::value item = GLT::graph::read_or(text, mut at, lookup)?;
-                    made = GLT::graph::with_item(made, key, item)?;
+                    pairs.push(GLT::graph::compile_or(text, mut at, mut c)?);
                     if (!GLT::graph::take(text, mut at, ",")) { break; }
                 }
                 if (!GLT::graph::take(text, mut at, "}")) { return std::error(std::string::from("a { without its }")); }
             }
-            return std::ok(move made);
+            return std::ok(GLT::graph::add_part(mut c, GLT::graph::expression_kind::map, move pairs));
         }
         // a text
-        if (c == 34) {
+        if (ch == 34) {
             usize start = at + 1;
             mut usize end = start;
             while (end < text.length() && text.byte(end) != 34) { end += 1; }
             if (end >= text.length()) { return std::error(std::string::from("a text without its closing quote")); }
             at = end + 1;
-            return std::ok(GLT::graph::value::of_text(text.slice(start, end)));
+            u32 made = GLT::graph::add_part(mut c, GLT::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = GLT::graph::value::of_text(text.slice(start, end));
+            return std::ok(made);
         }
         // a number
-        if ((c >= 48 && c <= 57) || c == 46) {
+        if ((ch >= 48 && ch <= 57) || ch == 46) {
             usize start = at;
             while (at < text.length()) {
                 u8 d = text.byte(at);
                 bool exponent_sign = (d == 43 || d == 45) && at > start && (text.byte(at - 1) == 101 || text.byte(at - 1) == 69);
                 if ((d >= 48 && d <= 57) || d == 46 || d == 101 || d == 69 || exponent_sign) { at += 1; } else { break; }
             }
-            return match (text.slice(start, at).parse<f64>()) {
-                std::some(v) => std::ok(GLT::graph::value::number(v)),
-                std::none => std::error(std::format(f"\"{text.slice(start, at)}\" isn't a number")),
+            f64 number = match (text.slice(start, at).parse<f64>()) {
+                std::some(v) => v,
+                std::none => return std::error(std::format(f"\"{text.slice(start, at)}\" isn't a number")),
             };
+            u32 made = GLT::graph::add_part(mut c, GLT::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = GLT::graph::value::number(number);
+            return std::ok(made);
         }
         // $parameter, @detail
-        if (c == 36 || c == 64) {
+        if (ch == 36 || ch == 64) {
             at += 1;
             usize end = GLT::graph::name_end(text, at);
             std::str name = text.slice(at, end);
             at = end;
             if (name.is_empty()) { return std::error(std::string::from("a $ or @ without a name")); }
-            return match (lookup(name, c == 64)) {
-                std::some(v) => std::ok(v.clone()),
-                std::none => std::error(if (c == 36) { std::format(f"there is no ${name}") } else { std::format(f"the input has no detail attribute @{name}") }),
-            };
+            u32 made = GLT::graph::add_part(mut c, if (ch == 64) { GLT::graph::expression_kind::detail } else { GLT::graph::expression_kind::parameter }, std::darray<u32>{});
+            c.parts[cast<usize>(made)].name = std::string::from(name);
+            return std::ok(made);
         }
         // true, false, a function
         usize end = GLT::graph::name_end(text, at);
         std::str name = text.slice(at, end);
         if (name.is_empty()) { return std::error(std::format(f"\"{text.slice(at, at + 1)}\" can't start a value")); }
         at = end;
-        if (name == "true") { return std::ok(GLT::graph::value::number(1.0)); }
-        // (is_constant_word lists these three)
-        if (name == "false") { return std::ok(GLT::graph::value::number(0.0)); }
-        if (name == "pi") { return std::ok(GLT::graph::value::number(3.141592653589793)); }
+        if (name == "true" || name == "false" || name == "pi") {
+            u32 made = GLT::graph::add_part(mut c, GLT::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = GLT::graph::value::number(if (name == "true") { 1.0 } else if (name == "false") { 0.0 } else { 3.141592653589793 });
+            return std::ok(made);
+        }
         if (!GLT::graph::take(text, mut at, "(")) { return std::error(std::format(f"\"{name}\" isn't known (a parameter is written ${name})")); }
-        mut std::darray<GLT::graph::value> args = default;
+        mut std::darray<u32> args = default;
         if (!GLT::graph::take(text, mut at, ")")) {
-            args.push(GLT::graph::read_or(text, mut at, lookup)?);
-            while (GLT::graph::take(text, mut at, ",")) { args.push(GLT::graph::read_or(text, mut at, lookup)?); }
+            args.push(GLT::graph::compile_or(text, mut at, mut c)?);
+            while (GLT::graph::take(text, mut at, ",")) { args.push(GLT::graph::compile_or(text, mut at, mut c)?); }
             if (!GLT::graph::take(text, mut at, ")")) { return std::error(std::format(f"{name}( without its )")); }
         }
-        return GLT::graph::call(name, args.as_span());
+        u32 made = GLT::graph::add_part(mut c, GLT::graph::expression_kind::called, move args);
+        c.parts[cast<usize>(made)].name = std::string::from(name);
+        return std::ok(made);
     }
-
-    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // `at` past spaces
     private void skip_space(std::str text, mut usize& at) {
@@ -346,8 +379,7 @@ namespace GLT::graph {
         }
         if (name == "contains") {
             if (is_map) { return std::some(std::ok(GLT::graph::value::number(if (c.key_index(args[1]).is_some()) { 1.0 } else { 0.0 }))); }
-            mut bool found = false;
-            for (GLT::graph::value& item : c.items) { if (item.same_as(args[1])) { found = true; } }
+            bool found = c.items.any([&args](GLT::graph::value& item) { return item.same_as(args[1]); });
             return std::some(std::ok(GLT::graph::value::number(if (found) { 1.0 } else { 0.0 })));
         }
         if (name == "append") {
@@ -362,8 +394,8 @@ namespace GLT::graph {
             if (is_map) {
                 match (c.key_index(args[1])) {
                     std::some(i) => {
-                        _ = out.keys.remove(i);
-                        _ = out.items.remove(i);
+                        out.keys.remove(i);
+                        out.items.remove(i);
                     },
                     std::none => {},
                 }
@@ -375,7 +407,7 @@ namespace GLT::graph {
             if (wanted_at < 0.0 || wanted_at >= cast::round<f64>(c.items.length())) {
                 return std::some(std::error(std::format(f"index {GLT::graph::number_text(wanted_at).as_str()} of {c.items.length()} items")));
             }
-            _ = out.items.remove(cast::truncate<usize>(wanted_at));
+            out.items.remove(cast::truncate<usize>(wanted_at));
             return std::some(std::ok(move out));
         }
         if (!is_map) { return std::some(std::error(std::format(f"{name}() works on a map"))); }
@@ -578,9 +610,15 @@ namespace GLT::graph {
         bool is_container() { return holds != GLT::graph::value_holds::one; }
 
 
+        static GLT::graph::value of_handle(u64 handle) {
+
+            return GLT::graph::value{ .handle = handle };
+        }
+
+
         bool same_as(GLT::graph::value& other) {
 
-            if (holds != other.holds || width != other.width) { return false; }
+            if (holds != other.holds || width != other.width || handle != other.handle) { return false; }
             if (holds == GLT::graph::value_holds::one) {
                 if (width == 0) { return text.as_str() == other.text.as_str(); }
                 for (u32 i : 0..width) { if (numbers[cast<usize>(i)] != other.numbers[cast<usize>(i)]) { return false; } }
@@ -595,8 +633,7 @@ namespace GLT::graph {
 
         std::option<usize> key_index(GLT::graph::value& key) {
 
-            for (usize i : 0..keys.length()) { if (keys[i].same_as(key)) { return std::some(i); } }
-            return std::none;
+            return keys.position([&key](GLT::graph::value& k) { return k.same_as(key); });
         }
 
 
@@ -638,6 +675,74 @@ namespace GLT::graph {
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::graph::expression read_expression(std::str given) {
+
+        std::string pointed = GLT::graph::decimal_commas(given);
+        std::str text = pointed.as_str();
+        mut GLT::graph::expression c = default;
+        mut usize at = 0;
+        match (GLT::graph::compile_or(text, mut at, mut c)) {
+            std::ok(root) => {
+                c.root = root;
+                GLT::graph::skip_space(text, mut at);
+                if (at < text.length()) { c.error = std::format(f"\"{text.slice(at, text.length())}\" is left over"); }
+            },
+            std::error(why) => { c.error = move why; },
+        }
+        return move c;
+    }
+
+
+    std::result<GLT::graph::value, std::string> apply_part(GLT::graph::expression_kind kind, u8 op, std::str name, std::span<GLT::graph::value> args) {
+
+        match (kind) {
+            GLT::graph::expression_kind::either => {
+                return std::ok(GLT::graph::value::number(if (args[0].truth() || args[1].truth()) { 1.0 } else { 0.0 }));
+            },
+            GLT::graph::expression_kind::both => {
+                return std::ok(GLT::graph::value::number(if (args[0].truth() && args[1].truth()) { 1.0 } else { 0.0 }));
+            },
+            GLT::graph::expression_kind::compared => {
+                return std::ok(GLT::graph::value::number(if (GLT::graph::compare(args[0], args[1], name)) { 1.0 } else { 0.0 }));
+            },
+            GLT::graph::expression_kind::arithmetic => { return GLT::graph::combine(args[0], args[1], op); },
+            GLT::graph::expression_kind::negated => { return GLT::graph::combine(GLT::graph::value::number(0.0), args[0], 45); },
+            GLT::graph::expression_kind::opposite => { return std::ok(GLT::graph::value::number(if (args[0].truth()) { 0.0 } else { 1.0 })); },
+            GLT::graph::expression_kind::indexed => { return GLT::graph::item_of(args[0], args[1]); },
+            GLT::graph::expression_kind::component => {
+                GLT::graph::value& v = args[0];
+                u32 part = cast<u32>(op);
+                if (v.is_text() || v.is_container() || part >= v.width) { return std::error(std::format(f"\".{name}\" of a value without it")); }
+                return std::ok(GLT::graph::value::number(v.numbers[cast<usize>(part)]));
+            },
+            GLT::graph::expression_kind::vector => {
+                mut std::darray<f64> numbers = default;
+                for (GLT::graph::value& v : args) {
+                    if (v.is_text() || v.width != 1) { return std::error(std::string::from("a vector's parts must be numbers")); }
+                    numbers.push(v.numbers[0]);
+                }
+                return std::ok(GLT::graph::value::vector(numbers.as_span()));
+            },
+            GLT::graph::expression_kind::list => {
+                mut std::darray<GLT::graph::value> items = default;
+                for (GLT::graph::value& v : args) { items.push(v.clone()); }
+                return std::ok(GLT::graph::value::list(move items));
+            },
+            GLT::graph::expression_kind::map => {
+                mut GLT::graph::value made = GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{});
+                mut usize k = 0;
+                while (k + 1 < args.length()) {
+                    made = GLT::graph::with_item(made, args[k], args[k + 1])?;
+                    k += 2;
+                }
+                return std::ok(move made);
+            },
+            GLT::graph::expression_kind::called => { return GLT::graph::call(name, args); },
+            _ => { return std::error(std::string::from("a constant or a name has no part to work out")); },
+        }
+    }
+
 
     bool is_expression(std::str text) {
 
@@ -720,13 +825,17 @@ namespace GLT::graph {
     template<type F>
     std::result<GLT::graph::value, std::string> evaluate(std::str given, F lookup) {
 
-        std::string pointed = GLT::graph::decimal_commas(given);
-        std::str text = pointed.as_str();
-        mut usize at = 0;
-        GLT::graph::value v = GLT::graph::read_or(text, mut at, lookup)?;
-        GLT::graph::skip_space(text, mut at);
-        if (at < text.length()) { return std::error(std::format(f"\"{text.slice(at, text.length())}\" is left over")); }
-        return std::ok(move v);
+        GLT::graph::expression read = GLT::graph::read_expression(given);
+        return GLT::graph::evaluate_read(read, lookup);
+    }
+
+
+    template<type F>
+    std::result<GLT::graph::value, std::string> evaluate_read(GLT::graph::expression& e, F lookup) {
+
+        if (!e.error.is_empty()) { return std::error(e.error.clone()); }
+        if (e.parts.is_empty()) { return std::error(std::string::from("the expression ends early")); }
+        return GLT::graph::run_part(e, e.root, lookup);
     }
 
 }

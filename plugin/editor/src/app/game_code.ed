@@ -1,4 +1,7 @@
 import std;
+import engine::script::compile;
+import engine::procmesh::recipe;
+import engine::procmesh::convert;
 
 
 
@@ -62,29 +65,6 @@ namespace GLT::editor {
     }
 
 
-    // `text` with every `from` replaced by `to`
-    private std::string replaced(std::str text, std::str from, std::str to) {
-
-        mut std::string out = default;
-        mut usize at = 0;
-        while (at < text.length()) {
-            std::str rest = text.slice(at, text.length());
-            match (rest.find(from)) {
-                std::some(i) => {
-                    out.push_str(rest.slice(0, i));
-                    out.push_str(to);
-                    at += i + from.length();
-                },
-                std::none => {
-                    out.push_str(rest);
-                    at = text.length();
-                },
-            }
-        }
-        return out;
-    }
-
-
     // The text of template `file`, with {{name}} and {{engine}} filled in
     private std::result<std::string, std::string> filled(GLT::editor::code_watch& w, std::str file, std::str name) {
 
@@ -93,8 +73,8 @@ namespace GLT::editor {
             std::ok(t) => move t,
             std::error(_) => return std::error(std::format(f"the template [{at.as_str()}] can't be read")),
         };
-        std::string named = GLT::editor::replaced(text.as_str(), "{{name}}", name);
-        return std::ok(GLT::editor::replaced(named.as_str(), "{{engine}}", w.engine.as_str()));
+        std::string named = text.replace("{{name}}", name);
+        return std::ok(named.replace("{{engine}}", w.engine.as_str()));
     }
 
 
@@ -175,7 +155,8 @@ namespace GLT::editor {
     bool has_code(GLT::editor::code_watch& w) { return std::filesystem::exists(w.folder / "build.ed"); }
 
 
-    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start) {
+    std::option<GLT::editor::code_build> poll_code(mut GLT::editor::code_watch& w, f64 clock, bool may_start,
+        GLT::procmesh::generator_registry& generators) {
 
         // a finished build
         mut std::option<GLT::editor::code_build> finished = std::none;
@@ -210,19 +191,26 @@ namespace GLT::editor {
         }
         if (may_start && w.changed_at >= 0.0 && !w.building && clock - w.changed_at >= GLT::editor::quiet_seconds) {
             w.changed_at = -1.0;
-            GLT::editor::build_code(mut w);
+            GLT::editor::build_code(mut w, generators);
         }
         return finished;
     }
 
 
-    void build_code(mut GLT::editor::code_watch& w) {
+    void build_code(mut GLT::editor::code_watch& w, GLT::procmesh::generator_registry& generators) {
 
         if (w.building) {
             w.again = true;
             return;
         }
-        if (w.game) { GLT::editor::write_scripts_module(w); }
+        if (w.game) {
+            // the proc-mesh graphs as generators (src/graph/mesh/) before the module list is written, so it imports them
+            mut std::darray<std::string> problems = default;
+            usize written = GLT::procmesh::write_graph_meshes(w.folder.parent() / "content", w.folder / "src", generators, mut problems);
+            if (written > 0) { std::log::info(f"game code: [{written}] files of proc-mesh graphs written"); }
+            for (std::string& p : problems) { std::log::info(f"proc-mesh graph not compiled (it runs interpreted): {p.as_str()}"); }
+            GLT::editor::write_scripts_module(w);
+        }
         std::string edaxc = std::env::variable("GLT_EDAXC").value_or(std::string::from("edaxc"));
         std::string folder = std::string::from(w.folder.as_str());
         std::filesystem::path built = w.output.clone();
@@ -318,6 +306,11 @@ namespace GLT::editor {
     void write_scripts_module(GLT::editor::code_watch& w) {
 
         std::filesystem::path src = w.folder / "src";
+        // the script graphs as Edax first (src/graph/), so the module lists them too
+        mut std::darray<std::string> problems = default;
+        usize written = GLT::script::write_graph_code(w.folder.parent() / "content", src.clone(), mut problems);
+        if (written > 0) { std::log::info(f"game code: [{written}] files of script graphs written"); }
+        for (std::string& p : problems) { std::log::warn(f"script graph not compiled (it runs interpreted): {p.as_str()}"); }
         mut std::string text = std::string::from(
             "import std;\n\n// Written by the editor before each build: every module of src/, so plugin.ed sees their script classes\n");
         match (std::filesystem::walk_all(src, std::filesystem::walk_options{ .include_directories = false })) {
@@ -328,7 +321,7 @@ namespace GLT::editor {
                     // src/a/b.edh is the module a::b
                     std::str rel = p.slice(src.as_str().length() + 1, p.length() - 4);
                     if (rel == "scripts" || rel == "plugin") { continue; }
-                    std::string module = GLT::editor::replaced(rel, "/", "::");
+                    std::string module = rel.replace("/", "::");
                     text.push_str(std::format(f"import {module.as_str()};\n").as_str());
                 }
             },

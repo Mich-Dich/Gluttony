@@ -169,8 +169,8 @@ usize open_edges(GLT::procmesh::geometry& g) {
             u64 b = cast<u64>(g.point_of(p, (i + 1) % n));
             u64 key = if (a < b) { a * 1000003 + b } else { b * 1000003 + a };
             match (uses.get(key)) {
-                std::some(c) => { _ = uses.insert(key, c + 1); },
-                std::none => { _ = uses.insert(key, 1); },
+                std::some(c) => { uses.insert(key, c + 1); },
+                std::none => { uses.insert(key, 1); },
             }
         }
     }
@@ -296,6 +296,25 @@ void hulls() {
     mut std::darray<std::math::vec3> flat = default;
     for (usize c : 0..4) { flat.push(std::math::vec3::make(cast::round<f32>(c & 1), 0.0, cast::round<f32>(c / 2))); }
     run_time check (GLT::procmesh::convex_hull(flat.as_span()).primitive_count() == 0) else "points in a plane hold nothing";
+    // a turned box sampled on its sides (many points on each plane, rounded as f32): the box, closed, not faces without end
+    mut std::darray<std::math::vec3> sides = default;
+    f32 turn = 17.0 * std::math::pi / 180.0;
+    for (u32 i : 0..7) {
+        for (u32 j : 0..7) {
+            f32 u = -1.0 + cast::round<f32>(i) / 3.0;
+            f32 v = -1.0 + cast::round<f32>(j) / 3.0;
+            std::array<std::math::vec3, 6> on = [std::math::vec3::make(u, v, 1.0), std::math::vec3::make(u, v, -1.0), std::math::vec3::make(u, 1.0, v),
+                std::math::vec3::make(u, -1.0, v), std::math::vec3::make(1.0, u, v), std::math::vec3::make(-1.0, u, v)];
+            for (std::math::vec3 q : on) {
+                f32 x = q.x * 1.5;
+                f32 z = q.z * 0.4;
+                sides.push(std::math::vec3::make(x * turn.cos() - z * turn.sin() + 3.1, q.y * 0.7 + 0.2, x * turn.sin() + z * turn.cos()));
+            }
+        }
+    }
+    GLT::procmesh::geometry box_hull = GLT::procmesh::convex_hull(sides.as_span());
+    run_time check (near(GLT::procmesh::volume_of(box_hull), 3.36, 1.0e-3) && box_hull.primitive_count() <= 2 * box_hull.point_count() - 4)
+        else f"the hull of a sampled box ({GLT::procmesh::volume_of(box_hull)}, {box_hull.primitive_count()} faces on {box_hull.point_count()} points)";
 
     // a beam crossed by another: it loses just the crossing (0.08 - 0.008)
     GLT::procmesh::geometry beam = block(std::math::vec3::make(2.0, 0.2, 0.2), std::math::vec3::make(0.0, 0.0, 0.0));
@@ -343,11 +362,11 @@ void knives() {
     mut GLT::procmesh::geometry roof = GLT::procmesh::geometry{};
     std::array<std::math::vec3, 6> corners = [std::math::vec3::make(-2.0, 0.0, -2.0), std::math::vec3::make(0.0, 0.5, -2.0), std::math::vec3::make(2.0, 0.0, -2.0),
         std::math::vec3::make(-2.0, 0.0, 2.0), std::math::vec3::make(0.0, 0.5, 2.0), std::math::vec3::make(2.0, 0.0, 2.0)];
-    for (std::math::vec3 c : corners) { _ = roof.add_point(c); }
+    for (std::math::vec3 c : corners) { roof.add_point(c); }
     std::array<u32, 4> one = [0, 3, 4, 1];
     std::array<u32, 4> two = [1, 4, 5, 2];
-    _ = roof.add_polygon(one.as_span());
-    _ = roof.add_polygon(two.as_span());
+    roof.add_polygon(one.as_span());
+    roof.add_polygon(two.as_span());
     GLT::procmesh::geometry under = GLT::procmesh::boolean(cube(1.0, std::math::vec3::make(0.0, 0.0, 0.0)), roof, GLT::procmesh::boolean_op::intersect);
     mut bool all_under = true;
     for (std::math::vec3 p : under.positions) {
@@ -419,7 +438,7 @@ void simplified_colliders() {
     std::array<f32, 12> corners = [0.0, 0.0, 2.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 2.0];
     mut std::darray<u32> ring = default;
     for (usize k : 0..6) { ring.push(ell.add_point(std::math::vec3::make(corners[k * 2], 0.0, -corners[k * 2 + 1]))); }
-    _ = ell.add_polygon(ring.as_span());
+    ell.add_polygon(ring.as_span());
     GLT::procmesh::mark_collider(mut ell, GLT::physics::piece_kind::box, 2.0, 0.1);
     std::darray<GLT::physics::collider_piece> plates = GLT::procmesh::colliders_of(ell);
     run_time check (plates.length() >= 2 && plates.length() <= 3) else "a few convex plates";

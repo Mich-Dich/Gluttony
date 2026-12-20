@@ -140,7 +140,7 @@ namespace GLT::editor {
         if (r.level == std::log::level::warn) { st.warnings += 1; }
         if (r.level == std::log::level::error || r.level == std::log::level::fatal) { st.errors += 1; }
         i64 day = r.time.seconds % 86400;
-        if (st.console.length() >= GLT::editor::console_capacity) { _ = st.console.remove(0); }
+        if (st.console.length() >= GLT::editor::console_capacity) { st.console.remove(0); }
         st.console.push(GLT::editor::console_line{
             .level = r.level,
             .message = r.message.clone(),

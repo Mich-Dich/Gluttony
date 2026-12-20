@@ -9,6 +9,7 @@ import procmesh::recipe;
 import procmesh::output;
 import procmesh::world;
 import procmesh::graph;
+import inspect::registry;
 
 
 
@@ -22,6 +23,15 @@ import procmesh::graph;
 //     entity keeps what it showed;
 //   - its collider, when asked: a box around it, its convex hull or its triangles (GLT::physics::collider);
 //   - its sockets: children with a `mesh_socket` hang at the socket of that name (their follow_parent is set to it);
+//   - its hanging pieces (procmesh::output: take_hanging; a tyre on its rope): each a child of its own that it makes
+//     and keeps (a `hanging_piece`, made_at_run_time so it is never saved), drawn with its own mesh
+//     "procmesh:<key>~<n>" and swinging like a pendulum from where it hangs: pushed by gravity and by how the entity
+//     moves (it lags when the entity speeds up, swings out when it rolls), drawn back to where the recipe put it and
+//     never into what it lies against. Baking writes them beside the baked mesh (<name>_hang<n>.gmesh and a .hanging
+//     file);
+//   - its instances (procmesh::output: take_instances; boulders on a terrain): each a child of its own that it makes and
+//     keeps (an `instance_child`, made_at_run_time), with a procedural_mesh of the instance's asset, seeded by its place,
+//     built as the entity's is and colliding as its recipe says. Baking writes where they are in a .instances file;
 //   - its materials: a material slot named like a material (with a ':', as code adds them to the material library,
 //     or a .gmat or .gminst file) is drawn with it: the entity's GLT::render::material gets those slots (the others
 //     as they were). A recipe names them with set_material (the primitive text "material").
@@ -43,6 +53,18 @@ import procmesh::graph;
 // its result is the same as before, the changes stop. When recipes keep changing each other's results, an entity gives
 // up after `settle_passes` rebuilds in a row caused by other procedural meshes and says so. A baked one says it needs
 // baking again instead.
+//
+// Tiled terrains (procmesh::graph's TILES) live on an entity with `terrain_tiles` (usually a global one; its position is
+// where the graph's world origin is, it is turned no matter how it is). Each tile is an entity of its own, global (no
+// region: made_at_run_time, never saved), with a `terrain_tile` and a procedural_mesh of the graph that builds that tile
+// (tile_x, tile_z and tile_detail as overrides), filed in the World panel's folder `folder`. How detailed a tile is goes
+// by how far the nearest observer (entities with GLT::world::observer, else the active camera) is from its square:
+// within `near` metres in full (colliding as the terrain says, with levels of detail when `levels`), within `middle`
+// `middle_detail` times coarser, within `far` `far_detail` times coarser, farther none. A tile keeps its detail until
+// the observer is a tenth of the band (at least 32 m) past its edge, so it doesn't flip on a border. A tile changing
+// detail stays the same entity: it shows what it has until the new detail is built, so the ground never goes away.
+// With `fit_regions` the terrain asks the world for a region per tile (GLT::world::region_grid, made by the world plugin)
+// for the entities placed on it.
 //
 // update_procedural_meshes() runs every pass of every session (core's application, after the scripts, before the
 // hierarchy is placed); its cache is the services' (`mesh_variants`), shared by every session.
@@ -81,6 +103,29 @@ namespace GLT::procmesh {
     }
 
 
+    // A hanging piece of a variant: its mesh, where it hangs from and which way it swings away (the recipe's space), the
+    // way from there to its middle and how far that is
+    struct hanging_mesh {
+
+        std::string                                 name = default;
+        std::string                                 path = default;         // the resident mesh ("procmesh:<key>~<n>")
+        std::math::vec3                             at = default;
+        std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
+        std::math::vec3                             rest = std::math::vec3::make(0.0, -1.0, 0.0);
+        f32                                         length = 1.0;
+        std::darray<std::string>                    slots = default;
+    }
+
+
+    // A hanging piece a build made: its mesh (or why there is none) and where it hangs (see hanging_mesh)
+    struct hanging_result {
+
+        GLT::procmesh::hanging_mesh                 piece = default;
+        std::result<GLT::render::mesh_asset, std::string> made;
+        u64                                         content = 0;
+    }
+
+
     // A mesh a recipe made for a key, shared by the entities that ask for it
     struct variant {
 
@@ -92,6 +137,8 @@ namespace GLT::procmesh {
         u64                                         version = 0;            // counts its builds (entities follow it)
         std::darray<GLT::procmesh::socket>          sockets = default;
         std::darray<GLT::physics::collider_piece>   colliders = default;    // the pieces of its collider polygons
+        std::darray<GLT::procmesh::hanging_mesh>    pieces = default;       // its hanging pieces (their meshes are there)
+        std::darray<GLT::procmesh::placed_instance> instances = default;
         GLT::render::mesh_bounds                    bounds = default;
         std::darray<std::string>                    slots = default;        // its mesh's material slots, by name
         std::string                                 problem = default;      // why the last build failed ("" when it didn't)
@@ -111,6 +158,8 @@ namespace GLT::procmesh {
         std::result<GLT::render::mesh_asset, std::string> made;
         std::darray<GLT::procmesh::socket>          sockets = default;
         std::darray<GLT::physics::collider_piece>   colliders = default;
+        std::darray<GLT::procmesh::hanging_result>  pieces = default;
+        std::darray<GLT::procmesh::placed_instance> instances = default;
         std::darray<std::math::aabb<f32>>           reads = default;
         u64                                         content = 0;
     }
@@ -134,6 +183,7 @@ namespace GLT::procmesh {
         std::option<GLT::procmesh::recipe_asset>    recipe = std::none;
         // a graph recipe's graph (its recipe's generator is "graph:" and the graph's key, so a change makes a new key)
         std::option<std::shared_ptr<GLT::procmesh::graph_asset>> graph = std::none;
+        u64                                         graph_key = 0;          // the graph's graph_key (finds the code compiled from it)
         std::string                                 problem = default;      // why it can't be read
         i64                                         modified = 0;
         u64                                         version = 1;
@@ -164,6 +214,15 @@ namespace GLT::procmesh {
 
     // Registers the component types of this module in `world` with core's code
     void register_components(mut std::ecs::world& world);
+
+
+    // The tiles of the terrains of `world` made, kept up to date or taken away for where the observers are now (see the
+    // top of this file); update_procedural_meshes does it every pass
+    void place_terrain_tiles(mut std::ecs::world& world, std::asset::registry& assets, mut GLT::procmesh::variant_cache& cache);
+
+    // The detail a tile `nearest` metres from the nearest observer gets from `t` (0: none). `had` (0: none) is the
+    // detail it has: it keeps that while the observer is less than a tenth of the band (at least 32 m) past its edge
+    u32 detail_for(GLT::procmesh::terrain_tiles& t, f64 nearest, u32 had);
 
 
     // One pass of the session `session` (any number that tells the sessions apart): finished builds taken (their meshes provided to `assets`), the recipe files looked at again now and
@@ -210,6 +269,20 @@ namespace GLT::procmesh {
     bool names_material(std::str slot);
 
 
+    // Writes the hanging pieces of the baked mesh at `path`: each piece's mesh as <name>_hang<n>.gmesh beside it, and
+    // where they hang in <path>.hanging (none: the file goes)
+    std::result<void, std::string> write_hanging(mut std::asset::registry& assets, std::str path, std::span<GLT::procmesh::hanging_mesh> pieces);
+
+
+    // The hanging pieces written beside a baked mesh at `path` (their meshes loaded for their slots); none without
+    std::darray<GLT::procmesh::hanging_mesh> read_hanging(mut std::asset::registry& assets, std::str path);
+
+
+    // Writes the instances of the baked mesh at `path` in <path>.instances (none: the file goes), and reads them back
+    std::result<void, std::string> write_instances(mut std::asset::registry& assets, std::str path, std::span<GLT::procmesh::placed_instance> instances);
+    std::darray<GLT::procmesh::placed_instance> read_instances(std::asset::registry& assets, std::str path);
+
+
     // The sockets written beside a baked mesh at `path`; none when there is no such file
     std::darray<GLT::procmesh::socket> read_sockets(std::asset::registry& assets, std::str path);
 
@@ -231,6 +304,11 @@ namespace GLT::procmesh {
     std::darray<GLT::procmesh::world_change> world_changes(mut std::ecs::world& world);
 
 
+    // Swings the hanging pieces of `world` for `seconds` (update_procedural_meshes does it every pass; a piece whose
+    // parent is gone goes too)
+    void swing_hanging(mut std::ecs::world& world, f32 seconds);
+
+
     // Stops waiting for the running builds (they are joined); the game code is about to go or the engine stops
     void finish_variant_builds(mut GLT::procmesh::variant_cache& cache);
 
@@ -243,7 +321,8 @@ namespace GLT::procmesh {
     @std::ecs::persist{ .name = "glt.procedural_mesh" }
     struct procedural_mesh {
 
-        @std::ui::label{ .text = "Recipe (.gpmesh)" }
+        @std::ui::label{ .text = "Recipe" }
+        @GLT::inspect::asset{ .extensions = "gpmesh gpgraph gterrain" }
         std::string                                 recipe = default;       // content-relative
         @std::ui::label{ .text = "Builds" }
         GLT::procmesh::build_when                   when = GLT::procmesh::build_when::baked;
@@ -259,6 +338,60 @@ namespace GLT::procmesh {
     }
 
 
+    // A terrain made of the tiles of a tiled graph, more detailed the nearer an observer is (see the top of this file)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.procmesh.terrain_tiles" }
+    struct terrain_tiles {
+
+        @std::ui::label{ .text = "Terrain" }
+        @GLT::inspect::asset{ .extensions = "gterrain" }
+        std::string                                 recipe = default;       // content-relative, a graph with tiles
+        @std::ui::label{ .text = "Builds" }
+        GLT::procmesh::build_when                   when = GLT::procmesh::build_when::baked;
+        // parameters set on every tile in place of the graph's (their texts as in the .gpmesh)
+        std::darray<GLT::procmesh::recipe_value>    overrides = default;
+        @std::ui::label{ .text = "Seed (0: the recipe's)" }
+        u64                                         seed = 0;
+        @std::ui::label{ .text = "Levels of detail" }
+        bool                                        levels = false;
+        GLT::procmesh::collision_kind               collision = GLT::procmesh::collision_kind::mesh;
+        @std::ui::label{ .text = "World regions from the tiles" }
+        bool                                        fit_regions = true;
+        @std::ui::label{ .text = "World panel folder" }
+        std::string                                 folder = std::string::from("Terrain");
+        @std::ui::label{ .text = "Full detail within (m)" }
+        f32                                         near = 1000.0;
+        @std::ui::label{ .text = "Middle detail within (m)" }
+        f32                                         middle = 2200.0;
+        @std::ui::label{ .text = "Middle detail coarser by" }
+        u32                                         middle_detail = 4;
+        @std::ui::label{ .text = "Far detail within (m, 0: none)" }
+        f32                                         far = 5000.0;
+        @std::ui::label{ .text = "Far detail coarser by" }
+        u32                                         far_detail = 16;
+    }
+
+
+    // An entity a terrain made for one of its tiles (see the top of this file): the terrain's entity
+    // (procmesh::world's entity_id), the tile and its detail
+    @std::ecs::persist{ .name = "glt.procmesh.terrain_tile" }
+    struct terrain_tile {
+
+        u64                                         terrain = 0;
+        i32                                         x = 0;
+        i32                                         z = 0;
+        u32                                         detail = 1;             // how much coarser than in full it is built
+    }
+
+
+    // What place_terrain_tiles said about a terrain last (to say it once)
+    @std::ecs::transient
+    struct terrain_tiles_state {
+
+        std::string                                 problem = default;
+    }
+
+
     // On a child of an entity with a procedural_mesh: it hangs at the socket `name` of that mesh
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.mesh_socket" }
@@ -266,6 +399,42 @@ namespace GLT::procmesh {
 
         @std::ui::label{ .text = "Socket" }
         std::string                                 name = default;
+    }
+
+
+    // A child a procedural mesh made for its hanging piece `name` (see the top of this file)
+    @std::ecs::persist{ .name = "glt.procmesh.hanging_piece" }
+    struct hanging_piece {
+
+        std::string                                 name = default;
+        u32                                         index = 0;              // which of the variant's pieces it shows
+    }
+
+
+    // A child a procedural mesh made for its instance number `index` (see the top of this file)
+    @std::ecs::persist{ .name = "glt.procmesh.instance_child" }
+    struct instance_child {
+
+        u32                                         index = 0;
+    }
+
+
+    // How a hanging piece swings: where it hangs from, which way it swings away, the way to its middle when it rests
+    // and how far that is (the parent's space); the way to its middle now and how fast that turns; the place it hangs
+    // from in the world last pass, how fast that moved and its acceleration (smoothed)
+    @std::ecs::transient
+    struct hanging_swing {
+
+        std::math::vec3                             at = default;
+        std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
+        std::math::vec3                             rest = std::math::vec3::make(0.0, -1.0, 0.0);
+        f32                                         length = 1.0;
+        std::math::vec3                             down = std::math::vec3::make(0.0, -1.0, 0.0);
+        std::math::vec3                             turning = default;
+        bool                                        moved = false;          // the world values below are there
+        std::math::vec3                             was = default;
+        std::math::vec3                             velocity = default;
+        std::math::vec3                             acceleration = default;
     }
 
 

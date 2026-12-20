@@ -50,6 +50,14 @@ import engine::world::naming;
 //         cell = (32, 16, 32);
 //         count = (4, 1, 4);
 //     }
+//
+//     grid archipelago {              // a named grid: archipelago_<x>_<y>_<z>, a negative index as m<n> (archipelago_m3_0_5)
+//         origin = (0, 0, 0);
+//         cell = (512, 2048, 512);
+//         count = (12, 1, 12);
+//         first = (-6, 0, -6);                // the first cell's index along each axis
+//         automatic = true;                   // kept by a GLT::world::region_grid: made, changed and taken away with it
+//     }
 
 namespace world_plugin {
 
@@ -76,17 +84,23 @@ namespace world_plugin {
     // Regions made from a grid: the `grid { }` block
     struct grid_spec {
 
+        std::string                                 name = std::string::from("cell");    // its regions' names begin with it
         std::string                                 parent = default;       // a region's name; empty: none
         std::math::vec3<f64>                        origin = default;       // the grid's centre in the parent's frame
         std::math::vec3                             cell = std::math::vec3::make(32.0, 16.0, 32.0);
         std::array<u32, 3>                          count = [4, 1, 4];
+        std::array<i32, 3>                          first = [0, 0, 0];
+        bool                                        automatic = false;
+
+        // The name of its cell (x, y, z) (counted from 0, not from `first`)
+        std::string cell_name(u32 x, u32 y, u32 z);
     }
 
     // What a world file says besides its regions and links (those go into the world map)
     struct world_document {
 
         world_plugin::world_settings                settings = default;
-        std::option<world_plugin::grid_spec>        grid = std::none;
+        std::darray<world_plugin::grid_spec>        grids = default;
         usize                                       authored = 0;    // written as region blocks
     }
 
@@ -104,7 +118,7 @@ namespace world_plugin {
     // Reads a world file into `map` (cleared first; regions placed) and returns the rest of what it says
     std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text, mut GLT::world::world_map& map);
 
-    // A world file for `map` and `doc`: the authored regions as blocks, the grid as its block
+    // A world file for `map` and `doc`: the authored regions as blocks, each grid as its block
     std::string write_world(GLT::world::world_map& map, world_plugin::world_document& doc);
 
     // Adds the grid's regions to `map` (as children of its parent) and places them

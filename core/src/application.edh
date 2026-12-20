@@ -70,7 +70,6 @@ namespace GLT {
     // the worker pool and the dedicated threads, and drives the plugin manager's phases. Everything is torn down in
     // the reverse order it was set up (field order), the log last, so even the shutdown is logged
     class application {
-    public:
 
         // Reads the command line, starts the log, the worker pool and the dedicated threads, and finds the plugins.
         // The error is what main returns: `--help` / `--version` (success), a wrong command line or a project folder

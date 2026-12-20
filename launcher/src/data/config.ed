@@ -99,16 +99,6 @@ namespace GLT::launcher {
     }
 
 
-    std::string join_list(std::span<std::string> parts, std::str separator) {
-
-        mut std::string out = default;
-        for (usize i : 0..parts.length()) {
-            if (i > 0) { out.push_str(separator); }
-            out.push_str(parts[i].as_str());
-        }
-        return out;
-    }
-
     // CLASS IMPLEMENTATION ============================================================================================
 
     struct key_values {

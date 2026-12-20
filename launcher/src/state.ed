@@ -228,7 +228,7 @@ namespace GLT::launcher {
                 .engine = st.settings.default_engine.clone(),
             },
         };
-        st.draft_tags = GLT::launcher::join_list(st.draft.tags.as_span(), ", ");
+        st.draft_tags = std::join(st.draft.tags.as_span(), ", ");
         std::log::trace(f"editing [{st.draft.name}] (new [{index.is_none()}])");
         if (st.new_location.is_empty()) {
             st.new_location = match (std::env::variable("HOME")) {
@@ -312,10 +312,7 @@ namespace GLT::launcher {
         std::str dir = if (folder.as_str().length() > 1 && folder.as_str().ends_with("/")) {
             folder.as_str().slice(0, folder.as_str().length() - 1)
         } else { folder.as_str() };
-        mut bool known = false;
-        for (GLT::launcher::project& p : st.projects) {
-            if (p.root.as_str() == dir) { known = true; }
-        }
+        bool known = st.projects.any([&dir](GLT::launcher::project& p) { return p.root.as_str() == dir; });
         if (known) {
             GLT::launcher::notify(mut st, "that project is in the list already", true);
             return;

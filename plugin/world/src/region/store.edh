@@ -36,7 +36,6 @@ namespace world_plugin {
 
     // The regions' entities outside the world (see above). Main thread only, except its reading thread
     class region_store {
-    public:
 
         // A store with its reading thread running
         static world_plugin::region_store make();

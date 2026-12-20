@@ -1,6 +1,6 @@
 
 import std;
-import input::action;
+import input::runtime;
 import render::scene;
 import world::space;
 
@@ -35,18 +35,28 @@ namespace GLT::game {
 
     void move_spectators(mut std::ecs::world& world, f32 seconds) {
 
+        if (!world.has_resource<GLT::input::players>()) { return; }
         mut std::darray<std::ecs::entity> flying = default;
-        world.each([mut &flying](std::ecs::entity e, GLT::game::spectator& s, GLT::game::spectator_actions& a,
-            GLT::render::transform& t) { flying.push(e); });
-        for (std::ecs::entity e : flying) {
-            GLT::game::spectator_actions a = world.get<GLT::game::spectator_actions>(e);
+        mut std::darray<u32> by = default;
+        world.each([mut &flying, mut &by](std::ecs::entity e, GLT::game::spectator& s, GLT::input::possessed& p, GLT::render::transform& t) {
+            flying.push(e);
+            by.push(p.player);
+        });
+        for (usize k : 0..flying.length()) {
+            std::ecs::entity e = flying[k];
+            // its player's camera actions (the engine's camera context)
+            GLT::input::players& players = world.resource<GLT::input::players>();
+            std::math::vec3 flight = players.value(by[k], GLT::input::camera_move);
+            std::math::vec3 look = players.value(by[k], GLT::input::camera_look);
+            f32 steps = players.value(by[k], GLT::input::camera_steps).x;
+            bool fast = players.triggered(by[k], GLT::input::camera_fast);
             mut GLT::game::spectator s = world.get<GLT::game::spectator>(e);
-            if (a.speed_steps != 0.0) {
-                f32 factor = if (a.speed_steps > 0.0) { 1.25 } else { 0.8 };
+            if (steps != 0.0) {
+                f32 factor = if (steps > 0.0) { 1.25 } else { 0.8 };
                 s.speed = (s.speed * factor).max(0.25).min(500.0);
                 world.get_mut<GLT::game::spectator>(e).speed = s.speed;
             }
-            if (a.look.x == 0.0 && a.look.y == 0.0 && std::math::length(a.move) == 0.0) { continue; }
+            if (look.x == 0.0 && look.y == 0.0 && std::math::length(flight) == 0.0) { continue; }
             std::math::mat4x3 now = world.get<GLT::render::transform>(e).world;
             GLT::world::frame frame = GLT::world::frame_of(world, e);
 
@@ -54,14 +64,14 @@ namespace GLT::game {
             std::math::vec3 forward = std::math::normalize(frame.direction_to_world(-now.c2).to<f32>());
             mut f32 yaw = cast<f32>(std::math::atan2(-forward.x, -forward.z));
             mut f32 pitch = cast<f32>(std::math::asin(forward.y.max(-1.0).min(1.0)));
-            yaw -= a.look.x * s.look_speed;
-            pitch = (pitch - a.look.y * s.look_speed).max(-GLT::game::pitch_limit).min(GLT::game::pitch_limit);
+            yaw -= look.x * s.look_speed;
+            pitch = (pitch - look.y * s.look_speed).max(-GLT::game::pitch_limit).min(GLT::game::pitch_limit);
             std::math::quat turn = std::math::quat::from_euler(std::math::rad(pitch), std::math::rad(yaw), std::math::rad(0.0));
 
             // moving: forward and right along the view, up along the world's up
-            mut std::math::vec3 step = turn.right() * a.move.x + turn.forward() * a.move.z
-                + std::math::vec3::unit_y() * a.move.y;
-            f32 speed = if (a.fast) { s.speed * 3.0 } else { s.speed };
+            mut std::math::vec3 step = turn.right() * flight.x + turn.forward() * flight.z
+                + std::math::vec3::unit_y() * flight.y;
+            f32 speed = if (fast) { s.speed * 3.0 } else { s.speed };
             std::math::vec3 moved = if (std::math::length(step) > 0.0) { std::math::normalize(step) * speed * seconds }
                 else { std::math::vec3::zero() };
             std::math::vec3 local_step = frame.direction_to_local(moved.to<f64>());
@@ -97,7 +107,6 @@ namespace GLT::game {
             std::some(camera) => {
                 world.add(camera, GLT::input::possessed{ .player = player });
                 if (!world.has<GLT::game::spectator>(camera)) { world.add(camera, GLT::game::spectator{}); }
-                world.add(camera, GLT::game::spectator_actions{});
                 return std::some(camera);
             },
             std::none => return std::none,

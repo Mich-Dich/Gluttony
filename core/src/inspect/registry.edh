@@ -33,6 +33,43 @@ namespace GLT::inspect {
     }
 
 
+    // On a text field of a component: it names an asset of the content (a content-relative path) whose extension is one
+    // of `extensions` (split by spaces: "gterrain", "gpmesh gpgraph gterrain"). The Inspector edits it with asset_field
+    annotation(std::meta::target::field)
+    struct asset {
+
+        std::static_str                             extensions = "";
+    }
+
+
+    // What the editor's Content browser gives the asset fields, as a resource of the world the Inspector shows (without
+    // it they are plain text fields): the content folder, the item dragged from the Content browser now and where the
+    // cursor is, the item let go this frame and where (a field under it takes it and clears it), and the text typed in
+    // the open field's search
+    @std::ecs::resource
+    struct content_view {
+
+        std::filesystem::path                       root = default;
+        std::string                                 dragged = default;      // content-relative ("": none)
+        std::ui::vec2                               cursor = default;
+        std::string                                 dropped = default;      // content-relative ("": none)
+        std::ui::vec2                               dropped_at = default;
+        bool                                        taken = false;          // a field took `dropped`
+        std::string                                 search = default;
+        std::darray<std::string>                    files = default;        // read when a field's list opens
+        u64                                         files_for = 0;          // the extensions they were read for (a hash)
+    }
+
+
+    // One asset a picker offers: what is stored when it is picked (a content-relative path, a library's name such as
+    // "engine:sky") and what is shown ("": the value)
+    struct asset_choice {
+
+        std::string                                 value = default;
+        std::string                                 label = default;
+    }
+
+
     // A component type the Inspector can show
     struct component_entry {
 
@@ -42,13 +79,13 @@ namespace GLT::inspect {
         bool                                        world_only = false;     // @world_only: only the world's entity gets it
         std::string                                 label = default;
         // draws (and edits) the component of the entity: the std::ui::immediate::scope and the std::ecs::world are
-        // passed by address, so the code of any plugin can draw through it
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw;
-        // gives the entity a C made with its field defaults (the std::ecs::world by address); none when code alone
+        // passed as std::any_mut, so the code of any plugin can draw through it
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw;
+        // gives the entity a C made with its field defaults (the std::ecs::world as std::any_mut); none when code alone
         // adds and removes C (std::ecs::parent, a region's member: register_managed_component)
-        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)>> add = std::none;
+        std::option<std::fn_ptr<void(std::any_mut, std::ecs::entity)>> add = std::none;
         // takes C away from the entity
-        std::fn_ptr<void(std::raw_ptr<mut u8>, std::ecs::entity)> remove;
+        std::fn_ptr<void(std::any_mut, std::ecs::entity)> remove;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -75,6 +112,31 @@ namespace GLT::inspect {
     @std::ui::field_widget{ .for_type = GLT::world::region_id }
     std::ui::edit show_region(mut std::ui::immediate::scope& s, std::str label, mut GLT::world::region_id& value);
 
+    // THE ASSET PICKER, for every part of the engine and its tools that lets an asset be chosen: a field like a combo
+    // whose list opens with a search field on top (std::ui's search_combo). `choices` are the assets offered, `none`
+    // the empty choice listed first ("None", "(any text)"; "": there is none), and `value` what is chosen (one not
+    // among the choices, a missing file, is listed as it is). An asset dragged from the Content browser (`view`, kept
+    // by the tool: an empty one takes no drops) shows a frame while it is over the field and is taken when it is let
+    // go there and one of `extensions` (split by spaces: "gmesh", "gmat gminst") fits it; what is stored for a dropped
+    // file is the choice whose value or label is its path, else its path. `committed` and `changed` when it changed
+    std::ui::edit pick_asset(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<GLT::inspect::asset_choice> choices,
+        std::str none, mut GLT::inspect::content_view& view, std::str extensions);
+
+    // The content's files with one of `extensions` (content-relative, sorted), read again when asked for other
+    // extensions than last time (the view keeps them)
+    std::darray<std::string> content_files(mut GLT::inspect::content_view& view, std::str extensions);
+
+    // The content's files with one of `extensions` as choices of a picker
+    std::darray<GLT::inspect::asset_choice> file_choices(mut GLT::inspect::content_view& view, std::str extensions);
+
+    // An asset field (@asset): pick_asset over the content's files with one of `extensions`, "None" first, with the
+    // world's content_view (a plain text field without one). `path` is content-relative
+    std::ui::edit asset_field(mut std::ui::immediate::scope& s, mut std::ecs::world& world, std::str label, mut std::string& path,
+        std::str extensions);
+
+    // Whether the content path `path` ends with one of `extensions` (split by spaces)
+    bool fits_extensions(std::str path, std::str extensions);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // Makes C shown in the Inspector, its fields edited by reflection. Call it with the code that owns C (a plugin in
@@ -85,7 +147,7 @@ namespace GLT::inspect {
     // Makes C shown in the Inspector, drawn by `draw`
     template<type C>
     void register_component_with(mut GLT::inspect::registry& registry,
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw);
 
     // Makes C shown in the Inspector like register_component, but code alone adds and removes it: the Inspector
     // offers neither (std::ecs::parent and children follow set_parent, a region's member follows the world plugin)
@@ -95,13 +157,12 @@ namespace GLT::inspect {
     // Makes C shown in the Inspector, drawn by `draw`, added and removed by code alone
     template<type C>
     void register_managed_component_with(mut GLT::inspect::registry& registry,
-        std::fn_ptr<std::ui::edit(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::ecs::entity)> draw);
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut, std::ecs::entity)> draw);
 
     // CLASS DECLARATION ===============================================================================================
 
     // The component types tools can show, in the order they were registered
     class registry {
-    public:
 
         static GLT::inspect::registry make();
 

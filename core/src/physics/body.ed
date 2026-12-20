@@ -55,9 +55,9 @@ namespace GLT::physics {
 
         if (!world.has_resource<GLT::physics::step_hooks>()) { world.set_resource(GLT::physics::step_hooks{}); }
         mut GLT::physics::step_hooks& all = world.resource_mut<GLT::physics::step_hooks>();
-        for (usize i : 0..all.hooks.length()) {
-            if (all.hooks[i].name.as_str() == name) {
-                all.hooks[i].hook = move hook;
+        for (mut GLT::physics::named_hook& entry : all.hooks.as_mut_span()) {
+            if (entry.name.as_str() == name) {
+                entry.hook = move hook;
                 return;
             }
         }
@@ -71,7 +71,7 @@ namespace GLT::physics {
         mut GLT::physics::step_hooks& all = world.resource_mut<GLT::physics::step_hooks>();
         for (usize i : 0..all.hooks.length()) {
             if (all.hooks[i].name.as_str() == name) {
-                _ = all.hooks.remove(i);
+                all.hooks.remove(i);
                 return true;
             }
         }

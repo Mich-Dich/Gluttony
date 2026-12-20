@@ -265,9 +265,9 @@ namespace GLT::editor {
         void open(std::filesystem::path folder) mut {
 
             if (folder.as_str() == current.as_str()) { return; }
-            while (history.length() > history_at + 1) { _ = history.pop(); }
+            while (history.length() > history_at + 1) { history.pop(); }
             history.push(folder.clone());
-            if (history.length() > 48) { _ = history.remove(0); }
+            if (history.length() > 48) { history.remove(0); }
             history_at = history.length() - 1;
             current = move folder;
             items = GLT::editor::read_dir(current, 0, false);
@@ -345,10 +345,8 @@ namespace GLT::editor {
 
         bool is_expanded(std::str folder) {
 
-            for (std::string& e : expanded) {
-                if (e.as_str() == folder) { return true; }
-            }
-            return false;
+            return expanded.any([&folder](std::string& e) { return e.as_str() == folder; });
+
         }
 
 
@@ -356,7 +354,7 @@ namespace GLT::editor {
 
             for (usize i : 0..expanded.length()) {
                 if (expanded[i].as_str() == folder) {
-                    _ = expanded.remove(i);
+                    expanded.remove(i);
                     return;
                 }
             }
@@ -377,6 +375,24 @@ namespace GLT::editor {
                 if (i + 1 == above.length()) { break; }
                 if (!is_expanded(above[i].as_str())) { expanded.push(std::string::from(above[i].as_str())); }
             }
+        }
+
+
+        void refresh_view(std::ui::vec2 cursor, f64 clock) mut {
+
+            if (view.taken) {
+                dropped = std::string{};
+                view.taken = false;
+            }
+            if (view.root.as_str() != root.as_str()) {
+                view.root = root.clone();
+                view.files_for = 0;
+            }
+            view.dragged = if (dragging) { relative(dragged.as_str()) } else { std::string{} };
+            view.cursor = cursor;
+            bool fresh = !dropped.is_empty() && clock - dropped_clock < 0.25;
+            view.dropped = if (fresh) { dropped.clone() } else { std::string{} };
+            view.dropped_at = dropped_at;
         }
 
 

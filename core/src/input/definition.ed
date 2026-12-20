@@ -1,0 +1,624 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A `key = value;` of a block, the value as written (quotes kept)
+    private struct block_entry {
+
+        std::string                                 key = default;
+        std::string                                 value = default;
+        u32                                         line = 0;
+    }
+
+
+    // A block of an input file: `word "label" { entries }`
+    private struct block {
+
+        std::string                                 word = default;
+        std::string                                 label = default;
+        u32                                         line = 0;
+        std::darray<GLT::input::block_entry>        entries = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private bool is_space(u8 c) { return c == 32 || c == 9 || c == 10 || c == 13; }
+
+
+    private bool is_word(u8 c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95; }
+
+
+    private GLT::input::input_problem problem_at(u32 line, std::str message) {
+
+        return GLT::input::input_problem{ .line = line, .message = std::string::from(message) };
+    }
+
+
+    // The blocks of an input file
+    private std::result<std::darray<GLT::input::block>, GLT::input::input_problem> read_blocks(std::str text) {
+
+        mut std::darray<GLT::input::block> out = default;
+        mut usize i = 0;
+        mut u32 line = 1;
+        usize n = text.length();
+        // skips spaces and // comments, counting lines
+        mut bool in_block = false;
+        mut GLT::input::block current = default;
+        while (i < n) {
+            u8 c = text.byte(i);
+            if (c == 10) {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            if (GLT::input::is_space(c)) {
+                i += 1;
+                continue;
+            }
+            if (c == 47 && i + 1 < n && text.byte(i + 1) == 47) {
+                while (i < n && text.byte(i) != 10) { i += 1; }
+                continue;
+            }
+            if (!in_block) {
+                // `word ["label" | name] {`
+                if (!GLT::input::is_word(c)) { return std::error(GLT::input::problem_at(line, "a block starts with a word (input_action, mapping_context, map)")); }
+                usize from = i;
+                while (i < n && GLT::input::is_word(text.byte(i))) { i += 1; }
+                current = GLT::input::block{ .word = std::string::from(text.slice(from, i)), .line = line };
+                while (i < n && GLT::input::is_space(text.byte(i)) && text.byte(i) != 10) { i += 1; }
+                if (i < n && text.byte(i) == 34) {
+                    usize start = i;
+                    i += 1;
+                    while (i < n && text.byte(i) != 34) {
+                        if (text.byte(i) == 92) { i += 1; }
+                        i += 1;
+                    }
+                    if (i >= n) { return std::error(GLT::input::problem_at(line, "a label's quote isn't closed")); }
+                    i += 1;
+                    current.label = GLT::input::unquoted(text.slice(start, i));
+                }
+                while (i < n && GLT::input::is_space(text.byte(i)) && text.byte(i) != 10) { i += 1; }
+                if (i >= n || text.byte(i) != 123) { return std::error(GLT::input::problem_at(line, std::format(f"'{current.word.as_str()}' isn't followed by {{").as_str())); }
+                i += 1;
+                in_block = true;
+                continue;
+            }
+            if (c == 125) {
+                out.push(move current);
+                current = GLT::input::block{};
+                in_block = false;
+                i += 1;
+                continue;
+            }
+            // `key = value;`: the value runs to a ; outside quotes and parentheses
+            if (!GLT::input::is_word(c)) { return std::error(GLT::input::problem_at(line, "a setting starts with its name")); }
+            usize from = i;
+            while (i < n && GLT::input::is_word(text.byte(i))) { i += 1; }
+            std::string key = std::string::from(text.slice(from, i));
+            u32 key_line = line;
+            while (i < n && GLT::input::is_space(text.byte(i))) {
+                if (text.byte(i) == 10) { line += 1; }
+                i += 1;
+            }
+            if (i >= n || text.byte(i) != 61) { return std::error(GLT::input::problem_at(line, std::format(f"'{key.as_str()}' isn't followed by =").as_str())); }
+            i += 1;
+            usize value_from = i;
+            mut i32 depth = 0;
+            mut bool quoted = false;
+            while (i < n) {
+                u8 v = text.byte(i);
+                if (v == 10) { line += 1; }
+                if (quoted) {
+                    if (v == 92) { i += 1; }
+                    else if (v == 34) { quoted = false; }
+                } else if (v == 34) { quoted = true; }
+                else if (v == 40) { depth += 1; }
+                else if (v == 41) { depth -= 1; }
+                else if (v == 59 && depth == 0) { break; }
+                i += 1;
+            }
+            if (i >= n) { return std::error(GLT::input::problem_at(key_line, std::format(f"'{key.as_str()}' has no ; at its end").as_str())); }
+            current.entries.push(GLT::input::block_entry{ .key = move key, .value = std::string::from(text.slice(value_from, i).trim()), .line = key_line });
+            i += 1;
+        }
+        if (in_block) { return std::error(GLT::input::problem_at(line, std::format(f"'{current.word.as_str()}' isn't closed with }}").as_str())); }
+        return std::ok(move out);
+    }
+
+
+    // A value without its quotes and escapes (a value without quotes as it is)
+    private std::string unquoted(std::str text) {
+
+        std::str t = text.trim();
+        if (t.length() < 2 || t.byte(0) != 34 || t.byte(t.length() - 1) != 34) { return std::string::from(t); }
+        mut std::string out = default;
+        mut usize i = 1;
+        while (i + 1 < t.length()) {
+            if (t.byte(i) == 92 && i + 2 < t.length()) { i += 1; }
+            out.push_str(t.slice(i, i + 1));
+            i += 1;
+        }
+        return out;
+    }
+
+
+    private std::string quoted(std::str text) {
+
+        mut std::string out = std::string::from("\"");
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c == 34 || c == 92) { out.push_str("\\"); }
+            out.push_str(text.slice(i, i + 1));
+        }
+        out.push_str("\"");
+        return out;
+    }
+
+
+    private std::option<bool> truth_of(std::str text) {
+
+        if (text == "true") { return std::some(true); }
+        if (text == "false") { return std::some(false); }
+        return std::none;
+    }
+
+
+    // The parts of `text` split at commas outside quotes and parentheses
+    private std::darray<std::string> split_args(std::str text) {
+
+        mut std::darray<std::string> out = default;
+        mut usize from = 0;
+        mut i32 depth = 0;
+        mut bool quoted = false;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (quoted) {
+                if (c == 34) { quoted = false; }
+            } else if (c == 34) { quoted = true; }
+            else if (c == 40) { depth += 1; }
+            else if (c == 41) { depth -= 1; }
+            else if (c == 44 && depth == 0) {
+                out.push(std::string::from(text.slice(from, i).trim()));
+                from = i + 1;
+            }
+        }
+        std::str last = text.slice(from, text.length()).trim();
+        if (!last.is_empty()) { out.push(std::string::from(last)); }
+        return out;
+    }
+
+
+    private std::darray<GLT::input::step_param> params_of(std::span<GLT::input::step_param> given) {
+
+        mut std::darray<GLT::input::step_param> out = default;
+        for (GLT::input::step_param& p : given) { out.push(p); }
+        return out;
+    }
+
+
+    // Whether `value` fits parameter `p` (what is wrong otherwise)
+    private std::option<std::string> check_arg(GLT::input::step_param& p, std::str value) {
+
+        std::str v = value.trim();
+        if (p.value_type == "f32") {
+            if (v.parse<f32>().is_none()) { return std::some(std::format(f"{p.name} = {v}: a number")); }
+        } else if (p.value_type == "bool") {
+            if (GLT::input::truth_of(v).is_none()) { return std::some(std::format(f"{p.name} = {v}: true or false")); }
+        } else if (p.value_type == "choice") {
+            mut bool found = false;
+            for (std::str c : p.choices.split(' ')) { if (c == v) { found = true; } }
+            if (!found) { return std::some(std::format(f"{p.name} = {v}: one of {p.choices}")); }
+        }
+        return std::none;
+    }
+
+
+    private std::string steps_text(std::span<GLT::input::input_step> steps, std::str key) {
+
+        mut std::string out = default;
+        for (GLT::input::input_step& s : steps) {
+            out.push_str(std::format(f"    {key} = {GLT::input::step_text(s).as_str()};\n").as_str());
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::darray<GLT::input::step_kind> modifier_kinds() {
+
+        mut std::darray<GLT::input::step_kind> out = default;
+        std::array<GLT::input::step_param, 3> axes = [
+            GLT::input::step_param{ .name = "x", .value_type = "bool", .text = "true", .tooltip = "Turn x around" },
+            GLT::input::step_param{ .name = "y", .value_type = "bool", .text = "true", .tooltip = "Turn y around" },
+            GLT::input::step_param{ .name = "z", .value_type = "bool", .text = "true", .tooltip = "Turn z around" }];
+        out.push(GLT::input::step_kind{ .name = "negate", .title = "Negate", .description = "Turns the value's axes around (S moving back)",
+            .params = GLT::input::params_of(axes.as_span()) });
+        std::array<GLT::input::step_param, 1> order = [
+            GLT::input::step_param{ .name = "order", .value_type = "choice", .text = "yxz", .choices = "yxz zyx xzy yzx zxy",
+                .tooltip = "Which axis each axis takes: yxz puts x on y (a key moving forward on a 2D action)" }];
+        out.push(GLT::input::step_kind{ .name = "swizzle", .title = "Swizzle", .description = "Swaps the value's axes",
+            .params = GLT::input::params_of(order.as_span()) });
+        std::array<GLT::input::step_param, 3> factors = [
+            GLT::input::step_param{ .name = "x", .text = "1", .tooltip = "x times this" },
+            GLT::input::step_param{ .name = "y", .text = "1", .tooltip = "y times this" },
+            GLT::input::step_param{ .name = "z", .text = "1", .tooltip = "z times this" }];
+        out.push(GLT::input::step_kind{ .name = "scale", .title = "Scale", .description = "Multiplies each axis (a sensitivity)",
+            .params = GLT::input::params_of(factors.as_span()) });
+        std::array<GLT::input::step_param, 3> zone = [
+            GLT::input::step_param{ .name = "lower", .text = "0.2", .tooltip = "Below this the value is 0" },
+            GLT::input::step_param{ .name = "upper", .text = "1", .tooltip = "Above this the value is 1" },
+            GLT::input::step_param{ .name = "kind", .value_type = "choice", .text = "radial", .choices = "radial axial",
+                .tooltip = "radial: on the vector's length; axial: on each axis" }];
+        out.push(GLT::input::step_kind{ .name = "dead_zone", .title = "Dead zone", .description = "Ignores small values, stretches the rest to 0..1",
+            .params = GLT::input::params_of(zone.as_span()) });
+        return out;
+    }
+
+
+    std::darray<GLT::input::step_kind> trigger_kinds() {
+
+        GLT::input::step_param actuation = GLT::input::step_param{ .name = "actuation", .text = "0.5",
+            .tooltip = "How far from 0 the value has to be to count as pressed" };
+        mut std::darray<GLT::input::step_kind> out = default;
+        std::array<GLT::input::step_param, 1> plain = [actuation];
+        out.push(GLT::input::step_kind{ .name = "down", .title = "Down", .description = "Triggered every pass while it is pressed (the default)",
+            .params = GLT::input::params_of(plain.as_span()) });
+        out.push(GLT::input::step_kind{ .name = "pressed", .title = "Pressed", .description = "Triggered once, when it is pressed",
+            .params = GLT::input::params_of(plain.as_span()) });
+        out.push(GLT::input::step_kind{ .name = "released", .title = "Released", .description = "Ongoing while it is pressed, triggered when it is let go",
+            .params = GLT::input::params_of(plain.as_span()) });
+        std::array<GLT::input::step_param, 3> hold = [actuation,
+            GLT::input::step_param{ .name = "seconds", .text = "0.5", .tooltip = "How long it has to be held" },
+            GLT::input::step_param{ .name = "once", .value_type = "bool", .text = "false", .tooltip = "Triggered once only, not every pass after" }];
+        out.push(GLT::input::step_kind{ .name = "hold", .title = "Hold", .description = "Ongoing while held, triggered once held long enough",
+            .params = GLT::input::params_of(hold.as_span()) });
+        std::array<GLT::input::step_param, 2> hold_release = [actuation,
+            GLT::input::step_param{ .name = "seconds", .text = "0.5", .tooltip = "How long it has to be held" }];
+        out.push(GLT::input::step_kind{ .name = "hold_release", .title = "Hold and release",
+            .description = "Triggered when let go after being held long enough", .params = GLT::input::params_of(hold_release.as_span()) });
+        std::array<GLT::input::step_param, 2> tap = [actuation,
+            GLT::input::step_param{ .name = "seconds", .text = "0.2", .tooltip = "At most this long between pressing and letting go" }];
+        out.push(GLT::input::step_kind{ .name = "tap", .title = "Tap", .description = "Triggered when let go quickly; canceled when held too long",
+            .params = GLT::input::params_of(tap.as_span()) });
+        std::array<GLT::input::step_param, 4> pulse = [actuation,
+            GLT::input::step_param{ .name = "interval", .text = "0.5", .tooltip = "Seconds between pulses" },
+            GLT::input::step_param{ .name = "first", .value_type = "bool", .text = "true", .tooltip = "A pulse right when it is pressed" },
+            GLT::input::step_param{ .name = "limit", .text = "0", .tooltip = "At most this many pulses (0: no limit)" }];
+        out.push(GLT::input::step_kind{ .name = "pulse", .title = "Pulse", .description = "Triggered again and again while held",
+            .params = GLT::input::params_of(pulse.as_span()) });
+        std::array<GLT::input::step_param, 1> chord = [
+            GLT::input::step_param{ .name = "action", .value_type = "action", .tooltip = "The action that has to be triggered as well (a .gaction)" }];
+        out.push(GLT::input::step_kind{ .name = "chord", .title = "Chord", .description = "Only while another action is triggered too (Shift + key)",
+            .params = GLT::input::params_of(chord.as_span()), .implicit = true });
+        return out;
+    }
+
+
+    std::option<GLT::input::step_kind> modifier_kind(std::str name) {
+
+        for (GLT::input::step_kind& k : GLT::input::modifier_kinds()) { if (k.name == name) { return std::some(k.clone()); } }
+        return std::none;
+    }
+
+
+    std::option<GLT::input::step_kind> trigger_kind(std::str name) {
+
+        for (GLT::input::step_kind& k : GLT::input::trigger_kinds()) { if (k.name == name) { return std::some(k.clone()); } }
+        return std::none;
+    }
+
+
+    std::result<GLT::input::input_step, std::string> parse_step(std::str text, bool trigger) {
+
+        std::str t = text.trim();
+        usize open = t.find("(").value_or(t.length());
+        std::str name = t.slice(0, open).trim();
+        GLT::input::step_kind kind = match (if (trigger) { GLT::input::trigger_kind(name) } else { GLT::input::modifier_kind(name) }) {
+            std::some(k) => k.clone(),
+            std::none => {
+                std::darray<GLT::input::step_kind> kinds = if (trigger) { GLT::input::trigger_kinds() } else { GLT::input::modifier_kinds() };
+                mut std::string names = default;
+                for (GLT::input::step_kind& k : kinds) {
+                    if (!names.is_empty()) { names.push_str(", "); }
+                    names.push_str(k.name);
+                }
+                std::str what = if (trigger) { "trigger" } else { "modifier" };
+                return std::error(std::format(f"'{name}' is no {what} ({names.as_str()})"));
+            },
+        };
+        mut GLT::input::input_step out = GLT::input::input_step{ .kind = std::string::from(name) };
+        if (open < t.length()) {
+            if (!t.ends_with(")")) { return std::error(std::format(f"{t}: the ( isn't closed")); }
+            for (std::string& part : GLT::input::split_args(t.slice(open + 1, t.length() - 1))) {
+                usize eq = match (part.as_str().find("=")) {
+                    std::some(at) => at,
+                    std::none => return std::error(std::format(f"{part.as_str()}: a setting is name = value")),
+                };
+                std::str key = part.as_str().slice(0, eq).trim();
+                std::string value = GLT::input::unquoted(part.as_str().slice(eq + 1, part.length()));
+                mut bool known = false;
+                for (GLT::input::step_param& p : kind.params) {
+                    if (p.name != key) { continue; }
+                    known = true;
+                    match (GLT::input::check_arg(p, value.as_str())) {
+                        std::some(why) => return std::error(why.clone()),
+                        std::none => {},
+                    }
+                }
+                if (!known) { return std::error(std::format(f"{name} has no setting '{key}'")); }
+                out.args.push(GLT::input::step_arg{ .name = std::string::from(key), .text = move value });
+            }
+        }
+        return std::ok(move out);
+    }
+
+
+    std::string step_text(GLT::input::input_step& step) {
+
+        if (step.args.is_empty()) { return step.kind.clone(); }
+        mut std::string out = std::format(f"{step.kind.as_str()}(");
+        for (usize i : 0..step.args.length()) {
+            if (i > 0) { out.push_str(", "); }
+            GLT::input::step_arg& a = step.args[i];
+            // texts that aren't single words (a content path) in quotes
+            mut bool plain = !a.text.is_empty();
+            for (usize k : 0..a.text.length()) {
+                u8 c = a.text.as_str().byte(k);
+                if (!GLT::input::is_word(c) && c != 46 && c != 45) { plain = false; }
+            }
+            std::string value = if (plain) { a.text.clone() } else { GLT::input::quoted(a.text.as_str()) };
+            out.push_str(std::format(f"{a.name.as_str()} = {value.as_str()}").as_str());
+        }
+        out.push_str(")");
+        return out;
+    }
+
+
+    std::result<GLT::input::source, std::string> source_of(std::str name) {
+
+        // the mouse's axes and the wheel by their names (keys and buttons are named below)
+        match (std::meta::from_name<GLT::input::source_kind>(name)) {
+            std::some(kind) => {
+                if (kind != GLT::input::source_kind::key && kind != GLT::input::source_kind::button) {
+                    return std::ok(GLT::input::source{ .kind = kind });
+                }
+            },
+            std::none => {},
+        }
+        if (name.starts_with("mouse_")) {
+            match (std::meta::from_name<std::windowing::mouse_button>(name.slice(6, name.length()))) {
+                std::some(b) => return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::button, .code = cast<u8>(b) }),
+                std::none => return std::error(std::format(f"'{name}' is no mouse button")),
+            }
+        }
+        match (std::meta::from_name<std::windowing::key>(name)) {
+            std::some(k) => return std::ok(GLT::input::source{ .kind = GLT::input::source_kind::key, .code = cast<u8>(k) }),
+            std::none => return std::error(std::format(f"'{name}' is no key (std::windowing::key's names: w, space, left_shift, ...)")),
+        }
+    }
+
+
+    std::string source_name(GLT::input::source s) {
+
+        match (s.kind) {
+            GLT::input::source_kind::key => {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+                    if (cast<u8>(a.make()) == s.code) { return std::string::from(a.name); }
+                }
+                return std::string::from("?");
+            },
+            GLT::input::source_kind::button => {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+                    if (cast<u8>(a.make()) == s.code) { return std::format(f"mouse_{a.name}"); }
+                }
+                return std::string::from("mouse_?");
+            },
+            _ => return std::string::from(std::meta::name_of(s.kind)),
+        }
+    }
+
+
+    std::darray<GLT::input::source> all_sources() {
+
+        mut std::darray<GLT::input::source> out = default;
+        for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+            out.push(GLT::input::source{ .kind = GLT::input::source_kind::key, .code = cast<u8>(a.make()) });
+        }
+        for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+            out.push(GLT::input::source{ .kind = GLT::input::source_kind::button, .code = cast<u8>(a.make()) });
+        }
+        out.push(GLT::input::source{ .kind = GLT::input::source_kind::mouse_x });
+        out.push(GLT::input::source{ .kind = GLT::input::source_kind::mouse_y });
+        out.push(GLT::input::source{ .kind = GLT::input::source_kind::mouse_delta });
+        out.push(GLT::input::source{ .kind = GLT::input::source_kind::wheel });
+        return out;
+    }
+
+
+    std::result<GLT::input::input_action, GLT::input::input_problem> parse_action(std::str text) {
+
+        std::darray<GLT::input::block> blocks = GLT::input::read_blocks(text)?;
+        mut GLT::input::input_action out = default;
+        mut bool seen = false;
+        for (GLT::input::block& b : blocks) {
+            if (b.word.as_str() != "input_action") { return std::error(GLT::input::problem_at(b.line, std::format(f"'{b.word.as_str()}': an input action file has one input_action block").as_str())); }
+            if (seen) { return std::error(GLT::input::problem_at(b.line, "a second input_action block")); }
+            seen = true;
+            for (GLT::input::block_entry& e : b.entries) {
+                std::str k = e.key.as_str();
+                std::string v = GLT::input::unquoted(e.value.as_str());
+                if (k == "description") { out.description = move v; }
+                else if (k == "value") {
+                    out.value = match (std::meta::from_name<GLT::input::value_type>(v.as_str())) {
+                        std::some(t) => t,
+                        std::none => return std::error(GLT::input::problem_at(e.line, "value = digital, axis1, axis2 or axis3")),
+                    };
+                } else if (k == "accumulate") {
+                    out.accumulate = match (std::meta::from_name<GLT::input::accumulation>(v.as_str())) {
+                        std::some(t) => t,
+                        std::none => return std::error(GLT::input::problem_at(e.line, "accumulate = highest or add")),
+                    };
+                } else if (k == "consume") {
+                    out.consume = match (GLT::input::truth_of(v.as_str())) {
+                        std::some(t) => t,
+                        std::none => return std::error(GLT::input::problem_at(e.line, "consume = true or false")),
+                    };
+                } else if (k == "modifier" || k == "trigger") {
+                    match (GLT::input::parse_step(e.value.as_str(), k == "trigger")) {
+                        std::ok(s) => if (k == "trigger") { out.triggers.push(move s); } else { out.modifiers.push(move s); },
+                        std::error(why) => return std::error(GLT::input::problem_at(e.line, why.as_str())),
+                    }
+                } else {
+                    return std::error(GLT::input::problem_at(e.line, std::format(f"input_action has no setting '{k}'").as_str()));
+                }
+            }
+        }
+        if (!seen) { return std::error(GLT::input::problem_at(1, "no input_action block")); }
+        return std::ok(move out);
+    }
+
+
+    std::string write_action(GLT::input::input_action& action) {
+
+        mut std::string out = default;
+        if (!action.description.is_empty()) { out.push_str(std::format(f"// {action.description.as_str()}\n").as_str()); }
+        out.push_str("input_action {\n");
+        out.push_str(std::format(f"    value = {std::meta::name_of(action.value)};\n").as_str());
+        out.push_str(std::format(f"    accumulate = {std::meta::name_of(action.accumulate)};\n").as_str());
+        std::str consume = if (action.consume) { "true" } else { "false" };
+        out.push_str(std::format(f"    consume = {consume};\n").as_str());
+        if (!action.description.is_empty()) {
+            out.push_str(std::format(f"    description = {GLT::input::quoted(action.description.as_str()).as_str()};\n").as_str());
+        }
+        out.push_str(GLT::input::steps_text(action.modifiers.as_span(), "modifier").as_str());
+        out.push_str(GLT::input::steps_text(action.triggers.as_span(), "trigger").as_str());
+        out.push_str("}\n");
+        return out;
+    }
+
+
+    std::result<GLT::input::mapping_context, GLT::input::input_problem> parse_mapping(std::str text) {
+
+        std::darray<GLT::input::block> blocks = GLT::input::read_blocks(text)?;
+        mut GLT::input::mapping_context out = default;
+        for (GLT::input::block& b : blocks) {
+            if (b.word.as_str() == "mapping_context") {
+                for (GLT::input::block_entry& e : b.entries) {
+                    if (e.key.as_str() == "description") { out.description = GLT::input::unquoted(e.value.as_str()); }
+                    else { return std::error(GLT::input::problem_at(e.line, std::format(f"mapping_context has no setting '{e.key.as_str()}'").as_str())); }
+                }
+                continue;
+            }
+            if (b.word.as_str() != "map") {
+                return std::error(GLT::input::problem_at(b.line, std::format(f"'{b.word.as_str()}': a mapping file has a mapping_context block and map blocks").as_str()));
+            }
+            mut GLT::input::key_mapping m = GLT::input::key_mapping{ .name = b.label.clone() };
+            mut bool has_key = false;
+            for (GLT::input::block_entry& e : b.entries) {
+                std::str k = e.key.as_str();
+                if (k == "key") {
+                    m.key = match (GLT::input::source_of(GLT::input::unquoted(e.value.as_str()).as_str())) {
+                        std::ok(s) => s,
+                        std::error(why) => return std::error(GLT::input::problem_at(e.line, why.as_str())),
+                    };
+                    has_key = true;
+                } else if (k == "action") { m.action = GLT::input::unquoted(e.value.as_str()); }
+                else if (k == "modifier" || k == "trigger") {
+                    match (GLT::input::parse_step(e.value.as_str(), k == "trigger")) {
+                        std::ok(s) => if (k == "trigger") { m.triggers.push(move s); } else { m.modifiers.push(move s); },
+                        std::error(why) => return std::error(GLT::input::problem_at(e.line, why.as_str())),
+                    }
+                } else {
+                    return std::error(GLT::input::problem_at(e.line, std::format(f"map has no setting '{k}'").as_str()));
+                }
+            }
+            if (!has_key) { return std::error(GLT::input::problem_at(b.line, "a map without a key")); }
+            if (m.action.is_empty()) { return std::error(GLT::input::problem_at(b.line, "a map without an action")); }
+            out.mappings.push(move m);
+        }
+        return std::ok(move out);
+    }
+
+
+    std::string write_mapping(GLT::input::mapping_context& context) {
+
+        mut std::string out = default;
+        if (!context.description.is_empty()) { out.push_str(std::format(f"// {context.description.as_str()}\n").as_str()); }
+        out.push_str("mapping_context {\n");
+        if (!context.description.is_empty()) {
+            out.push_str(std::format(f"    description = {GLT::input::quoted(context.description.as_str()).as_str()};\n").as_str());
+        }
+        out.push_str("}\n");
+        for (GLT::input::key_mapping& m : context.mappings) {
+            if (m.name.is_empty()) { out.push_str("map {\n"); }
+            else { out.push_str(std::format(f"map {GLT::input::quoted(m.name.as_str()).as_str()} {{\n").as_str()); }
+            out.push_str(std::format(f"    key = {GLT::input::source_name(m.key).as_str()};\n").as_str());
+            out.push_str(std::format(f"    action = {GLT::input::quoted(m.action.as_str()).as_str()};\n").as_str());
+            out.push_str(GLT::input::steps_text(m.modifiers.as_span(), "modifier").as_str());
+            out.push_str(GLT::input::steps_text(m.triggers.as_span(), "trigger").as_str());
+            out.push_str("}\n");
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct input_step {
+
+        f32 number(std::str name, f32 fallback) {
+
+            for (GLT::input::step_arg& a : args) {
+                if (a.name.as_str() != name) { continue; }
+                match (a.text.as_str().parse<f32>()) {
+                    std::some(v) => return v,
+                    std::none => {},
+                }
+                return match (GLT::input::truth_of(a.text.as_str())) {
+                    std::some(t) => if (t) { 1.0 } else { 0.0 },
+                    std::none => fallback,
+                };
+            }
+            return fallback;
+        }
+
+
+        std::string text(std::str name, std::str fallback) {
+
+            for (GLT::input::step_arg& a : args) { if (a.name.as_str() == name) { return a.text.clone(); } }
+            return std::string::from(fallback);
+        }
+
+
+        void set(std::str name, std::str value) mut {
+
+            for (mut GLT::input::step_arg& a : args) {
+                if (a.name.as_str() == name) {
+                    a.text = std::string::from(value);
+                    return;
+                }
+            }
+            args.push(GLT::input::step_arg{ .name = std::string::from(name), .text = std::string::from(value) });
+        }
+    }
+
+}

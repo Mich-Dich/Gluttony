@@ -105,7 +105,6 @@ namespace GLT::platform {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class window_system {
-    public:
 
         static GLT::platform::window_system make(mut std::event::router& events, bool connect) {
 
@@ -530,7 +529,6 @@ namespace GLT::platform {
             close_all();
         }
 
-    private:
 
         std::option<std::windowing::system>                 sys;                // none: headless; destroyed after the windows
         std::darray<GLT::platform::slot>                    slots = default;

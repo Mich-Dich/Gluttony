@@ -97,7 +97,6 @@ namespace space_sky {
 
     @std::plugin_entry
     class space_sky_entry : GLT::api::module {
-    public:
 
         static space_sky_entry make() { return space_sky_entry{}; }
 
@@ -198,18 +197,17 @@ namespace space_sky {
                 std::none => {},
             }
             if (wanted.is_none() && ctx.world.has_resource<GLT::render::sky_cubemap>()) {
-                _ = ctx.world.take_resource<GLT::render::sky_cubemap>();
+                ctx.world.take_resource<GLT::render::sky_cubemap>();
             }
         }
 
 
         void on_session_end(mut GLT::api::session_context& ctx) mut override {
 
-            _ = ctx.world.take_resource<space_sky::painter>();
-            _ = ctx.world.take_resource<GLT::render::sky_cubemap>();
+            ctx.world.take_resource<space_sky::painter>();
+            ctx.world.take_resource<GLT::render::sky_cubemap>();
         }
 
-    private:
         bool                                                            verbose = false;    // GLT_SPACE_SKY_VERBOSE=1
         bool                                                            always = false;     // GLT_SPACE_SKY=1
         u64                                                             serial = 0;         // the pictures made, for their versions

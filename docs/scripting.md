@@ -55,6 +55,63 @@ Fields:
 - persist (`@GLT::script::persist`, `GLT_FLAG_PERSIST`, `GLT_PERSIST`): kept when the game code is reloaded.
 - every other field starts from the class's defaults after a reload.
 
+## Script graphs
+
+Script graphs (`.gscript`, visual scripting: `docs/roadmap/visual_scripting.md`) run on entities with a `script_graph`
+component. While a graph is edited it is interpreted; the editor also writes it as Edax into `code/src/graph/` (before
+every build and when the graph is saved), and once the game code is built the engine runs that code for as long as the
+graph's file is the text it was written from. Those files start with "// Written by the editor from the script graph"
+and are written again every time: change the graph, not them.
+
+The events: **On start** (once), **On update** (every pass, its seconds), **On physics step** (before every fixed step
+of the physics, its seconds: forces pushed there act all through the step) and **On input action** (below). Besides
+the flow nodes, the nodes work on entities (Self, Find child, Find entity: the first of the world with a name, Spawn prefab: an
+instance of a prefab where a marker entity is or at a position, Get position, Set position, Get axes: an entity's own
+x, y and z in the world), meshes (Set procedural mesh: a recipe and its parameters' values; Get procedural mesh: an
+entity's recipe, whether its mesh is built, the value it sets for a parameter), physics (Set rigid body, Add force at a
+point or the center of mass in the world's or the entity's axes, Add torque, Get velocity, Water depth at a point,
+Float on water: the entity floats as a box of sensors), the camera (Orbit camera: the player-orbited camera booms below
+an entity, turned by a look action and zoomed by the wheel) and sound (Play sound). Inside On physics step the physics
+nodes read the bodies as they are before the step; elsewhere they read them as the last pass left them and a force
+pushes during the next step only.
+
+## Input
+
+What a player can do are input actions, as Unreal's enhanced input has them (`core/src/input/definition.edh` and
+`runtime.edh`):
+
+- An **input action** (`.gaction`, Content › New › Input action) is a value: digital (a button), axis1, axis2 or axis3.
+  It says how its mappings combine (the highest on each axis, or their sum), whether it takes its keys from contexts
+  of lower priority, and has modifiers and triggers of its own.
+- A **mapping context** (`.gmapping`, Content › New › Mapping context) maps keys, mouse buttons, the mouse's movement
+  and the wheel to actions. Each mapping has modifiers (negate, swizzle, scale, dead zone) that shape what its key
+  gives, and triggers (down, pressed, released, hold, hold and release, tap, pulse, chord) that say when the action
+  fires. A mapping with a name is the player's to rebind (Settings › Game input, saved to `config/input.cfg`).
+- One action can take several keys, each pushing it its own way: a 2D *Move* action gets W (+Y), S (-Y), A (-X) and
+  D (+X), and its value is the sum of the directions held. The direction is the mapping's leading modifiers (swizzle
+  yxz puts a key on y, negate turns it around), which the editor sets for you.
+- Double-click either file in Content to edit it in its docked window: a context shows each action as a card with its
+  keys and their directions, and adds the W A S D or arrow keys to an action at once.
+- A player has the contexts a script turned on, each with a priority. Every pass the engine works out each player's
+  actions: their value, their state (none, ongoing, triggered) and what happened: started, ongoing, triggered,
+  completed, canceled.
+
+In a script graph (category Input): **Possess** makes a local player control the entity, **Add mapping context** /
+**Remove mapping context** turn a context on or off for the player controlling an entity, **On input action** runs a
+line for each of the five things that can happen to an action (its outputs: the value, the seconds since it started,
+the seconds it has been triggered), and **Get input action** reads an action's value now. In Edax:
+
+```edax
+u32 who = GLT::input::player_of(ctx.world, ctx.self).value_or(0);
+mut GLT::input::players& players = ctx.world.resource_mut<GLT::input::players>();
+players.add_context(who, "input/boat.gmapping", 0);
+std::math::vec3 drive = players.value(who, "input/boat/drive.gaction");
+if (players.happened(who, "input/boat/tow.gaction", GLT::input::action_event::triggered)) { ... }
+```
+
+Every player also has the engine's camera context (`GLT::input::camera_context`, lowest priority): the spectator's and
+the chase camera's actions.
+
 ## Between scripts
 
 | What                          | Edax                                         | C                                  |

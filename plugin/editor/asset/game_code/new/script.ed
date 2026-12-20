@@ -8,7 +8,6 @@ namespace game {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class {{name}} {
-    public:
 
         void on_start(mut GLT::script::context& ctx) mut override {
 

@@ -1,0 +1,58 @@
+import std;
+import engine::world::space;
+import file::world_file;
+import region::store;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The world's region grids kept in step with its GLT::world::region_grid components: a terrain asks for a region per
+// tile, and when it asks for other ones (another terrain file, the component taken away) the regions are made again and
+// the entities of the world go to the regions they are in then
+
+namespace world_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What remaking the grids did
+    struct grid_change {
+
+        world_plugin::world_document                document = default;     // the world file's with the new grids
+        std::darray<std::string>                    gone_files = default;   // files of regions that are no more
+        usize                                       moved = 0;              // members in another region now
+        usize                                       global = 0;             // members no region holds: global now
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The grids the world's GLT::world::region_grid components ask for, as a world file has them (automatic, at the
+    // top of the region tree). One with the name of a grid `document` has by hand, one asked for twice, an empty one or
+    // one of more than 4096 cells is left out
+    std::darray<world_plugin::grid_spec> asked_grids(mut std::ecs::world& world, GLT::world::world_map& map,
+        world_plugin::world_document& document);
+
+    // Whether `a` and `b` hold the same grids (in any order; places within a millimetre)
+    bool same_grids(std::span<world_plugin::grid_spec> a, std::span<world_plugin::grid_spec> b);
+
+    // Makes `map` again with `document`'s grids by hand and `asked` (the automatic ones): every region's entities come
+    // into `world` first (what `store` kept of them, else their files in `folder`), then each member goes to its region
+    // when that is still in the same place, else to the region holding its position within `margin` (global when none
+    // does), its transform re-expressed in that region's frame. The regions with members and those whose file has to
+    // change are loaded and changed (they are saved, or kept in memory when they unload); `store` is opened for the new
+    // map. An error (the world file can't be made with them) leaves the map as it was, its regions loaded
+    std::result<world_plugin::grid_change, std::string> remake_grids(mut std::ecs::world& world, mut GLT::world::world_map& map,
+        world_plugin::world_document& document, std::span<world_plugin::grid_spec> asked, mut world_plugin::region_store& store,
+        std::filesystem::path& folder, f32 margin);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

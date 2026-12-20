@@ -39,7 +39,6 @@ namespace GLT::game {
     // pass, after every plugin's on_session_end. A session's id stays unique: an ended session's slot is used again
     // with the next generation
     class session_manager {
-    public:
 
         // The manager with the primary session (started: the plugins activated later start it)
         static GLT::game::session_manager make();

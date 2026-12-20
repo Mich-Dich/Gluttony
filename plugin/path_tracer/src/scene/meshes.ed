@@ -452,7 +452,7 @@ namespace path_tracer {
             },
             std::none => {},
         }
-        _ = s.deformed.insert(entity, move made);
+        s.deformed.insert(entity, move made);
         return std::ok(false);
     }
 
@@ -463,7 +463,7 @@ namespace path_tracer {
         for (std::map_entry<std::ecs::entity, path_tracer::deformed_mesh> e : s.deformed.entries()) {
             if (e.value.used != frame) { unused.push(e.key); }
         }
-        for (std::ecs::entity e : unused) { _ = s.deformed.remove(e); }
+        for (std::ecs::entity e : unused) { s.deformed.remove(e); }
     }
 
 
@@ -478,8 +478,8 @@ namespace path_tracer {
             .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
             .dstStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         };
-        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
-        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &before); }
+        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(read_before) };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(before)); }
 
         // vertex() over every vertex of each moved mesh
         s.table.bind(command_buffer, vk::VK_PIPELINE_BIND_POINT_COMPUTE, s.deform_layout.handle(), 0);
@@ -534,8 +534,8 @@ namespace path_tracer {
             .dstStageMask = vk::VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
             .dstAccessMask = vk::VK_ACCESS_2_SHADER_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
         };
-        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &moved };
-        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(moved) };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(dependency)); }
 
         // their structures from the moved positions: refitted, or built again every refits_before_rebuild frames (each
         // its own scratch: side by side)
@@ -716,7 +716,7 @@ namespace path_tracer {
             for (std::map_entry<u64, path_tracer::emitter_cache> e : s.emitter_caches.entries()) {
                 if (e.value.used + path_tracer::texture_idle_frames < frame) { idle.push(e.key); }
             }
-            for (u64 key : idle) { _ = s.emitter_caches.remove(key); }
+            for (u64 key : idle) { s.emitter_caches.remove(key); }
         }
         if (s.emission_jobs.is_empty()) { return std::ok(); }
 
@@ -769,7 +769,7 @@ namespace path_tracer {
                         .triangles = part.triangles,
                     });
                     unsafe { g.vk().vkCmdDispatch(command_buffer, (part.triangles + 63) / 64, 1, 1); }
-                    _ = s.emitter_caches.insert(job.key, move cache);
+                    s.emitter_caches.insert(job.key, move cache);
                 },
                 std::none => {},
             }
@@ -780,8 +780,8 @@ namespace path_tracer {
             .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | vk::VK_PIPELINE_STAGE_2_HOST_BIT,
             .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_HOST_READ_BIT,
         };
-        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &written };
-        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+        vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(written) };
+        unsafe { g.vk().vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(dependency)); }
         return std::ok();
     }
 

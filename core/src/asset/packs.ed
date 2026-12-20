@@ -144,7 +144,6 @@ namespace GLT::asset {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class asset_packs {
-    public:
 
         static GLT::asset::asset_packs make(std::filesystem::path root) {
 
@@ -210,7 +209,7 @@ namespace GLT::asset {
                         }
                         continue;
                     }
-                    _ = seen.insert(key.clone(), f.modified);
+                    seen.insert(key.clone(), f.modified);
                     match (GLT::asset::read_file(f, mut materials)) {
                         std::some(why) => {
                             std::log::warn(f"asset pack: {key.as_str()} {why.as_str()}");
@@ -229,10 +228,9 @@ namespace GLT::asset {
 
             seen = std::hash_map<std::string, i64>::with_capacity(16);
             checked = std::none;
-            _ = update(mut materials);
+            update(mut materials);
         }
 
-    private:
         std::filesystem::path                                   folder;
         std::darray<GLT::asset::pack_info>                      found = default;
         std::darray<GLT::asset::pack_problem>                   troubles = default;

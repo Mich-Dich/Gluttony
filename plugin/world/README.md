@@ -65,7 +65,25 @@ grid {                                  // regions made from a grid: cell_<x>_<y
     cell = (32, 16, 32);
     count = (4, 1, 4);
 }
+
+grid land {                             // another grid, named: land_<x>_<y>_<z>; a negative index as m<n> (land_m2_0_1)
+    origin = (0, 0, 0);
+    cell = (512, 2048, 512);
+    count = (4, 1, 4);
+    first = (-2, 0, -2);                // the first cell's index along each axis
+    automatic = true;                   // kept by a GLT::world::region_grid (below)
+}
 ```
+
+**Region grids from components.** An entity with a `GLT::world::region_grid` (core/src/world/space.edh) asks for a grid
+of regions around it; a terrain's `terrain_tiles` puts one on its entity, a region per tile. Each pass of the session
+the world was opened in, the plugin compares the components with the file's `automatic` grids (`region::grids`). When
+they differ it brings every region's entities into the world (what unloaded regions keep in memory, else their files),
+makes the map again with the new grids and moves each member: to its region when that is still in the same place, else
+to the region holding its position (its transform re-expressed in that frame), global when no region holds it. The
+regions with members and those whose files change are loaded and changed; the files of regions that are gone are
+deleted when the world is saved. A grid that can't be made (its name taken by a grid written by hand, more than 4096
+cells) is told once and left out. A copy (Play) keeps the regions it was made with.
 
 Entities are named and sorted into folders by two components of the engine (`core/src/world/naming.edh`), saved with them: `GLT::world::name` and `GLT::world::folder` (a path, `Lights/Torches`). The editor's World panel shows folders from them; the `folder` lines only keep folders nothing is in (`GLT::world::world_map::folders`).
 

@@ -16,8 +16,8 @@ import engine::world::space;
 //     torch                   the name contains "torch" (unnamed entities are "Entity <index>")
 //     "torch light"           a phrase
 //     -torch  !torch          not
-//     >light  has:light       has a component: light, point, spot, sun, camera, mesh, material, observer, roaming,
-//                             hidden, or any other by its type name
+//     >light  has:light       has a component: light, point, spot, sun, camera, mesh, material, procedural, terrain,
+//                             prefab, observer, roaming, hidden, or any other by its type name
 //     region:crypt            in a region whose name contains "crypt" (region:global: in none)
 //     folder:lights           filed in a folder whose path contains "lights"
 //     id:42                   the entity with index 42
@@ -38,6 +38,9 @@ namespace GLT::editor {
     compile_time u16 is_hidden = 128;
     compile_time u16 has_children = 256;
     compile_time u16 is_roaming = 512;
+    compile_time u16 has_procedural = 1024;                             // a procedural mesh (made by a recipe or graph)
+    compile_time u16 has_terrain = 2048;                                // terrain tiles, or one of their tiles
+    compile_time u16 has_prefab = 4096;                                 // an instance of a prefab
 
     // MACROS ==========================================================================================================
 
@@ -145,7 +148,6 @@ namespace GLT::editor {
 
     // The model (see above). The panel calls refresh() every pass, then rows()
     class outline_model {
-    public:
 
         static GLT::editor::outline_model make();
 

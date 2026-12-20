@@ -1,6 +1,6 @@
-
 import std;
-import input::action;
+import input::definition;
+import input::runtime;
 import game::session;
 import game::session_manager;
 import game::spectator;
@@ -8,33 +8,9 @@ import render::scene;
 
 
 
-// Sessions and input without a window: bindings, action structs filled for possessed entities, contexts and priority,
-// the default spectator, and sessions made as copies, ended and their slots used again. `edaxc test` in core runs it
-
-// A struct of actions as a game would declare it
-@GLT::input::actions{ .context = "walking" }
-@std::ecs::transient
-struct walk_actions {
-
-    @GLT::input::bind{ .to = "w=+z s=-z d=+x a=-x" }
-    std::math::vec3                                 move = default;
-    @GLT::input::bind{ .to = "mouse_delta", .scale = 0.5 }
-    std::math::vec2                                 look = default;
-    @GLT::input::bind{ .to = "space=pressed" }
-    bool                                            jump = false;
-    @GLT::input::bind{ .to = "wheel e=+ q=-" }
-    f32                                             zoom = 0.0;
-}
-
-// A menu over the walking: it takes Space while its context is on
-@GLT::input::actions{ .context = "menu", .priority = 10 }
-@std::ecs::transient
-struct menu_actions {
-
-    @GLT::input::bind{ .to = "space=pressed" }
-    bool                                            confirm = false;
-}
-
+// Sessions and input without a window: a session's players with the engine's camera context, a game's contexts by
+// priority (a menu over the walking takes Space), the default spectator flying by the camera actions, and sessions
+// made as copies, ended and their slots used again. `edaxc test` in core runs it
 
 // Input with `keys` held (and pressed this pass), the mouse moved by (dx, dy) and the wheel turned by `wheel`
 GLT::input::frame_input input_of(std::span<std::windowing::key> keys, f32 dx, f32 dy, f32 wheel) {
@@ -53,83 +29,51 @@ GLT::input::frame_input input_of(std::span<std::windowing::key> keys, f32 dx, f3
 }
 
 
+// One pass of `world`'s input: fed, worked out, forgotten after
+void pass(mut std::ecs::world& world, mut GLT::input::input_library& input, std::span<std::windowing::key> keys, f32 dx, f32 dy, f32 wheel) {
+
+    world.resource_mut<GLT::input::players>().clear_input();
+    world.resource_mut<GLT::input::players>().feed(0, input_of(keys, dx, dy, wheel));
+    input.evaluate(mut world, 0.016);
+}
+
+
 i32 main() {
 
-    // bindings
-    std::darray<GLT::input::source> parsed = GLT::input::parse_binding("w=+z mouse_right=pressed wheel").expect("reads");
-    run_time check (parsed.length() == 3) else "three sources";
-    run_time check (parsed[0].kind == GLT::input::source_kind::key && parsed[0].axis == 2 && parsed[0].sign == 1.0)
-        else "w=+z";
-    run_time check (parsed[1].kind == GLT::input::source_kind::button
-        && parsed[1].when == GLT::input::trigger::pressed) else "a mouse button, pressed";
-    run_time check (GLT::input::parse_binding("nokey").is_error()) else "an unknown key is an error";
-    run_time check (GLT::input::parse_binding("w=sideways").is_error()) else "an unknown target is an error";
-    // written back as the settings page writes it, with a sensitivity
-    std::darray<GLT::input::source> moved = GLT::input::parse_binding("w=+z left_shift=-y mouse_delta=- scale=1.5").expect("reads");
-    run_time check (moved.length() == 3) else "scale= is no source";
-    run_time check (GLT::input::binding_scale("mouse_delta scale=1.5").value_or(0.0) == 1.5) else "the scale is read";
-    std::string written = GLT::input::write_binding(moved.as_span(), GLT::input::field_kind::vector3, 1.5, 1.0);
-    run_time check (written.as_str() == "w=+z left_shift=-y mouse_delta=- scale=1.5") else "the binding is written back";
-    std::string plain = GLT::input::write_binding(moved.as_span(), GLT::input::field_kind::vector3, 1.0, 1.0);
-    run_time check (!plain.as_str().contains("scale")) else "the default scale isn't written";
-
-    // a session's world with a possessed entity
-    mut GLT::input::action_registry actions = GLT::input::action_registry::make();
-    GLT::input::register_actions<walk_actions>(mut actions);
-    GLT::input::register_actions<menu_actions>(mut actions);
-    run_time check (actions.entries()[0].type_name == std::type_name<menu_actions>()) else "higher priority first";
+    // a game's actions and contexts, as its files would give them: walking, and a menu over it
+    mut GLT::input::input_library input = GLT::input::input_library::make();
+    GLT::input::add_engine_input(mut input);
+    input.add_action("walk/jump.gaction", GLT::input::input_action{});
+    input.add_action("menu/confirm.gaction", GLT::input::input_action{});
+    input.add_context("walk.gmapping", GLT::input::parse_mapping("map \"Jump\" { key = space; action = \"walk/jump.gaction\"; trigger = pressed; }").expect("reads"));
+    input.add_context("menu.gmapping", GLT::input::parse_mapping("map { key = space; action = \"menu/confirm.gaction\"; trigger = pressed; }").expect("reads"));
     mut std::ecs::world world = std::ecs::world::make();
     GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
-    std::ecs::entity pawn = world.spawn(GLT::input::possessed{ .player = 0 }, walk_actions{}, menu_actions{});
+    run_time check (world.resource<GLT::input::players>().has_context(0, GLT::input::camera_context)) else "player 0 has the camera context";
 
-    // without its context the walking isn't filled
+    // without its context nothing walks; the camera's actions are there
     std::array<std::windowing::key, 2> wd = [std::windowing::key::w, std::windowing::key::d];
-    world.resource_mut<GLT::input::players>().feed(0, input_of(wd.as_span(), 4.0, -2.0, 1.0));
-    actions.evaluate(mut world);
-    run_time check (world.get<walk_actions>(pawn).move.z == 0.0) else "context off: nothing";
+    pass(mut world, mut input, wd.as_span(), 4.0, -2.0, 1.0);
+    run_time check (world.resource<GLT::input::players>().action(0, "walk/jump.gaction").is_none()) else "context off: no walking";
+    std::math::vec3 fly = world.resource<GLT::input::players>().value(0, GLT::input::camera_move);
+    run_time check (fly.z == 1.0 && fly.x == 1.0 && fly.y == 0.0) else f"w and d fly forward and right ({fly.x}, {fly.y}, {fly.z})";
+    std::math::vec3 look = world.resource<GLT::input::players>().value(0, GLT::input::camera_look);
+    run_time check (look.x == 4.0 && look.y == -2.0) else "the mouse turns it";
+    run_time check (world.resource<GLT::input::players>().value(0, GLT::input::camera_steps).x == 1.0) else "the wheel";
 
-    world.resource_mut<GLT::input::players>().enable_context(0, "walking", true);
-    world.resource_mut<GLT::input::players>().clear_input();
-    world.resource_mut<GLT::input::players>().feed(0, input_of(wd.as_span(), 4.0, -2.0, 1.0));
-    actions.evaluate(mut world);
-    walk_actions a = world.get<walk_actions>(pawn);
-    run_time check (a.move.z == 1.0 && a.move.x == 1.0 && a.move.y == 0.0) else "w and d: forward and right";
-    run_time check (a.look.x == 2.0 && a.look.y == -1.0) else "the mouse, scaled";
-    run_time check (a.zoom == 1.0 && !a.jump) else "the wheel; no jump";
-
-    // the menu over it takes Space
+    // walking on: Space jumps; the menu over it takes Space
     std::array<std::windowing::key, 1> space = [std::windowing::key::space];
-    world.resource_mut<GLT::input::players>().clear_input();
-    world.resource_mut<GLT::input::players>().feed(0, input_of(space.as_span(), 0.0, 0.0, 0.0));
-    actions.evaluate(mut world);
-    run_time check (world.get<walk_actions>(pawn).jump) else "no menu: Space jumps";
-    world.resource_mut<GLT::input::players>().enable_context(0, "menu", true);
-    world.resource_mut<GLT::input::players>().clear_input();
-    world.resource_mut<GLT::input::players>().feed(0, input_of(space.as_span(), 0.0, 0.0, 0.0));
-    actions.evaluate(mut world);
-    run_time check (world.get<menu_actions>(pawn).confirm && !world.get<walk_actions>(pawn).jump)
+    world.resource_mut<GLT::input::players>().add_context(0, "walk.gmapping", 0);
+    pass(mut world, mut input, space.as_span(), 0.0, 0.0, 0.0);
+    run_time check (world.resource<GLT::input::players>().triggered(0, "walk/jump.gaction")) else "no menu: Space jumps";
+    std::array<std::windowing::key, 0> none = [];
+    pass(mut world, mut input, none.as_span(), 0.0, 0.0, 0.0);
+    world.resource_mut<GLT::input::players>().add_context(0, "menu.gmapping", 10);
+    pass(mut world, mut input, space.as_span(), 0.0, 0.0, 0.0);
+    run_time check (world.resource<GLT::input::players>().triggered(0, "menu/confirm.gaction") && !world.resource<GLT::input::players>().triggered(0, "walk/jump.gaction"))
         else "the menu took Space";
-
-    // rebinding
-    actions.rebind(std::type_name<walk_actions>(), "jump", "j=pressed").expect("rebinds");
-    run_time check (actions.rebind(std::type_name<walk_actions>(), "fly", "j").is_error()) else "no such field";
-    run_time check (actions.is_rebound(std::type_name<walk_actions>(), "jump")) else "remembered as rebound";
-    actions.reset(std::type_name<walk_actions>(), "jump");
-    run_time check (!actions.is_rebound(std::type_name<walk_actions>(), "jump")) else "back to its @bind";
-
-    // the project's bindings file: saved, then read by a registry whose types are registered after it
-    std::filesystem::path folder = std::filesystem::temp_dir() / "gluttony_session_test";
-    std::filesystem::path file = folder / "config" / "input.cfg";
-    _ = std::filesystem::remove(file.clone());
-    actions.load(file.clone());
-    actions.rebind(std::type_name<walk_actions>(), "zoom", "r=+ f=-").expect("rebinds");
-    actions.save().expect("saves");
-    mut GLT::input::action_registry later = GLT::input::action_registry::make();
-    later.load(file.clone());
-    GLT::input::register_actions<walk_actions>(mut later);
-    run_time check (later.is_rebound(std::type_name<walk_actions>(), "zoom")) else "read back from the file";
-    run_time check (later.entries()[0].fields[3].text.as_str() == "r=+ f=-") else "and applied when registered";
-    _ = std::filesystem::remove(file);
+    world.resource_mut<GLT::input::players>().remove_context(0, "menu.gmapping");
+    run_time check (!world.resource<GLT::input::players>().has_context(0, "menu.gmapping")) else "the menu off again";
 
     // the default spectator: the active camera when player 0 controls nothing
     mut std::ecs::world other = std::ecs::world::make();
@@ -137,14 +81,19 @@ i32 main() {
     std::ecs::entity camera = other.spawn(GLT::render::transform{}, GLT::render::camera{});
     run_time check (GLT::game::possess_default(mut other, 0).expect("possessed") == camera) else "the camera is possessed";
     run_time check (other.has<GLT::game::spectator>(camera)) else "as a spectator";
+    // it flies forward with W (the camera's actions)
+    std::array<std::windowing::key, 1> w = [std::windowing::key::w];
+    pass(mut other, mut input, w.as_span(), 0.0, 0.0, 0.0);
+    GLT::game::move_spectators(mut other, 0.5);
+    run_time check (other.get<GLT::render::transform>(camera).world.c3.z < -1.0) else f"it flew forward ({other.get<GLT::render::transform>(camera).world.c3.z})";
 
     // sessions: a copy has the entities; an ended session's slot comes back with a new generation
     mut GLT::game::session_manager sessions = GLT::game::session_manager::make();
     GLT::game::session_id first = sessions.primary();
     match (sessions.find_mut(first)) {
         std::some(s) => {
-            _ = s.world.spawn(GLT::render::transform{}, GLT::render::camera{});
-            _ = s.world.spawn(GLT::render::transform{});
+            s.world.spawn(GLT::render::transform{}, GLT::render::camera{});
+            s.world.spawn(GLT::render::transform{});
         },
         std::none => {},
     }

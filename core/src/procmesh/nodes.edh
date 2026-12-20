@@ -1,6 +1,7 @@
 import std;
 import physics::body;
 import procmesh::geometry;
+import procmesh::edits;
 import procmesh::recipe;
 import procmesh::solid;
 
@@ -42,13 +43,18 @@ namespace GLT::procmesh {
     compile_time std::static_str sequence_node = "sequence";
 
     // The most steps a sequence node has
-    compile_time u32 sequence_most = 5;
+    compile_time u32 sequence_most = 30;
     compile_time std::static_str switch_node = "switch";
+    compile_time std::static_str area_sequence_node = "area_sequence";
+    // The most areas an area sequence has
+    compile_time u32 area_most = 30;
     // The most items a switch node steps on by (an enum asset may have more; those it can't step on by)
     compile_time u32 switch_most = 8;
     compile_time std::static_str include_node = "include";
     compile_time std::static_str math_node_kind = "math";
     compile_time std::static_str operation_node_kind = "operation";
+    // The node that makes the tile a run builds (procmesh::graph's TILES)
+    compile_time std::static_str tile_node_kind = "tile";
     compile_time std::static_str list_node_kind = "list";
     compile_time std::static_str vector_node_kind = "vector";
     compile_time std::static_str reroute_node_kind = "reroute";
@@ -123,6 +129,29 @@ namespace GLT::procmesh {
         u32                                         columns = 4;
         @GLT::procmesh::parameter{ .tooltip = "How many quads across z" }
         u32                                         rows = 4;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The tile the run builds as a grid in XZ (procmesh::graph's TILES): its square at its place in the world,
+    // `cells` quads across (fewer when the run is coarser: a preview), with `border` quads more on every side in the
+    // primitive group `border_group`. Every tile's points lie on one grid through the whole world, so neighbours meet
+    // exactly; take the border out after normals and the normals match across the seam too. A graph that isn't tiled
+    // gets tile (0, 0), `size` across
+    @GLT::procmesh::node{ .name = "tile", .category = "Make", .description = "The tile being built, as a grid" }
+    struct tile_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "Quads across the tile (the editor's preview makes fewer)" }
+        u32                                         cells = 128;
+        @GLT::procmesh::parameter{ .tooltip = "Quads more on every side, in the border group (take them out after normals)" }
+        u32                                         border = 1;
+        @GLT::procmesh::parameter{ .tooltip = "The group of the border's primitives" }
+        std::string                                 border_group = std::string::from("border");
+        @GLT::procmesh::parameter{ .tooltip = "The grid's height (y)" }
+        f32                                         height = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "The tile's side when the graph has no tiles block (m)" }
+        f32                                         size = 512.0;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -618,6 +647,51 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
+    // Points near a place (or along a curve linked to `path`: a river, a road) moved along a direction, fading out to a
+    // radius (0: all of them) (edits.edh: brush): raise lifts them by the amount, level moves them to the height `amount`
+    // (dig only down to it: a basin, a channel; fill only up: a plateau), noise roughens them (smooth, ridged, billowy or cracked into cells, warped so it
+    // doesn't line up). `wander` makes its edge wander in and out (a coast with bays). A mask attribute (falloffs added
+    // up) makes it stronger in some places than in others. On a grid it shapes terrain; on a mesh it bulges, dents or
+    // roughens a patch
+    @GLT::procmesh::node{ .name = "brush", .category = "Change", .description = "Raise, level or roughen points near a place" }
+    struct brush_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry to shape" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::curve, .tooltip = "A curve the brush follows (a river, a road, a ridge): it reaches `radius` around it in place of around `at`" }
+        GLT::procmesh::geometry path = default;
+        @GLT::procmesh::parameter{ .tooltip = "Raise by the amount, level to the height `amount` (dig: only down to it, fill: only up to it), or roughen by noise of the amount" }
+        GLT::procmesh::brush_mode                   mode = GLT::procmesh::brush_mode::raise;
+        @GLT::procmesh::parameter{ .tooltip = "The brush's middle" }
+        std::math::vec3                             at = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far out it reaches (m; 0: everywhere, as strong as the mask says)" }
+        f32                                         radius = 10.0;
+        @GLT::procmesh::parameter{ .tooltip = "How much of the radius (from its edge inwards) it fades over: 0 a hard edge, 1 from the middle" }
+        f32                                         softness = 0.6;
+        @GLT::procmesh::parameter{ .tooltip = "How far its edge wanders in and out (m; 0: a clean circle or band): coasts with bays and headlands" }
+        f32                                         wander = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Which way it moves points (and the radius is measured square to it)" }
+        std::math::vec3                             direction = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Raise: how far (m); level: the height to move to (m); noise: the largest move (m)" }
+        f32                                         amount = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: smooth (rolling), ridged (crests), billow (round bumps) or cells (cracks and crags)" }
+        GLT::procmesh::noise_kind                   kind = GLT::procmesh::noise_kind::smooth;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: how big its largest bumps are (m)" }
+        f32                                         size = 10.0;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: layers of smaller bumps on top, each twice as fine" }
+        u32                                         octaves = 4;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: how strong each finer layer is against the one before (0.5 usual; more is rougher)" }
+        f32                                         roughness = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: how far its positions are pushed about first (m; 0: none), so its features wander" }
+        f32                                         warp = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Noise: another number gives other bumps" }
+        u32                                         seed = 1;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::attribute }
+        @GLT::procmesh::parameter{ .tooltip = "A number attribute (0 to 1) it is multiplied by, a falloff or a painted mask (empty: none)" }
+        std::string                                 mask = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
     // ---- Cut and join ----
 
     // Its inputs as one
@@ -644,6 +718,22 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
+    // Walls hanging down from the open edges of a surface: each edge only one polygon has (of `group`'s primitives)
+    // gets a wall `depth` metres deep below it, facing out, with the edge's normals, texture coordinates and material.
+    // The tiles of a terrain built at different details don't meet exactly at their edges: their skirts hide the cracks
+    @GLT::procmesh::node{ .name = "skirt", .category = "Join", .description = "Walls hanging down from the open edges" }
+    struct skirt_node {
+
+        @GLT::procmesh::input{ .tooltip = "The surface whose open edges get walls" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far the walls hang down (metres)" }
+        f32                                         depth = 20.0;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only the open edges of this group's primitives (empty: all of them)" }
+        std::string                                 group = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
     // ---- Copy ----
 
     // A copy of the piece at every point (turned by N and up, scaled by pscale)
@@ -652,6 +742,25 @@ namespace GLT::procmesh {
 
         @GLT::procmesh::input{ .tooltip = "What is copied" } GLT::procmesh::geometry piece = default;
         @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The places it is copied to (their N and up turn the copies)" } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
+        @GLT::procmesh::parameter{ .tooltip = "Only this group's points (empty: all of them)" }
+        std::string                                 group = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A copy of another procedural mesh asset at every point that becomes an entity of its own where the graph is built
+    // for one (procmesh::output: instances): boulders on a terrain, crates on a quay, each with the asset's own mesh,
+    // collider and variant. Link the asset's include in as the piece, so the graph and its preview show the copies
+    @GLT::procmesh::node{ .name = "instance", .category = "Out", .description = "Copies that become entities of their own" }
+    struct instance_node {
+
+        @GLT::procmesh::input{ .tooltip = "What the copies look like here: the asset included" } GLT::procmesh::geometry piece = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The places (their N and up turn the copies, pscale sizes them)" } GLT::procmesh::geometry points = default;
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::recipe }
+        @GLT::procmesh::parameter{ .tooltip = "The procedural mesh asset each copy becomes" }
+        std::string                                 recipe = default;
         @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
         @GLT::procmesh::parameter{ .tooltip = "Only this group's points (empty: all of them)" }
         std::string                                 group = default;
@@ -850,6 +959,31 @@ namespace GLT::procmesh {
     }
 
 
+    // A number attribute of the points: 1 near a place, fading to 0 at a radius (edits.edh: falloff_attribute). A mask
+    // for what works on part of a geometry: a brush's or an attribute formula's @name
+    @GLT::procmesh::node{ .name = "falloff", .category = "Attributes", .description = "1 near a place, fading to 0 at a radius" }
+    struct falloff_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry whose points get the numbers" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The attribute's name" }
+        std::string                                 name = std::string::from("falloff");
+        @GLT::procmesh::parameter{ .tooltip = "Where it is 1" }
+        std::math::vec3                             at = default;
+        @GLT::procmesh::parameter{ .tooltip = "How far out it reaches 0 (m)" }
+        f32                                         radius = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How much of the radius (from its edge inwards) it fades over: 0 a hard edge, 1 from the middle" }
+        f32                                         softness = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "Measured square to this axis: +y gives a round patch whatever the height; zero measures in 3D" }
+        std::math::vec3                             axis = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "Its number in the middle (a mask of noise strength: 2 is twice as rough there)" }
+        f32                                         strength = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "With what the attribute holds: set it anew, add (falloffs one after another paint one mask), max, min or multiply" }
+        GLT::procmesh::mask_combine                 combine = GLT::procmesh::mask_combine::set;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // The number attribute `name` of the points: how sharp an edge they are on, convex towards 1, concave towards -1
     // (edits.edh: curvature_attribute). Paint wears off the edges, dirt gathers in the folds; on big flat faces an
     // inset first gives the edges a narrow band of their own
@@ -1022,6 +1156,24 @@ namespace GLT::procmesh {
         std::math::vec3                             facing = std::math::vec3::make(0.0, 0.0, 1.0);
         @GLT::procmesh::parameter{ .tooltip = "Which way is up for it" }
         std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+    // Makes its input a piece that hangs and swings on the entity instead of being part of its mesh (a tyre on its rope):
+    // it hangs from `at` and swings away towards `away`, never the other way (into what it lies against). Placed,
+    // mirrored and copied after this like any geometry (procmesh::output: mark_hanging, take_hanging). The editor's
+    // preview shows it where it was made
+    @GLT::procmesh::node{ .name = "hang", .category = "Out", .description = "A piece that swings while the entity moves" }
+    struct hang_node {
+
+        @GLT::procmesh::input{ .tooltip = "The piece: all of it hangs" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The piece's name (its entity is called that)" }
+        std::string                                 name = std::string::from("piece");
+        @GLT::procmesh::parameter{ .tooltip = "Where it hangs from (the top of its rope)" }
+        std::math::vec3                             at = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way it may swing away from what it lies against" }
+        std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -1397,11 +1549,38 @@ namespace GLT::procmesh {
     @GLT::procmesh::node{ .name = "sequence", .category = "Flow", .description = "Its steps one after another" }
     struct sequence_node_settings {
 
-        @GLT::procmesh::parameter{ .min = 2.0, .max = 5.0, .step = 1.0, .tooltip = "How many steps it has: each runs to its end, then the next one starts" }
+        @GLT::procmesh::parameter{ .min = 2.0, .max = 30.0, .step = 1.0, .tooltip = "How many steps it has: each runs to its end, then the next one starts" }
         u32                                         steps = 2;
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
+
+    // A sequence of areas of the world (islands, clusters of them): the work of each area is the step line of its own
+    // step (`area 0`, `area 1`, …; named by `names`, a list split by commas), one after another, then `completed`. A
+    // step runs only when its area (the box from `from[k]` to `to[k]` in x and z; no box: everywhere) reaches the tile
+    // the run builds (a tiled graph, procmesh::graph's TILES; a tile reaches a tenth of its size past its edges for its
+    // border), so each tile does only the work of the areas on it. Every step runs when the run builds no tile.
+    // The geometry goes through the geometry variable `variable` (declared in the graph's Variables): set to what is
+    // linked into `source` before the first area; each area's line reads it (get_variable), shapes it and sets it again
+    // (set_variable); the node's output is what it holds after the last area, for the `completed` line
+    @GLT::procmesh::node{ .name = "area_sequence", .category = "Flow", .description = "The work of each area of the world, only where the tile is" }
+    struct area_sequence_node_settings {
+
+        @GLT::procmesh::input{ .tooltip = "What the variable holds before the first area (the tile's ground)" } GLT::procmesh::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The geometry variable the areas' lines read and set (declare it in Variables)" }
+        std::string                                 variable = std::string::from("ground");
+        @GLT::procmesh::parameter{ .min = 1.0, .max = 30.0, .step = 1.0, .tooltip = "How many areas it has" }
+        u32                                         steps = 2;
+        @GLT::procmesh::parameter{ .tooltip = "The areas' names, split by commas (the steps are named after them)" }
+        std::string                                 names = default;
+        @GLT::procmesh::parameter{ .tooltip = "Each area's lowest corner (x and z; y isn't used)" }
+        std::darray<std::math::vec3>                from = default;
+        @GLT::procmesh::parameter{ .tooltip = "Each area's highest corner (x and z): make the box hold all its brushes reach" }
+        std::darray<std::math::vec3>                to = default;
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
 
     // Steps on along the step named after the item `value` is: one step per item of the enum asset `asset` (a content
     // path to a .genum; at most switch_most), the visual form of a match. Link a string into `value` (an enum

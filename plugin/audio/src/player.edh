@@ -37,7 +37,6 @@ namespace audio_plugin {
 
     // Plays the engine's sounds on a mixer
     class player {
-    public:
 
         // A player on `mixer` (a device's: mixer::open; or one made with mixer::make)
         static audio_plugin::player make(std::audio::mixer mixer);

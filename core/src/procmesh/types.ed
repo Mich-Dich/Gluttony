@@ -532,7 +532,7 @@ namespace GLT::procmesh {
             // an array has its size: what is missing is zero, what is too many is left out
             GLT::graph::value zero = GLT::procmesh::zero_of(t.item());
             while (items.length() < cast<usize>(t.size)) { items.push(zero.clone()); }
-            while (items.length() > cast<usize>(t.size)) { _ = items.pop(); }
+            while (items.length() > cast<usize>(t.size)) { items.pop(); }
         }
         return std::ok(GLT::graph::value::list(move items));
     }

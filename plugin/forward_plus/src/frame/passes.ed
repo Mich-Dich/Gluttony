@@ -99,7 +99,7 @@ namespace forward_plus {
         }
         std::array<u64, 7> offsets = [0, 0, 0, 0, 0, 0, 0];
         unsafe {
-            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 7, &buffers[0], &offsets[0]);
+            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 7, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0]));
             ctx.vk().vkCmdBindIndexBuffer(ctx.commands(), c.indices.handle(), 0, vk::VK_INDEX_TYPE_UINT32);
         }
     }
@@ -381,7 +381,7 @@ namespace forward_plus {
         st.tonemap_layout.push(ctx.commands(), c);
         unsafe {
             ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS,
-                st.tonemap_layout.handle(), 0, 1, &set, 0, nullptr);
+                st.tonemap_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
             ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
         }
         ctx.end_rendering();
@@ -403,7 +403,7 @@ namespace forward_plus {
         st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sky,
             st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         unsafe {
-            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, &set, 0, nullptr);
+            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, std::raw::address_of(set), 0, nullptr);
         }
     }
 
@@ -450,7 +450,7 @@ namespace forward_plus {
                 f32 high = cast::round<f32>(forward_plus::shadow_atlas_height);
                 mut vk::VkClearValue value = default;
                 std::array<u32, 4> words = [0x3F800000, 0, 0, 0];
-                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &value.data), &words[0], 4); }
+                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(mut value.data)), std::raw::address_of(words[0]), 4); }
                 vk::VkClearAttachment attachment = vk::VkClearAttachment{
                     .aspectMask = vk::VK_IMAGE_ASPECT_DEPTH_BIT,
                     .colorAttachment = 0,
@@ -468,7 +468,7 @@ namespace forward_plus {
                         .layerCount = 1
                     });
                 }
-                unsafe { ctx.vk().vkCmdClearAttachments(ctx.commands(), 1, &attachment, cast::truncate<u32>(rects.length()), &rects[0]); }
+                unsafe { ctx.vk().vkCmdClearAttachments(ctx.commands(), 1, std::raw::address_of(attachment), cast::truncate<u32>(rects.length()), std::raw::address_of(rects[0])); }
             }
             if (drawn) {
                 st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
@@ -483,8 +483,8 @@ namespace forward_plus {
                         .offset = vk::VkOffset2D{ .x = cast::truncate<i32>((rect.x * sx).round()), .y = cast::truncate<i32>((rect.y * sy).round()) },
                         .extent = vk::VkExtent2D{ .width = cast::truncate<u32>((rect.z * sx).round()), .height = cast::truncate<u32>((rect.w * sy).round()) } };
                     unsafe {
-                        ctx.vk().vkCmdSetViewport(ctx.commands(), 0, 1, &viewport);
-                        ctx.vk().vkCmdSetScissor(ctx.commands(), 0, 1, &scissor);
+                        ctx.vk().vkCmdSetViewport(ctx.commands(), 0, 1, std::raw::address_of(viewport));
+                        ctx.vk().vkCmdSetScissor(ctx.commands(), 0, 1, std::raw::address_of(scissor));
                     }
                     u64 frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
                     forward_plus::push_constants(st, mut ctx, frame, 0);
@@ -522,7 +522,7 @@ namespace forward_plus {
                     vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(raw), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 }
                 forward_plus::occlusion_constants c = forward_plus::occlusion_constants{
                     .frame = st.globals_address,
@@ -557,7 +557,7 @@ namespace forward_plus {
             st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(depth), st.nearest.handle(),
                 vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             unsafe {
-                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
             }
             forward_plus::occlusion_constants c = forward_plus::occlusion_constants{ .frame = st.globals_address };
             st.post_layout.push(ctx.commands(), c);
@@ -593,7 +593,7 @@ namespace forward_plus {
             st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, target, 0, vk::VK_IMAGE_LAYOUT_GENERAL);
         }
         unsafe {
-            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, &set, 0, nullptr);
+            ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.post_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
         }
         return set;
     }
@@ -616,7 +616,7 @@ namespace forward_plus {
             pass.run([hdr, bloom, level, w, h, source_w, source_h](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 st.bloom_down.bind(ctx.commands());
                 u64 source = if (level == 0) { ctx.view(hdr) } else { ctx.view_of(bloom.mip(level - 1)) };
-                _ = forward_plus::filter_set_of(mut st, mut ctx, source, ctx.view_of(bloom.mip(level)));
+                forward_plus::filter_set_of(mut st, mut ctx, source, ctx.view_of(bloom.mip(level)));
                 forward_plus::bloom_constants c = forward_plus::bloom_constants{
                     .source_texel_x = 1.0 / cast::round<f32>(source_w),
                     .source_texel_y = 1.0 / cast::round<f32>(source_h),
@@ -643,7 +643,7 @@ namespace forward_plus {
             pass.use_texture(bloom.mip(level - 1), rg::access_kind::storage_read_write);
             pass.run([bloom, level, sw, sh, tw, th](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 st.bloom_up.bind(ctx.commands());
-                _ = forward_plus::filter_set_of(mut st, mut ctx, ctx.view_of(bloom.mip(level)), ctx.view_of(bloom.mip(level - 1)));
+                forward_plus::filter_set_of(mut st, mut ctx, ctx.view_of(bloom.mip(level)), ctx.view_of(bloom.mip(level - 1)));
                 forward_plus::bloom_constants c = forward_plus::bloom_constants{
                     .source_texel_x = 1.0 / cast::round<f32>(sw),
                     .source_texel_y = 1.0 / cast::round<f32>(sh),
@@ -666,7 +666,7 @@ namespace forward_plus {
             pass.use_buffer(exposure, rg::access_kind::storage_read_write);
             pass.run([hdr, width, height](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 st.histogram.bind(ctx.commands());
-                _ = forward_plus::filter_set_of(mut st, mut ctx, ctx.view(hdr), 0);
+                forward_plus::filter_set_of(mut st, mut ctx, ctx.view(hdr), 0);
                 forward_plus::adapt_constants c = forward_plus::adapt_constants{ .data = st.exposure.address() };
                 st.post_layout.push(ctx.commands(), c);
                 u32 half_w = (width + 1) / 2;
@@ -723,7 +723,7 @@ namespace forward_plus {
             u64 set = st.slots[at].sets.allocate(set_layout);
             st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view(cube), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
             unsafe {
-                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr);
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, std::raw::address_of(set), 0, nullptr);
             }
             forward_plus::background_constants c = forward_plus::background_constants{ .block = block, .size = size };
             match (st.background_layout) {
@@ -809,7 +809,7 @@ namespace forward_plus {
                             .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_DEPTH_BIT, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1 },
                             .imageExtent = vk::VkExtent3D{ .width = width, .height = height, .depth = 1 } };
                         unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(depth), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            ctx.buffer_handle(made_pyramid), 1, &region); }
+                            ctx.buffer_handle(made_pyramid), 1, std::raw::address_of(region)); }
                     });
                 }
                 mut u32 lw = width;
@@ -914,7 +914,7 @@ namespace forward_plus {
                         std::array<u64, 1> buffers = [st.slots[slot_now].particles.buffer.handle()];
                         std::array<u64, 1> offsets = [0];
                         unsafe {
-                            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]);
+                            ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0]));
                             ctx.vk().vkCmdDraw(ctx.commands(), 6, particles, 0, 0);
                         }
                     }
@@ -962,7 +962,7 @@ namespace forward_plus {
                 u32 on_top = st.slots[at].debug_on_top;
                 std::array<u64, 1> buffers = [st.slots[at].debug_lines.buffer.handle()];
                 std::array<u64, 1> offsets = [0];
-                unsafe { ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]); }
+                unsafe { ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0])); }
                 std::math::mat4 view_projection = st.globals.view_projection;
                 if (tested > 0) {
                     st.debug_tested[tonemap].bind(ctx.commands());

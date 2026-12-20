@@ -143,11 +143,11 @@ namespace forward_plus {
             std::ok(shaders_made) => {
                 s.variants.push(move shaders_made);
                 usize index = s.variants.length() - 1;
-                _ = s.variant_of.insert(id, forward_plus::variant_state::ready(index));
+                s.variant_of.insert(id, forward_plus::variant_state::ready(index));
                 return std::some(index);
             },
             std::error(message) => {
-                _ = s.variant_of.insert(id, forward_plus::variant_state::failed);
+                s.variant_of.insert(id, forward_plus::variant_state::failed);
                 std::log::warn(f"forward+: material {name} doesn't compile: {message.as_str()}");
                 ctx.reports.report(name, m.base().serial(), "forward_plus", message.as_str());
                 return std::none;
@@ -209,7 +209,7 @@ namespace forward_plus {
         for (u32 level : 0..t.mip_count()) { ctx.uploads.copy_to_image(image, t.mip(level), level, 0); }
         uploaded = true;
         u32 index = s.table.add_sampled_image(image.view());
-        _ = s.textures.insert(t.serial(), forward_plus::gpu_texture{
+        s.textures.insert(t.serial(), forward_plus::gpu_texture{
             .image = move image,
             .index = index,
             .used = ctx.frame
@@ -351,11 +351,11 @@ namespace forward_plus {
                         };
                         s.background_pipelines.push(vk::pipeline<GLT::platform::vulkan>::make_compute(g, layout, shader.handle(), "main", 0)?);
                         usize index = s.background_pipelines.length() - 1;
-                        _ = s.background_variant_of.insert(id, forward_plus::variant_state::ready(index));
+                        s.background_variant_of.insert(id, forward_plus::variant_state::ready(index));
                         index
                     },
                     std::error(message) => {
-                        _ = s.background_variant_of.insert(id, forward_plus::variant_state::failed);
+                        s.background_variant_of.insert(id, forward_plus::variant_state::failed);
                         std::log::warn(f"forward+: background {name} doesn't compile: {message.as_str()}");
                         ctx.reports.report(name, m.base().serial(), "forward_plus", message.as_str());
                         return std::ok();
@@ -478,7 +478,7 @@ namespace forward_plus {
                 GLT::render::submesh part = parts[part_index];
                 usize slot = if (cast<usize>(part.material_slot) < materials.length()) {
                     cast<usize>(part.material_slot) } else { 0 };
-                usize address = unsafe { cast::reinterpret<usize>(&(*materials[slot])) };
+                usize address = unsafe { cast::reinterpret<usize>(std::raw::address_of((*materials[slot]))) };
                 u64 memo = ((cast<u64>(address) *% 0x9E3779B97F4A7C15) ^ (cast<u64>(key) << 32) ^ (cast<u64>(attributes) << 1)
                     ^ (if (lit) { 1 } else { 0 })) *% 1099511628211;
                 std::option<forward_plus::draw_item> item = match (made.get(memo)) {
@@ -486,7 +486,7 @@ namespace forward_plus {
                     std::none => {
                         std::option<forward_plus::draw_item> fresh = forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit,
                             materials[slot].clone(), mut arena, mut uploaded)?;
-                        if (fresh is std::some(f)) { _ = made.insert(memo, f); }
+                        if (fresh is std::some(f)) { made.insert(memo, f); }
                         fresh
                     },
                 };
@@ -597,8 +597,8 @@ namespace forward_plus {
         }
         u64 skins_address = s.slots[at_skins].skins.buffer.address();
 
-        for (usize k : 0..s.draws.length()) {
-            forward_plus::draw_item d = s.draws[k];
+        for (mut forward_plus::draw_item& entry : s.draws.as_mut_span()) {
+            forward_plus::draw_item d = entry;
             u32 instance = cast::truncate<u32>(instances.length());
             bool skinned = d.skin_count > 0;
             instances.push(forward_plus::gpu_instance{
@@ -608,12 +608,12 @@ namespace forward_plus {
                 .alpha_cutoff = d.alpha_cutoff,
                 .skin = if (skinned) { skins_address + cast<u64>(d.skin_first) * 48 } else { 0 }
             });
-            s.draws[k].instance = instance;
-            s.draws[k].group = u32::max;
+            entry.instance = instance;
+            entry.group = u32::max;
             std::ecs::entity e = match (d.mesh) {
                 forward_plus::mesh_ref::entity(found) => found,
                 forward_plus::mesh_ref::shape(_) => {
-                    s.draws[k].info = cast::truncate<u32>(direct.length());
+                    entry.info = cast::truncate<u32>(direct.length());
                     direct.push(forward_plus::draw_info{ .instance = instance });
                     continue;
                 },
@@ -690,7 +690,7 @@ namespace forward_plus {
             }
             if (!found) { continue; }
             if (direct_draw) {
-                s.draws[k].info = cast::truncate<u32>(direct.length());
+                entry.info = cast::truncate<u32>(direct.length());
                 direct.push(forward_plus::draw_info{ .instance = instance });
                 continue;
             }
@@ -702,14 +702,14 @@ namespace forward_plus {
                 match (group_of.get(key)) {
                     std::some(found_group) => { group = found_group; },
                     std::none => {
-                        _ = group_of.insert(key, group);
+                        group_of.insert(key, group);
                         groups.push(forward_plus::draw_group{ .pipelines = d.pipelines, .pool = pool, .chunk = chunk, .order = d.order });
                     },
                 }
             } else {
                 groups.push(forward_plus::draw_group{ .pipelines = d.pipelines, .pool = pool, .chunk = chunk, .order = d.order });
             }
-            s.draws[k].group = group;
+            entry.group = group;
             r.group = group;
             if (d.order == forward_plus::draw_order::blended) { r.mode = r.mode | forward_plus::record_no_shadow; }
             u32 record_index = cast::truncate<u32>(records.length());

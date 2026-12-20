@@ -34,7 +34,6 @@ namespace world_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class grid_layout {
-    public:
 
         static world_plugin::grid_layout make(f32 radius) {
 
@@ -75,7 +74,6 @@ namespace world_plugin {
             return best;
         }
 
-    private:
         f32                                         radius = 48.0;
         std::darray<GLT::world::observer_view>      seen = default;         // the observers of this pass
     }

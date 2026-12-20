@@ -196,8 +196,7 @@ namespace GLT::api {
     // What an offscreen renderer and its host share: the host's Vulkan device, the size the host shows the image at,
     // the debug views the renderer offers and the one chosen, and the newest image. Shared (std::shared_ptr) between
     // the host's thread and the render thread; every method is thread-safe
-    class offscreen_target : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class offscreen_target {
 
         static std::shared_ptr<GLT::api::offscreen_target> make(
             std::graphics::vulkan::device<GLT::platform::vulkan> gpu, std::windowing::size size);

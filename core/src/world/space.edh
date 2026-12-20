@@ -221,6 +221,32 @@ namespace GLT::world {
     }
 
 
+    // Asks the world plugin for a grid of regions in the world file around the entity (a global one): cell (x, z), for x
+    // in first_x..=last_x and z in first_z..=last_z, is a box `cell` wide along x and z and `height` high, its middle at
+    // the entity's position + ((x + 0.5) * cell, 0, (z + 0.5) * cell), called `<name>_<x>_0_<z>` (a negative index as
+    // m<n>). The world plugin keeps the world in step with these components: it makes the grid when one appears, makes it
+    // again when one changes and takes it away with it; the entities of the regions that change go to the region they are
+    // in then (by their world position; global when none holds them). `source` says who keeps it (a terrain's tiles:
+    // "terrain"); empty: set by hand
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.region_grid" }
+    struct region_grid {
+
+        @std::ui::label{ .text = "Regions called" }
+        std::string                                 name = std::string::from("tile");
+        @std::ui::label{ .text = "Cell (m)" }
+        f32                                         cell = 512.0;
+        @std::ui::label{ .text = "Height (m)" }
+        f32                                         height = 2048.0;
+        i32                                         first_x = 0;
+        i32                                         first_z = 0;
+        i32                                         last_x = 0;
+        i32                                         last_z = 0;
+        std::string                                 source = default;
+
+        bool operator==(GLT::world::region_grid& other) = default;
+    }
+
     // An entity the world loads around: what an active camera is without one. `weight` scales how much it wants
     @std::ecs::persist{ .name = "glt.observer" }
     struct observer {
@@ -306,7 +332,6 @@ namespace GLT::world {
     // from the world file and keeps the regions' states. Tools read it, and change the map only through the plugin
     @std::ecs::resource
     class world_map {
-    public:
 
         static GLT::world::world_map make();
 
@@ -351,7 +376,6 @@ namespace GLT::world {
     // Transforms relative to an eye: what a renderer draws, so the GPU never sees large coordinates. Made once per pass
     // with each region's matrix, then cheap per entity
     class view_space {
-    public:
 
         // The eye at the active camera with the lowest order (the world's origin without one)
         static GLT::world::view_space of_camera(mut std::ecs::world& world);

@@ -79,7 +79,6 @@ f32 ground_at(f64 x) {
 
 // A simulation with nothing but that ground
 class stepped_ground : GLT::physics::simulation {
-public:
 
     u32 rays = 0;
 
@@ -152,17 +151,17 @@ i32 main() {
         run_time check (m::dot(bend_before, bend_after) > 0.0) else "the knee bends the way it did";
         // out of reach: stretched towards it
         mut GLT::animation::pose far = rest.clone();
-        _ = GLT::animation::solve_two_bone(body, mut far, hip, knee, ankle, m::vec3::make(-0.2, -5.0, 0.0), std::none, 1.0);
+        GLT::animation::solve_two_bone(body, mut far, hip, knee, ankle, m::vec3::make(-0.2, -5.0, 0.0), std::none, 1.0);
         m::vec3 stretched = bone_at(body, far, ankle);
         run_time check (near(m::length(stretched - bone_at(body, far, hip)), 1.0, 0.001) && near(stretched.x, -0.2, 0.001) && near(stretched.y, 0.0, 0.001)) else "stretched to the full length";
         // a pole behind: the knee bends back
         mut GLT::animation::pose back = rest.clone();
-        _ = GLT::animation::solve_two_bone(body, mut back, hip, knee, ankle, m::vec3::make(-0.2, 0.3, 0.0), std::some(m::vec3::make(-0.2, 0.5, -2.0)), 1.0);
+        GLT::animation::solve_two_bone(body, mut back, hip, knee, ankle, m::vec3::make(-0.2, 0.3, 0.0), std::some(m::vec3::make(-0.2, 0.5, -2.0)), 1.0);
         run_time check (bone_at(body, back, knee).z < bone_at(body, back, hip).z - 0.05 && near3(bone_at(body, back, ankle), m::vec3::make(-0.2, 0.3, 0.0), 0.001))
             else "towards the pole";
         // half the weight: on the way
         mut GLT::animation::pose half = rest.clone();
-        _ = GLT::animation::solve_two_bone(body, mut half, hip, knee, ankle, target, std::none, 0.5);
+        GLT::animation::solve_two_bone(body, mut half, hip, knee, ankle, target, std::none, 0.5);
         f32 left = m::length(bone_at(body, half, ankle) - target);
         run_time check (left > 0.01 && left < m::length(bone_at(body, rest, ankle) - target)) else "half way by weight";
         run_time check (!GLT::animation::solve_two_bone(body, mut half, hip, ankle, knee, target, std::none, 1.0)) else "not a limb in that order";

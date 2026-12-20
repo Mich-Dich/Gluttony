@@ -35,7 +35,6 @@ namespace world_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class streamer {
-    public:
 
         static world_plugin::streamer make() { return world_plugin::streamer{}; }
 
@@ -112,7 +111,6 @@ namespace world_plugin {
             return out;
         }
 
-    private:
         std::darray<f32>                            idle = default;         // per region: seconds nobody wanted it
     }
 

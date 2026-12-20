@@ -2,6 +2,7 @@ import std;
 import script::script;
 import graph::expression;
 import graph::runtime;
+import graph::document;
 import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::types;
@@ -77,9 +78,17 @@ namespace GLT::procmesh {
 
     // CONSTANTS =======================================================================================================
 
-    // The extension of a graph recipe
+    // The extension of a graph recipe, and of a terrain graph: the same graph and runtime, opened in the Terrain editor
+    // (a grid shaped by brushes, scattering what stands on it)
     compile_time std::static_str graph_extension = "gpgraph";
+    compile_time std::static_str terrain_extension = "gterrain";
     compile_time std::static_str enum_extension = "genum";
+
+    // The parameters every tiled graph has besides its own: which tile a run builds and how coarse (tile_place); an
+    // entity sets them as overrides (procmesh::component's terrain_tiles does)
+    compile_time std::static_str tile_x_parameter = "tile_x";
+    compile_time std::static_str tile_z_parameter = "tile_z";
+    compile_time std::static_str tile_detail_parameter = "tile_detail";
 
     // How many runs of each node a run's traces keep
     compile_time usize trace_passes = 16;
@@ -180,6 +189,44 @@ namespace GLT::procmesh {
     }
 
 
+    // TILES: a graph with a `tiles` block is built one tile at a time, each a square of `size` metres; tile (x, z) covers
+    // x * size to (x + 1) * size along x and z. Every run builds one tile: the tile node makes a grid over it, the
+    // settings read where it is ($tile_x, $tile_z, $tile_size, $tile_seed, $tile_corner, $tile_center) and how coarse
+    // ($tile_detail: 1 in the game, the preview's in the editor), and everything else (brushes, falloffs, noise) works
+    // in the graph's world, so the tiles fit together without seams. Only the tile node's results are kept per tile;
+    // what doesn't depend on the tile (an included boulder) is made once for all of them. A recipe build (an entity's
+    // mesh) gives the tile around its own middle: the entity stands at the tile's centre. The editor shows every tile
+    // at once, `gap` metres apart and `preview` times coarser.
+    //
+    //     tiles {
+    //         size = 512;
+    //         first = (-6, -6);           // the lowest tile along x and z
+    //         last = (5, 5);              // the highest (12 x 12 tiles)
+    //         gap = 16;                   // the editor: metres between the tiles shown
+    //         preview = 8;                // the editor: an eighth of the cells across
+    //     }
+    struct graph_tiles {
+
+        f32                                         size = 512.0;
+        i32                                         first_x = 0;
+        i32                                         first_z = 0;
+        i32                                         last_x = 0;
+        i32                                         last_z = 0;
+        f32                                         gap = 16.0;
+        u32                                         preview = 8;
+
+        // How many tiles there are, and whether tile (x, z) is one
+        usize count();
+        bool holds(i32 x, i32 z);
+
+        // Tile (x, z) made `detail` times coarser; the tile a run without one builds (the one at the world's origin when
+        // there is one, else the first); every tile, row by row along x
+        GLT::procmesh::tile_place place(i32 x, i32 z, u32 detail);
+        GLT::procmesh::tile_place first_tile();
+        std::darray<GLT::procmesh::tile_place> all(u32 detail);
+    }
+
+
     // What a .gpgraph holds
     struct graph_asset {
 
@@ -190,6 +237,7 @@ namespace GLT::procmesh {
         std::string                                 material = default;     // the mesh's default material: what the editor draws the parts without a material of their own with (none: the plain look)
         std::darray<u64>                            ghosts = default;       // the nodes the editor draws faintly over it
         bool                                        ghosts_on_top = false;  // the ghosts show through the result too
+        std::option<GLT::procmesh::graph_tiles>     tiles = std::none;      // a tiled graph (see TILES above)
         std::darray<GLT::procmesh::graph_parameter> parameters = default;
         std::darray<GLT::procmesh::graph_variable>  variables = default;
         std::darray<GLT::procmesh::graph_node>      nodes = default;
@@ -197,9 +245,15 @@ namespace GLT::procmesh {
         std::darray<GLT::procmesh::graph_step>      steps = default;
         std::darray<GLT::procmesh::graph_comment>   comments = default;
         u64                                         next_id = 1;
+        // Where each node was in `nodes` when index() last ran, by id: index_of's first guess (checked against the node
+        // there, so a stale guess is only slower)
+        std::hash_map<u64, usize>                   node_at = default;
 
         // The index of node `id`
         std::option<usize> index_of(u64 id);
+
+        // Remembers where every node is now, so index_of finds them without going through all of them
+        void index() mut;
 
         // Adds a node of `kind` at `at`; its id
         u64 add_node(std::str kind, std::math::vec2 at) mut;
@@ -280,6 +334,9 @@ namespace GLT::procmesh {
 
         GLT::graph::result_cache<GLT::procmesh::geometry> results = default;
         u64                                         generation = 0;         // the registry's when the results were made
+        // several runs keep their results together (the editor's tiles): whoever runs them calls results.begin() before
+        // the first and results.sweep() after the last
+        bool                                        shared = false;
     }
 
 
@@ -507,9 +564,15 @@ namespace GLT::procmesh {
     // links into it)
     u64 passed_on(GLT::procmesh::graph_asset& asset, u64 id);
 
-    // Reads and writes .gpgraph files (the format above; an older file's spline points and handles read as spline points)
+    // Reads and writes .gpgraph files (the format above; an older file's spline points and handles read as spline points),
+    // through the general graph file (graph::document): its blocks `procedural_graph` and `tiles` are this kind's
     std::result<GLT::procmesh::graph_asset, GLT::procmesh::recipe_problem> parse_graph(std::str text);
     std::string write_graph(GLT::procmesh::graph_asset& asset);
+
+    // A graph as the general graph file has it (types as their texts, a link's part by its name), and back (an error
+    // names what this kind can't take: a block it hasn't got, a type that isn't one)
+    GLT::graph::document document_of(GLT::procmesh::graph_asset& asset);
+    std::result<GLT::procmesh::graph_asset, GLT::procmesh::recipe_problem> asset_of(GLT::graph::document& doc);
 
     // A key of everything in `asset` that decides what it makes (its text without the editor's places and flags)
     u64 graph_key(GLT::procmesh::graph_asset& asset);
@@ -565,7 +628,34 @@ namespace GLT::procmesh {
     // The values a generator table starts from: its struct's defaults, or a graph's parameters
     std::darray<GLT::script::field_value> defaults_of(GLT::procmesh::generator_table& table);
 
-    // Registers the Content browser's "Procedural mesh (graph)": a .gpgraph with a box and an output to start from
+    // Whether the area from `from` to `to` (x and z) reaches tile `t` (a tenth of its size past its edges, for its
+    // border); true without a tile (procmesh::nodes' area_sequence)
+    bool area_reaches(std::option<GLT::procmesh::tile_place>& t, std::math::vec3 from, std::math::vec3 to);
+
+    // How many areas the area sequence `id` of `asset` has (its `steps`, never fewer than its last linked one), and
+    // their names (its `names`; "area k" where it names none)
+    u32 area_count(GLT::procmesh::graph_asset& asset, u64 id);
+    std::darray<std::string> area_names(GLT::procmesh::graph_asset& asset, u64 id);
+
+    // The tile a run of a tiled graph builds with `values` (its tile_x, tile_z and tile_detail; those not given: the
+    // first tile, full detail)
+    GLT::procmesh::tile_place tile_of_values(GLT::procmesh::graph_tiles& tiles, std::span<GLT::script::field_value> values);
+
+    // A key of tile `t` for the results of a run (0: no tile), and the seed of tile (x, z): whole, the same every run,
+    // another for each tile
+    u64 tile_key(std::option<GLT::procmesh::tile_place>& t);
+    u32 tile_seed(i32 x, i32 z);
+
+    // The values that build tile `t` (tile_x, tile_z and tile_detail as overrides of an entity)
+    std::darray<GLT::procmesh::recipe_value> tile_values(GLT::procmesh::tile_place& t);
+
+    // Whether the content path `path` is a graph recipe: a .gpgraph or a .gterrain
+    bool is_graph_path(std::str path);
+
+
+    // Registers the Content browser's "Procedural mesh (graph)" (a .gpgraph with a box and an output to start from) and
+    // "Terrain (graph)" (a .gterrain of 4 x 4 tiles: each a tile node, an area sequence whose one area raises a hill by a
+    // brush (only on the tiles it reaches), roughened all over by a noise brush, its border taken off after normals)
     void register_graph_templates(mut GLT::asset::template_registry& templates);
 
     // TEMPLATE DECLARATION ============================================================================================

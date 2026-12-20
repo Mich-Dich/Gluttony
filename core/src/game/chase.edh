@@ -1,13 +1,13 @@
 import std;
-import input::action;
+import input::runtime;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
 // A chase camera the player turns: a camera boom with `user_orbit` under the entity a player controls (a boat, a car)
-// orbits with the mouse and zooms with the wheel. steer_booms() gives every possessed entity with such a boom below it
-// the chase_actions and turns its booms by them, every pass after the actions were written
+// orbits with the mouse and zooms with the wheel: steer_booms() turns the booms below every possessed entity by its
+// player's camera actions (input::runtime's camera_look and camera_steps), every pass after the actions were worked out
 
 namespace GLT::game {
 
@@ -17,24 +17,12 @@ namespace GLT::game {
 
     // TYPES ===========================================================================================================
 
-    // What a player does with the chase camera: turn it (the mouse) and zoom (the wheel, up is closer)
-    @GLT::input::actions{ .context = "" }
-    @std::ecs::transient
-    struct chase_actions {
-
-        @GLT::input::bind{ .to = "mouse_delta" }
-        std::math::vec2                             orbit = default;
-
-        @GLT::input::bind{ .to = "wheel" }
-        f32                                         zoom_steps = 0.0;
-    }
-
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Turns the user-orbited camera booms below each possessed entity by its chase_actions, and gives the actions to
-    // possessed entities that have such a boom but not the actions yet
+    // Turns the user-orbited camera booms below each possessed entity by its player's camera actions: the mouse turns
+    // them, the wheel zooms (up is closer)
     void steer_booms(mut std::ecs::world& world);
 
     // TEMPLATE DECLARATION ============================================================================================

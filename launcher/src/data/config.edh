@@ -61,9 +61,6 @@ namespace GLT::launcher {
     // `text` split at `separator` into trimmed, non-empty parts (`"a, b,,c"` → a, b, c)
     std::darray<std::string> split_list(std::str text, char separator);
 
-    // The parts joined with `separator` between them
-    std::string join_list(std::span<std::string> parts, std::str separator);
-
     // TEMPLATE DECLARATION ============================================================================================
 
     // The fields of `T` read from `file` by their names: text, absolute paths (also optional ones), numbers, bools and

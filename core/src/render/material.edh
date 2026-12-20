@@ -424,8 +424,7 @@ namespace GLT::render {
     // A texture's pixels: 8-bit RGBA and every mip level down to 1 x 1, made when it is loaded (colours are averaged
     // as linear light, normals renormalized). Shared and never changed: a changed file is a new texture_data with a
     // new serial
-    class texture_data : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class texture_data {
 
         // `image` with its mips, for `usage`. `serial` tells versions apart (the library counts them)
         static std::shared_ptr<GLT::render::texture_data> make(std::str name, std::image::rgba8 image,
@@ -456,8 +455,7 @@ namespace GLT::render {
     // A loaded material: its settings, its parameters and where each is in the parameter block, and its code. Shared
     // and never changed: an edited or reloaded material is a new one. `serial` changes only when the code or the
     // parameters' names and kinds change (what shaders are compiled from), so new defaults or settings reuse them
-    class material_asset : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class material_asset {
 
         static std::shared_ptr<GLT::render::material_asset> make(std::str name, GLT::render::material_source source, u64 serial);
 
@@ -490,8 +488,7 @@ namespace GLT::render {
 
     // What renderers draw with: a material with every parameter and setting decided, from the material's defaults,
     // the instances between them and the entity's own overrides. Shared and never changed
-    class material_instance : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class material_instance {
 
         // `base` with `values` (one per parameter of `base`), `textures` (one per parameter, set for texture ones) and
         // `settings`. The library makes them
@@ -541,8 +538,7 @@ namespace GLT::render {
 
     // What renderers say about materials from their thread (compile errors): shared between the library and them,
     // every method thread-safe. A report belongs to a material's serial, so reports of an older version disappear
-    class material_reports : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class material_reports {
 
         static std::shared_ptr<GLT::render::material_reports> make();
 
@@ -563,7 +559,6 @@ namespace GLT::render {
     // the registry in the next update: until then it is drawn with the standard material (or its usage's fallback
     // texture). Main thread only, like the world
     class material_library {
-    public:
 
         static GLT::render::material_library make();
 

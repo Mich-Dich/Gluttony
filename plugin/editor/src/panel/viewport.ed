@@ -47,7 +47,7 @@ namespace GLT::editor {
         if (!label.is_empty()) {
             std::ui::text_style style = GLT::editor::ui_text((12.5 * t.density).round(), ink);
             f32 w = p.measure(label, style).x;
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = (r.x + (r.width - w) * 0.5).round(),
                 .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
             }, label, style);
@@ -210,7 +210,7 @@ namespace GLT::editor {
         {
             mut std::ui::painter p = d.painter();
             GLT::editor::gizmo_card(mut p, st, card);
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = card.x + pad_x,
                 .y = (card.y + (card.height - label_style.size * 1.25) * 0.5).round()
             }, title, label_style);
@@ -694,7 +694,7 @@ namespace GLT::editor {
         // what the drag does, beside the cursor
         if (dragging && !st.gizmo_live.readout.is_empty()) {
             f32 w = GLT::editor::pill_width(mut painter, st.gizmo_live.readout.as_str());
-            _ = GLT::editor::pill(mut painter, std::ui::vec2{ .x = (m.x + 18.0 * k).min(r.right() - w - 4.0), .y = m.y + 14.0 * k },
+            GLT::editor::pill(mut painter, std::ui::vec2{ .x = (m.x + 18.0 * k).min(r.right() - w - 4.0), .y = m.y + 14.0 * k },
                 st.gizmo_live.readout.as_str(), t.text, t.base.with_alpha(0.75));
         }
         painter.list.pop_clip();
@@ -795,7 +795,7 @@ namespace GLT::editor {
         f32 hw = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.y + (6.0 * k).round() }, head.as_str(),
             GLT::editor::ui_strong((11.5 * k).round(), t.accent));
         std::string pass_text = std::format(f"pass {pass:.1} ms · {st.scene.width} × {st.scene.height}");
-        _ = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round() + hw + (10.0 * k).round(), .y = card.y + (6.0 * k).round() },
+        p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round() + hw + (10.0 * k).round(), .y = card.y + (6.0 * k).round() },
             pass_text.as_str(), small);
         std::string drawn = match (st.scene.statistics) {
             std::some(s) => {
@@ -810,7 +810,7 @@ namespace GLT::editor {
             },
             std::none => std::string{},
         };
-        _ = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.bottom() - (20.0 * k).round() }, drawn.as_str(),
+        p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.bottom() - (20.0 * k).round() }, drawn.as_str(),
             GLT::editor::ui_text((11.0 * k).round(), on_glass.with_alpha(0.7)));
     }
 
@@ -907,7 +907,7 @@ namespace GLT::editor {
                 };
                 std::ui::color fill = if (main && st.scene.detached) { glass.mix(t.accent.with_alpha(0.55),
                     st.scene.note_hover) } else { glass };
-                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = at.x, .y = at.y }, note, t.warn, fill);
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = at.x, .y = at.y }, note, t.warn, fill);
                 note_at = std::some(at);
             }
         }
@@ -942,7 +942,7 @@ namespace GLT::editor {
                 std::ui::color behind = glass.mix(t.accent.with_alpha(0.55), resp.state.hover);
                 p.list.fill(pill_at, behind, pill_at.height * 0.5);
                 std::ui::text_style style = GLT::editor::ui_text((11.5 * k).round(), on_glass);
-                _ = p.text(std::ui::vec2{
+                p.text(std::ui::vec2{
                     .x = pill_at.x + (8.0 * k).round(),
                     .y = (pill_at.y + (pill_at.height - style.size * 1.25) * 0.5).round()
                 }, label, style);
@@ -979,7 +979,7 @@ namespace GLT::editor {
                 }
                 std::ui::text_style style = if (on) { GLT::editor::ui_strong((12.5 * k).round(),
                     t.text) } else { GLT::editor::ui_text((12.5 * k).round(), t.muted.mix(t.text, hit.state.hover)) };
-                _ = p.text(std::ui::vec2{
+                p.text(std::ui::vec2{
                     .x = row.x + (8.0 * k).round(),
                     .y = (row.y + (row.height - style.size * 1.25) * 0.5).round()
                 }, st.scene.views[i].as_str(), style);
@@ -1094,10 +1094,11 @@ namespace GLT::editor {
             std::ui::rect anchor = std::ui::rect{ .x = st.scene.menu_at.x, .y = st.scene.menu_at.y, .width = 1.0, .height = 1.0 };
             mut std::ui::immediate::scope menu = d.popup_at("view menu", anchor, (190.0 * k).round(), flip);
             if (menu.visible) {
-                _ = menu.toggle("Statistics", mut st.scene.show_stats);
-                _ = menu.toggle("Regions", mut st.world.show_bounds);
-                _ = menu.toggle("Outlines", mut st.scene.show_outlines);
-                _ = menu.toggle("Icons", mut st.scene.show_icons);
+                // kept in editor.cfg
+                if (menu.toggle("Statistics", mut st.scene.show_stats)) { st.settings_changed = true; }
+                if (menu.toggle("Regions", mut st.world.show_bounds)) { st.settings_changed = true; }
+                if (menu.toggle("Outlines", mut st.scene.show_outlines)) { st.settings_changed = true; }
+                if (menu.toggle("Icons", mut st.scene.show_icons)) { st.settings_changed = true; }
             }
         }
 
@@ -1116,7 +1117,7 @@ namespace GLT::editor {
                 .height = (36.0 * k).round()
             };
             std::ui::styled::box(mut p, card, glass, radius);
-            _ = p.text(std::ui::vec2{ .x = card.x + (14.0 * k).round(), .y = (card.y + (card.height - style.size * 1.25) * 0.5).round() },
+            p.text(std::ui::vec2{ .x = card.x + (14.0 * k).round(), .y = (card.y + (card.height - style.size * 1.25) * 0.5).round() },
                 label.as_str(), style);
         }
     }
@@ -1158,14 +1159,14 @@ namespace GLT::editor {
         }
         if (captured) { std::ui::styled::outline(mut p, r, t.accent, radius, 2.0); }
         std::string label = std::format(f"Player {v.number} · session {v.session.index}");
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(), t.text.with_alpha(0.9), glass);
+        GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(), t.text.with_alpha(0.9), glass);
         std::str note =
             if (v.texture.is_none() && !main) { "The view shows where the editor's device draws" }
             else if (v.texture.is_none()) { "Starting the view…" }
             else if (captured) { "Escape gives the mouse back" }
             else { "Click to play this player" };
         f32 nw = GLT::editor::pill_width(mut p, note);
-        _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - nw, .y = r.bottom() - pad - 20.0 }, note,
+        GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pad - nw, .y = r.bottom() - pad - 20.0 }, note,
             if (captured) { t.accent } else { t.muted }, glass);
     }
 

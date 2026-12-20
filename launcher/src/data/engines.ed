@@ -55,12 +55,7 @@ namespace GLT::launcher {
         std::option<std::filesystem::absolute_path>& dir) {
 
         return match (dir) {
-            std::some(d) => {
-                for (usize i : 0..engines.length()) {
-                    if (engines[i].dir.as_str() == d.as_str() && engines[i].found) { return std::some(i); }
-                }
-                std::none
-            },
+            std::some(d) => engines.position([&d](GLT::launcher::engine_install& e) { return e.dir.as_str() == d.as_str() && e.found; }),
             std::none => std::none,
         };
     }
@@ -170,10 +165,7 @@ namespace GLT::launcher {
             std::some(i) => return std::some(i),
             std::none => {},
         }
-        for (usize i : 0..engines.length()) {
-            if (engines[i].found) { return std::some(i); }
-        }
-        return std::none;
+        return engines.position([](GLT::launcher::engine_install& x) { return x.found; });
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

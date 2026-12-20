@@ -78,6 +78,47 @@ namespace GLT::procmesh {
     }
 
 
+    struct tile_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            GLT::procmesh::tile_place t = ctx.tile.value_or(GLT::procmesh::tile_place{ .size = std::math::max(this.size, 0.001) });
+            u32 across = std::math::max(this.cells / std::math::max(t.detail, 1), 1);
+            u32 edge = this.border;
+            u32 side = across + 2 * edge;
+            f64 step = cast<f64>(t.size) / cast<f64>(across);
+            // indices on the world's grid, so neighbouring tiles make the same points
+            i64 first_x = cast<i64>(t.x) * cast<i64>(across) - cast<i64>(edge);
+            i64 first_z = cast<i64>(t.z) * cast<i64>(across) - cast<i64>(edge);
+            mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+            for (u32 j : 0..side + 1) {
+                for (u32 i : 0..side + 1) {
+                    f64 x = cast::round<f64>(first_x + cast<i64>(i)) * step;
+                    f64 z = cast::round<f64>(first_z + cast<i64>(j)) * step;
+                    g.add_point(std::math::vec3::make(cast::round<f32>(x), this.height, cast::round<f32>(z)));
+                }
+            }
+            std::math::vec3 up = std::math::vec3::unit_y();
+            for (u32 j : 0..side) {
+                for (u32 i : 0..side) {
+                    u32 a = j * (side + 1) + i;
+                    GLT::procmesh::face(mut g, [a, a + side + 1, a + side + 2, a + 1], up);
+                }
+            }
+            if (edge > 0 && !this.border_group.is_empty()) {
+                u32 group = g.add_group(GLT::procmesh::owner::primitive, this.border_group.as_str());
+                for (u32 j : 0..side) {
+                    for (u32 i : 0..side) {
+                        bool outside = i < edge || j < edge || i >= side - edge || j >= side - edge;
+                        if (outside) { g.set_in_group(group, j * side + i, true); }
+                    }
+                }
+            }
+            return g;
+        }
+    }
+
+
     struct tube_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -406,7 +447,7 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::fuse(mut g, distance);
+            GLT::procmesh::fuse(mut g, distance);
             return g;
         }
     }
@@ -461,6 +502,50 @@ namespace GLT::procmesh {
             for (bool p : picked) { stays.push(p == keep); }
             g.keep_primitives(stays.as_span());
             g.remove_unused_points();
+            return g;
+        }
+    }
+
+
+    struct skirt_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            if (depth <= 0.0) { return g; }
+            std::darray<bool> picked = GLT::procmesh::primitives_in(g, this.group.as_str());
+            GLT::procmesh::edges e = GLT::procmesh::edges_of(g);
+            u32 vertices = g.vertex_count();
+            u32 primitives = g.primitive_count();
+            // per point: the point below it (none yet)
+            mut std::darray<u32> below = default;
+            below.resize(cast<usize>(g.point_count()), 0xffffffff);
+            std::math::vec3 down = std::math::vec3::make(0.0, -depth, 0.0);
+            for (u32 v : 0..vertices) {
+                if (e.twin[cast<usize>(v)] != 0xffffffff) { continue; }
+                u32 p = e.primitive_of[cast<usize>(v)];
+                if (p >= primitives || !g.is_closed(p) || !picked[cast<usize>(p)]) { continue; }
+                u32 w = e.next[cast<usize>(v)];
+                if (w == v || w >= vertices) { continue; }
+                u32 a = g.vertex_points[cast<usize>(v)];
+                u32 b = g.vertex_points[cast<usize>(w)];
+                std::array<u32, 2> ends = [a, b];
+                for (u32 q : ends) {
+                    if (below[cast<usize>(q)] != 0xffffffff) { continue; }
+                    u32 made = g.add_point(g.positions[cast<usize>(q)] + down);
+                    g.copy_element(GLT::procmesh::owner::point, q, made);
+                    g.positions[cast<usize>(made)] = g.positions[cast<usize>(q)] + down;
+                    below[cast<usize>(q)] = made;
+                }
+                std::array<u32, 4> wall = [a, below[cast<usize>(a)], below[cast<usize>(b)], b];
+                u32 made = g.add_polygon(wall.as_span());
+                g.copy_element(GLT::procmesh::owner::primitive, p, made);
+                u32 first = g.first_vertex(made);
+                g.copy_element(GLT::procmesh::owner::vertex, v, first);
+                g.copy_element(GLT::procmesh::owner::vertex, v, first + 1);
+                g.copy_element(GLT::procmesh::owner::vertex, w, first + 2);
+                g.copy_element(GLT::procmesh::owner::vertex, w, first + 3);
+            }
             return g;
         }
     }
@@ -610,12 +695,49 @@ namespace GLT::procmesh {
     }
 
 
+    struct falloff_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::falloff_attribute(mut g, name.as_str(), at, radius, softness, axis, strength, combine);
+            return g;
+        }
+    }
+
+
+    struct brush_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            std::darray<std::math::vec3> along = GLT::procmesh::segments_of(path);
+            GLT::procmesh::brush(mut g, mode, at, along.as_span(), radius, softness, wander, direction, amount, kind, size, octaves, roughness,
+                warp, seed, mask.as_str(), ctx.workers.clone());
+            return g;
+        }
+    }
+
+
+    struct instance_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            if (recipe.is_empty()) {
+                ctx.fail("name the procedural mesh asset the copies become");
+                return GLT::procmesh::geometry{};
+            }
+            return GLT::procmesh::instance_copies(piece, points, this.group.as_str(), recipe.as_str());
+        }
+    }
+
+
     struct distance_to_node {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::distance_attribute(mut g, target, name.as_str(), reach);
+            GLT::procmesh::distance_attribute(mut g, target, name.as_str(), reach, ctx.workers.clone());
             return g;
         }
     }
@@ -627,7 +749,7 @@ namespace GLT::procmesh {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
             std::array<f32, 4> values = [a, b, c, d];
-            match (GLT::procmesh::formula_attribute(mut g, this.owner, name.as_str(), width, formula.as_str(), values)) {
+            match (GLT::procmesh::formula_attribute(mut g, this.owner, name.as_str(), width, formula.as_str(), values, ctx.workers.clone())) {
                 std::ok(_) => {},
                 std::error(why) => ctx.fail(std::format(f"{name.as_str()} = {formula.as_str()}: {why.as_str()}").as_str()),
             }
@@ -679,7 +801,7 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::group_by_box(mut g, name.as_str(), std::math::aabb<f32>{ .min = min, .max = max });
+            GLT::procmesh::group_by_box(mut g, name.as_str(), std::math::aabb<f32>{ .min = min, .max = max });
             return g;
         }
     }
@@ -690,7 +812,7 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::group_by_normal(mut g, name.as_str(), direction, spread);
+            GLT::procmesh::group_by_normal(mut g, name.as_str(), direction, spread);
             return g;
         }
     }
@@ -701,7 +823,7 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::group_every(mut g, name.as_str(), this.owner, every.max(1), offset);
+            GLT::procmesh::group_every(mut g, name.as_str(), this.owner, every.max(1), offset);
             return g;
         }
     }
@@ -712,7 +834,7 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::group_by_attribute(mut g, name.as_str(), this.owner, this.attribute.as_str(), low, high);
+            GLT::procmesh::group_by_attribute(mut g, name.as_str(), this.owner, this.attribute.as_str(), low, high);
             return g;
         }
     }
@@ -723,7 +845,18 @@ namespace GLT::procmesh {
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut GLT::procmesh::geometry g = std::take(mut source);
-            _ = GLT::procmesh::add_socket(mut g, name.as_str(), at, facing, up);
+            GLT::procmesh::add_socket(mut g, name.as_str(), at, facing, up);
+            return g;
+        }
+    }
+
+
+    struct hang_node {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut GLT::procmesh::geometry g = std::take(mut source);
+            GLT::procmesh::mark_hanging(mut g, name.as_str(), at, away);
             return g;
         }
     }
@@ -987,6 +1120,12 @@ namespace GLT::procmesh {
     }
 
 
+    struct area_sequence_node_settings {
+
+        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+    }
+
+
     struct switch_node_settings {
 
         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
@@ -1172,7 +1311,7 @@ namespace GLT::procmesh {
                 }
                 if (free) { placed.push(at); }
             }
-            for (std::math::vec3 at : placed) { _ = g.add_point(at); }
+            for (std::math::vec3 at : placed) { g.add_point(at); }
             return g;
         }
     }
@@ -1247,7 +1386,7 @@ namespace GLT::procmesh {
             std::array<f32, 3> ahead = [0.0, 0.0, 1.0];
             std::array<f32, 3> up = [0.0, 1.0, 0.0];
             GLT::procmesh::handle facing = g.add_attribute(GLT::procmesh::owner::point, "N", 3, ahead.as_span());
-            _ = g.add_attribute(GLT::procmesh::owner::point, "up", 3, up.as_span());
+            g.add_attribute(GLT::procmesh::owner::point, "up", 3, up.as_span());
             usize n = even.points.length();
             for (usize i : 0..n) {
                 std::math::vec3 before = even.points[if (i == 0) { 0 } else { i - 1 }];
@@ -1267,10 +1406,10 @@ namespace GLT::procmesh {
 
             mut std::math::random r = ctx.random(std::format(f"jitter {seed}").as_str());
             mut GLT::procmesh::geometry g = std::take(mut source);
-            for (usize i : 0..g.positions.length()) {
+            for (mut std::math::vec3& position : g.positions.as_mut_span()) {
                 std::math::vec3 shift = std::math::vec3::make((r.unit() * 2.0 - 1.0) * amount.x, (r.unit() * 2.0 - 1.0) * amount.y,
                     (r.unit() * 2.0 - 1.0) * amount.z);
-                g.positions[i] = g.positions[i] + shift;
+                position = position + shift;
             }
             return g;
         }
@@ -1295,6 +1434,7 @@ namespace GLT::procmesh {
 
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::box_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::grid_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tile_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tube_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::circle_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sphere_node>());
@@ -1329,6 +1469,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::displace_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::merge_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::delete_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::skirt_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::copy_to_points_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::array_along_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::normals_node>());
@@ -1351,6 +1492,10 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_every_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_attribute_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::socket_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::hang_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::instance_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::falloff_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::brush_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::boolean_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::convex_hull_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::ray_hit_node>());
@@ -1393,6 +1538,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::get_variable_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::branch_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sequence_node_settings>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::area_sequence_node_settings>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::switch_node_settings>());
     }
 

@@ -42,6 +42,20 @@ namespace GLT::editor {
         empty,
         relation,
         material,
+        procmesh_big,                       // the content browser's tiles of the kinds with no picture above
+        graph_big,
+        terrain_big,
+        enum_big,
+        prefab_big,
+        region_big,
+        shader_big,
+        config_big,
+        material_instance_big,
+        procmesh,                           // the World panel and the Inspector: procedural meshes, terrains, prefabs
+        terrain,
+        prefab,
+        input_action_big,                   // the content browser's tiles of input actions and mapping contexts
+        input_mapping_big,
         count,
     }
 

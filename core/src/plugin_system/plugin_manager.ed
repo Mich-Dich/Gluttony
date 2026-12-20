@@ -46,10 +46,7 @@ namespace GLT::plugin_manager {
     // The index of the plugin called `name` in `plugins`, or usize::max
     private usize index_of(std::span<GLT::plugin_manager::known_plugin> plugins, std::str name) {
 
-        for (usize i : 0..plugins.length()) {
-            if (plugins[i].name.as_str() == name) { return i; }
-        }
-        return usize::max;
+        return plugins.position([&name](GLT::plugin_manager::known_plugin& p) { return p.name.as_str() == name; }).value_or(usize::max);
     }
 
 
@@ -151,7 +148,7 @@ namespace GLT::plugin_manager {
                         if (start) { p->on_session_start(mut sc); }
                         else {
                             p->on_session_end(mut sc);
-                            _ = (*s).events.deliver();
+                            (*s).events.deliver();
                         }
                     },
                     std::none => {},
@@ -165,7 +162,7 @@ namespace GLT::plugin_manager {
     // Opens the known plugin `i`, makes its object and calls its `on_activate`
     private std::result<void, std::plugin_error> activate(usize i, mut GLT::api::lifecycle_context& ctx) {
 
-        std::log::assert(i < state.known.length(), f"activate: no known plugin number [{i}]")
+        std::log::ensure(i < state.known.length(), f"activate: no known plugin number [{i}]")
             else { return std::error(std::plugin_error::not_found); }
         if (state.objects[i].is_some()) { return std::ok(); }
 
@@ -242,19 +239,18 @@ namespace GLT::plugin_manager {
                         std::none => {},
                     }
                 }
-                // and what every session shares that runs its code: how tools showed its components, its action structs,
-                // its asset kinds and importers (their assets unload; references to them load again with the plugin)
-                _ = ctx.services.inspectors.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.actions.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.templates.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.settings.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.scripts.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-                _ = ctx.services.generators.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                // and what every session shares that runs its code: how tools showed its components, its asset kinds
+                // and importers (their assets unload; references to them load again with the plugin)
+                ctx.services.inspectors.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                ctx.services.templates.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                ctx.services.settings.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                ctx.services.assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                ctx.services.scripts.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                ctx.services.generators.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
             },
             std::none => {},
         }
-        _ = ctx.events.deliver();
+        ctx.events.deliver();
         std::log::write_queued();       // its records point at its texts: written while they are there
         state.objects[i] = std::none;   // destroys the object, then unloads the library
     }
@@ -271,10 +267,7 @@ namespace GLT::plugin_manager {
         }
         mut std::darray<GLT::plugin_manager::known_plugin> kept = default;
         for (GLT::catalog::plugin_entry& p : found) {
-            mut bool wanted = false;
-            for (std::string& name : chosen) {
-                if (name == p.name) { wanted = true; }
-            }
+            bool wanted = chosen.any([&p](std::string& name) { return name == p.name; });
             if (!wanted) {
                 std::log::trace(f"plugin [{p.name.as_str()}] is not chosen: the engine leaves it alone");
                 continue;
@@ -427,7 +420,7 @@ namespace GLT::plugin_manager {
             std::trace::zone traced = std::trace::begin_named(state.known[i].traced);
             match (mut state.objects[i]) {
                 std::some(p) => { p->on_update(mut ctx); },
-                std::none => { _ = std::log::assert(false, f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
+                std::none => { _ = std::log::ensure(false, f"plugin [{state.known[i].name.as_str()}] has users but no object"); },
             }
         }
     }
@@ -543,7 +536,7 @@ namespace GLT::plugin_manager {
                 }
             }
         }
-        _ = (*s).events.deliver();
+        (*s).events.deliver();
         ctx.events.post(GLT::game::session_ended{ .id = id, .name = (*s).name.clone() });
         ctx.sessions.put_back(move s);
         ctx.sessions.remove(id);

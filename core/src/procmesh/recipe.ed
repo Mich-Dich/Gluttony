@@ -297,6 +297,8 @@ namespace GLT::procmesh {
             .description = move description,
             .parameters = GLT::procmesh::parameters_of<T>(),
             .looks_around = about.looks_around,
+            .graph = std::string::from(about.graph),
+            .graph_key = about.graph_key,
             .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
             .defaults = defaults,
             .build = [](std::span<GLT::script::field_value> values, std::raw_ptr<mut u8> context_at) -> GLT::procmesh::geometry {
@@ -507,7 +509,7 @@ namespace GLT::procmesh {
 
     void end_build(std::shared_ptr<GLT::procmesh::build_watch>& watch) {
 
-        _ = (*watch).running.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
+        (*watch).running.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
     }
 
 
@@ -516,7 +518,7 @@ namespace GLT::procmesh {
 
         GLT::procmesh::geometry made = match (table.program) {
             std::some(p) => (*p).build(values, mut ctx),
-            std::none => unsafe { (table.build)(values, cast::reinterpret<std::raw_ptr<mut u8>>(&ctx)) },
+            std::none => unsafe { (table.build)(values, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(ctx))) },
         };
         ctx.mark("end");
         if (ctx.stopped != GLT::procmesh::stop_reason::none) {
@@ -779,6 +781,21 @@ namespace GLT::procmesh {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
+    struct tile_place {
+
+        std::math::vec3 corner() {
+
+            return std::math::vec3::make(cast::round<f32>(this.x) * this.size, 0.0, cast::round<f32>(this.z) * this.size);
+        }
+
+
+        std::math::vec3 center() {
+
+            return std::math::vec3::make((cast::round<f32>(this.x) + 0.5) * this.size, 0.0, (cast::round<f32>(this.z) + 0.5) * this.size);
+        }
+    }
+
+
     struct context {
 
         static GLT::procmesh::context make(u64 seed) {
@@ -850,7 +867,6 @@ namespace GLT::procmesh {
 
 
     class generator_registry {
-    public:
 
         static GLT::procmesh::generator_registry make() { return GLT::procmesh::generator_registry{}; }
 
@@ -873,6 +889,15 @@ namespace GLT::procmesh {
 
             for (GLT::procmesh::generator_table& t : tables.as_span()) {
                 if (t.name.as_str() == name) { return std::some(t); }
+            }
+            return std::none;
+        }
+
+
+        std::option<GLT::procmesh::generator_table&> find_graph(std::str path, u64 key) {
+
+            for (GLT::procmesh::generator_table& t : tables.as_span()) {
+                if (t.graph_key == key && !t.graph.is_empty() && t.graph.as_str() == path) { return std::some(t); }
             }
             return std::none;
         }
@@ -912,7 +937,7 @@ namespace GLT::procmesh {
         std::shared_ptr<GLT::procmesh::build_watch> begin_build() mut {
 
             std::shared_ptr<GLT::procmesh::build_watch> w = watched();
-            _ = (*w).running.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
+            (*w).running.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
             return w;
         }
 
@@ -932,7 +957,6 @@ namespace GLT::procmesh {
             return gone;
         }
 
-    private:
 
         std::darray<GLT::procmesh::generator_table> tables = default;
         std::darray<GLT::procmesh::node_table>      node_tables = default;

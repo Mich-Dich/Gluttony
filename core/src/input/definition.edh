@@ -1,0 +1,222 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Input as Unreal's enhanced input has it: what a player can do are input actions, and mapping contexts say which keys
+// (mouse buttons, the mouse's movement, the wheel; gamepads later) lead to which action, under which conditions.
+//
+// An input action (a .gaction file) is a value of one type: digital (a button: on or off), axis1 (a number), axis2 or
+// axis3 (a vector). What its mappings give is combined (`accumulate`: the largest on each axis, or their sum), then
+// the action's own modifiers and triggers work on that:
+//
+//     // Steer and drive the boat
+//     input_action {
+//         value = axis2;
+//         accumulate = highest;
+//         consume = true;
+//         description = "Steer and drive the boat";
+//     }
+//
+// A mapping context (a .gmapping file) maps sources to actions. Each mapping can have a player-facing name (then the
+// player can rebind it in the settings), modifiers that shape what its source gives, and triggers that say when the
+// action fires:
+//
+//     mapping_context {
+//         description = "Driving the boat";
+//     }
+//     map "Forward" {
+//         key = w;
+//         action = "input/boat/drive.gaction";
+//         modifier = swizzle(order = yxz);
+//     }
+//     map "Tow" {
+//         key = space;
+//         action = "input/boat/tow.gaction";
+//         trigger = pressed;
+//     }
+//
+// A source gives a vector: a key or button (1, 0, 0) while it is down, mouse_x and mouse_y their movement on x,
+// mouse_delta both (x, y), wheel its steps on x. Modifiers (in order): negate, swizzle, scale, dead_zone. Triggers:
+// down (the default when a mapping has none), pressed, released, hold, hold_release, tap, pulse, and chord (implicit:
+// another action has to be triggered too). The kinds with their settings are modifier_kinds() and trigger_kinds().
+//
+// Code may make actions and contexts too (the engine's camera: input::runtime); a project's are files in its content
+// folder, named by their content path. What happens with them each pass is input::runtime's.
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // The extensions of input actions and mapping contexts
+    compile_time std::static_str action_extension = "gaction";
+
+    compile_time std::static_str mapping_extension = "gmapping";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What an action's value is
+    enum value_type : u8 {
+        digital,                                    // on or off (1 or 0 on x)
+        axis1,                                      // a number (x)
+        axis2,                                      // a vector (x, y)
+        axis3,                                      // a vector (x, y, z)
+    }
+
+
+    // How the values of an action's mappings come together: the one farthest from 0 on each axis, or their sum
+    enum accumulation : u8 {
+        highest,
+        add,
+    }
+
+
+    // What gives a mapping its value. Gamepad sticks and buttons will be kinds of their own
+    enum source_kind : u8 {
+        key,
+        button,
+        mouse_x,
+        mouse_y,
+        mouse_delta,
+        wheel,
+    }
+
+
+    // A source: its kind, and for a key or a button which one (std::windowing::key's or mouse_button's index)
+    struct source {
+
+        GLT::input::source_kind                     kind = GLT::input::source_kind::key;
+        u8                                          code = 0;
+    }
+
+
+    // One setting of a modifier or trigger as written: `order = yxz`
+    struct step_arg {
+
+        std::string                                 name = default;
+        std::string                                 text = default;
+    }
+
+
+    // A modifier or trigger as written: its kind and the settings it sets (the others keep their defaults)
+    struct input_step {
+
+        std::string                                 kind = default;
+        std::darray<GLT::input::step_arg>           args = default;
+
+        // The setting `name` as a number or as a text; `fallback` when it isn't set (or doesn't read)
+        f32 number(std::str name, f32 fallback);
+
+        std::string text(std::str name, std::str fallback);
+
+        // Sets `name` to `value` (adds it when it isn't set yet)
+        void set(std::str name, std::str value) mut;
+    }
+
+
+    // A setting a kind of modifier or trigger has, for checking and for the editor's fields
+    struct step_param {
+
+        std::static_str                             name = "";
+        std::static_str                             value_type = "f32";     // f32, bool, choice or action (a .gaction)
+        std::static_str                             text = "";              // the default
+        std::static_str                             choices = "";           // a choice's, separated by spaces
+        std::static_str                             tooltip = "";
+    }
+
+
+    // A kind of modifier or trigger
+    struct step_kind {
+
+        std::static_str                             name = "";
+        std::static_str                             title = "";
+        std::static_str                             description = "";
+        std::darray<GLT::input::step_param>         params = default;
+        bool                                        implicit = false;       // a trigger that has to be triggered for the action to be
+    }
+
+
+    // An input action: its value's type, how its mappings combine, whether the sources it reads are taken from mapping
+    // contexts of lower priority, and its own modifiers and triggers (after the mappings')
+    struct input_action {
+
+        std::string                                 description = default;
+        GLT::input::value_type                      value = GLT::input::value_type::digital;
+        GLT::input::accumulation                    accumulate = GLT::input::accumulation::highest;
+        bool                                        consume = true;
+        std::darray<GLT::input::input_step>         modifiers = default;
+        std::darray<GLT::input::input_step>         triggers = default;
+    }
+
+
+    // A mapping of a context: a source leading to an action (its content path), with what shapes the source's value
+    // and when it fires. A mapping with a name is the player's to rebind (the settings show it by that name)
+    struct key_mapping {
+
+        std::string                                 name = default;
+        std::string                                 action = default;
+        GLT::input::source                          key = default;
+        std::darray<GLT::input::input_step>         modifiers = default;
+        std::darray<GLT::input::input_step>         triggers = default;
+    }
+
+
+    // A mapping context: mappings a player has while the context is on
+    struct mapping_context {
+
+        std::string                                 description = default;
+        std::darray<GLT::input::key_mapping>        mappings = default;
+    }
+
+
+    // Where an input file went wrong
+    struct input_problem {
+
+        u32                                         line = 0;
+        std::string                                 message = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The kinds of modifiers and of triggers there are
+    std::darray<GLT::input::step_kind> modifier_kinds();
+
+    std::darray<GLT::input::step_kind> trigger_kinds();
+
+    // The kind of modifier (or trigger) `name`
+    std::option<GLT::input::step_kind> modifier_kind(std::str name);
+
+    std::option<GLT::input::step_kind> trigger_kind(std::str name);
+
+    // A step as written (`hold(seconds = 0.5, once = true)`, `pressed`), and back; read ones are checked against their
+    // kind (`trigger`: one of trigger_kinds, else of modifier_kinds)
+    std::result<GLT::input::input_step, std::string> parse_step(std::str text, bool trigger);
+
+    std::string step_text(GLT::input::input_step& step);
+
+    // The source a name names (`w`, `left_shift`, `mouse_left`, `mouse_delta`, `wheel`), and its name
+    std::result<GLT::input::source, std::string> source_of(std::str name);
+
+    std::string source_name(GLT::input::source s);
+
+    // Every source there is, in a stable order (the editor's list; rebinding listens for these)
+    std::darray<GLT::input::source> all_sources();
+
+    // An input action file read, and written
+    std::result<GLT::input::input_action, GLT::input::input_problem> parse_action(std::str text);
+
+    std::string write_action(GLT::input::input_action& action);
+
+    // A mapping context file read, and written
+    std::result<GLT::input::mapping_context, GLT::input::input_problem> parse_mapping(std::str text);
+
+    std::string write_mapping(GLT::input::mapping_context& context);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+}

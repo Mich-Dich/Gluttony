@@ -28,7 +28,7 @@ namespace GLT::render {
 
         usize size = elements.length() * std::size_of<T>();
         if (size == 0) { return std::darray<u8>{}; }
-        std::span<u8> raw = unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&elements[0]), size) };
+        std::span<u8> raw = unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(elements[0])), size) };
         return std::darray<u8>::from(raw);
     }
 
@@ -72,7 +72,7 @@ namespace GLT::render {
         mut GLT::render::debug_draw& draw = world.resource_mut<GLT::render::debug_draw>();
         for (usize i : 0..draw.layers.length()) {
             if (draw.layers[i].name.as_str() == name) {
-                if (batches.is_empty()) { _ = draw.layers.remove(i); }
+                if (batches.is_empty()) { draw.layers.remove(i); }
                 else { draw.layers[i].batches = move batches; }
                 return;
             }
@@ -117,7 +117,6 @@ namespace GLT::render {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class geometry_data {
-    public:
 
         template<type T>
         static std::shared_ptr<GLT::render::geometry_data> make(GLT::render::topology topology, std::span<T> elements) {
@@ -225,7 +224,6 @@ namespace GLT::render {
             return std::none;
         }
 
-    private:
 
         GLT::render::topology                       primitives = GLT::render::topology::triangles;    // how the elements make primitives
         u32                                         patch_size = 3;

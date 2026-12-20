@@ -1,0 +1,882 @@
+import std;
+import asset::templates;
+import input::definition;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // How often the library looks whether its files changed (seconds of passes)
+    private compile_time f32 refresh_interval = 0.5;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A file (or what code made) the library holds
+    private struct library_file {
+
+        bool                                        from_code = false;
+        i64                                         modified = 0;
+        std::option<GLT::input::input_action>       action = std::none;
+        std::option<GLT::input::mapping_context>    context = std::none;
+        std::string                                 problem = default;
+    }
+
+
+    // What the mappings of an action gave this pass, combined
+    private struct action_sum {
+
+        std::string                                 action = default;
+        std::math::vec3                             value = default;
+        GLT::input::trigger_state                   state = GLT::input::trigger_state::none;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private bool has_bit(std::array<u64, 2>& bits, u8 index) {
+
+        return (bits[cast<usize>(index) / 64] & (1u64 << cast<u64>(index % 64))) != 0;
+    }
+
+
+    private void set_bit(mut std::array<u64, 2>& bits, u8 index) {
+
+        bits[cast<usize>(index) / 64] = bits[cast<usize>(index) / 64] | (1u64 << cast<u64>(index % 64));
+    }
+
+
+    // Whether a context of higher priority took `s` this pass
+    private bool is_consumed(GLT::input::player& p, GLT::input::source s) {
+
+        return match (s.kind) {
+            GLT::input::source_kind::key => GLT::input::has_bit(p.consumed_keys, s.code),
+            GLT::input::source_kind::button => (p.consumed_buttons & cast::truncate<u8>(1u32 << cast<u32>(s.code))) != 0,
+            GLT::input::source_kind::wheel => p.consumed_wheel,
+            _ => p.consumed_mouse,
+        };
+    }
+
+
+    private void take_source(mut GLT::input::player& p, GLT::input::source s) {
+
+        match (s.kind) {
+            GLT::input::source_kind::key => GLT::input::set_bit(mut p.consumed_keys, s.code),
+            GLT::input::source_kind::button => { p.consumed_buttons = p.consumed_buttons | cast::truncate<u8>(1u32 << cast<u32>(s.code)); },
+            GLT::input::source_kind::wheel => { p.consumed_wheel = true; },
+            _ => { p.consumed_mouse = true; },
+        }
+    }
+
+
+    // `v` as an action of type `t` holds it: digital 1 or 0 on x, axis1 x only, axis2 x and y
+    private std::math::vec3 shaped(GLT::input::value_type t, std::math::vec3 v) {
+
+        return match (t) {
+            GLT::input::value_type::digital => if (std::math::length(v) > 0.0) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::zero() },
+            GLT::input::value_type::axis1 => std::math::vec3::make(v.x, 0.0, 0.0),
+            GLT::input::value_type::axis2 => std::math::vec3::make(v.x, v.y, 0.0),
+            GLT::input::value_type::axis3 => v,
+        };
+    }
+
+
+    private f32 farther(f32 a, f32 b) { return if (std::math::abs(b) > std::math::abs(a)) { b } else { a }; }
+
+
+    private GLT::input::trigger_state higher(GLT::input::trigger_state a, GLT::input::trigger_state b) {
+
+        return if (cast<u8>(b) > cast<u8>(a)) { b } else { a };
+    }
+
+
+    // What `steps` (a mapping's or an action's triggers) say together this pass: none of them is a value that isn't
+    // 0; with some, any explicit one triggered (and every implicit one triggered) triggers. `chord_of` answers whether
+    // another action is triggered
+    private GLT::input::trigger_state run_triggers(std::span<GLT::input::input_step> steps, f32 magnitude, f32 seconds,
+        mut GLT::input::player& p, std::str prefix, std::span<GLT::input::action_state> before) {
+
+        if (steps.is_empty()) {
+            return if (magnitude > 0.0) { GLT::input::trigger_state::triggered } else { GLT::input::trigger_state::none };
+        }
+        mut GLT::input::trigger_state explicit_state = GLT::input::trigger_state::none;
+        mut bool any_explicit = false;
+        mut bool implicit_all = true;
+        mut bool implicit_ongoing = false;
+        for (usize k : 0..steps.length()) {
+            GLT::input::input_step& step = steps[k];
+            std::string key = std::format(f"{prefix}#{k}");
+            mut GLT::input::trigger_memory m = p.memory.get(key).value_or(GLT::input::trigger_memory{}).clone();
+            bool chord = if (step.kind.as_str() == "chord") {
+                std::string other = step.text("action", "");
+                before.any([&other](GLT::input::action_state& a) { return a.action == other && a.state == GLT::input::trigger_state::triggered; })
+            } else { false };
+            GLT::input::trigger_state st = GLT::input::run_trigger(step, magnitude, seconds, mut m, chord);
+            p.memory.insert(move key, m);
+            bool implicit = match (GLT::input::trigger_kind(step.kind.as_str())) {
+                std::some(kind) => kind.implicit,
+                std::none => false,
+            };
+            if (implicit) {
+                if (st != GLT::input::trigger_state::triggered) { implicit_all = false; }
+                if (st == GLT::input::trigger_state::ongoing) { implicit_ongoing = true; }
+            } else {
+                any_explicit = true;
+                explicit_state = GLT::input::higher(explicit_state, st);
+            }
+        }
+        if (!any_explicit) {
+            // implicit ones only: the value has to be there, and every one of them triggered
+            if (magnitude <= 0.0) { return GLT::input::trigger_state::none; }
+            return if (implicit_all) { GLT::input::trigger_state::triggered }
+                else if (implicit_ongoing) { GLT::input::trigger_state::ongoing } else { GLT::input::trigger_state::none };
+        }
+        if (explicit_state == GLT::input::trigger_state::triggered && !implicit_all) { return GLT::input::trigger_state::ongoing; }
+        return explicit_state;
+    }
+
+
+    // The library's file `path` read from disk (an action or a context by its extension)
+    private GLT::input::library_file read_file(std::filesystem::path root, std::str path) {
+
+        mut GLT::input::library_file out = default;
+        std::filesystem::path file = root / path;
+        out.modified = match (std::filesystem::info(file.clone())) {
+            std::ok(i) => i.modified.unix_nanoseconds(),
+            std::error(_) => 0,
+        };
+        std::string text = match (std::filesystem::read_text(file)) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                out.problem = std::format(f"{path} can't be read");
+                return out;
+            },
+        };
+        if (path.ends_with(std::format(f".{GLT::input::mapping_extension}").as_str())) {
+            match (GLT::input::parse_mapping(text.as_str())) {
+                std::ok(c) => { out.context = std::some(move c); },
+                std::error(p) => { out.problem = std::format(f"{path}: line {p.line}: {p.message.as_str()}"); },
+            }
+        } else {
+            match (GLT::input::parse_action(text.as_str())) {
+                std::ok(a) => { out.action = std::some(move a); },
+                std::error(p) => { out.problem = std::format(f"{path}: line {p.line}: {p.message.as_str()}"); },
+            }
+        }
+        if (!out.problem.is_empty()) { std::log::warn(f"input: {out.problem.as_str()}"); }
+        return out;
+    }
+
+
+    private GLT::input::input_action camera_action(GLT::input::value_type t, std::str description) {
+
+        return GLT::input::input_action{ .description = std::string::from(description), .value = t, .accumulate = GLT::input::accumulation::add,
+            .consume = false };
+    }
+
+
+    private GLT::input::key_mapping camera_key(std::str key, std::str action, std::str modifier) {
+
+        mut GLT::input::key_mapping m = GLT::input::key_mapping{
+            .action = std::string::from(action),
+            .key = GLT::input::source_of(key).expect("the engine's camera keys are keys"),
+        };
+        if (!modifier.is_empty()) { m.modifiers.push(GLT::input::parse_step(modifier, false).expect("the engine's camera modifiers read")); }
+        return m;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<u32> player_of(std::ecs::world& world, std::ecs::entity e) {
+
+        return match (world.find<GLT::input::possessed>(e)) {
+            std::some(p) => std::some(p.player),
+            std::none => std::none,
+        };
+    }
+
+
+    GLT::input::trigger_state run_trigger(GLT::input::input_step& step, f32 magnitude, f32 seconds, mut GLT::input::trigger_memory& m,
+        bool chord_triggered) {
+
+        std::str kind = step.kind.as_str();
+        bool actuated = magnitude >= step.number("actuation", 0.5);
+        bool was = m.was_actuated;
+        m.was_actuated = actuated;
+        mut GLT::input::trigger_state out = GLT::input::trigger_state::none;
+        if (kind == "down") {
+            if (actuated) { out = GLT::input::trigger_state::triggered; }
+        } else if (kind == "pressed") {
+            if (actuated && !was) { out = GLT::input::trigger_state::triggered; }
+        } else if (kind == "released") {
+            if (actuated) { out = GLT::input::trigger_state::ongoing; }
+            else if (was) { out = GLT::input::trigger_state::triggered; }
+        } else if (kind == "hold") {
+            if (actuated) {
+                m.held += seconds;
+                if (m.held >= step.number("seconds", 0.5)) {
+                    if (step.number("once", 0.0) > 0.5 && m.fired) { out = GLT::input::trigger_state::none; }
+                    else {
+                        m.fired = true;
+                        out = GLT::input::trigger_state::triggered;
+                    }
+                } else { out = GLT::input::trigger_state::ongoing; }
+            } else {
+                m.held = 0.0;
+                m.fired = false;
+            }
+        } else if (kind == "hold_release") {
+            if (actuated) {
+                m.held += seconds;
+                out = GLT::input::trigger_state::ongoing;
+            } else {
+                if (was && m.held >= step.number("seconds", 0.5)) { out = GLT::input::trigger_state::triggered; }
+                m.held = 0.0;
+            }
+        } else if (kind == "tap") {
+            f32 limit = step.number("seconds", 0.2);
+            if (actuated) {
+                if (!was) { m.held = 0.0; }
+                m.held += seconds;
+                if (m.held <= limit) { out = GLT::input::trigger_state::ongoing; }
+            } else {
+                if (was && m.held <= limit) { out = GLT::input::trigger_state::triggered; }
+                m.held = 0.0;
+            }
+        } else if (kind == "pulse") {
+            if (actuated) {
+                f32 interval = step.number("interval", 0.5).max(0.001);
+                if (!was) {
+                    m.held = 0.0;
+                    m.count = 0;
+                    m.next = if (step.number("first", 1.0) > 0.5) { 0.0 } else { interval };
+                } else {
+                    m.held += seconds;
+                }
+                f32 limit = step.number("limit", 0.0);
+                if (m.held >= m.next && (limit <= 0.0 || cast::round<f32>(m.count) < limit)) {
+                    m.count += 1;
+                    m.next += interval;
+                    out = GLT::input::trigger_state::triggered;
+                } else { out = GLT::input::trigger_state::ongoing; }
+            }
+        } else if (kind == "chord") {
+            if (chord_triggered) { out = GLT::input::trigger_state::triggered; }
+        }
+        return out;
+    }
+
+
+    std::math::vec3 apply_modifiers(std::span<GLT::input::input_step> modifiers, std::math::vec3 value) {
+
+        mut std::math::vec3 v = value;
+        for (GLT::input::input_step& step : modifiers) {
+            std::str kind = step.kind.as_str();
+            if (kind == "negate") {
+                if (step.number("x", 1.0) > 0.5) { v.x = -v.x; }
+                if (step.number("y", 1.0) > 0.5) { v.y = -v.y; }
+                if (step.number("z", 1.0) > 0.5) { v.z = -v.z; }
+            } else if (kind == "swizzle") {
+                std::string order = step.text("order", "yxz");
+                std::array<f32, 3> from = [v.x, v.y, v.z];
+                mut std::array<f32, 3> to = [v.x, v.y, v.z];
+                for (usize i : 0..3) {
+                    if (i >= order.length()) { break; }
+                    u8 c = order.as_str().byte(i);
+                    usize which = if (c == 120) { 0 } else if (c == 121) { 1 } else { 2 };
+                    to[which] = from[i];
+                }
+                v = std::math::vec3::make(to[0], to[1], to[2]);
+            } else if (kind == "scale") {
+                v = std::math::vec3::make(v.x * step.number("x", 1.0), v.y * step.number("y", 1.0), v.z * step.number("z", 1.0));
+            } else if (kind == "dead_zone") {
+                f32 lower = step.number("lower", 0.2);
+                f32 upper = step.number("upper", 1.0).max(lower + 0.0001);
+                if (step.text("kind", "radial").as_str() == "axial") {
+                    std::array<f32, 3> parts = [v.x, v.y, v.z];
+                    mut std::array<f32, 3> out = [0.0, 0.0, 0.0];
+                    for (usize i : 0..3) {
+                        f32 a = std::math::abs(parts[i]);
+                        f32 t = ((a - lower) / (upper - lower)).max(0.0).min(1.0);
+                        out[i] = if (parts[i] < 0.0) { -t } else { t };
+                    }
+                    v = std::math::vec3::make(out[0], out[1], out[2]);
+                } else {
+                    f32 length = std::math::length(v);
+                    f32 t = ((length - lower) / (upper - lower)).max(0.0).min(1.0);
+                    v = if (length > 0.0) { v * (t / length) } else { v };
+                }
+            }
+        }
+        return v;
+    }
+
+
+    u8 events_between(GLT::input::trigger_state before, GLT::input::trigger_state now) {
+
+        mut u8 out = 0;
+        u8 started = 1u8 << cast<u8>(GLT::input::action_event::started);
+        u8 ongoing = 1u8 << cast<u8>(GLT::input::action_event::ongoing);
+        u8 triggered = 1u8 << cast<u8>(GLT::input::action_event::triggered);
+        u8 completed = 1u8 << cast<u8>(GLT::input::action_event::completed);
+        u8 canceled = 1u8 << cast<u8>(GLT::input::action_event::canceled);
+        if (before == GLT::input::trigger_state::none && now != GLT::input::trigger_state::none) { out = out | started; }
+        if (now == GLT::input::trigger_state::ongoing) { out = out | ongoing; }
+        if (now == GLT::input::trigger_state::triggered) { out = out | triggered; }
+        if (now == GLT::input::trigger_state::none) {
+            if (before == GLT::input::trigger_state::triggered) { out = out | completed; }
+            else if (before == GLT::input::trigger_state::ongoing) { out = out | canceled; }
+        }
+        return out;
+    }
+
+
+    void add_engine_input(mut GLT::input::input_library& library) {
+
+        library.add_action(GLT::input::camera_move, GLT::input::camera_action(GLT::input::value_type::axis3, "Fly the camera (x right, y up, z forward)"));
+        library.add_action(GLT::input::camera_look, GLT::input::camera_action(GLT::input::value_type::axis2, "Turn the camera (the mouse)"));
+        library.add_action(GLT::input::camera_steps, GLT::input::camera_action(GLT::input::value_type::axis1, "The wheel: the flying speed, the chase camera's distance"));
+        library.add_action(GLT::input::camera_fast, GLT::input::camera_action(GLT::input::value_type::digital, "Fly faster while held"));
+        mut GLT::input::mapping_context camera = GLT::input::mapping_context{ .description = std::string::from("The engine's camera: the spectator and the chase camera") };
+        camera.mappings.push(GLT::input::camera_key("w", GLT::input::camera_move, "swizzle(order = zyx)"));
+        camera.mappings.push(GLT::input::camera_key("s", GLT::input::camera_move, "swizzle(order = zyx)"));
+        camera.mappings[1].modifiers.push(GLT::input::parse_step("negate", false).expect("it reads"));
+        camera.mappings.push(GLT::input::camera_key("d", GLT::input::camera_move, ""));
+        camera.mappings.push(GLT::input::camera_key("a", GLT::input::camera_move, "negate"));
+        camera.mappings.push(GLT::input::camera_key("e", GLT::input::camera_move, "swizzle(order = yxz)"));
+        camera.mappings.push(GLT::input::camera_key("space", GLT::input::camera_move, "swizzle(order = yxz)"));
+        camera.mappings.push(GLT::input::camera_key("q", GLT::input::camera_move, "swizzle(order = yxz)"));
+        camera.mappings[6].modifiers.push(GLT::input::parse_step("negate", false).expect("it reads"));
+        camera.mappings.push(GLT::input::camera_key("mouse_delta", GLT::input::camera_look, ""));
+        camera.mappings.push(GLT::input::camera_key("wheel", GLT::input::camera_steps, ""));
+        camera.mappings.push(GLT::input::camera_key("left_shift", GLT::input::camera_fast, ""));
+        camera.mappings.push(GLT::input::camera_key("right_shift", GLT::input::camera_fast, ""));
+        library.add_context(GLT::input::camera_context, move camera);
+    }
+
+    void register_input_templates(mut GLT::asset::template_registry& templates) {
+
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Input action"),
+            .extension = std::string::from(GLT::input::action_extension),
+            .note = std::string::from("Something a player can do (jump, steer): a value that mapping contexts' keys lead to"),
+            .category = std::string::from("Input"),
+            .color = 0xE57A44,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                GLT::input::input_action made = GLT::input::input_action{ .description = std::string::from("What the player does") };
+                if (std::filesystem::write_text(std::filesystem::path::from(file), GLT::input::write_action(made).as_str()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Mapping context"),
+            .extension = std::string::from(GLT::input::mapping_extension),
+            .note = std::string::from("Keys and buttons leading to input actions, with modifiers and triggers: turned on for a player by a script"),
+            .category = std::string::from("Input"),
+            .color = 0xE57A44,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                GLT::input::mapping_context made = GLT::input::mapping_context{ .description = std::string::from("What the keys do while this is on") };
+                if (std::filesystem::write_text(std::filesystem::path::from(file), GLT::input::write_mapping(made).as_str()).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct frame_input {
+
+        static GLT::input::frame_input of(std::windowing::input_state& state) {
+
+            mut GLT::input::frame_input out = default;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::key>()) {
+                std::windowing::key k = a.make();
+                u8 i = cast<u8>(k);
+                if (state.key_down(k)) { GLT::input::set_bit(mut out.down, i); }
+                if (state.key_pressed(k)) { GLT::input::set_bit(mut out.pressed, i); }
+                if (state.key_released(k)) { GLT::input::set_bit(mut out.released, i); }
+            }
+            for compile_time (std::meta::alternative a : std::meta::alternatives<std::windowing::mouse_button>()) {
+                std::windowing::mouse_button b = a.make();
+                u8 mask = cast::truncate<u8>(1u32 << cast<u32>(cast<u8>(b)));
+                if (state.mouse_down(b)) { out.buttons_down = out.buttons_down | mask; }
+                if (state.mouse_pressed(b)) { out.buttons_pressed = out.buttons_pressed | mask; }
+                if (state.mouse_released(b)) { out.buttons_released = out.buttons_released | mask; }
+            }
+            std::windowing::position moved = state.cursor_delta();
+            out.mouse_delta = std::math::vec2::make(cast::round<f32>(moved.x), cast::round<f32>(moved.y));
+            out.wheel = cast::round<f32>(state.scroll().y);
+            return out;
+        }
+
+
+        bool down_of(GLT::input::source s) {
+
+            return match (s.kind) {
+                GLT::input::source_kind::key => GLT::input::has_bit(down, s.code),
+                GLT::input::source_kind::button => (buttons_down & cast::truncate<u8>(1u32 << cast<u32>(s.code))) != 0,
+                _ => std::math::length(value_of(s)) > 0.0,
+            };
+        }
+
+
+        std::math::vec3 value_of(GLT::input::source s) {
+
+            return match (s.kind) {
+                GLT::input::source_kind::key => if (down_of(s)) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::zero() },
+                GLT::input::source_kind::button => if (down_of(s)) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::zero() },
+                GLT::input::source_kind::mouse_x => std::math::vec3::make(mouse_delta.x, 0.0, 0.0),
+                GLT::input::source_kind::mouse_y => std::math::vec3::make(mouse_delta.y, 0.0, 0.0),
+                GLT::input::source_kind::mouse_delta => std::math::vec3::make(mouse_delta.x, mouse_delta.y, 0.0),
+                GLT::input::source_kind::wheel => std::math::vec3::make(wheel, 0.0, 0.0),
+            };
+        }
+    }
+
+
+    struct action_state {
+
+        bool happened(GLT::input::action_event e) { return (events & (1u8 << cast<u8>(e))) != 0; }
+    }
+
+
+    class players {
+
+        static GLT::input::players make() { return GLT::input::players{}; }
+
+
+        mut GLT::input::player& ensure(u32 index) mut {
+
+            for (usize i : 0..list.length()) { if (list[i].index == index) { return list[i]; } }
+            mut GLT::input::player made = GLT::input::player{ .index = index };
+            made.contexts.push(GLT::input::active_context{ .path = std::string::from(GLT::input::camera_context), .priority = GLT::input::camera_priority });
+            list.push(move made);
+            return list[list.length() - 1];
+        }
+
+
+        std::option<GLT::input::player&> find(u32 index) {
+
+            for (GLT::input::player& p : list) { if (p.index == index) { return std::some(p); } }
+            return std::none;
+        }
+
+
+        std::span<GLT::input::player> all() { return list.as_span(); }
+
+
+        std::span<mut GLT::input::player> all_mut() mut { return list.as_mut_span(); }
+
+
+        void feed(u32 index, GLT::input::frame_input input) mut { ensure(index).input = input; }
+
+
+        void add_context(u32 index, std::str path, i32 priority) mut {
+
+            mut GLT::input::player& p = ensure(index);
+            for (mut GLT::input::active_context& c : p.contexts) {
+                if (c.path.as_str() == path) {
+                    c.priority = priority;
+                    return;
+                }
+            }
+            p.contexts.push(GLT::input::active_context{ .path = std::string::from(path), .priority = priority });
+        }
+
+
+        void remove_context(u32 index, std::str path) mut {
+
+            mut GLT::input::player& p = ensure(index);
+            p.contexts.retain([&path](GLT::input::active_context& c) { return c.path.as_str() != path; });
+        }
+
+
+        bool has_context(u32 index, std::str path) {
+
+            return match (find(index)) {
+                std::some(p) => p.contexts.any([&path](GLT::input::active_context& c) { return c.path.as_str() == path; }),
+                std::none => false,
+            };
+        }
+
+
+        std::option<GLT::input::action_state&> action(u32 index, std::str path) {
+
+            for (GLT::input::player& p : list) {
+                if (p.index != index) { continue; }
+                for (GLT::input::action_state& a : p.actions) { if (a.action.as_str() == path) { return std::some(a); } }
+            }
+            return std::none;
+        }
+
+
+        std::math::vec3 value(u32 index, std::str path) {
+
+            return match (action(index, path)) {
+                std::some(a) => a.value,
+                std::none => std::math::vec3::zero(),
+            };
+        }
+
+
+        bool triggered(u32 index, std::str path) {
+
+            return match (action(index, path)) {
+                std::some(a) => a.state == GLT::input::trigger_state::triggered,
+                std::none => false,
+            };
+        }
+
+
+        bool happened(u32 index, std::str path, GLT::input::action_event e) {
+
+            return match (action(index, path)) {
+                std::some(a) => a.happened(e),
+                std::none => false,
+            };
+        }
+
+
+        void clear_input() mut {
+
+            for (mut GLT::input::player& p : list) { p.input = GLT::input::frame_input{}; }
+        }
+
+        // the players, player 0 first
+        std::darray<GLT::input::player>             list = default;
+    }
+
+
+    class input_library {
+
+        static GLT::input::input_library make() { return GLT::input::input_library{}; }
+
+
+        void set_root(std::filesystem::path given) mut {
+
+            root = move given;
+            // what was read from the old folder is read again from the new one
+            mut std::darray<std::string> read = default;
+            for (std::map_entry<std::string, GLT::input::library_file> e : files.entries()) { if (!e.value.from_code) { read.push(e.key.clone()); } }
+            for (std::string& path : read) {
+                files.remove(path);
+                actions.remove(path);
+                contexts.remove(path);
+            }
+        }
+
+
+        void add_action(std::str path, GLT::input::input_action action) mut {
+
+            files.insert(std::string::from(path), GLT::input::library_file{ .from_code = true });
+            actions.insert(std::string::from(path), move action);
+        }
+
+
+        void add_context(std::str path, GLT::input::mapping_context context) mut {
+
+            files.insert(std::string::from(path), GLT::input::library_file{ .from_code = true });
+            contexts.insert(std::string::from(path), move context);
+        }
+
+
+        std::option<GLT::input::input_action&> find_action(std::str path) mut {
+
+            ensure_read(path);
+            return actions.get(std::string::from(path));
+        }
+
+
+        std::option<GLT::input::mapping_context&> find_context(std::str path) mut {
+
+            ensure_read(path);
+            return contexts.get(std::string::from(path));
+        }
+
+
+        std::string problem(std::str path) {
+
+            return match (files.get(std::string::from(path))) {
+                std::some(f) => f.problem.clone(),
+                std::none => std::string{},
+            };
+        }
+
+
+        void refresh() mut {
+
+            mut std::darray<std::string> changed = default;
+            for (std::map_entry<std::string, GLT::input::library_file> e : files.entries()) {
+                if (e.value.from_code) { continue; }
+                i64 now = match (std::filesystem::info(root.clone() / e.key.as_str())) {
+                    std::ok(i) => i.modified.unix_nanoseconds(),
+                    std::error(_) => 0,
+                };
+                if (now != e.value.modified) { changed.push(e.key.clone()); }
+            }
+            for (std::string& path : changed) { take_file(path.as_str()); }
+        }
+
+
+        std::option<GLT::input::source> bound(std::str context, std::str name) mut {
+
+            for (GLT::input::rebinding& r : rebound) {
+                if (r.context.as_str() == context && r.name.as_str() == name) { return std::some(r.key); }
+            }
+            return match (find_context(context)) {
+                std::some(c) => {
+                    for (GLT::input::key_mapping& m : c.mappings) { if (m.name.as_str() == name) { return std::some(m.key); } }
+                    std::none
+                },
+                std::none => std::none,
+            };
+        }
+
+
+        void rebind(std::str context, std::str name, GLT::input::source key) mut {
+
+            for (mut GLT::input::rebinding& r : rebound) {
+                if (r.context.as_str() == context && r.name.as_str() == name) {
+                    r.key = key;
+                    return;
+                }
+            }
+            rebound.push(GLT::input::rebinding{ .context = std::string::from(context), .name = std::string::from(name), .key = key });
+        }
+
+
+        void reset(std::str context, std::str name) mut {
+
+            rebound.retain([&context, &name](GLT::input::rebinding& r) { return !(r.context.as_str() == context && r.name.as_str() == name); });
+        }
+
+
+        bool is_rebound(std::str context, std::str name) {
+
+            return rebound.any([&context, &name](GLT::input::rebinding& r) { return r.context.as_str() == context && r.name.as_str() == name; });
+        }
+
+
+        std::span<GLT::input::rebinding> rebindings() { return rebound.as_span(); }
+
+
+        void load(std::filesystem::path file) mut {
+
+            bindings_file = std::some(file.clone());
+            rebound.clear();
+            std::string text = match (std::filesystem::read_text(file)) {
+                std::ok(t) => move t,
+                std::error(_) => return,
+            };
+            mut u32 line_number = 0;
+            for (std::str raw : text.as_str().split('\n')) {
+                line_number += 1;
+                std::str line = raw.trim();
+                if (line.is_empty() || line.starts_with("#")) { continue; }
+                // `context#name = source`
+                usize eq = match (line.rfind("=")) {
+                    std::some(i) => i,
+                    std::none => {
+                        std::log::warn(f"input: line {line_number} of the bindings file has no '='");
+                        continue;
+                    },
+                };
+                std::str name = line.slice(0, eq).trim();
+                usize hash = match (name.rfind("#")) {
+                    std::some(i) => i,
+                    std::none => {
+                        std::log::warn(f"input: line {line_number} of the bindings file names no mapping (context#name)");
+                        continue;
+                    },
+                };
+                match (GLT::input::source_of(line.slice(eq + 1, line.length()).trim())) {
+                    std::ok(key) => { rebind(name.slice(0, hash), name.slice(hash + 1, name.length()), key); },
+                    std::error(why) => std::log::warn(f"input: line {line_number} of the bindings file: {why.as_str()}"),
+                }
+            }
+        }
+
+
+        std::result<void, std::string> save() {
+
+            std::filesystem::path file = match (bindings_file) {
+                std::some(f) => f.clone(),
+                std::none => return std::ok(),
+            };
+            mut std::string text = std::string::from("# The player's rebindings: context#mapping = key (written by the settings)\n");
+            for (GLT::input::rebinding& r : rebound) {
+                text.push_str(std::format(f"{r.context.as_str()}#{r.name.as_str()} = {GLT::input::source_name(r.key).as_str()}\n").as_str());
+            }
+            if (std::filesystem::create_directories(file.parent()).is_error()) { return std::error(std::format(f"{file.parent().as_str()} can't be made")); }
+            if (std::filesystem::write_text(file.clone(), text.as_str()).is_error()) { return std::error(std::format(f"{file.as_str()} can't be written")); }
+            return std::ok();
+        }
+
+
+        void evaluate(mut std::ecs::world& world, f32 seconds) mut {
+
+            since_refresh += seconds;
+            if (since_refresh >= GLT::input::refresh_interval) {
+                since_refresh = 0.0;
+                refresh();
+            }
+            if (!world.has_resource<GLT::input::players>()) { return; }
+            mut GLT::input::players all = std::take(mut world.resource_mut<GLT::input::players>());
+            for (mut GLT::input::player& p : all.all_mut()) { evaluate_player(mut p, seconds); }
+            world.resource_mut<GLT::input::players>() = move all;
+        }
+
+
+        void evaluate_player(mut GLT::input::player& p, f32 seconds) mut {
+
+            p.consumed_keys = default;
+            p.consumed_buttons = 0;
+            p.consumed_mouse = false;
+            p.consumed_wheel = false;
+            // the contexts highest priority first (equals in the order they were turned on)
+            mut std::darray<GLT::input::active_context> order = default;
+            for (GLT::input::active_context& c : p.contexts) {
+                mut usize at = order.length();
+                for (usize i : 0..order.length()) {
+                    if (order[i].priority < c.priority) {
+                        at = i;
+                        break;
+                    }
+                }
+                order.insert(at, c.clone());
+            }
+            std::darray<GLT::input::action_state> before = p.actions.clone();
+            mut std::darray<GLT::input::action_sum> sums = default;
+            for (GLT::input::active_context& c : order) {
+                GLT::input::mapping_context context = match (find_context(c.path.as_str())) {
+                    std::some(found) => found.clone(),
+                    std::none => continue,
+                };
+                mut std::darray<GLT::input::source> taken = default;
+                for (usize i : 0..context.mappings.length()) {
+                    GLT::input::key_mapping& m = context.mappings[i];
+                    GLT::input::input_action action = match (find_action(m.action.as_str())) {
+                        std::some(a) => a.clone(),
+                        std::none => continue,
+                    };
+                    GLT::input::source key = if (m.name.is_empty()) { m.key } else { bound(c.path.as_str(), m.name.as_str()).value_or(m.key) };
+                    std::math::vec3 raw = if (GLT::input::is_consumed(p, key)) { std::math::vec3::zero() } else { p.input.value_of(key) };
+                    std::math::vec3 v = GLT::input::shaped(action.value, GLT::input::apply_modifiers(m.modifiers.as_span(), raw));
+                    std::string prefix = std::format(f"{c.path.as_str()}#{i}");
+                    GLT::input::trigger_state st = GLT::input::run_triggers(m.triggers.as_span(), std::math::length(v), seconds, mut p, prefix.as_str(),
+                        before.as_span());
+                    mut usize at = sums.length();
+                    for (usize k : 0..sums.length()) { if (sums[k].action == m.action) { at = k; } }
+                    if (at == sums.length()) { sums.push(GLT::input::action_sum{ .action = m.action.clone() }); }
+                    mut GLT::input::action_sum& sum = sums[at];
+                    sum.value = if (action.accumulate == GLT::input::accumulation::add) { sum.value + v }
+                        else { std::math::vec3::make(GLT::input::farther(sum.value.x, v.x), GLT::input::farther(sum.value.y, v.y), GLT::input::farther(sum.value.z, v.z)) };
+                    sum.state = GLT::input::higher(sum.state, st);
+                    if (action.consume && std::math::length(raw) > 0.0) { taken.push(key); }
+                }
+                for (GLT::input::source s : taken) { GLT::input::take_source(mut p, s); }
+            }
+            // each action: its own modifiers and triggers, then what happened since the last pass
+            mut std::darray<GLT::input::action_state> now = default;
+            for (GLT::input::action_sum& sum : sums) {
+                GLT::input::input_action action = match (find_action(sum.action.as_str())) {
+                    std::some(a) => a.clone(),
+                    std::none => continue,
+                };
+                std::math::vec3 v = GLT::input::shaped(action.value, GLT::input::apply_modifiers(action.modifiers.as_span(), sum.value));
+                mut GLT::input::trigger_state st = sum.state;
+                if (!action.triggers.is_empty()) {
+                    std::string prefix = std::format(f"{sum.action.as_str()}#");
+                    GLT::input::trigger_state own = GLT::input::run_triggers(action.triggers.as_span(), std::math::length(v), seconds, mut p, prefix.as_str(),
+                        before.as_span());
+                    st = if (own == GLT::input::trigger_state::triggered && sum.state == GLT::input::trigger_state::ongoing) { GLT::input::trigger_state::ongoing } else { own };
+                }
+                mut GLT::input::action_state was = GLT::input::action_state{};
+                for (GLT::input::action_state& b : before) { if (b.action == sum.action) { was = b.clone(); } }
+                now.push(GLT::input::input_library::next_state(sum.action.as_str(), action.value, v, move was, st, seconds));
+            }
+            // actions no context maps any more end
+            for (GLT::input::action_state& b : before) {
+                if (b.state == GLT::input::trigger_state::none || now.any([&b](GLT::input::action_state& a) { return a.action == b.action; })) { continue; }
+                now.push(GLT::input::input_library::next_state(b.action.as_str(), b.value_type, std::math::vec3::zero(), b.clone(), GLT::input::trigger_state::none, seconds));
+            }
+            p.actions = move now;
+        }
+
+
+        // The state that follows `was` when the action is `state` now with `value`
+        static GLT::input::action_state next_state(std::str action, GLT::input::value_type t, std::math::vec3 value, GLT::input::action_state was,
+            GLT::input::trigger_state state, f32 seconds) {
+
+            bool going = was.state != GLT::input::trigger_state::none;
+            bool was_triggered = was.state == GLT::input::trigger_state::triggered;
+            f32 elapsed = if (state != GLT::input::trigger_state::none) { if (going) { was.elapsed + seconds } else { 0.0 } }
+                else if (going) { was.elapsed + seconds } else { 0.0 };
+            f32 triggered_seconds = if (state == GLT::input::trigger_state::triggered) { if (was_triggered) { was.triggered_seconds + seconds } else { 0.0 } }
+                else if (was_triggered) { was.triggered_seconds + seconds } else { 0.0 };
+            return GLT::input::action_state{
+                .action = std::string::from(action),
+                .value_type = t,
+                .value = value,
+                .state = state,
+                .events = GLT::input::events_between(was.state, state),
+                .elapsed = elapsed,
+                .triggered_seconds = triggered_seconds,
+            };
+        }
+
+
+        // Reads `path` when it hasn't been yet (a path code made is never read)
+        void ensure_read(std::str path) mut {
+
+            if (files.contains(std::string::from(path))) { return; }
+            take_file(path);
+        }
+
+
+        // `path` read from disk into the library (what it held of the path before gone)
+        void take_file(std::str path) mut {
+
+            mut GLT::input::library_file file = GLT::input::read_file(root.clone(), path);
+            std::string key = std::string::from(path);
+            actions.remove(key);
+            contexts.remove(key);
+            match (std::take(mut file.action)) {
+                std::some(a) => { actions.insert(key.clone(), move a); },
+                std::none => {},
+            }
+            match (std::take(mut file.context)) {
+                std::some(c) => { contexts.insert(key.clone(), move c); },
+                std::none => {},
+            }
+            files.insert(move key, move file);
+        }
+
+        std::filesystem::path                       root = default;
+        std::hash_map<std::string, GLT::input::library_file> files = default;
+        std::hash_map<std::string, GLT::input::input_action> actions = default;
+        std::hash_map<std::string, GLT::input::mapping_context> contexts = default;
+        std::darray<GLT::input::rebinding>          rebound = default;
+        std::option<std::filesystem::path>          bindings_file = std::none;
+        f32                                         since_refresh = 0.0;
+    }
+
+}

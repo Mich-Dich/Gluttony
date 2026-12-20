@@ -91,7 +91,6 @@ namespace physics_plugin {
     // CLASS DECLARATION ===============================================================================================
 
     class jolt_simulation : GLT::physics::simulation {
-    public:
 
         // An empty world with the settings of `world` (GLT::physics::settings, or its defaults)
         static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world);

@@ -8,6 +8,8 @@ import panel::content;
 import panel::inspector;
 import panel::mesh;
 import panel::procmesh;
+import graph::editor;
+import panel::input_editor;
 import engine::edit::history;
 import panel::profiler;
 import panel::material_editor;
@@ -181,9 +183,7 @@ namespace GLT::editor {
     private bool outside_holds(mut std::ui::dock::workspace& ws, std::str name) {
 
         for (std::ui::dock::outside_stack& o : ws.outside()) {
-            for (std::string& w : o.windows) {
-                if (w.as_str() == name) { return true; }
-            }
+            if (o.windows.any([&name](std::string& w) { return w.as_str() == name; })) { return true; }
         }
         return false;
     }
@@ -219,7 +219,7 @@ namespace GLT::editor {
         if (main.contains(names.window.as_str()) || main.is_closed(names.window.as_str())) { main.remove(names.window.as_str()); }
         std::string window = names.window.clone();
         main.closed.retain([&window](std::ui::dock::closed_window& c) { return c.name.as_str() != window.as_str(); });
-        _ = ws.remove_nested(names.space.as_str());
+        ws.remove_nested(names.space.as_str());
         for (std::string& p : names.panels) { ws.restrict(p.as_str(), ""); }
         ws.restrict(names.window.as_str(), "");
     }
@@ -279,6 +279,19 @@ namespace GLT::editor {
     }
 
 
+    std::ui::dock::layout graph_document_layout(std::str canvas, std::str details, std::str members) {
+
+        return std::ui::dock::split_x(0.72, std::ui::dock::tabs([canvas]),
+            std::ui::dock::split_y(0.6, std::ui::dock::tabs([details]), std::ui::dock::tabs([members])));
+    }
+
+
+    std::ui::dock::layout input_document_layout(std::str main, std::str details) {
+
+        return std::ui::dock::split_x(0.62, std::ui::dock::tabs([main]), std::ui::dock::tabs([details]));
+    }
+
+
     std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details) {
 
         if (details.is_empty()) {
@@ -288,35 +301,13 @@ namespace GLT::editor {
     }
 
 
-    // `text` with every `from` written as `to`
-    private std::string replaced(std::str text, std::str from, std::str to) {
-
-        mut std::string out = default;
-        mut std::str rest = text;
-        while (true) {
-            match (rest.find(from)) {
-                std::some(i) => {
-                    out.push_str(rest.slice(0, i));
-                    out.push_str(to);
-                    rest = rest.slice(i + from.length(), rest.length());
-                },
-                std::none => {
-                    out.push_str(rest);
-                    break;
-                },
-            }
-        }
-        return out;
-    }
-
-
     std::string layout_by_part(std::str text, std::span<std::string> panels) {
 
         mut std::string out = std::string::from(text);
         for (usize k : 0..panels.length()) {
             std::string name = std::format(f"\"{panels[k].as_str()}\"");
             std::string part = std::format(f"\"@panel{k}\"");
-            out = GLT::editor::replaced(out.as_str(), name.as_str(), part.as_str());
+            out = out.replace(name.as_str(), part.as_str());
         }
         return out;
     }
@@ -328,7 +319,7 @@ namespace GLT::editor {
         for (usize k : 0..panels.length()) {
             std::string part = std::format(f"\"@panel{k}\"");
             std::string name = std::format(f"\"{panels[k].as_str()}\"");
-            out = GLT::editor::replaced(out.as_str(), part.as_str(), name.as_str());
+            out = out.replace(part.as_str(), name.as_str());
         }
         return out;
     }
@@ -347,10 +338,8 @@ namespace GLT::editor {
         std::string focused = ws.focused_window();
         if (focused.is_empty()) { return false; }
         if (focused.as_str() == names.window.as_str()) { return true; }
-        for (std::string& p : names.panels) {
-            if (p.as_str() == focused.as_str()) { return true; }
-        }
-        return false;
+        return names.panels.any([&focused](std::string& p) { return p.as_str() == focused.as_str(); });
+
     }
 
 
@@ -445,7 +434,7 @@ namespace GLT::editor {
 
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::viewport_name);
-            _ = w.open();                                   // its own dockspace covers it
+            w.open();                                   // its own dockspace covers it
         }
         {
             mut std::ui::immediate::scope d = space.window(GLT::editor::scene_name);
@@ -473,7 +462,7 @@ namespace GLT::editor {
             std::swap(mut st.mesh.preview, mut preview);
             {
                 mut std::ui::immediate::scope w = space.window(names.window.as_str());
-                _ = w.open();                               // its own dockspace covers it
+                w.open();                               // its own dockspace covers it
             }
             {
                 mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
@@ -499,7 +488,7 @@ namespace GLT::editor {
             st.procmesh.active = i;
             {
                 mut std::ui::immediate::scope w = space.window(names.window.as_str());
-                _ = w.open();                               // its own dockspace covers it
+                w.open();                               // its own dockspace covers it
             }
             {
                 mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
@@ -525,6 +514,50 @@ namespace GLT::editor {
             }
         }
         st.procmesh.active = focused_procmesh;
+        // each open general graph in a window of its own: the same
+        usize focused_graph = st.graphs.active;
+        for (usize i : 0..st.graphs.open.length()) {
+            if (st.graphs.open[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.graphs.open[i].names.clone();
+            st.graphs.active = i;
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::graph_editor_canvas(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::graph_editor_details(mut w, mut st, mut services); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::graph_editor_members(mut w, mut st); }
+            }
+        }
+        st.graphs.active = focused_graph;
+        // each open input action or mapping context in a window of its own: the same
+        usize focused_input = st.inputs.active;
+        for (usize i : 0..st.inputs.open.length()) {
+            if (st.inputs.open[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.inputs.open[i].names.clone();
+            st.inputs.active = i;
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::input_editor_main(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::input_editor_details(mut w, mut st); }
+            }
+        }
+        st.inputs.active = focused_input;
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::mesh_report_name);
             if (w.open()) { GLT::editor::mesh_report_panel(mut w, mut st, mut services); }
@@ -539,7 +572,7 @@ namespace GLT::editor {
             mut std::ecs::world& own = documents[i];
             {
                 mut std::ui::immediate::scope w = space.window(names.window.as_str());
-                _ = w.open();
+                w.open();
             }
             {
                 mut std::ui::immediate::scope d = space.window(names.panels[1].as_str());

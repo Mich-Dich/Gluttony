@@ -72,11 +72,16 @@ namespace GLT::procmesh {
         std::hash_map<u64, std::string>             variable_reads = default;
         std::darray<std::string>                    taken = default;
         std::hash_map<u64, std::string>             names = default;
-        std::hash_map<u64, u32>                     uses = default;
+        std::hash_map<u64, u32>                     uses = default;         // the reads of each output still to be written
+        std::hash_map<u64, u32>                     links = default;        // the links out of each output (a line written again reads it again)
         std::hash_map<u64, u32>                     made_at = default;
         std::darray<std::darray<u64>>               blocks = default;
         std::darray<GLT::procmesh::loop_code>       loops = default;
     }
+
+    // The engine's modules whose enums node settings use: the converted code names their alternatives
+    private compile_time std::array<std::static_str, 6> choice_modules = ["procmesh::solid", "procmesh::sdf", "procmesh::edits",
+        "procmesh::types", "procmesh::world", "physics::body"];
 
     // STATIC VARIABLES ================================================================================================
 
@@ -690,8 +695,9 @@ namespace GLT::procmesh {
     // Output `pin` written as variable `name` in the block open now
     private void made(mut GLT::procmesh::code_writer& w, u64 pin, std::str name) {
 
-        _ = w.names.insert(pin, std::string::from(name));
-        _ = w.made_at.insert(pin, cast::truncate<u32>(w.blocks.length()));
+        w.names.insert(pin, std::string::from(name));
+        w.uses.insert(pin, w.links.get(pin).value_or(0));
+        w.made_at.insert(pin, cast::truncate<u32>(w.blocks.length()));
         usize last = w.blocks.length() - 1;
         w.blocks[last].push(pin);
     }
@@ -700,8 +706,8 @@ namespace GLT::procmesh {
     // Whether output `pin` was written in a block still open
     private bool visible(GLT::procmesh::code_writer& w, u64 pin) {
 
-        for (std::darray<u64>& b : w.blocks) { if (b.contains(pin)) { return true; } }
-        return false;
+        return w.blocks.any([&pin](std::darray<u64>& b) { return b.contains(pin); });
+
     }
 
 
@@ -712,7 +718,7 @@ namespace GLT::procmesh {
     private void close_block(mut GLT::procmesh::code_writer& w) {
 
         std::darray<u64> gone = w.blocks.pop().expect("open");
-        for (u64 pin : gone) { _ = w.names.remove(pin); }
+        for (u64 pin : gone) { w.names.remove(pin); }
     }
 
 
@@ -724,10 +730,10 @@ namespace GLT::procmesh {
             std::some(local) => return std::format(f"{local.as_str()}.clone()"),
             std::none => {},
         }
-        std::string name = w.names.get(pin).value_or(std::string::from("missing"));
+        std::string name = w.names.get(pin).value_or(std::string::from("missing")).clone();
         u32 left = w.uses.get(pin).value_or(1);
         u32 now = if (left > 0) { left - 1 } else { 0 };
-        _ = w.uses.insert(pin, now);
+        w.uses.insert(pin, now);
         bool here = w.made_at.get(pin).value_or(0) == cast::truncate<u32>(w.blocks.length());
         return if (now == 0 && here && w.loops.is_empty()) { std::format(f"move {name.as_str()}") } else { std::format(f"{name.as_str()}.clone()") };
     }
@@ -864,6 +870,9 @@ namespace GLT::procmesh {
                 GLT::procmesh::close_block(mut w);
                 w.out.push_str(std::format(f"{indent}}}\n").as_str());
                 return std::ok(ended_true && ended_false);
+            } else if (kind == GLT::procmesh::area_sequence_node) {
+                GLT::procmesh::write_areas(mut w, asset, tables, n, vars, indent)?;
+                at = asset.step_from(id, 0);
             } else if (kind == GLT::procmesh::sequence_node) {
                 w.out.push_str(std::format(f"{indent}// {GLT::procmesh::edax_name(asset.title_of(id).as_str()).as_str()}: sequence\n").as_str());
                 for (u32 k : 0..GLT::procmesh::sequence_most) {
@@ -961,7 +970,7 @@ namespace GLT::procmesh {
             std::some(x) => x.clone(),
             std::none => return std::error(std::format(f"{title.as_str()}: it names no local variable of the graph")),
         };
-        std::string local = w.variables.get(v.name).expect("declared");
+        std::string local = w.variables.get(v.name).expect("declared").clone();
         w.out.push_str(std::format(f"{indent}// {title.as_str()}: set_variable\n").as_str());
         mut std::string piece = std::string::from("GLT::procmesh::geometry{}");
         if (v.value_type.is_geometry()) {
@@ -1008,8 +1017,77 @@ namespace GLT::procmesh {
         w.out.push_str(std::format(f"{indent}{local.as_str()} = {piece.as_str()};\n").as_str());
         // what it set, for the nodes that read its output
         u64 pin = GLT::procmesh::output_pin(n.id, 0);
-        if (w.uses.get(pin).value_or(0) > 0) {
+        if (w.links.get(pin).value_or(0) > 0) {
             std::string kept = GLT::procmesh::local_name(mut w, std::format(f"{local.as_str()}_set").as_str());
+            w.out.push_str(std::format(f"{indent}GLT::procmesh::geometry {kept.as_str()} = {local.as_str()}.clone();\n").as_str());
+            GLT::procmesh::made(mut w, pin, kept.as_str());
+        }
+        return std::ok();
+    }
+
+
+    // Writes an area sequence: its variable set to its source, each area's line inside an `if` asking whether the area
+    // reaches the tile (area_reaches), its output what the variable holds after them
+    private std::result<void, std::string> write_areas(mut GLT::procmesh::code_writer& w, GLT::procmesh::graph_asset& asset,
+        std::span<GLT::procmesh::node_table> tables, GLT::procmesh::graph_node& n, std::span<GLT::procmesh::code_var> vars, std::str indent) {
+
+        std::string title = asset.title_of(n.id);
+        std::string named = GLT::procmesh::text_of_setting(GLT::procmesh::written(n, "variable").value_or(std::string::from("ground")).as_str());
+        std::string local = match (w.variables.get(named)) {
+            std::some(x) => x.clone(),
+            std::none => return std::error(std::format(f"{title.as_str()}: there is no variable \"{named.as_str()}\" (declare a geometry variable)")),
+        };
+        w.out.push_str(std::format(f"{indent}// {title.as_str()}: area sequence\n").as_str());
+        for (GLT::procmesh::graph_link& l : asset.links) {
+            if (l.to == n.id && l.input == 0 && l.setting.is_empty()) {
+                u64 pin = GLT::procmesh::output_pin(l.from, l.output);
+                GLT::procmesh::ensure(mut w, asset, tables, pin, vars, indent)?;
+                std::string read = GLT::procmesh::read_of(mut w, pin);
+                w.out.push_str(std::format(f"{indent}{local.as_str()} = {read.as_str()};\n").as_str());
+            }
+        }
+        // the boxes as written: (x, y, z) lists
+        mut std::darray<std::string> lows = default;
+        mut std::darray<std::string> highs = default;
+        std::array<std::str, 2> corners = ["from", "to"];
+        for (std::str which : corners) {
+            std::string text = GLT::procmesh::written(n, which).value_or(std::string{});
+            match (GLT::graph::read_plain(text.as_str())) {
+                std::some(v) => {
+                    if (!v.is_container() && !text.as_str().trim().is_empty()) { return std::error(std::format(f"{title.as_str()}: {which} isn't a list of points")); }
+                    for (usize k : 0..v.items.length()) {
+                        GLT::graph::value p = v.items[k].clone();
+                        std::string code = std::format(f"std::math::vec3::make({GLT::graph::number_text(p.numbers[0]).as_str()}, {GLT::graph::number_text(p.numbers[1]).as_str()}, {GLT::graph::number_text(p.numbers[2]).as_str()})");
+                        if (which == "from") { lows.push(move code); } else { highs.push(move code); }
+                    }
+                },
+                std::none => {
+                    if (!text.as_str().trim().is_empty()) { return std::error(std::format(f"{title.as_str()}: {which} must be written out (a list of points)")); }
+                },
+            }
+        }
+        std::string inner = std::format(f"{indent}    ");
+        std::darray<std::string> names = GLT::procmesh::area_names(asset, n.id);
+        for (u32 k : 0..GLT::procmesh::area_count(asset, n.id)) {
+            usize i = cast<usize>(k);
+            std::option<u64> first = asset.step_from(n.id, k + 1);
+            if (first.is_none()) { continue; }
+            w.out.push_str(std::format(f"{indent}// {names[i].as_str()}\n").as_str());
+            if (i < lows.length() && i < highs.length()) {
+                w.out.push_str(std::format(f"{indent}if (GLT::procmesh::area_reaches(ctx.tile, {lows[i].as_str()}, {highs[i].as_str()})) {{\n").as_str());
+            } else {
+                w.out.push_str(std::format(f"{indent}{{\n").as_str());
+            }
+            GLT::procmesh::open_block(mut w);
+            if (GLT::procmesh::write_line(mut w, asset, tables, first, vars, inner.as_str())?) {
+                return std::error(std::format(f"{title.as_str()}: an area's line ends the graph (put the output after completed)"));
+            }
+            GLT::procmesh::close_block(mut w);
+            w.out.push_str(std::format(f"{indent}}}\n").as_str());
+        }
+        u64 pin = GLT::procmesh::output_pin(n.id, 0);
+        if (w.links.get(pin).value_or(0) > 0) {
+            std::string kept = GLT::procmesh::local_name(mut w, std::format(f"{local.as_str()}_after").as_str());
             w.out.push_str(std::format(f"{indent}GLT::procmesh::geometry {kept.as_str()} = {local.as_str()}.clone();\n").as_str());
             GLT::procmesh::made(mut w, pin, kept.as_str());
         }
@@ -1054,7 +1132,7 @@ namespace GLT::procmesh {
                 std::format(f"{nm}_condition").as_str(), inside.as_span(), inner.as_str(), details.as_str())?;
             w.out.push_str(std::format(f"{inner.as_str()}if (!{nm}_condition) {{ break; }}\n").as_str());
             _ = GLT::procmesh::write_line(mut w, asset, tables, body, inside.as_span(), inner.as_str())?;
-            _ = w.loops.pop();
+            w.loops.pop();
             GLT::procmesh::close_block(mut w);
             w.out.push_str(std::format(f"{indent}}}\n").as_str());
             return std::ok();
@@ -1074,7 +1152,7 @@ namespace GLT::procmesh {
             std::darray<GLT::procmesh::code_var> inside = GLT::procmesh::loop_vars(vars, nm, false);
             w.loops.push(GLT::procmesh::loop_code{ .node = n.id });
             _ = GLT::procmesh::write_line(mut w, asset, tables, body, inside.as_span(), inner.as_str())?;
-            _ = w.loops.pop();
+            w.loops.pop();
             GLT::procmesh::close_block(mut w);
             w.out.push_str(std::format(f"{indent}}}\n").as_str());
             return std::ok();
@@ -1119,7 +1197,7 @@ namespace GLT::procmesh {
         std::darray<GLT::procmesh::code_var> inside = GLT::procmesh::loop_vars(vars, nm, named);
         w.loops.push(GLT::procmesh::loop_code{ .node = n.id });
         _ = GLT::procmesh::write_line(mut w, asset, tables, body, inside.as_span(), inner.as_str())?;
-        _ = w.loops.pop();
+        w.loops.pop();
         GLT::procmesh::close_block(mut w);
         w.out.push_str(std::format(f"{indent}}}\n").as_str());
         return std::ok();
@@ -1172,7 +1250,7 @@ namespace GLT::procmesh {
             std::some(t) => t.clone(),
             std::none => return std::error(std::format(f"there is no node {kind}")),
         };
-        std::string first = if (!linked[0].is_empty()) { w.names.get(linked[0][0]).value_or(std::string{}) } else { std::string{} };
+        std::string first = if (!linked[0].is_empty()) { w.names.get(linked[0][0]).value_or(std::string{}).clone() } else { std::string{} };
         mut std::darray<std::string> fields = default;
         mut std::string group_code = std::string::from("\"\"");
         // settings linked to value nodes: read from their results, in place of what is written
@@ -1425,6 +1503,14 @@ namespace GLT::procmesh {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
+    // `text` written to `file` when it holds something else; whether it was
+    private bool write_changed(std::filesystem::path file, std::str text) {
+
+        std::string before = std::filesystem::read_text(file.clone()).value_or(std::string{});
+        if (before.as_str() == text) { return false; }
+        return std::filesystem::write_text(file, text).is_ok();
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     std::result<GLT::procmesh::edax_recipe, std::string> graph_to_edax(GLT::procmesh::graph_asset& given,
@@ -1499,7 +1585,7 @@ namespace GLT::procmesh {
             if (!v.value_type.is_geometry()) {
                 vars.push(GLT::procmesh::code_var{ .name = v.name.clone(), .value = GLT::procmesh::variable_code(v.value_type, local.as_str()) });
             }
-            _ = w.variables.insert(v.name.clone(), local.clone());
+            w.variables.insert(v.name.clone(), local.clone());
         }
         for (GLT::procmesh::graph_node& n : asset.nodes) {
             if (n.kind.as_str() != GLT::procmesh::get_variable_node) { continue; }
@@ -1507,7 +1593,7 @@ namespace GLT::procmesh {
                 return std::error(std::format(f"{asset.title_of(n.id).as_str()}: a parameter's node isn't written as Edax yet: read the parameter as $name in a setting"));
             }
             match (asset.variable_of(n.id)) {
-                std::some(v) => { _ = w.variable_reads.insert(GLT::procmesh::output_pin(n.id, 0), w.variables.get(v.name).expect("declared")); },
+                std::some(v) => { w.variable_reads.insert(GLT::procmesh::output_pin(n.id, 0), w.variables.get(v.name).expect("declared").clone()); },
                 std::none => return std::error(std::format(f"{asset.title_of(n.id).as_str()}: it names no local variable of the graph")),
             }
         }
@@ -1515,7 +1601,7 @@ namespace GLT::procmesh {
         // how often each output is read (the last read moves it)
         for (GLT::procmesh::graph_link& l : asset.links) {
             u64 pin = GLT::procmesh::output_pin(l.from, l.output);
-            _ = w.uses.insert(pin, w.uses.get(pin).value_or(0) + 1);
+            w.links.insert(pin, w.links.get(pin).value_or(0) + 1);
         }
         GLT::procmesh::open_block(mut w);
         bool returned = GLT::procmesh::write_line(mut w, asset, tables.as_span(), start, vars.as_span(), "            ")?;
@@ -1526,22 +1612,33 @@ namespace GLT::procmesh {
 
         std::string source = if (settings.source.is_empty()) { std::string::from("a graph") } else { settings.source.clone() };
         std::string about = std::format(f"    // {generator.as_str()}: converted from {source.as_str()} (its parameters are the fields); build makes it node by node\n");
-        std::string annotation = std::format(f"    @GLT::procmesh::generator{{ .name = \"{generator.as_str()}\", .description = \"Converted from {source.as_str()}\" }}\n");
+        std::string annotation = if (settings.graph.is_empty()) {
+            std::format(f"    @GLT::procmesh::generator{{ .name = \"{generator.as_str()}\", .description = \"Converted from {source.as_str()}\" }}\n")
+        } else {
+            u64 key = GLT::procmesh::graph_key(given);   // the graph as its file holds it (with its reroutes): what the world looks up
+            std::format(f"    @GLT::procmesh::generator{{ .name = \"{generator.as_str()}\", .description = \"Compiled from {source.as_str()}\",\n        .graph = \"{settings.graph.as_str()}\", .graph_key = 0x{key:016x} }}\n")
+        };
+        std::str space = settings.space.as_str();
+        std::string first = if (settings.first_line.is_empty()) { std::string{} } else { std::format(f"{settings.first_line.as_str()}\n") };
         std::str e = settings.engine.as_str();
-        mut std::string header = std::format(f"import std;\nimport {e}procmesh::geometry;\nimport {e}procmesh::recipe;\n\n\n\n// FORWARD DECLARATIONS ================================================================================================\n\nnamespace game {{\n\n    // TYPES ===========================================================================================================\n\n");
+        mut std::string header = std::format(f"{first.as_str()}import std;\nimport {e}procmesh::geometry;\nimport {e}procmesh::recipe;\n\n\n\n// FORWARD DECLARATIONS ================================================================================================\n\nnamespace {space} {{\n\n    // TYPES ===========================================================================================================\n\n");
         header.push_str(about.as_str());
         header.push_str(annotation.as_str());
         header.push_str(std::format(f"    struct {generator.as_str()} {{\n\n").as_str());
         header.push_str(fields.as_str());
         header.push_str("        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);\n    }\n\n}\n");
 
-        mut std::string body = std::format(f"import std;\nimport {e}graph::expression;\nimport {e}procmesh::geometry;\nimport {e}procmesh::recipe;\nimport {e}procmesh::ops;\nimport {e}procmesh::nodes;\nimport {e}procmesh::graph;\n");
+        mut std::string body = std::format(f"{first.as_str()}import std;\nimport {e}graph::expression;\nimport {e}procmesh::geometry;\nimport {e}procmesh::recipe;\nimport {e}procmesh::ops;\nimport {e}procmesh::nodes;\nimport {e}procmesh::graph;\n");
+        // the modules of the engine's enums a choice setting may be written as (solid's boolean_op, physics' piece_kind)
+        for (std::static_str m : GLT::procmesh::choice_modules) {
+            body.push_str(std::format(f"import {e}{m};\n").as_str());
+        }
         for (std::string& m : settings.imports) { body.push_str(std::format(f"import {m.as_str()};\n").as_str()); }
-        body.push_str(std::format(f"\n\n\nnamespace game {{\n\n    // CLASS IMPLEMENTATION ============================================================================================\n\n    struct {generator.as_str()} {{\n\n        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {{\n\n").as_str());
+        body.push_str(std::format(f"\n\n\nnamespace {space} {{\n\n    // CLASS IMPLEMENTATION ============================================================================================\n\n    struct {generator.as_str()} {{\n\n        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {{\n\n").as_str());
         body.push_str(build.as_str());
         body.push_str("        }\n    }\n\n}\n");
 
-        mut std::string inline_text = std::format(f"namespace game {{\n\n");
+        mut std::string inline_text = std::format(f"namespace {space} {{\n\n");
         inline_text.push_str(about.as_str());
         inline_text.push_str(annotation.as_str());
         inline_text.push_str(std::format(f"    struct {generator.as_str()} {{\n\n").as_str());
@@ -1606,6 +1703,128 @@ namespace GLT::procmesh {
         while (trimmed.ends_with("_")) { trimmed = trimmed.slice(0, trimmed.length() - 1); }
         if (trimmed.is_empty()) { return std::string::from("mesh"); }
         return std::string::from(trimmed);
+    }
+
+
+
+    std::darray<std::string> node_modules(GLT::procmesh::graph_asset& asset, GLT::procmesh::generator_registry& registry,
+        std::filesystem::path src) {
+
+        mut std::darray<std::string> wanted = default;
+        for (GLT::procmesh::graph_node& n : asset.nodes) {
+            match (registry.find_node(n.kind.as_str())) {
+                std::some(t) => {
+                    if (t.type_name.as_str().starts_with("GLT::")) { continue; }
+                    mut usize from = 0;
+                    for (usize i : 0..t.type_name.length()) { if (t.type_name.as_str().byte(i) == 58) { from = i + 1; } }
+                    std::string bare = std::string::from(t.type_name.as_str().slice(from, t.type_name.length()));
+                    if (!wanted.contains(bare)) { wanted.push(bare.clone()); }
+                },
+                std::none => {},
+            }
+        }
+        mut std::darray<std::string> out = default;
+        if (wanted.is_empty()) { return out; }
+        match (std::filesystem::walk_all(src.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str p = e.path.as_str();
+                    if (!p.ends_with(".edh")) { continue; }
+                    std::string text = std::filesystem::read_text(e.path.clone()).value_or(std::string{});
+                    if (text.as_str().starts_with(GLT::procmesh::mesh_written_mark)) { continue; }
+                    for (std::string& name : wanted) {
+                        std::string declared = std::format(f"struct {name.as_str()} ");
+                        if (!text.as_str().contains(declared.as_str()) || !text.as_str().contains("procmesh::")) { continue; }
+                        // src/a/b.edh is the module a::b
+                        std::string module = std::string::from(p.slice(src.as_str().length() + 1, p.length() - 4)).replace("\\", "/").replace("/", "::");
+                        if (!out.contains(module)) { out.push(module.clone()); }
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    std::string graph_mesh_name(std::str path) {
+
+        std::str kind = if (path.ends_with(".gterrain")) { "terrain" } else { "mesh" };
+        usize dot = path.rfind(".").value_or(path.length());
+        return std::format(f"{GLT::procmesh::edax_name(path.slice(0, dot)).as_str()}_{kind}");
+    }
+
+
+    usize write_graph_meshes(std::filesystem::path content, std::filesystem::path src, GLT::procmesh::generator_registry& registry,
+        mut std::darray<std::string>& problems) {
+
+        std::filesystem::path folder = src.clone() / "graph" / "mesh";
+        std::str root = content.as_str();
+        usize skip = if (root.ends_with("/") || root.ends_with("\\")) { root.length() } else { root.length() + 1 };
+        mut usize changed = 0;
+        mut std::darray<std::string> kept = default;
+        match (std::filesystem::walk_all(content.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+            std::ok(entries) => {
+                for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                    std::str full = e.path.as_str();
+                    if (!GLT::procmesh::is_graph_path(full) || full.length() <= skip) { continue; }
+                    std::string path = std::string::from(full.slice(skip, full.length())).replace("\\", "/");
+                    std::string text = match (std::filesystem::read_text(e.path.clone())) {
+                        std::ok(t) => move t,
+                        std::error(_) => {
+                            problems.push(std::format(f"{path.as_str()}: it can't be read"));
+                            continue;
+                        },
+                    };
+                    GLT::procmesh::graph_asset asset = match (GLT::procmesh::parse_graph(text.as_str())) {
+                        std::ok(a) => move a,
+                        std::error(p) => {
+                            problems.push(std::format(f"{path.as_str()}: line {p.line}: {p.message.as_str()}"));
+                            continue;
+                        },
+                    };
+                    std::string name = GLT::procmesh::graph_mesh_name(path.as_str());
+                    mut GLT::procmesh::convert_settings settings = GLT::procmesh::convert_settings{
+                        .source = path.clone(),
+                        .space = std::string::from("game::graphs"),
+                        .graph = path.clone(),
+                        .first_line = std::format(f"{GLT::procmesh::mesh_written_mark} {path.as_str()}: the game builds it with this code while the graph\n// is the one this was written from. Changes here are lost: change the graph"),
+                    };
+                    settings.imports = GLT::procmesh::node_modules(asset, registry, src.clone());
+                    match (GLT::procmesh::graph_to_edax(asset, registry, name.as_str(), settings)) {
+                        std::ok(made) => {
+                            if (!std::filesystem::exists(folder.clone())) { _ = std::filesystem::create_directories(folder.clone()); }
+                            if (GLT::procmesh::write_changed(folder.clone() / std::format(f"{name.as_str()}.edh").as_str(), made.header.as_str())) { changed += 1; }
+                            if (GLT::procmesh::write_changed(folder.clone() / std::format(f"{name.as_str()}.ed").as_str(), made.body.as_str())) { changed += 1; }
+                            kept.push(std::format(f"{name.as_str()}.edh"));
+                            kept.push(std::format(f"{name.as_str()}.ed"));
+                        },
+                        std::error(why) => {
+                            // a setting's whole text can be long (a list of points): the start says enough
+                            mut usize cut = why.length().min(200);
+                            while (cut > 0 && cut < why.length() && (why.as_str().byte(cut) & 0xc0) == 0x80) { cut -= 1; }
+                            std::str more = if (cut < why.length()) { " …" } else { "" };
+                            problems.push(std::format(f"{path.as_str()}: {why.as_str().slice(0, cut)}{more}"));
+                        },
+                    }
+                }
+            },
+            std::error(_) => {},
+        }
+        // what it wrote for graphs that are gone or no longer convert
+        match (std::filesystem::list(folder.clone())) {
+            std::ok(listed) => {
+                for (std::filesystem::entry& f : listed) {
+                    if (!f.is_file() || kept.contains(f.name)) { continue; }
+                    std::filesystem::path file = folder.clone() / f.name.as_str();
+                    std::string text = std::filesystem::read_text(file.clone()).value_or(std::string{});
+                    if (!text.as_str().starts_with(GLT::procmesh::mesh_written_mark)) { continue; }
+                    if (std::filesystem::remove(file.clone()).is_ok()) { changed += 1; }
+                }
+            },
+            std::error(_) => {},
+        }
+        return changed;
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================

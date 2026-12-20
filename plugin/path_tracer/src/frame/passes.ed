@@ -161,7 +161,7 @@ namespace path_tracer {
             path_tracer::write_storage(mut st, mut ctx, set, 7, used_motion);
             unsafe {
                 ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
-                    st.trace_layout.handle(), 1, 1, &set, 0, nullptr);
+                    st.trace_layout.handle(), 1, 1, std::raw::address_of(set), 0, nullptr);
             }
             // this frame's caustics map starts empty (the frame before last read it: its traces end first)
             bool caustics = !preview && st.globals.caustics != 0 && st.caustic_maps.length() == 2;
@@ -170,10 +170,10 @@ namespace path_tracer {
                     .srcStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
                     .dstStageMask = vk::VK_PIPELINE_STAGE_2_CLEAR_BIT,
                 };
-                vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
+                vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(read_before) };
                 u64 map = st.caustic_maps[cast<usize>(st.parity % 2)].handle();
                 unsafe {
-                    ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), &before);
+                    ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), std::raw::address_of(before));
                     ctx.vk().vkCmdFillBuffer(ctx.commands(), map, 0, vk::VK_WHOLE_SIZE, 0);
                 }
             }
@@ -185,8 +185,8 @@ namespace path_tracer {
                 .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
                 .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             };
-            vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &reservoirs };
-            unsafe { ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), &dependency); }
+            vk::VkDependencyInfo dependency = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(reservoirs) };
+            unsafe { ctx.vk().vkCmdPipelineBarrier2(ctx.commands(), std::raw::address_of(dependency)); }
             st.trace_layout.push(ctx.commands(), path_tracer::trace_constants{ .frame = frame });
             match (st.table_of_groups) {
                 std::some(t) => t.trace(ctx.commands(), width, height, 1),
@@ -237,7 +237,7 @@ namespace path_tracer {
                 path_tracer::write_storage(mut st, mut ctx, set, 7, used_moments);
                 st.temporal.bind(ctx.commands());
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 }
                 path_tracer::history_settings h = if (preview) { st.preview_history } else { st.history };
                 st.compute_layout.push(ctx.commands(), path_tracer::temporal_constants{
@@ -274,7 +274,7 @@ namespace path_tracer {
                 path_tracer::write_storage(mut st, mut ctx, set, 4, used_albedo);
                 st.variance.bind(ctx.commands());
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 }
                 unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups_x, groups_y, 1); }
             });
@@ -325,7 +325,7 @@ namespace path_tracer {
                 path_tracer::write_storage(mut st, mut ctx, set, 6, used_history);
                 st.denoise.bind(ctx.commands());
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 }
                 // off: the last step alone, without filtering
                 i32 used = if (st.filter) { step } else { 0 };
@@ -365,7 +365,7 @@ namespace path_tracer {
             path_tracer::write_storage(mut st, mut ctx, set, 3, used_lit);
             st.anti_alias.bind(ctx.commands());
             unsafe {
-                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, &set, 0, nullptr);
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.compute_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
             }
             st.compute_layout.push(ctx.commands(), path_tracer::taa_constants{
                 .previous_view_projection = st.history.previous_view_projection,
@@ -416,7 +416,7 @@ namespace path_tracer {
         usize at = cast<usize>(st.slot);
         u64 set = st.slots[at].sets.allocate(set_layout);
         st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, view, 0, vk::VK_IMAGE_LAYOUT_GENERAL);
-        unsafe { f.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr); }
+        unsafe { f.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, std::raw::address_of(set), 0, nullptr); }
         path_tracer::background_constants c = path_tracer::background_constants{ .block = block, .size = size };
         match (st.background_layout) {
             std::some(l) => l.push(commands, c),
@@ -459,8 +459,8 @@ namespace path_tracer {
             .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
                 | vk::VK_ACCESS_2_TRANSFER_WRITE_BIT,
         };
-        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &read_before };
-        unsafe { g.vk().vkCmdPipelineBarrier2(commands, &before); }
+        vk::VkDependencyInfo before = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(read_before) };
+        unsafe { g.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(before)); }
         bool ready = scene != 0 && s.pipeline.is_some() && s.table_of_groups.is_some();
         if (ready) {
             path_tracer::record_background(mut s, g.vk(), commands);
@@ -474,7 +474,7 @@ namespace path_tracer {
             s.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, path_tracer::sky_view_of(s),
                 s.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             unsafe {
-                g.vk().vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 1, 1, &set,
+                g.vk().vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 1, 1, std::raw::address_of(set),
                     0, nullptr);
             }
             if (s.globals.caustics != 0 && s.caustic_maps.length() == 2) {
@@ -485,8 +485,8 @@ namespace path_tracer {
                     .dstStageMask = vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
                     .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT | vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                 };
-                vk::VkDependencyInfo after_clear = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &cleared };
-                unsafe { g.vk().vkCmdPipelineBarrier2(commands, &after_clear); }
+                vk::VkDependencyInfo after_clear = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(cleared) };
+                unsafe { g.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(after_clear)); }
             }
             s.trace_layout.push(commands, path_tracer::trace_constants{ .frame = s.slots[at].globals.address() });
             match (s.table_of_groups) {
@@ -504,8 +504,8 @@ namespace path_tracer {
             .dstStageMask = vk::VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             .dstAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
         };
-        vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &written };
-        unsafe { g.vk().vkCmdPipelineBarrier2(commands, &after); }
+        vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(written) };
+        unsafe { g.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(after)); }
         return std::ok();
     }
 
@@ -538,7 +538,7 @@ namespace path_tracer {
                 st.meter.bind(ctx.commands());
                 u64 set = path_tracer::image_set_of(mut st, mut ctx, used_lit, used_first, used_geometry);
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.meter_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, st.meter_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 }
                 GLT::render::post_process post = st.post;
                 path_tracer::meter_constants c = path_tracer::meter_constants{
@@ -585,7 +585,7 @@ namespace path_tracer {
                 };
                 st.finish_layout.push(ctx.commands(), c);
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, &set, 0, nullptr);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                     ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
                 }
                 ctx.end_rendering();
@@ -613,8 +613,8 @@ namespace path_tracer {
                 std::array<u64, 1> buffers = [st.slots[at].debug_lines.handle()];
                 std::array<u64, 1> offsets = [0];
                 unsafe {
-                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.line_layout.handle(), 0, 1, &set, 0, nullptr);
-                    ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, &buffers[0], &offsets[0]);
+                    ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.line_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
+                    ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0]));
                 }
                 u32 tested = st.slots[at].debug_tested;
                 u32 on_top = st.slots[at].debug_on_top;
@@ -661,7 +661,7 @@ namespace path_tracer {
                 .fixed_exposure = 1.0,
             });
             unsafe {
-                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, &set, 0, nullptr);
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.finish_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                 ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
             }
             ctx.end_rendering();

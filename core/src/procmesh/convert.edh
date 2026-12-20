@@ -24,12 +24,19 @@ import procmesh::graph;
 //   (parameters, variables, a math node's names, the functions on them) aren't written yet: the conversion says which
 //   one stops it.
 //
+// The game build writes every graph that converts this way (write_graph_meshes, under src/graph/mesh/), marked with the
+// graph's path and key: the world builds a graph from that code while the graph is unchanged, and interprets it
+// otherwise. The editor's own proc-mesh window always interprets.
+//
 // What doesn't convert says so: a node read after the loop or branch arm it ran in, an include node, a detail read
 // without an input, texts joined with vectors.
 
 namespace GLT::procmesh {
 
     // CONSTANTS =======================================================================================================
+
+    // The first line of the files write_graph_meshes writes (it removes only files that start with it)
+    compile_time std::static_str mesh_written_mark = "// Written by the editor from the proc-mesh graph";
 
     // MACROS ==========================================================================================================
 
@@ -54,6 +61,10 @@ namespace GLT::procmesh {
         std::string                                 engine = std::string::from("engine::");
         std::darray<std::string>                    imports = default;
         std::string                                 source = default;
+        std::string                                 space = std::string::from("game");     // the namespace the generator is in
+        // the graph's content path when the code stands in for it in the game (the annotation's graph and graph_key)
+        std::string                                 graph = default;
+        std::string                                 first_line = default;  // a line at the top of both files ("": none)
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -72,6 +83,24 @@ namespace GLT::procmesh {
 
     // A name Edax takes for a struct or a variable: small letters, digits and _, not a digit first ("" gives "mesh")
     std::string edax_name(std::str text);
+
+
+    // The modules of the game code under `src` that declare the game's own node structs `asset` uses (what its code
+    // imports)
+    std::darray<std::string> node_modules(GLT::procmesh::graph_asset& asset, GLT::procmesh::generator_registry& registry,
+        std::filesystem::path src);
+
+
+    // The struct a graph at `path` (a content path) is compiled to: "boat/deck/winch.gpgraph" gives boat_deck_winch_mesh
+    std::string graph_mesh_name(std::str path);
+
+
+    // Every proc-mesh graph of `content` (.gpgraph and .gterrain) that converts, written as a generator of the game
+    // code under `src`/graph/mesh/ (files only rewritten when they change, and those of graphs gone removed); the
+    // game then builds each from its code while the graph is the one it was written from. The number of files
+    // changed; why each graph that stays interpreted doesn't convert goes to `problems`
+    usize write_graph_meshes(std::filesystem::path content, std::filesystem::path src, GLT::procmesh::generator_registry& registry,
+        mut std::darray<std::string>& problems);
 
     // TEMPLATE DECLARATION ============================================================================================
 

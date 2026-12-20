@@ -3,6 +3,8 @@ import std;
 import render::scene;
 import physics::body;
 import world::naming;
+import graph::expression;
+import graph::flow;
 
 
 
@@ -62,6 +64,40 @@ namespace GLT::script {
     struct behaviour {
 
         std::static_str                             name = "";
+    }
+
+
+    // On a struct of the game code that runs a script graph as Edax (what the editor writes from a .gscript into
+    // code/src/graph/): the graph's content path and the key of the file text it was made from. The struct has
+    // `std::result<void, std::string> run(mut GLT::script::graph_frame& frame, u32 event)` (event 0: on_start, 1:
+    // on_update). register_all registers it; script::graph runs it in place of the graph while the file is that text
+    annotation(std::meta::target::type)
+    struct compiled_graph {
+
+        std::static_str                             path = "";
+        u64                                         key = 0;
+    }
+
+
+    // What a compiled script graph's code gets: the session's world, the entity running it, its run's variables and
+    // parameters, and the pass's seconds
+    view struct graph_frame {
+
+        mut std::ecs::world&                        world;
+        std::ecs::entity                            self = std::ecs::entity::null();
+        mut GLT::graph::flow_state&                 state;
+        f32                                         seconds = 0.0;
+        std::darray<GLT::graph::value>              given = default;        // what an input action's event gives (value, elapsed, triggered seconds)
+    }
+
+
+    // A compiled script graph as the registry keeps it
+    struct graph_code {
+
+        std::string                                 path = default;
+        u64                                         key = 0;
+        std::raw_ptr<u8>                            owner = default;        // an address in the code that registered it
+        std::fn_ptr<std::result<void, std::string>(mut GLT::script::graph_frame&, u32)> run;
     }
 
 
@@ -255,7 +291,6 @@ namespace GLT::script {
     // classes in on_activate; when it is unloaded its classes go (forget_code) and the hosts keep the state of their
     // instances until the classes come back
     class registry {
-    public:
 
         static GLT::script::registry make();
 
@@ -266,10 +301,14 @@ namespace GLT::script {
 
         std::span<std::shared_ptr<GLT::script::class_table>> classes();
 
-        // Changes whenever a class is added or removed
+        // Changes whenever a class (or a compiled graph) is added or removed
         u64 generation();
 
-        // Drops the classes whose code `owns` (`bool(std::raw_ptr<u8>)`, as std::ecs::world::forget_code); how many
+        // Adds a compiled script graph, in place of one of the same path; the one of `path`
+        void add_graph(GLT::script::graph_code code) mut;
+        std::option<GLT::script::graph_code> find_graph(std::str path);
+
+        // Drops the classes (and compiled graphs) whose code `owns` (`bool(std::raw_ptr<u8>)`, as std::ecs::world::forget_code); how many
         template<type F>
         usize forget_code(F owns) mut;
     }
@@ -438,10 +477,14 @@ namespace GLT::script {
     template<type T>
     void register_class(mut GLT::script::registry& registry);
 
-    // Registers every @behaviour class of the code that calls it (a game plugin's on_activate: `R` is
-    // GLT::script::registry; a template so that it sees the caller's modules)
+    // Registers every @behaviour class and every @compiled_graph struct of the code that calls it (a game plugin's
+    // on_activate: `R` is GLT::script::registry; a template so that it sees the caller's modules)
     template<type R>
     void register_all(mut R& registry);
+
+    // The registry's entry of @compiled_graph struct T
+    template<type T>
+    GLT::script::graph_code graph_code_of();
 
     // Before code is unloaded: every instance whose class `owns` (`bool(std::raw_ptr<u8>)`) stops (on_stop with
     // `reloaded`), its state is kept and it goes; it comes back with its state when its class is registered again.

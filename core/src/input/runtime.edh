@@ -1,0 +1,288 @@
+import std;
+import asset::templates;
+import input::definition;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Input actions at run time. Each session's world has its local players (`players`, a resource); a player has the
+// mapping contexts it has on (each with a priority) and, every pass, the state of each action its contexts map.
+//
+// Every pass, before the plugins' session updates, `input_library::evaluate` works out each player's actions from
+// what its device did: the contexts highest priority first; in each, every mapping's source read (when a context of
+// higher priority hasn't taken it), its modifiers and triggers applied; the mappings of an action combined; then the
+// action's own modifiers and triggers. An action whose `consume` is on takes the sources it reads (while they are
+// pressed) from the contexts of lower priority. What comes out per action (`action_state`):
+//   - its value (a vector: x for digital and axis1, x and y for axis2);
+//   - its state: none, ongoing (it is on its way: a hold not held long enough yet) or triggered;
+//   - what happened this pass, Unreal's events: started (none -> ongoing or triggered), ongoing, triggered,
+//     completed (triggered -> none) and canceled (ongoing -> none without being triggered);
+//   - how long it has been on (elapsed) and how long triggered.
+//
+// Game code reads them by the action's path, for the player that controls an entity (`possessed`):
+//
+//     u32 who = GLT::input::player_of(world, boat).value_or(0);
+//     std::math::vec3 drive = world.resource<GLT::input::players>().value(who, "input/boat/drive.gaction");
+//     if (world.resource<GLT::input::players>().happened(who, "input/boat/tow.gaction", GLT::input::action_event::started)) { ... }
+//
+// and turns contexts on and off (`add_context`, `remove_context`). Script graphs do both with their nodes.
+//
+// The actions and contexts come from `input_library` (a service every session shares): a project's files, read from
+// the content folder when first named and again when they change, and those code makes (the engine's camera:
+// camera_context). The player's rebindings (a named mapping bound to another source) are kept in the project's
+// config/input.cfg.
+
+namespace GLT::input {
+
+    // CONSTANTS =======================================================================================================
+
+    // The engine's camera context, which every player has on (lowest priority): the spectator's and chase camera's
+    // actions
+    compile_time std::static_str camera_context = "engine:camera";
+
+    compile_time std::static_str camera_move = "engine:camera/move";        // axis3: x right, y up, z forward
+
+    compile_time std::static_str camera_look = "engine:camera/look";        // axis2: the mouse's movement
+
+    compile_time std::static_str camera_steps = "engine:camera/steps";      // axis1: the wheel (speed, zoom)
+
+    compile_time std::static_str camera_fast = "engine:camera/fast";        // digital: Shift
+
+    compile_time i32 camera_priority = -1000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One pass of a keyboard and mouse: what a player's device did. Keys by std::windowing::key's index
+    struct frame_input {
+
+        std::array<u64, 2>                          down = default;
+        std::array<u64, 2>                          pressed = default;
+        std::array<u64, 2>                          released = default;
+        u8                                          buttons_down = 0;         // by std::windowing::mouse_button's index
+        u8                                          buttons_pressed = 0;
+        u8                                          buttons_released = 0;
+        std::math::vec2                             mouse_delta = default;    // screen units this pass
+        f32                                         wheel = 0.0;              // steps this pass, positive away
+
+        // What a window's input says this pass
+        static GLT::input::frame_input of(std::windowing::input_state& state);
+
+        // Whether `s` is pressed (a key or a button), and what it gives (see input::definition)
+        bool down_of(GLT::input::source s);
+
+        std::math::vec3 value_of(GLT::input::source s);
+    }
+
+
+    // Where an action (or a mapping) stands
+    enum trigger_state : u8 {
+        none,
+        ongoing,
+        triggered,
+    }
+
+
+    // What happened to an action in a pass (see the top of this file)
+    enum action_event : u8 {
+        started,
+        ongoing,
+        triggered,
+        completed,
+        canceled,
+    }
+
+
+    // An action of a player this pass
+    struct action_state {
+
+        std::string                                 action = default;      // its path
+        GLT::input::value_type                      value_type = GLT::input::value_type::digital;
+        std::math::vec3                             value = default;
+        GLT::input::trigger_state                   state = GLT::input::trigger_state::none;
+        u8                                          events = 0;            // bits by action_event
+        f32                                         elapsed = 0.0;         // seconds since it started (0 while none)
+        f32                                         triggered_seconds = 0.0;
+
+        bool happened(GLT::input::action_event e);
+    }
+
+
+    // A context a player has on
+    struct active_context {
+
+        std::string                                 path = default;
+        i32                                         priority = 0;
+    }
+
+
+    // What a trigger remembers between passes
+    struct trigger_memory {
+
+        f32                                         held = 0.0;
+        bool                                        was_actuated = false;
+        bool                                        fired = false;
+        f32                                         next = 0.0;
+        u32                                         count = 0;
+    }
+
+
+    // A local player of a session: its device's input this pass, the contexts it has on and its actions. `memory` and
+    // the consumed sources are the evaluation's own
+    struct player {
+
+        u32                                         index = 0;
+        GLT::input::frame_input                     input = default;
+        std::darray<GLT::input::active_context>     contexts = default;
+        std::darray<GLT::input::action_state>       actions = default;
+        std::hash_map<std::string, GLT::input::trigger_memory> memory = default;
+        std::array<u64, 2>                          consumed_keys = default;
+        u8                                          consumed_buttons = 0;
+        bool                                        consumed_mouse = false;
+        bool                                        consumed_wheel = false;
+    }
+
+
+    // A named mapping of a context rebound to another source (the player's, kept in config/input.cfg)
+    struct rebinding {
+
+        std::string                                 context = default;
+        std::string                                 name = default;
+        GLT::input::source                          key = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The player that controls `e` (its possessed component), none when no player does
+    std::option<u32> player_of(std::ecs::world& world, std::ecs::entity e);
+
+    // What a trigger of kind `step.kind` says this pass about a value that `actuated` (or not), `seconds` after the last
+    // pass; `chord_triggered` is whether a chord's other action is triggered
+    GLT::input::trigger_state run_trigger(GLT::input::input_step& step, f32 magnitude, f32 seconds, mut GLT::input::trigger_memory& m,
+        bool chord_triggered);
+
+    // `value` through `modifiers`, in order
+    std::math::vec3 apply_modifiers(std::span<GLT::input::input_step> modifiers, std::math::vec3 value);
+
+    // The events of going from `before` to `now`, as action_state's bits
+    u8 events_between(GLT::input::trigger_state before, GLT::input::trigger_state now);
+
+    // Adds the engine's camera actions and context (camera_context) to `library`
+    void add_engine_input(mut GLT::input::input_library& library);
+
+    // The Content browser's "Input action" and "Mapping context"
+    void register_input_templates(mut GLT::asset::template_registry& templates);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // On an entity a local player controls. Not saved: who controls what is decided when a session starts
+    @std::ecs::transient
+    struct possessed {
+
+        u32                                         player = 0;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The local players of a session (a resource of its world): made as they are asked for, player 0 first. A player
+    // made has the engine's camera context on
+    @std::ecs::resource
+    class players {
+
+        static GLT::input::players make();
+
+        // Player `index`, made when it isn't there yet
+        mut GLT::input::player& ensure(u32 index) mut;
+
+        std::option<GLT::input::player&> find(u32 index);
+
+        std::span<GLT::input::player> all();
+
+        std::span<mut GLT::input::player> all_mut() mut;
+
+        // Player `index`'s input this pass (none given: nothing pressed, no movement)
+        void feed(u32 index, GLT::input::frame_input input) mut;
+
+        // Turns the context `path` on for player `index` with `priority` (higher goes first; on already: its priority
+        // changes), and off
+        void add_context(u32 index, std::str path, i32 priority) mut;
+
+        void remove_context(u32 index, std::str path) mut;
+
+        bool has_context(u32 index, std::str path);
+
+        // Player `index`'s action `path` this pass; none when no context of the player maps it
+        std::option<GLT::input::action_state&> action(u32 index, std::str path);
+
+        // Its value (zero when it isn't mapped), whether it is triggered, and whether `e` happened this pass
+        std::math::vec3 value(u32 index, std::str path);
+
+        bool triggered(u32 index, std::str path);
+
+        bool happened(u32 index, std::str path, GLT::input::action_event e);
+
+        // Forgets every player's input of this pass: the session's last step of a pass
+        void clear_input() mut;
+    }
+
+
+    // The input actions and mapping contexts sessions use (shared by every session: services.input)
+    class input_library {
+
+        static GLT::input::input_library make();
+
+        // The content folder the files are read from (relative paths are in it)
+        void set_root(std::filesystem::path root) mut;
+
+        // Adds an action or a context code made, by its path (replacing one of the same path)
+        void add_action(std::str path, GLT::input::input_action action) mut;
+
+        void add_context(std::str path, GLT::input::mapping_context context) mut;
+
+        // The action and the context `path`, read from the content folder when first asked for (and again when the
+        // file changed); none when there is none, or it doesn't read (problem says why)
+        std::option<GLT::input::input_action&> find_action(std::str path) mut;
+
+        std::option<GLT::input::mapping_context&> find_context(std::str path) mut;
+
+        std::string problem(std::str path);
+
+        // Reads the files again that changed on disk (evaluate does every half second)
+        void refresh() mut;
+
+        // REBINDING ---------------------------------------------------------------------------------------------------
+
+        // The source the named mapping `name` of context `context` is bound to now: the player's, else the file's
+        std::option<GLT::input::source> bound(std::str context, std::str name) mut;
+
+        // Binds it to `key` (the player's choice), back to the file's, and whether the player rebound it
+        void rebind(std::str context, std::str name, GLT::input::source key) mut;
+
+        void reset(std::str context, std::str name) mut;
+
+        bool is_rebound(std::str context, std::str name);
+
+        std::span<GLT::input::rebinding> rebindings();
+
+        // Reads the rebindings from `file` (lines `context#name = source`, # comments); a file that isn't there is
+        // none; a wrong line is logged and skipped. save writes them back (its folder made first; nothing without one)
+        void load(std::filesystem::path file) mut;
+
+        std::result<void, std::string> save();
+
+        // EVALUATION --------------------------------------------------------------------------------------------------
+
+        // Works out every player's actions in `world` for a pass of `seconds` (see the top of this file)
+        void evaluate(mut std::ecs::world& world, f32 seconds) mut;
+
+        // Works out player `p`'s actions (what evaluate does for each)
+        void evaluate_player(mut GLT::input::player& p, f32 seconds) mut;
+    }
+
+}

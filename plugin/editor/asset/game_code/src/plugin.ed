@@ -43,7 +43,6 @@ namespace game {
 
     @std::plugin_entry
     class game_entry : GLT::api::module {
-    public:
 
         static game_entry make() { return game_entry{}; }
 

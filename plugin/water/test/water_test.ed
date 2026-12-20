@@ -186,8 +186,7 @@ void material_values() {
     // the material reads with the values: every override names one of its parameters
     GLT::render::material_source source = GLT::render::parse_material(std::embed_text("../shader/water.material")).expect("it reads");
     for (GLT::render::parameter_override& v : values) {
-        mut bool known = false;
-        for (GLT::render::parameter& p : source.parameters) { if (p.name == v.name) { known = true; } }
+        bool known = source.parameters.any([&v](GLT::render::parameter& p) { return p.name == v.name; });
         run_time check (known) else f"{v.name.as_str()} is a parameter of the material";
     }
 }
@@ -330,8 +329,7 @@ void wakes() {
     mut std::math::vec4 first = default;
     mut std::math::vec4 bounds = default;
     for (GLT::render::parameter_override& v : values) {
-        mut bool known = false;
-        for (GLT::render::parameter& p : source.parameters) { if (p.name == v.name) { known = true; } }
+        bool known = source.parameters.any([&v](GLT::render::parameter& p) { return p.name == v.name; });
         run_time check (known) else f"{v.name.as_str()} is a parameter of the material";
         match (v.value) {
             GLT::render::parameter_value::vector(x) => {

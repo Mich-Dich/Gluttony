@@ -92,7 +92,7 @@ namespace GLT::editor {
         std::ui::text_style style = p.tokens.style(std::ui::text_role::label,
             if (tab.active) { t.text } else { t.muted.mix(t.text, 0.3 * tab.state.hover) });
         f32 line = p.measure(tab.title, style).y;
-        _ = p.text(std::ui::vec2{ .x = x, .y = (tab.bounds.y + (tab.bounds.height - line) * 0.5).round() }, tab.title, style);
+        p.text(std::ui::vec2{ .x = x, .y = (tab.bounds.y + (tab.bounds.height - line) * 0.5).round() }, tab.title, style);
         if (tab.closable) {
             if (tab.close_hover > 0.0) {
                 std::ui::styled::box(mut p, tab.close.expanded(2.0), t.text.with_alpha(0.1 * tab.close_hover), 4.0);
@@ -318,7 +318,7 @@ namespace GLT::editor {
 
         f32 w = GLT::editor::pill_width(mut p, text);
         std::ui::styled::box(mut p, std::ui::rect{ .x = at.x, .y = at.y, .width = w, .height = 20.0 }, bg, 10.0);
-        _ = p.text(std::ui::vec2{ .x = at.x + 8.0, .y = at.y + 2.5 }, text, GLT::editor::ui_text(11.5, fg));
+        p.text(std::ui::vec2{ .x = at.x + 8.0, .y = at.y + 2.5 }, text, GLT::editor::ui_text(11.5, fg));
         return w;
     }
 
@@ -349,7 +349,7 @@ namespace GLT::editor {
             std::ui::styled::box(mut p, cap, t.chrome.mix(t.text, if (t.light) { 0.0 } else { 0.04 }), 5.0);
             std::ui::styled::outline(mut p, cap, t.line, 5.0, 1.0);
             f32 tw = p.measure(part, GLT::editor::ui_mono(11.5, t.text)).x;
-            _ = p.text(std::ui::vec2{ .x = (cap.x + (w - tw) * 0.5).round(), .y = cap.y + 3.5 }, part, GLT::editor::ui_mono(11.5, t.text));
+            p.text(std::ui::vec2{ .x = (cap.x + (w - tw) * 0.5).round(), .y = cap.y + 3.5 }, part, GLT::editor::ui_mono(11.5, t.text));
             x += w + 4.0;
         }
         return x - at.x - 4.0;
@@ -381,7 +381,7 @@ namespace GLT::editor {
         p.list.fill(r, bg, r.height * 0.5);
         std::ui::text_style style = GLT::editor::ui_strong(12.0, if (on) { t.base } else { t.muted.mix(t.text, resp.state.hover) });
         std::ui::vec2 size = p.measure(label, style);
-        _ = p.text(std::ui::vec2{
+        p.text(std::ui::vec2{
             .x = (r.x + (r.width - size.x) * 0.5).round(),
             .y = (r.y + (r.height - size.y) * 0.5).round()
         }, label, style);
@@ -425,7 +425,7 @@ namespace GLT::editor {
             }
             std::ui::text_style style = GLT::editor::ui_strong(12.5, if (i == chosen) { t.text } else { t.muted });
             std::ui::vec2 size = p.measure(labels[i], style);
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = (part.x + (part.width - size.x) * 0.5).round(),
                 .y = (part.y + (part.height - size.y) * 0.5).round()
             }, labels[i], style);

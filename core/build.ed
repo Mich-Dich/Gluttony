@@ -38,92 +38,134 @@ namespace build {
         }
 
         // the material system without a GPU
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "materials_test",
             .root = "test/materials_test.ed",
             .modules = "src"
         });
            
         // asset packs and background materials without a GPU
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "packs_test",
             .root = "test/packs_test.ed",
             .modules = "src"
         });
 
         // mesh assets (parts, slots, bounds, version 1 files) without a window
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "meshes_test",
             .root = "test/meshes_test.ed",
             .modules = "src"
         });
             
         // the undo history without a window
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "edit_test",
             .root = "test/edit_test.ed",
             .modules = "src"
         });
 
         // sessions and input without a window
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "procmesh_test",
             .root = "test/procmesh_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        // builds a procedural graph without a window and prints where the time went (tool/graph_time.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "graph_time",
+            .root = "tool/graph_time.ed",
+            .modules = "src"
+        });
+        graph.add_test(std::build::edax_target{
             .name = "procmesh_graph_test",
             .root = "test/procmesh_graph_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "procmesh_convert_test",
             .root = "test/procmesh_convert_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
+            .name = "graph_flow_test",
+            .root = "test/graph_flow_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_graph_test",
+            .root = "test/script_graph_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_library_test",
+            .root = "test/procmesh_library_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "input_test",
+            .root = "test/input_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_input_test",
+            .root = "test/script_input_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_compile_test",
+            .root = "test/script_compile_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
             .name = "procmesh_types_test",
             .root = "test/procmesh_types_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "procmesh_solid_test",
             .root = "test/procmesh_solid_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "chase_test",
             .root = "test/chase_test.ed",
             .modules = "src"
         });
 
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "session_test",
             .root = "test/session_test.ed",
             .modules = "src"
         });
 
         // scripting: classes by reflection, instances, hooks, messages, calls, a hot reload
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "script_test",
             .root = "test/script_test.ed",
             .modules = "src"
         });
 
         // sound assets (storage, conversion, loops, saving, streaming) without a sound card
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "sounds_test",
             .root = "test/sounds_test.ed",
             .modules = "src"
         });
 
         // choosing a project's plugins (targets, automatic picks, dependencies) without plugin files
-        _ = graph.add_test(std::build::edax_target{
+        graph.add_test(std::build::edax_target{
             .name = "catalog_test",
             .root = "test/catalog_test.ed",
             .modules = "src"

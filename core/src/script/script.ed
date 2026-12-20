@@ -118,7 +118,7 @@ namespace GLT::script {
 
         mut std::darray<u8> out = default;
         out.resize(std::size_of<V>(), 0);
-        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &out[0]), cast::reinterpret<std::raw_ptr<u8>>(&value), std::size_of<V>()); }
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out[0])), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), std::size_of<V>()); }
         return out;
     }
 
@@ -129,7 +129,7 @@ namespace GLT::script {
 
         if (bytes.length() != std::size_of<V>()) { return std::none; }
         mut V out = V{};
-        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &out), bytes.as_ptr(), std::size_of<V>()); }
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out)), bytes.as_ptr(), std::size_of<V>()); }
         return std::some(out);
     }
 
@@ -337,7 +337,7 @@ namespace GLT::script {
             .instance = i,
         };
         GLT::script::class_table& t = *table;
-        (t.run)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &ctx) }, hook, arg);
+        (t.run)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut ctx)) }, hook, arg);
     }
 
 
@@ -372,7 +372,7 @@ namespace GLT::script {
         for (usize f : 0..t.fields.length()) {
             if (!((editable && t.fields[f].editable) || (persist && t.fields[f].persist))) { continue; }
             mut GLT::script::field_value v = default;
-            (t.get_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &v) });
+            (t.get_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut v)) });
             out.push(move v);
         }
         return out;
@@ -387,7 +387,7 @@ namespace GLT::script {
             if (!all && !t.fields[f].editable) { continue; }
             for (GLT::script::field_value& v : values) {
                 if (v.name.as_str() == t.fields[f].name.as_str()) {
-                    (t.set_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<u8>>(&v) });
+                    (t.set_field)(t.data, l.object, f, unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(v)) });
                     break;
                 }
             }
@@ -473,7 +473,7 @@ namespace GLT::script {
                     GLT::script::apply_values(made, before.values.as_span(), true);
                     made.sleep_until = before.sleep_until;
                     made.reloaded = true;
-                    _ = h.waiting.remove(k);
+                    h.waiting.remove(k);
                     break;
                 }
             }
@@ -758,6 +758,23 @@ namespace GLT::script {
         for compile_time (type t : std::meta::types_with<GLT::script::behaviour>()) {
             GLT::script::register_class<t>(mut registry);
         }
+        for compile_time (type t : std::meta::types_with<GLT::script::compiled_graph>()) {
+            registry.add_graph(GLT::script::graph_code_of<t>());
+        }
+    }
+
+
+    template<type T>
+    GLT::script::graph_code graph_code_of() {
+
+        GLT::script::compiled_graph given = std::meta::annotation<GLT::script::compiled_graph, T>().value_or(GLT::script::compiled_graph{});
+        std::fn_ptr<std::result<void, std::string>(mut GLT::script::graph_frame&, u32)> run =
+            [](mut GLT::script::graph_frame& frame, u32 event) -> std::result<void, std::string> {
+                T runner = T{};
+                return runner.run(mut frame, event);
+            };
+        return GLT::script::graph_code{ .path = std::string::from(given.path), .key = given.key,
+            .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(run) }, .run = run };
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -797,7 +814,7 @@ namespace GLT::script {
                 std::ecs::entity to = h.delivering[m].to;
                 for (usize i : 0..h.instances.length()) {
                     if (!to.is_null() && h.instances[i].entity != to) { continue; }
-                    std::raw_ptr<u8> arg = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&h.delivering[m]) };
+                    std::raw_ptr<u8> arg = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(h.delivering[m])) };
                     GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_message, arg, seconds, elapsed);
                 }
             }
@@ -817,7 +834,7 @@ namespace GLT::script {
                     for (usize i : 0..h.instances.length()) {
                         if (h.instances[i].entity != self || !h.instances[i].started) { continue; }
                         GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
-                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
+                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(about)) }, seconds, elapsed);
                     }
                 }
             }
@@ -828,7 +845,7 @@ namespace GLT::script {
                     for (usize i : 0..h.instances.length()) {
                         if (h.instances[i].entity != self || !h.instances[i].started) { continue; }
                         GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_contact,
-                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(&about) }, seconds, elapsed);
+                            unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(about)) }, seconds, elapsed);
                     }
                 }
             }
@@ -844,7 +861,7 @@ namespace GLT::script {
                 if (!h.instances[i].started || h.instances[i].stopped || elapsed < h.instances[i].sleep_until) { continue; }
                 f32 step = seconds;
                 GLT::script::run_hook(mut world, mut h, i, GLT::script::hook_update,
-                    unsafe { cast::reinterpret<std::raw_ptr<u8>>(&step) }, seconds, elapsed);
+                    unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(step)) }, seconds, elapsed);
             }
 
             // what the scripts asked to destroy
@@ -892,8 +909,8 @@ namespace GLT::script {
                 .instance = i,
             };
             GLT::script::class_table& t = *table;
-            return (t.call)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &inner) },
-                unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &made) });
+            return (t.call)(t.data, object, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut inner)) },
+                unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut made)) });
         }
         return false;
     }
@@ -906,7 +923,7 @@ namespace GLT::script {
         for (usize f : 0..table.fields.length()) {
             if (!table.fields[f].editable) { continue; }
             mut GLT::script::field_value v = default;
-            (table.get_field)(table.data, object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &v) });
+            (table.get_field)(table.data, object, f, unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut v)) });
             out.push(move v);
         }
         (table.destroy)(table.data, object);
@@ -1001,7 +1018,7 @@ namespace GLT::script {
                     for (usize b : 0..name.length()) { method.push(name.byte(b)); }
                     method.push(0);
                     return match (c.call) {
-                        std::some(f) => unsafe { f(object, context_at, &method[0], call_at) } != 0,
+                        std::some(f) => unsafe { f(object, context_at, std::raw::address_of(method[0]), call_at) } != 0,
                         std::none => false,
                     };
                 },
@@ -1121,7 +1138,6 @@ namespace GLT::script {
 
 
     class registry {
-    public:
 
         static GLT::script::registry make() { return GLT::script::registry{}; }
 
@@ -1155,17 +1171,36 @@ namespace GLT::script {
         u64 generation() { return changes; }
 
 
+        void add_graph(GLT::script::graph_code code) mut {
+
+            graphs.retain([&code](GLT::script::graph_code& g) { return g.path != code.path; });
+            graphs.push(move code);
+            changes += 1;
+        }
+
+
+        std::option<GLT::script::graph_code> find_graph(std::str path) {
+
+            for (GLT::script::graph_code& g : graphs) {
+                if (g.path.as_str() == path) { return std::some(g.clone()); }
+            }
+            return std::none;
+        }
+
+
         template<type F>
         usize forget_code(F owns) mut {
 
-            usize before = list.length();
+            usize before = list.length() + graphs.length();
             list.retain([&owns](std::shared_ptr<GLT::script::class_table>& t) { return !owns((*t).owner); });
-            if (list.length() != before) { changes += 1; }
-            return before - list.length();
+            graphs.retain([&owns](GLT::script::graph_code& g) { return !owns(g.owner); });
+            usize after = list.length() + graphs.length();
+            if (after != before) { changes += 1; }
+            return before - after;
         }
 
-    private:
         std::darray<std::shared_ptr<GLT::script::class_table>> list = default;
+        std::darray<GLT::script::graph_code>        graphs = default;
         u64                                         changes = 1;
     }
 
@@ -1234,7 +1269,7 @@ namespace GLT::script {
         void set_value(std::ecs::entity e, std::str name, V value) mut {
 
             GLT::script::field_value v = GLT::script::encode<V>(name, value);
-            if (!this.host.boards.contains(e)) { _ = this.host.boards.insert(e, GLT::script::board{}); }
+            if (!this.host.boards.contains(e)) { this.host.boards.insert(e, GLT::script::board{}); }
             mut GLT::script::board& b = this.host.boards.get_mut(e).expect("inserted");
             for (mut GLT::script::field_value& old : b.values) {
                 if (old.name.as_str() == name) {

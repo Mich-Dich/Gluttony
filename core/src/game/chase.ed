@@ -1,5 +1,5 @@
 import std;
-import input::action;
+import input::runtime;
 import render::follow;
 
 
@@ -41,24 +41,22 @@ namespace GLT::game {
 
     void steer_booms(mut std::ecs::world& world) {
 
-        if (world.count_with<GLT::render::camera_boom>() == 0) { return; }
-        mut std::darray<std::ecs::entity> players = default;
-        world.each([mut &players](std::ecs::entity e, GLT::input::possessed& p) { players.push(e); });
-        for (std::ecs::entity e : players) {
-            std::darray<std::ecs::entity> booms = GLT::game::user_booms(mut world, e);
+        if (world.count_with<GLT::render::camera_boom>() == 0 || !world.has_resource<GLT::input::players>()) { return; }
+        mut std::darray<std::ecs::entity> controlled = default;
+        mut std::darray<u32> by = default;
+        world.each([mut &controlled, mut &by](std::ecs::entity e, GLT::input::possessed& p) {
+            controlled.push(e);
+            by.push(p.player);
+        });
+        for (usize k : 0..controlled.length()) {
+            std::darray<std::ecs::entity> booms = GLT::game::user_booms(mut world, controlled[k]);
             if (booms.is_empty()) { continue; }
-            GLT::game::chase_actions a = match (world.find<GLT::game::chase_actions>(e)) {
-                std::some(found) => found,
-                std::none => {
-                    // filled from the next pass on
-                    world.add(e, GLT::game::chase_actions{});
-                    continue;
-                },
-            };
-            f32 zoom = if (a.zoom_steps > 0.0) { 0.87 } else if (a.zoom_steps < 0.0) { 1.15 } else { 1.0 };
+            std::math::vec3 orbit = world.resource<GLT::input::players>().value(by[k], GLT::input::camera_look);
+            f32 steps = world.resource<GLT::input::players>().value(by[k], GLT::input::camera_steps).x;
+            f32 zoom = if (steps > 0.0) { 0.87 } else if (steps < 0.0) { 1.15 } else { 1.0 };
             for (std::ecs::entity boom : booms) {
                 f32 speed = world.get<GLT::render::camera_boom>(boom).orbit_speed;
-                GLT::render::orbit_boom(mut world, boom, -a.orbit.x * speed, a.orbit.y * speed, zoom);
+                GLT::render::orbit_boom(mut world, boom, -orbit.x * speed, orbit.y * speed, zoom);
             }
         }
     }

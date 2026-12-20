@@ -1,5 +1,6 @@
 
 import std;
+import engine::inspect::registry;
 import engine::render::scene;
 import engine::render::material;
 import engine::plugin_system::i_renderer;
@@ -163,10 +164,10 @@ namespace GLT::editor {
         mut std::ui::painter p = row.painter();
         p.list.push_clip(r);
         std::ui::text_style style = GLT::editor::ui_strong(13.0, if (dim) { t.muted } else { t.text });
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 7.0 }, name, style);
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 7.0 }, name, style);
         f32 used = p.measure(name, style).x;
         if (!kind.is_empty()) {
-            _ = p.text(std::ui::vec2{ .x = r.x + used + 8.0, .y = r.y + 9.0 }, kind, GLT::editor::ui_mono(10.5, t.faint));
+            p.text(std::ui::vec2{ .x = r.x + used + 8.0, .y = r.y + 9.0 }, kind, GLT::editor::ui_mono(10.5, t.faint));
         }
         p.list.pop_clip();
     }
@@ -201,7 +202,7 @@ namespace GLT::editor {
         std::ui::styled::gap(mut w, 6.0);
         std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = 22.0 });
         mut std::ui::painter p = w.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, text.to_upper().as_str(), std::ui::styled::caps(t.muted));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y + 4.0 }, text.to_upper().as_str(), std::ui::styled::caps(t.muted));
         GLT::editor::hairline(mut p, t, r);
     }
 
@@ -211,8 +212,7 @@ namespace GLT::editor {
 
         mut std::darray<std::string> out = default;
         for (GLT::render::parameter& p : parameters) {
-            mut bool known = false;
-            for (std::string& g : out) { if (g == p.group) { known = true; } }
+            bool known = out.any([&p](std::string& g) { return g == p.group; });
             if (!known) { out.push(p.group.clone()); }
         }
         return out;
@@ -236,10 +236,10 @@ namespace GLT::editor {
             p.list.draw_icon(std::ui::icon::layers,
                 std::ui::rect{ .x = r.x + 10.0, .y = r.y + 9.0, .width = 16.0, .height = 16.0 },
                 if (all[i].is_instance) { t.muted } else { t.accent });
-            _ = p.text(std::ui::vec2{ .x = r.x + 36.0, .y = r.y + 9.0 }, all[i].name.as_str(), GLT::editor::ui_text(13.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + 36.0, .y = r.y + 9.0 }, all[i].name.as_str(), GLT::editor::ui_text(13.0, t.text));
             std::str kind = if (all[i].is_instance) { "instance" } else { "material" };
             f32 kw = GLT::editor::pill_width(mut p, kind);
-            _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - kw - 10.0, .y = r.y + 7.0 }, kind, t.muted,
+            GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - kw - 10.0, .y = r.y + 7.0 }, kind, t.muted,
                 t.text.with_alpha(0.06));
             if (resp.clicked) { st.material.open_request = std::some(all[i].name.clone()); }
         }
@@ -259,7 +259,7 @@ namespace GLT::editor {
             GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + 4.0, .width = 40.0, .height = 40.0 },
                 std::ui::icon::layers, !instance);
             p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = r.width - 4.0, .height = r.height });
-            _ = p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
+            p.text(std::ui::vec2{ .x = r.x + 52.0, .y = r.y + 4.0 },
                 if (file) { GLT::editor::file_part(name) } else { name }, GLT::editor::ui_strong(17.0, t.text));
             mut f32 x = r.x + 52.0;
             std::str kind = if (instance) { "instance" } else { "material" };
@@ -324,7 +324,7 @@ namespace GLT::editor {
                     }
                         else { "Drawing the preview…" };
                     f32 nw = p.measure(note, GLT::editor::ui_text(12.0, t.muted)).x;
-                    _ = p.text(std::ui::vec2{
+                    p.text(std::ui::vec2{
                         .x = r.x + ((r.width - nw) * 0.5).max(6.0),
                         .y = r.y + r.height * 0.5 - 8.0
                     }, note, GLT::editor::ui_text(12.0, t.muted));
@@ -357,7 +357,7 @@ namespace GLT::editor {
                         t.faint);
                 }
                 p.list.push_clip(line);
-                _ = p.text(std::ui::vec2{ .x = line.x + indent + 2.0, .y = line.y + 3.0 }, chain[i].as_str(),
+                p.text(std::ui::vec2{ .x = line.x + indent + 2.0, .y = line.y + 3.0 }, chain[i].as_str(),
                     GLT::editor::ui_text(12.0, if (i + 1 == chain.length()) { t.text } else { t.muted }));
                 p.list.pop_clip();
             }
@@ -376,8 +376,8 @@ namespace GLT::editor {
             paint.list.draw_icon(std::ui::icon::warning,
                 std::ui::rect{ .x = r.x, .y = r.y + 3.0, .width = 14.0, .height = 14.0 }, t.danger);
             paint.list.push_clip(r);
-            _ = paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 2.0 }, at.as_str(), GLT::editor::ui_mono(11.0, t.muted));
-            _ = paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 19.0 }, p.message.as_str(), GLT::editor::ui_text(12.5, t.danger));
+            paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 2.0 }, at.as_str(), GLT::editor::ui_mono(11.0, t.muted));
+            paint.text(std::ui::vec2{ .x = r.x + 22.0, .y = r.y + 19.0 }, p.message.as_str(), GLT::editor::ui_text(12.5, t.danger));
             paint.list.pop_clip();
         }
     }
@@ -402,18 +402,15 @@ namespace GLT::editor {
         for (usize i : 0..lines.length()) {
             u32 number = source.code_line + cast::truncate<u32>(i);
             f32 y = r.y + 4.0 + cast::round<f32>(i) * line_h;
-            mut bool marked = false;
-            for (GLT::render::source_problem& q : problems) {
-                if (q.line == number && q.file.as_str() == name) { marked = true; }
-            }
+            bool marked = problems.any([&number, &name](GLT::render::source_problem& q) { return q.line == number && q.file.as_str() == name; });
             if (marked) {
                 p.list.fill(std::ui::rect{ .x = r.x, .y = y - 1.0, .width = r.width, .height = line_h }, t.danger.with_alpha(0.16), 0.0);
             }
             std::string label = std::format(f"{number}");
             f32 lw = p.measure(label.as_str(), GLT::editor::ui_mono(11.0, t.faint)).x;
-            _ = p.text(std::ui::vec2{ .x = r.x + 38.0 - lw, .y = y + 1.0 }, label.as_str(),
+            p.text(std::ui::vec2{ .x = r.x + 38.0 - lw, .y = y + 1.0 }, label.as_str(),
                 GLT::editor::ui_mono(11.0, if (marked) { t.danger } else { t.faint }));
-            _ = p.text(std::ui::vec2{ .x = r.x + 48.0, .y = y }, lines[i], GLT::editor::ui_mono(12.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + 48.0, .y = y }, lines[i], GLT::editor::ui_mono(12.0, t.text));
         }
     }
 
@@ -714,7 +711,7 @@ namespace GLT::editor {
                                 std::hash_combine(std::hash("material o param"), cast<u64>(i)))) {
                                 match (own_at) {
                                     std::some(j) => {
-                                        _ = own.remove(j);
+                                        own.remove(j);
                                         own_at = std::none;             // the rows below read the value from the parent
                                     },
                                     std::none => {
@@ -765,7 +762,7 @@ namespace GLT::editor {
                         }
                         if (!declared[i].description.is_empty()) {
                             mut std::ui::immediate::scope note = item.row();
-                            _ = note.allocate(std::ui::vec2{ .x = if (instance) { 26.0 } else { 0.0 }, .y = 1.0 });
+                            note.allocate(std::ui::vec2{ .x = if (instance) { 26.0 } else { 0.0 }, .y = 1.0 });
                             note.muted(f"{declared[i].description.as_str()}");
                         }
                     }
@@ -887,12 +884,6 @@ namespace GLT::editor {
         mut std::option<std::string> chosen_asset = std::none;
         {
             // the material and Edit on one line as wide as the mesh's and the own value's fields: Edit at its end
-            mut usize at = 0;
-            mut std::darray<std::str> labels = default;
-            for (usize i : 0..names.length()) {
-                labels.push(names[i].as_str());
-                if (names[i].as_str() == shown_name) { at = i; }
-            }
             f32 full = w.available_width().max(160.0);
             f32 edit_w = {
                 mut std::ui::painter p = w.painter();
@@ -903,9 +894,16 @@ namespace GLT::editor {
             {
                 mut std::ui::immediate::scope cell = w.region(std::hash("inspector material choice"),
                     std::ui::rect{ .x = line.x, .y = line.y, .width = combo_w, .height = line.height }, 0.0);
-                if (cell.width(std::ui::px(combo_w)).combo("", mut at, labels.as_span())) {
-                    chosen_asset = std::some(names[at].clone());
+                mut std::darray<GLT::inspect::asset_choice> offered = default;
+                for (std::string& n : names) { offered.push(GLT::inspect::asset_choice{ .value = n.clone() }); }
+                mut std::string picked = std::string::from(shown_name);
+                mut std::ui::immediate::scope field = cell.width(std::ui::px(combo_w));
+                mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
+                    world.resource<GLT::inspect::content_view>().clone() } else { st.content.view.clone() };
+                if (GLT::inspect::pick_asset(mut field, "", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
+                    chosen_asset = std::some(move picked);
                 }
+                if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
             }
             {
                 mut std::ui::immediate::scope cell = w.region(std::hash("inspector material edit cell"),
@@ -955,10 +953,7 @@ namespace GLT::editor {
             addable_at.push(0);
             for (usize i : 0..declared.length()) {
                 if (declared[i].kind == GLT::render::parameter_kind::static_switch) { continue; }
-                mut bool taken = false;
-                for (GLT::render::parameter_override& o : current.overrides) {
-                    if (o.name == declared[i].name) { taken = true; }
-                }
+                bool taken = current.overrides.any([&declared, &i](GLT::render::parameter_override& o) { return o.name == declared[i].name; });
                 if (!taken) {
                     addable.push(declared[i].name.as_str());
                     addable_at.push(i);

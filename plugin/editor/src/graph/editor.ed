@@ -1,0 +1,262 @@
+import std;
+import app::state;
+import graph::canvas;
+import engine::game::services;
+import engine::graph::document;
+import engine::graph::library;
+import engine::procmesh::graph;
+import engine::script::graph;
+import engine::script::compile;
+import engine::graph::look;
+import engine::inspect::registry;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // What the canvas gets from the editor this frame
+    private GLT::editor::graph_input graph_input_of(GLT::editor::state& st) {
+
+        return GLT::editor::graph_input{ .cursor = st.input.cursor, .comment_key = st.input.comment_key, .clock = st.clock,
+            .density = st.tokens.density, .delete_key = st.input.delete_key };
+    }
+
+
+    // The recipe a node names in its asset setting (a set_procedural_mesh's), as written ("": none)
+    private std::string named_recipe(GLT::graph::document& doc, GLT::graph::library& lib, u64 id) {
+
+        match (doc.find(id)) {
+            std::some(n) => match (lib.find(n.kind.as_str())) {
+                std::some(kind) => {
+                    if (!kind.open_settings) { return std::string{}; }
+                    for (GLT::graph::setting_spec& s : kind.settings) {
+                        if (s.assets.is_empty()) { continue; }
+                        std::string written = doc.setting(id, s.name.as_str()).value_or(std::string{});
+                        return GLT::graph::unquoted(written.as_str());
+                    }
+                    return std::string{};
+                },
+                std::none => return std::string{},
+            },
+            std::none => return std::string{},
+        }
+    }
+
+
+    // The choices of a parameter as words: an enum asset's items (`choices` is its path), else as they are
+    private std::string choice_words(std::filesystem::path& root, std::str choices) {
+
+        if (!choices.ends_with(".genum")) { return std::string::from(choices); }
+        mut std::string out = default;
+        match (std::filesystem::read_text(root.clone() / choices)) {
+            std::ok(text) => match (GLT::procmesh::parse_enum(text.as_str())) {
+                std::ok(asset) => {
+                    for (GLT::procmesh::enum_item& item : asset.items) {
+                        if (!out.is_empty()) { out.push_str(" "); }
+                        out.push_str(item.name.as_str());
+                    }
+                },
+                std::error(_) => {},
+            },
+            std::error(_) => {},
+        }
+        return out;
+    }
+
+
+    // A file's size and time as one number (0: it isn't there)
+    private u64 file_stamp(std::filesystem::path path) {
+
+        match (std::filesystem::info(path)) {
+            std::ok(i) => return i.size ^ cast::truncate<u64>(i.modified.unix_nanoseconds()),
+            std::error(_) => return 0,
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<GLT::graph::library> graph_library_for(std::str path) {
+
+        if (path.ends_with(std::format(f".{GLT::script::graph_extension}").as_str())) { return std::some(GLT::script::script_library()); }
+        return std::none;
+    }
+
+
+    bool opens_in_graph_editor(std::str path) {
+
+        return GLT::editor::graph_library_for(path).is_some();
+    }
+
+
+    void open_graph(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (usize i : 0..st.graphs.open.length()) {
+            if (st.graphs.open[i].path.as_str() == path) {
+                st.graphs.open[i].show_request = true;
+                st.graphs.active = i;
+                return;
+            }
+        }
+        GLT::graph::library lib = match (GLT::editor::graph_library_for(path)) {
+            std::some(l) => move l,
+            std::none => {
+                GLT::editor::notify(mut st, std::format(f"{path} isn't a graph the graph editor opens").as_str(), true);
+                return;
+            },
+        };
+        mut GLT::editor::graph_document d = GLT::editor::graph_document{ .file = std::string::from(file), .path = std::string::from(path),
+            .library = move lib };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => match (GLT::graph::read_document(text.as_str())) {
+                std::ok(doc) => { d.doc = move doc; },
+                std::error(p) => {
+                    GLT::editor::notify(mut st, std::format(f"{path} can't be read: line {p.line}: {p.message.as_str()}").as_str(), true);
+                    return;
+                },
+            },
+            // a new file: an empty graph
+            std::error(_) => { d.problem = std::string::from("the file isn't there yet: saving writes it"); },
+        }
+        d.saved_version = d.canvas.version;
+        st.graphs.open.push(move d);
+        st.graphs.active = st.graphs.open.length() - 1;
+    }
+
+
+    std::string graph_title(std::str path) {
+
+        mut usize start = path.length();
+        while (start > 0 && path.byte(start - 1) != 47) { start -= 1; }
+        std::str file = path.slice(start, path.length());
+        mut usize end = file.length();
+        while (end > 0 && file.byte(end - 1) != 46) { end -= 1; }
+        return std::string::from(if (end > 1) { file.slice(0, end - 1) } else { file });
+    }
+
+
+    bool graph_dirty(GLT::editor::graph_document& d) {
+
+        return d.canvas.version != d.saved_version;
+    }
+
+
+    bool save_graph(mut GLT::editor::state& st, usize at) {
+
+        if (at >= st.graphs.open.length()) { return false; }
+        std::string text = GLT::graph::write_document(st.graphs.open[at].doc);
+        std::string path = st.graphs.open[at].path.clone();
+        match (std::filesystem::write_text(std::filesystem::path::from(st.graphs.open[at].file.as_str()), text.as_str())) {
+            std::ok(_) => {
+                st.graphs.open[at].saved_version = st.graphs.open[at].canvas.version;
+                st.graphs.open[at].problem = std::string{};
+                // a script graph of a project with game code: written as Edax too (the game code builds again, and runs
+                // it compiled once built; interpreted until then)
+                std::filesystem::path src = st.project_root.clone() / "code" / "src";
+                if (path.as_str().ends_with(".gscript") && std::filesystem::exists(src.clone())) {
+                    mut std::darray<std::string> problems = default;
+                    GLT::script::write_graph_code(st.content_root.clone(), move src, mut problems);
+                    for (std::string& p : problems) { std::log::warn(f"script graph not compiled (it runs interpreted): {p.as_str()}"); }
+                }
+                GLT::editor::notify(mut st, std::format(f"Saved {path.as_str()}").as_str(), false);
+                return true;
+            },
+            std::error(_) => {
+                st.graphs.open[at].problem = std::string::from("it can't be written");
+                GLT::editor::notify(mut st, std::format(f"{path.as_str()} can't be written").as_str(), true);
+                return false;
+            },
+        }
+    }
+
+
+    void graph_editor_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.graphs.active;
+        if (at >= st.graphs.open.length()) { return; }
+        GLT::editor::graph_input input = GLT::editor::graph_input_of(st);
+        GLT::graph::graph_look look = st.procmesh.look.clone();
+        u64 look_version = st.procmesh.look_version;
+        mut GLT::editor::graph_document& d = st.graphs.open[at];
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::string shown = std::format(f"{d.path.as_str()}{if (GLT::editor::graph_dirty(d)) { " (changed)" } else { "" }}");
+            bar.text(f"{shown.as_str()}");
+            if (!d.problem.is_empty()) { bar.muted(f"{d.problem.as_str()}"); }
+            bar.spacer();
+            if (bar.button("Save")) { d.save_request = true; }
+            bar.tooltip("Writes the graph to its file (Ctrl+S); entities running it start it again");
+        }
+        GLT::editor::graph_canvas_panel(mut w, mut d.doc, d.library, mut d.canvas, look, look_version, input);
+    }
+
+
+    void graph_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services) {
+
+        usize at = st.graphs.active;
+        if (at >= st.graphs.open.length()) { return; }
+        f32 dense = st.tokens.density;
+        std::filesystem::path root = services.assets.root().clone();
+        // the picked node's further settings: the parameters of the recipe it names (read again when the recipe or its
+        // file changed)
+        {
+            mut GLT::editor::graph_document& d = st.graphs.open[at];
+            std::string recipe = GLT::editor::named_recipe(d.doc, d.library, d.canvas.picked);
+            std::string key = if (recipe.is_empty()) { std::string{} } else {
+                std::format(f"{recipe.as_str()} {GLT::editor::file_stamp(root.clone() / recipe.as_str())} {services.generators.generation()}")
+            };
+            if (key != d.extra_for) {
+                mut std::darray<GLT::graph::parameter> extra = if (recipe.is_empty()) { std::darray<GLT::graph::parameter>{} }
+                    else { GLT::script::recipe_parameters(root, recipe.as_str(), services.generators) };
+                for (mut GLT::graph::parameter& p : extra.as_mut_span()) { p.choices = GLT::editor::choice_words(root, p.choices.as_str()); }
+                d.extra = move extra;
+                d.extra_for = move key;
+            }
+        }
+        mut GLT::inspect::content_view view = std::take(mut st.content.view);
+        {
+            mut GLT::editor::graph_document& d = st.graphs.open[at];
+            std::darray<GLT::graph::parameter> extra = d.extra.clone();
+            GLT::editor::graph_details_panel(mut w, mut d.doc, d.library, mut d.canvas, extra.as_span(), mut view, dense);
+        }
+        st.content.view = move view;
+    }
+
+
+    void graph_editor_members(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.graphs.active;
+        if (at >= st.graphs.open.length()) { return; }
+        f32 dense = st.tokens.density;
+        mut GLT::editor::graph_document& d = st.graphs.open[at];
+        GLT::editor::graph_members_panel(mut w, mut d.doc, d.library, mut d.canvas, dense);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

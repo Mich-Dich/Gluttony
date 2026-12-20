@@ -99,7 +99,6 @@ namespace GLT {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class render_system {
-    public:
 
         static GLT::render_system make() {
 
@@ -165,7 +164,16 @@ namespace GLT {
                 std::error(e) => {
                     std::log::error(f"the renderer [{name}] can't attach to the window [{e.as_str()}]");
                     loaded->on_deactivate(mut ctx);
+                    // what its on_activate registered goes with its code (as release does)
+                    for (GLT::game::session_id id : ctx.sessions.ids()) {
+                        match (ctx.sessions.find_mut(id)) {
+                            std::some(s) => { s.world.forget_code([&loaded](std::raw_ptr<u8> code) { return loaded.owns_code(code); }); },
+                            std::none => {},
+                        }
+                    }
+                    ctx.services.settings.forget_code([&loaded](std::raw_ptr<u8> code) { return loaded.owns_code(code); });
                     GLT::close_target(offscreen);
+                    std::log::write_queued();       // its records point at its texts: written before it goes
                     return false;
                 },
             }
@@ -385,7 +393,6 @@ namespace GLT {
             }
         }
 
-    private:
 
         std::channel<GLT::render_job>                       jobs;                   // to the render thread
         std::channel<GLT::render_job>                       done;                   // the renderers coming back
@@ -448,13 +455,13 @@ namespace GLT {
                     for (GLT::game::session_id id : ctx.sessions.ids()) {
                         match (ctx.sessions.find_mut(id)) {
                             std::some(s) => {
-                                _ = s.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
+                                s.world.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
                             },
                             std::none => {},
                         }
                     }
                     // and what it showed in the tools' settings windows
-                    _ = ctx.services.settings.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
+                    ctx.services.settings.forget_code([&old](std::raw_ptr<u8> code) { return old.owns_code(code); });
                     std::log::info(f"renderer [{current_name.as_str()}] detached after [{frames}] frames");
                     std::log::write_queued();       // its records point at its texts: written before it goes
                 },

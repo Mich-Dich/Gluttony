@@ -236,7 +236,7 @@ namespace GLT::script {
             if (!GLT::script::call_into(mut c.world, mut c.host, c.instance, c.seconds, c.elapsed, GLT::script::from_c(e),
                 GLT::script::text_at(script_name), mut made)) { return 0; }
             match (made.reply) {
-                std::some(r) => { _ = GLT::script::copy_out(r, reply, reply_room); },
+                std::some(r) => { GLT::script::copy_out(r, reply, reply_room); },
                 std::none => {},
             }
             return 1;

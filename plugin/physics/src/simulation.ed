@@ -23,6 +23,29 @@ namespace physics_plugin {
 
     // TYPES ===========================================================================================================
 
+    // How many points a mesh or hull collider has before its shape is made on the shape thread: Jolt takes about 80 ms
+    // for a terrain tile of 130 000 triangles, a hitch on the session's thread
+    private compile_time usize cook_from = 2048;
+
+    // A body waiting for its shape from the shape thread: what it is made from, to make it when the shape comes (and to
+    // see whether the components changed meanwhile)
+    private struct cooking {
+        u64                                         serial = 0;
+        GLT::physics::collider                      collider = default;
+        std::option<GLT::physics::rigid_body>       rigid = std::none;
+        std::math::vec3                             scale = std::math::vec3::make(1.0, 1.0, 1.0);
+        u64                                         geometry = 0;
+        std::option<GLT::physics::velocity>         velocity = std::none;
+        bool                                        failed = false;     // told; not made again until something changes
+    }
+
+    // A shape the shape thread made for an entity's body
+    private struct cooked {
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        u64                                         serial = 0;
+        std::result<jolt::shape, jolt::error>       shape;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
@@ -245,7 +268,7 @@ namespace physics_plugin {
     // A geometry told apart from another: its address
     private u64 key_of(GLT::render::geometry_data& data) {
 
-        return unsafe { cast::reinterpret<u64>(&data) };
+        return unsafe { cast::reinterpret<u64>(std::raw::address_of(data)) };
     }
 
 
@@ -370,7 +393,6 @@ namespace physics_plugin {
     // CLASS IMPLEMENTATION ============================================================================================
 
     class jolt_simulation {
-    public:
 
         static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world) {
 
@@ -623,7 +645,6 @@ namespace physics_plugin {
 
         u64 steps() { return stepped; }
 
-    private:
 
         // Bodies of entities that are gone or lost their collider removed; contact_ended posted for their contacts
         void remove_gone(mut std::ecs::world& world, mut std::event::router& events) mut {
@@ -639,6 +660,106 @@ namespace physics_plugin {
                 if (bodies.get(e) is std::some(record)) { end_contacts_of(record.body, mut events); }
                 remove_body(e);
             }
+            mut std::darray<std::ecs::entity> left = default;
+            for (std::map_entry<std::ecs::entity, physics_plugin::cooking> entry : waiting.entries()) {
+                std::ecs::entity e = entry.key;
+                if (!world.alive(e) || !world.has<GLT::physics::collider>(e) || !world.has<GLT::render::transform>(e)) { left.push(e); }
+            }
+            for (std::ecs::entity e : left) { waiting.remove(e); }
+        }
+
+
+        // The bodies whose shapes came from the shape thread made, unless their components changed meanwhile (then
+        // match_components makes them again); how many
+        usize receive_cooked(mut std::ecs::world& world) mut {
+
+            mut std::darray<physics_plugin::cooked> arrived = default;
+            match (mut from_cooks) {
+                std::some(r) => {
+                    while (true) {
+                        match (r.try_receive()) {
+                            std::ok(c) => arrived.push(move c),
+                            std::error(_) => break,
+                        }
+                    }
+                },
+                std::none => return 0,
+            }
+            mut usize made = 0;
+            for (mut physics_plugin::cooked& c : arrived) {
+                std::ecs::entity e = c.entity;
+                mut physics_plugin::cooking w = match (waiting.get(e)) {
+                    std::some(found) => if (found.serial == c.serial) { found.clone() } else { continue },
+                    std::none => continue,
+                };
+                bool there = world.alive(e) && world.has<GLT::physics::collider>(e) && world.has<GLT::render::transform>(e);
+                if (!there || world.get<GLT::physics::collider>(e) != w.collider) {
+                    waiting.remove(e);
+                    continue;
+                }
+                jolt::shape base = match (std::replace(mut c.shape, std::error(jolt::error{}))) {
+                    std::ok(shape) => move shape,
+                    std::error(err) => {
+                        std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
+                        w.failed = true;
+                        waiting.insert(e, move w);
+                        continue;
+                    },
+                };
+                waiting.remove(e);
+                // a hull's center of mass moved as shape_of moves it
+                std::math::vec3 shift = match (w.rigid) {
+                    std::some(r) => r.center_of_mass_offset * w.scale,
+                    std::none => std::math::vec3::zero(),
+                };
+                bool hull = w.collider.shape == GLT::physics::shape_kind::convex_hull;
+                jolt::shape shape = if (hull && std::math::length(shift) != 0.0) {
+                    match (base.with_center_of_mass(shift)) {
+                        std::ok(moved) => move moved,
+                        std::error(err) => {
+                            std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
+                            continue;
+                        },
+                    }
+                } else { move base };
+                if (add_body(mut world, e, move shape, w.collider, w.rigid.clone(), w.velocity, w.geometry, 0, 0, false)) { made += 1; }
+            }
+            return made;
+        }
+
+
+        // Makes the shape of `points` (with `indices`: a mesh, else a hull) on the shape thread for `e`'s body
+        void cook(std::ecs::entity e, physics_plugin::cooking wanted, std::darray<std::math::vec3> points, std::darray<u32> indices) mut {
+
+            if (cooks.is_none()) {
+                cooks = std::some(std::thread_pool::make(std::thread_pool::options{ .threads = 1, .name = "physics shapes" }));
+                std::channel<physics_plugin::cooked> made = std::channel<physics_plugin::cooked>::unbounded();
+                to_main = std::some(made.sender());
+                from_cooks = std::some(made.receiver());
+                cooked_channel = std::some(move made);
+            }
+            serials += 1;
+            u64 serial = serials;
+            mut physics_plugin::cooking w = wanted;
+            w.serial = serial;
+            waiting.insert(e, move w);
+            std::channel_sender<physics_plugin::cooked> to = match (to_main) {
+                std::some(s) => s.clone(),
+                std::none => return,
+            };
+            match (mut cooks) {
+                std::some(pool) => {
+                    pool.spawn([move points, move indices, move to, e, serial]() {
+                        std::result<jolt::shape, jolt::error> shape = if (indices.is_empty()) {
+                            jolt::shape::make(jolt::convex_hull{ .points = points.as_span() })
+                        } else {
+                            jolt::shape::make(jolt::mesh{ .vertices = points.as_span(), .indices = indices.as_span() })
+                        };
+                        _ = to.send(physics_plugin::cooked{ .entity = e, .serial = serial, .shape = move shape });
+                    }).detach();
+                },
+                std::none => {},
+            }
         }
 
 
@@ -652,15 +773,15 @@ namespace physics_plugin {
             // height fields changed since the last pass (and in its tick: compared by their heights below)
             mut std::hash_map<std::ecs::entity, bool> reshaped = default;
             std::ecs::filter changed = std::ecs::filter::make().changed<GLT::physics::height_field>().since(heights_tick.max(1) - 1);
-            world.each(changed, [mut &reshaped](std::ecs::entity e, GLT::physics::height_field& h) { _ = reshaped.insert(e, true); });
+            world.each(changed, [mut &reshaped](std::ecs::entity e, GLT::physics::height_field& h) { reshaped.insert(e, true); });
             heights_tick = world.tick();
             // compound colliders whose pieces changed since the last pass
             mut std::hash_map<std::ecs::entity, bool> regrouped = default;
             std::ecs::filter pieces_changed = std::ecs::filter::make().changed<GLT::physics::collider_parts>().since(parts_tick.max(1) - 1);
-            world.each(pieces_changed, [mut &regrouped](std::ecs::entity e, GLT::physics::collider_parts& p) { _ = regrouped.insert(e, true); });
+            world.each(pieces_changed, [mut &regrouped](std::ecs::entity e, GLT::physics::collider_parts& p) { regrouped.insert(e, true); });
             parts_tick = world.tick();
 
-            mut bool added = false;
+            mut bool added = receive_cooked(mut world) > 0;
             for (std::ecs::entity e : colliding) {
                 GLT::physics::collider& c = world.get<GLT::physics::collider>(e);
                 std::option<GLT::physics::rigid_body> rigid = match (world.find<GLT::physics::rigid_body>(e)) {
@@ -675,22 +796,42 @@ namespace physics_plugin {
                 jolt::placement now = physics_plugin::placement_of(at);
                 match (bodies.get(e)) {
                     std::none => {
-                        build(mut world, e, std::none);
-                        added = true;
+                        // its shape is being made (or couldn't be) from what it has now: it waits
+                        mut bool waits = false;
+                        match (waiting.get(e)) {
+                            std::some(w) => {
+                                waits = w.collider == c && physics_plugin::same_rigid(w.rigid, rigid) && w.geometry == geometry
+                                    && std::math::length(w.scale - at.scale) <= 0.0001;
+                            },
+                            std::none => {},
+                        }
+                        if (waits) { continue; }
+                        waiting.remove(e);
+                        if (build(mut world, e, std::none)) { added = true; }
                         continue;
                     },
                     std::some(record) => {
                         bool from_points = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::convex_hull;
-                        bool rebuilt = record.collider != c || !physics_plugin::same_rigid(record.rigid, rigid) ||
+                        mut bool rebuilt = record.collider != c || !physics_plugin::same_rigid(record.rigid, rigid) ||
                             std::math::length(record.scale - at.scale) > 0.0001 || (from_points && record.geometry != geometry) ||
                             (c.shape == GLT::physics::shape_kind::height_field && heights_changed(world, e, record.heights, reshaped)) ||
                             (c.shape == GLT::physics::shape_kind::compound && parts_changed(world, e, record.parts, regrouped));
+                        // the shape for what it has now is being made: the old body stays until it comes
+                        if (rebuilt) {
+                            match (waiting.get(e)) {
+                                std::some(w) => {
+                                    if (w.collider == c && physics_plugin::same_rigid(w.rigid, rigid) && w.geometry == geometry
+                                        && std::math::length(w.scale - at.scale) <= 0.0001) { rebuilt = false; }
+                                },
+                                std::none => {},
+                            }
+                        }
                         if (rebuilt) {
                             GLT::physics::velocity kept = GLT::physics::velocity{
                                 .linear = physics.linear_velocity(record.body),
                                 .angular = physics.angular_velocity(record.body)
                             };
-                            build(mut world, e, std::some(kept));
+                            if (build(mut world, e, std::some(kept))) { added = true; }
                             continue;
                         }
                     },
@@ -707,7 +848,11 @@ namespace physics_plugin {
                 record.previous = now;                              // a teleport isn't drawn as a slide
                 record.between = false;
             }
-            if (added) { physics.optimize(); }
+            // the broad phase made again only after many bodies came (a world loading), not for each streamed one
+            if (added_since_optimized >= 16 && added_since_optimized * 4 >= bodies.length()) {
+                physics.optimize();
+                added_since_optimized = 0;
+            }
         }
 
 
@@ -733,10 +878,11 @@ namespace physics_plugin {
         }
 
 
-        // The body of `e` made again from its components (none: it has no body, e.g. a mesh without geometry yet)
-        void build(mut std::ecs::world& world, std::ecs::entity e, std::option<GLT::physics::velocity> velocity_from) mut {
+        // The body of `e` made again from its components (none: it has no body, e.g. a mesh without geometry yet); a
+        // mesh or hull of many points gets its shape on the shape thread and its body a pass or more later. Whether a
+        // body was added
+        bool build(mut std::ecs::world& world, std::ecs::entity e, std::option<GLT::physics::velocity> velocity_from) mut {
 
-            remove_body(e);
             GLT::physics::collider c = world.get<GLT::physics::collider>(e);
             std::option<GLT::physics::rigid_body> rigid = match (world.find<GLT::physics::rigid_body>(e)) {
                 std::some(r) => std::some(r),
@@ -767,6 +913,27 @@ namespace physics_plugin {
                 },
                 std::none => {},
             }
+            // many points: made on the shape thread
+            bool from_points = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::convex_hull;
+            match (geometry) {
+                std::some(g) => {
+                    if (from_points && g.get_element_count() >= physics_plugin::cook_from) {
+                        std::darray<std::math::vec3> points = physics_plugin::positions_of(g, c.offset, at.scale);
+                        mut std::darray<u32> indices = default;
+                        if (c.shape == GLT::physics::shape_kind::mesh) {
+                            indices = std::darray<u32>::from(g.get_indices());
+                            if (indices.is_empty()) {
+                                for (usize i : 0..points.length()) { indices.push(cast::truncate<u32>(i)); }
+                            }
+                        }
+                        cook(e, physics_plugin::cooking{ .collider = c, .rigid = rigid.clone(), .scale = at.scale, .geometry = key,
+                            .velocity = velocity_from }, move points, move indices);
+                        return false;
+                    }
+                },
+                std::none => {},
+            }
+            remove_body(e);
             std::option<GLT::physics::rigid_body&> moving = world.find<GLT::physics::rigid_body>(e);
             jolt::shape shape = match (physics_plugin::shape_of(c, at.scale, geometry, heights, parts, moving)) {
                 std::ok(s) => move s,
@@ -776,9 +943,21 @@ namespace physics_plugin {
                         !(c.shape == GLT::physics::shape_kind::compound && parts.is_none())) {
                         std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
                     }
-                    return;
+                    return false;
                 },
             };
+            return add_body(mut world, e, move shape, c, rigid, velocity_from, key, heights_key, parts_key, with_mesh);
+        }
+
+
+        // `e`'s body with `shape`, made from `c` and `rigid` (still when the shape is only for still bodies), where its
+        // transform is now; recorded with what it was made from. Whether it was added
+        bool add_body(mut std::ecs::world& world, std::ecs::entity e, jolt::shape shape, GLT::physics::collider c,
+            std::option<GLT::physics::rigid_body> rigid, std::option<GLT::physics::velocity> velocity_from, u64 key, u64 heights_key,
+            u64 parts_key, bool with_mesh) mut {
+
+            remove_body(e);
+            physics_plugin::entity_place at = physics_plugin::place_of(world, e);
             jolt::motion motion = physics_plugin::motion_of(rigid);
             // meshes and height fields are only for still bodies in Jolt
             bool only_still = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::height_field ||
@@ -810,11 +989,12 @@ namespace physics_plugin {
                 std::ok(b) => b,
                 std::error(err) => {
                     std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
-                    return;
+                    return false;
                 },
             };
             physics.set_user_data(body, physics_plugin::packed(e));
-            _ = bodies.insert(e, physics_plugin::body_record{
+            added_since_optimized += 1;
+            bodies.insert(e, physics_plugin::body_record{
                 .body = body,
                 .collider = c,
                 .rigid = rigid,
@@ -825,6 +1005,7 @@ namespace physics_plugin {
                 .heights = heights_key,
                 .parts = parts_key
             });
+            return true;
         }
 
 
@@ -842,7 +1023,7 @@ namespace physics_plugin {
                 ids.push(entry.value.body);
             }
             mut std::darray<jolt::placement> placements = default;
-            _ = physics.placements(ids.as_span(), mut placements);
+            physics.placements(ids.as_span(), mut placements);
             for (usize i : 0..moving.length()) {
                 std::ecs::entity e = moving[i];
                 jolt::placement& p = placements[i];
@@ -870,7 +1051,7 @@ namespace physics_plugin {
                 ids.push(entry.value.body);
             }
             mut std::darray<jolt::placement> placements = default;
-            _ = physics.placements(ids.as_span(), mut placements);
+            physics.placements(ids.as_span(), mut placements);
             for (usize i : 0..moving.length()) {
                 bodies.get_mut(moving[i]).expect("a body").previous = placements[i];
             }
@@ -977,7 +1158,7 @@ namespace physics_plugin {
                 }),
             };
             match (made) {
-                std::ok(id) => { _ = joints.insert(e, physics_plugin::joint_record{ .joint = id, .made = j, .a = a, .b = b }); },
+                std::ok(id) => { joints.insert(e, physics_plugin::joint_record{ .joint = id, .made = j, .a = a, .b = b }); },
                 std::error(err) => std::log::warn(f"physics: entity {e} gets no joint ({err.message.as_str()})"),
             }
         }
@@ -1003,7 +1184,7 @@ namespace physics_plugin {
                         std::none => {
                             std::ecs::entity a = entity_of(c.a);
                             std::ecs::entity b = entity_of(c.b);
-                            _ = touches.insert(key, physics_plugin::touching{
+                            touches.insert(key, physics_plugin::touching{
                                 .a = c.a,
                                 .b = c.b,
                                 .entity_a = a,
@@ -1116,6 +1297,14 @@ namespace physics_plugin {
         u32                                                             taken = 0;            // steps of this pass
         u32                                                             heights_tick = 0;     // the world's tick at the last pass
         u32                                                             parts_tick = 0;       // the same for collider_parts
+        // the shape thread (made when a shape is first cooked) and what it sends back
+        std::option<std::thread_pool>                                   cooks = std::none;
+        std::option<std::channel<physics_plugin::cooked>>               cooked_channel = std::none;
+        std::option<std::channel_sender<physics_plugin::cooked>>        to_main = std::none;
+        std::option<std::channel_receiver<physics_plugin::cooked>>      from_cooks = std::none;
+        std::hash_map<std::ecs::entity, physics_plugin::cooking>        waiting = default;    // bodies waiting for their shapes
+        u64                                                             serials = 0;
+        usize                                                           added_since_optimized = 0;
     }
 
     // CLASS PUBLIC ====================================================================================================

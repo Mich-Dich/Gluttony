@@ -10,7 +10,10 @@ import ui::widgets;
 import panel::material_editor;
 import panel::mesh;
 import panel::enum_editor;
+import panel::input_editor;
+import graph::editor;
 import panel::procmesh;
+import engine::procmesh::graph;
 import engine::render::scene;
 import panel::import_window;
 
@@ -36,23 +39,30 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // The tile's picture of a kind
-    private GLT::editor::icon big_icon_of(GLT::editor::asset_kind kind) {
+    // The tile's picture of a file of `kind` with `extension` (the procedural recipes, graphs, terrains and enums by
+    // their extension)
+    private GLT::editor::icon big_icon_of(GLT::editor::asset_kind kind, std::str extension) {
 
+        if (extension == "gpmesh") { return GLT::editor::icon::procmesh_big; }
+        if (extension == "gpgraph") { return GLT::editor::icon::graph_big; }
+        if (extension == "gterrain") { return GLT::editor::icon::terrain_big; }
+        if (extension == "genum") { return GLT::editor::icon::enum_big; }
+        if (extension == "gaction") { return GLT::editor::icon::input_action_big; }
+        if (extension == "gmapping") { return GLT::editor::icon::input_mapping_big; }
         return match (kind) {
             GLT::editor::asset_kind::folder => GLT::editor::icon::folder_big,
             GLT::editor::asset_kind::world => GLT::editor::icon::world_big,
-            GLT::editor::asset_kind::region => GLT::editor::icon::world_big,
+            GLT::editor::asset_kind::region => GLT::editor::icon::region_big,
             GLT::editor::asset_kind::mesh => GLT::editor::icon::mesh_big,
             GLT::editor::asset_kind::material => GLT::editor::icon::material_big,
-            GLT::editor::asset_kind::material_instance => GLT::editor::icon::material_big,
+            GLT::editor::asset_kind::material_instance => GLT::editor::icon::material_instance_big,
             GLT::editor::asset_kind::image => GLT::editor::icon::texture_big,
             GLT::editor::asset_kind::audio => GLT::editor::icon::audio_big,
             GLT::editor::asset_kind::code => GLT::editor::icon::script_big,
-            GLT::editor::asset_kind::shader => GLT::editor::icon::script_big,
-            GLT::editor::asset_kind::config => GLT::editor::icon::file_big,
+            GLT::editor::asset_kind::shader => GLT::editor::icon::shader_big,
+            GLT::editor::asset_kind::config => GLT::editor::icon::config_big,
             GLT::editor::asset_kind::other => GLT::editor::icon::file_big,
-            GLT::editor::asset_kind::prefab => GLT::editor::icon::mesh_big,
+            GLT::editor::asset_kind::prefab => GLT::editor::icon::prefab_big,
         };
     }
 
@@ -133,7 +143,7 @@ namespace GLT::editor {
             std::ui::rect head = tree.allocate(std::ui::vec2{ .x = tree.available_width(), .y = row_h });
             mut std::ui::painter p = tree.painter();
             std::ui::text_style caps = GLT::editor::ui_label(t.faint);
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = head.x + 2.0,
                 .y = (head.y + (head.height - caps.size * 1.25) * 0.5).round()
             }, "FOLDERS", caps);
@@ -151,7 +161,7 @@ namespace GLT::editor {
             if (resp.state.hover > 0.0) {
                 std::ui::styled::box(mut q, collapse, t.text.with_alpha(0.06 * resp.state.hover), (4.0 * k).round());
             }
-            _ = q.text(std::ui::vec2{
+            q.text(std::ui::vec2{
                 .x = collapse.x + 6.0,
                 .y = (collapse.y + (collapse.height - small.size * 1.25) * 0.5).round()
             }, "Collapse",
@@ -223,7 +233,7 @@ namespace GLT::editor {
             bool renaming_this = st.content.renaming.as_str() == path && st.content.rename_in_tree;
             if (!renaming_this) {
                 p.list.push_clip(r);
-                _ = p.text(std::ui::vec2{
+                p.text(std::ui::vec2{
                     .x = icon_at.right() + 6.0,
                     .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
                 }, name, style);
@@ -502,7 +512,7 @@ namespace GLT::editor {
 
         mut std::ui::immediate::scope edit = s.region(std::hash("content rename"), field, 0.0);
         if (st.content.rename_frames == 0) { edit.edit_next_field(); }
-        _ = edit.width(std::ui::px(field.width)).input_text("", mut st.content.rename_text);
+        edit.width(std::ui::px(field.width)).input_text("", mut st.content.rename_text);
         st.content.rename_frames += 1;
         if (st.input.escape) { return 2; }
         if (edit.text_done() || st.input.enter) { return 1; }
@@ -534,7 +544,10 @@ namespace GLT::editor {
         if (extension == "gmesh") { return std::ui::icon::cube; }
         if (extension == "gpmesh") { return std::ui::icon::bolt; }
         if (extension == "gpgraph") { return std::ui::icon::layout; }
+        if (extension == "gterrain") { return std::ui::icon::grid; }
         if (extension == "genum") { return std::ui::icon::list; }
+        if (extension == "gaction") { return std::ui::icon::bolt; }
+        if (extension == "gmapping") { return std::ui::icon::grid; }
         if (extension == "gprefab") { return std::ui::icon::layers; }
         if (extension == "gmat" || extension == "gminst") { return std::ui::icon::layers; }
         return std::ui::icon::file;
@@ -570,7 +583,7 @@ namespace GLT::editor {
         GLT::asset::template_registry& templates) {
 
         menu.placeholder("Search asset kinds…");
-        _ = menu.input_text("", mut st.content.new_search);
+        menu.input_text("", mut st.content.new_search);
         std::string wanted = st.content.new_search.as_str().trim().to_lower();
         mut std::darray<GLT::editor::new_asset_entry> entries = default;
         for (GLT::asset::asset_template& made : templates.entries()) {
@@ -619,7 +632,7 @@ namespace GLT::editor {
                 std::ui::styled::gap(mut list, 4.0);
                 list.muted(f"Code");
                 list.placeholder("Script name");
-                _ = list.width(std::ui::px(list.available_width())).input_text("", mut st.script_name);
+                list.width(std::ui::px(list.available_width())).input_text("", mut st.script_name);
                 mut std::ui::immediate::scope buttons = list.row();
                 if (buttons.button("Edax")) { out = std::some(GLT::editor::new_asset_pick{ .script = std::some(GLT::editor::script_language::edax) }); }
                 if (buttons.button("C")) { out = std::some(GLT::editor::new_asset_pick{ .script = std::some(GLT::editor::script_language::c) }); }
@@ -754,7 +767,7 @@ namespace GLT::editor {
             .height = size
         }, tint);
         std::ui::text_style style = GLT::editor::ui_text((12.5 * k).round(), tint);
-        _ = p.text(std::ui::vec2{
+        p.text(std::ui::vec2{
             .x = r.x + (8.0 * k).round() + size + (6.0 * k).round(),
             .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
         }, label, style);
@@ -792,7 +805,7 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope view = files.popup_at("content view settings", settings, (240.0 * k).round(), settings_clicked);
             view.muted(f"Icon size");
-            _ = view.slider("", mut st.content.icon_size, 32.0, 128.0);
+            view.slider("", mut st.content.icon_size, 32.0, 128.0);
             view.muted(f"Show");
             mut std::ui::immediate::scope kinds = view.scroll((cast::round<f32>(GLT::editor::file_kinds.length()) * 34.0 * k).min(300.0 * k).round());
             for (GLT::editor::asset_kind kind : GLT::editor::file_kinds) {
@@ -895,7 +908,7 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope field = files.region(std::hash("content search"), search, 0.0);
             field.placeholder("Search");
-            _ = field.width(std::ui::px(search_w)).input_text("", mut st.content.filter);
+            field.width(std::ui::px(search_w)).input_text("", mut st.content.filter);
         }
 
         // the breadcrumbs between them: the project folder is "Content"; folders are dropped from the left (after the
@@ -933,7 +946,7 @@ namespace GLT::editor {
             if (i > 0) {
                 mut std::ui::painter p = files.painter();
                 if (i == first && first > 1) {
-                    _ = p.text(std::ui::vec2{ .x = x, .y = text_y }, "…", GLT::editor::ui_text(plain.size, t.faint));
+                    p.text(std::ui::vec2{ .x = x, .y = text_y }, "…", GLT::editor::ui_text(plain.size, t.faint));
                     x += dots_w;
                 }
                 f32 a = (8.0 * k).round();
@@ -961,7 +974,7 @@ namespace GLT::editor {
                 std::ui::styled::box(mut q, r, t.text.with_alpha(0.07 * resp.state.hover), (4.0 * k).round());
             }
             q.list.push_clip(r);
-            _ = q.text(std::ui::vec2{ .x = r.x + pad, .y = text_y }, label,
+            q.text(std::ui::vec2{ .x = r.x + pad, .y = text_y }, label,
                 if (is_last) { style } else { GLT::editor::ui_text(style.size, t.muted.mix(t.text, resp.state.hover)) });
             q.list.pop_clip();
             if (resp.clicked && !is_last) { go = std::some(crumbs[i].clone()); }
@@ -1095,7 +1108,7 @@ namespace GLT::editor {
             .width = icon_size,
             .height = icon_size
         };
-        GLT::editor::draw_picture(mut p, icons.of(GLT::editor::big_icon_of(entry.kind)),
+        GLT::editor::draw_picture(mut p, icons.of(GLT::editor::big_icon_of(entry.kind, entry.path.extension())),
             GLT::editor::icon_of(entry.kind), icon_at, t.text.with_alpha(0.75));
 
         // the name, centred, on one or two lines in the band under the icon (the rename field instead while renamed)
@@ -1119,10 +1132,10 @@ namespace GLT::editor {
             .height = cell.height
         });
         f32 w1 = p.measure(first.as_str(), style).x;
-        _ = p.text(std::ui::vec2{ .x = (cell.x + (cell.width - w1) * 0.5).max(cell.x + 2.0).round(), .y = y }, first.as_str(), style);
+        p.text(std::ui::vec2{ .x = (cell.x + (cell.width - w1) * 0.5).max(cell.x + 2.0).round(), .y = y }, first.as_str(), style);
         if (!second.is_empty()) {
             f32 w2 = p.measure(second.as_str(), style).x;
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = (cell.x + (cell.width - w2) * 0.5).max(cell.x + 2.0).round(),
                 .y = y + advance
             }, second.as_str(), style);
@@ -1336,14 +1349,15 @@ namespace GLT::editor {
                         std::string rel = st.content.relative(path.as_str());
                         bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
                             || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
-                            || path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph") || path.as_str().ends_with(".genum");
+                            || path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str()) || path.as_str().ends_with(".genum")
+                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::is_input_path(path.as_str());
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
                         } else if (path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")) {
                             GLT::editor::open_material(mut st, rel.as_str());
                         } else if (path.as_str().ends_with(".gmesh")) {
                             GLT::editor::open_mesh(mut st, rel.as_str());
-                        } else if (path.as_str().ends_with(".gpmesh") || path.as_str().ends_with(".gpgraph")) {
+                        } else if (path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str())) {
                             GLT::editor::open_procmesh(mut st, rel.as_str());
                         } else if (path.as_str().ends_with(".world")) {
                             st.world.open_request = path.clone();
@@ -1351,6 +1365,10 @@ namespace GLT::editor {
                             st.prefab_open = rel.clone();
                         } else if (path.as_str().ends_with(".genum")) {
                             GLT::editor::open_enum(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::is_input_path(path.as_str())) {
+                            GLT::editor::open_input(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::opens_in_graph_editor(path.as_str())) {
+                            GLT::editor::open_graph(mut st, path.as_str(), rel.as_str());
                         } else if (!asset_file) {
                             std::darray<std::asset::import_choice> ways =
                                 assets.imports_for(std::filesystem::path::from(path.as_str()));
@@ -1578,7 +1596,7 @@ namespace GLT::editor {
                     .height = (24.0 * k).round()
                 };
                 std::ui::styled::box(mut p, pill, t.accent.with_alpha(0.85), (5.0 * k).round());
-                _ = p.text(std::ui::vec2{
+                p.text(std::ui::vec2{
                     .x = pill.x + (8.0 * k).round(),
                     .y = (pill.y + (pill.height - style.size * 1.25) * 0.5).round()
                 }, name, style);
@@ -1587,6 +1605,12 @@ namespace GLT::editor {
                 std::string item = std::take(mut st.content.dragged);
                 std::darray<std::string> others = std::take(mut st.content.dragged_more);
                 bool was_dragging = std::take(mut st.content.dragging);
+                if (was_dragging && others.is_empty()) {
+                    // for an asset field of the Inspector under the cursor
+                    st.content.dropped = st.content.relative(item.as_str());
+                    st.content.dropped_at = cursor;
+                    st.content.dropped_clock = st.clock;
+                }
                 match (move drop_on) {
                     std::some(folder) => {
                         if (was_dragging && !others.contains(folder)) {

@@ -51,7 +51,6 @@ namespace GLT::launcher {
     // The launcher while it runs: its window (undecorated, with its own title bar), the UI and the state. main
     // makes it and runs it
     class app {
-    public:
 
         // Reads the command line, starts the log, opens the window and reads the launcher's files. The error is
         // what main returns

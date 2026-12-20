@@ -97,10 +97,7 @@ namespace GLT::world {
 
     std::string numbered_name(std::str wanted, std::span<std::string> taken) {
 
-        mut bool used = false;
-        for (std::string& t : taken) {
-            if (t.as_str() == wanted) { used = true; }
-        }
+        bool used = taken.any([&wanted](std::string& t) { return t.as_str() == wanted; });
         if (!used) { return std::string::from(wanted); }
         std::str stem = GLT::world::name_stem(wanted);
         mut u64 highest = 0;

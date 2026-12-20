@@ -42,9 +42,9 @@ i32 main() {
     frame(mut world, [a](mut std::ecs::world& w) { w.get_mut<GLT::render::transform>(a).world.c3.x = 7.0; });
     settle(mut world);
     run_time check (GLT::edit::next_undo(world).expect("a step").as_str() == "Change a") else "named after the entity";
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     run_time check (x_of(world, a) == 0.0) else "the drag undone as one step";
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::redo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::redo(mut w); });
     run_time check (x_of(world, a) == 7.0) else "and done again";
     settle(mut world);
     run_time check (GLT::edit::next_redo(world).is_none()) else "undo and redo aren't steps of their own";
@@ -53,21 +53,21 @@ i32 main() {
     world.get_mut<GLT::render::transform>(a).world.c3.y = 3.0;
     world.update();
     settle(mut world);
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     run_time check (x_of(world, a) == 0.0) else "undo takes back the user's change";
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::redo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::redo(mut w); });
 
     // removed and brought back: a new handle, followed by later steps
     frame(mut world, [a](mut std::ecs::world& w) { w.destroy(a); });
     settle(mut world);
     run_time check (!world.alive(a)) else "removed";
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     std::ecs::entity back = GLT::edit::current(world.resource<GLT::edit::history>(), a);
     run_time check (world.alive(back) && x_of(world, back) == 7.0 && world.get<GLT::world::name>(back).text.as_str() == "a")
         else "brought back as it was";
     frame(mut world, [back](mut std::ecs::world& w) { w.get_mut<GLT::render::transform>(back).world.c3.x = 9.0; });
     settle(mut world);
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     run_time check (x_of(world, back) == 7.0) else "a step on the brought back entity";
 
     // added: undo removes it, redo adds it again
@@ -78,16 +78,16 @@ i32 main() {
     settle(mut world);
     run_time check (GLT::edit::next_undo(world).expect("a step").as_str() == "Add made") else "an added entity";
     usize before = world.count();
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     run_time check (world.count() == before - 1 && !world.alive(made)) else "undo removes what was added";
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::redo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::redo(mut w); });
     run_time check (world.count() == before) else "redo adds it again";
 
     // a component removed comes back with undo
     std::ecs::entity named = GLT::edit::current(world.resource<GLT::edit::history>(), back);
     frame(mut world, [named](mut std::ecs::world& w) { w.remove<GLT::world::name>(named); });
     settle(mut world);
-    frame(mut world, [](mut std::ecs::world& w) { _ = GLT::edit::undo(mut w); });
+    frame(mut world, [](mut std::ecs::world& w) { GLT::edit::undo(mut w); });
     run_time check (world.has<GLT::world::name>(named)) else "a removed component comes back";
 
     std::println("edit history: all passed");

@@ -6,7 +6,7 @@ import render::mesh;
 import world::space;
 import world::naming;
 import inspect::registry;
-import input::action;
+import input::runtime;
 import game::spectator;
 import game::chase;
 import physics::body;
@@ -17,6 +17,7 @@ import procmesh::nodes;
 import procmesh::graph;
 import prefab::prefab;
 import render::follow;
+import script::graph;
 import render::particles;
 import audio::sound;
 import animation::clip;
@@ -70,7 +71,7 @@ namespace GLT::game {
                 .materials = GLT::render::material_library::make(),
                 .packs = GLT::asset::asset_packs::beside_engine(),
                 .inspectors = GLT::inspect::registry::make(),
-                .actions = GLT::input::action_registry::make(),
+                .input = GLT::input::input_library::make(),
                 .templates = GLT::asset::template_registry::make(),
                 .settings = GLT::settings::settings_registry::make(),
                 .scripts = GLT::script::registry::make(),
@@ -81,6 +82,8 @@ namespace GLT::game {
             GLT::prefab::register_prefabs(mut out.assets, mut out.templates);
             GLT::procmesh::register_recipe_templates(mut out.templates);
             GLT::procmesh::register_graph_templates(mut out.templates);
+            GLT::script::register_script_graph_templates(mut out.templates);
+            GLT::input::register_input_templates(mut out.templates);
             GLT::procmesh::register_builtin_nodes(mut out.generators);
             GLT::audio::register_sounds(mut out.assets);
             GLT::animation::register_animation(mut out.assets);
@@ -91,10 +94,10 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::render::transform>(mut out.inspectors);
             // the editor draws the scripts itself (it knows the classes); a tool without that shows the names
             GLT::inspect::register_component_with<GLT::script::scripts>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 match (world.find<GLT::script::scripts>(e)) {
                     std::some(list) => { for (GLT::script::attached& a : list.list) { s.muted(f"{a.name.as_str()}"); } },
                     std::none => {},
@@ -102,10 +105,10 @@ namespace GLT::game {
                 return std::ui::edit{};
             });
             GLT::inspect::register_component_with<GLT::render::mesh>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 match (world.find<GLT::render::mesh>(e)) {
                     std::some(m) => s.muted(f"{m.asset.path()}"),
                     std::none => {},
@@ -114,11 +117,11 @@ namespace GLT::game {
             });
             // a light shows what its kind uses: the range for point and spot lights, the cone for spot lights, the
             // shadows' reach for directional ones
-            GLT::inspect::register_component_with<GLT::render::light>(mut out.inspectors, [](std::raw_ptr<mut u8> scope_at,
-                std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+            GLT::inspect::register_component_with<GLT::render::light>(mut out.inspectors, [](std::any_mut scope_at,
+                std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                mut std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 if (!world.has<GLT::render::light>(e)) { return std::ui::edit{}; }
                 std::ui::form<GLT::render::light> rules = std::ui::form<GLT::render::light>::annotated()
                     .visible_if("range", [](GLT::render::light& l) { return l.kind != GLT::render::light_kind::directional; })
@@ -138,6 +141,8 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::render::environment>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::world::member>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::observer>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::world::region_grid>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::script::script_graph>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::hidden>(mut out.inspectors);
             GLT::inspect::register_component<GLT::input::possessed>(mut out.inspectors);
             GLT::inspect::register_component<GLT::game::spectator>(mut out.inspectors);
@@ -151,13 +156,14 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::animation::foot_placement>(mut out.inspectors);
             GLT::inspect::register_component<GLT::procmesh::procedural_mesh>(mut out.inspectors);
             GLT::inspect::register_component<GLT::procmesh::mesh_socket>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::procmesh::terrain_tiles>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::part>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::prefab::editor_only>(mut out.inspectors);
             GLT::inspect::register_managed_component_with<GLT::prefab::instance>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 match (world.find<GLT::prefab::instance>(e)) {
                     std::some(i) => {
                         usize n = i.overrides.length();
@@ -170,10 +176,10 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::physics::collider>(mut out.inspectors);
             GLT::inspect::register_component<GLT::physics::rigid_body>(mut out.inspectors);
             GLT::inspect::register_component_with<GLT::physics::joint>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                mut std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                mut std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 if (!world.has<GLT::physics::joint>(e)) { return std::ui::edit{}; }
                 std::ui::form<GLT::physics::joint> rules = std::ui::form<GLT::physics::joint>::annotated()
                     .visible_if("target", [](GLT::physics::joint& j) { return j.kind == GLT::physics::joint_kind::distance; })
@@ -197,20 +203,20 @@ namespace GLT::game {
                 return done;
             });
             GLT::inspect::register_managed_component_with<GLT::physics::height_field>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 if (!world.has<GLT::physics::height_field>(e)) { return std::ui::edit{}; }
                 GLT::physics::height_field& h = world.get<GLT::physics::height_field>(e);
                 s.muted(f"{h.side} x {h.side} heights, {h.spacing} m apart (made by code)");
                 return std::ui::edit{};
             });
             GLT::inspect::register_managed_component_with<GLT::physics::collider_parts>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
-                std::ecs::world& world = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::world>>(world_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
+                std::ecs::world& world = world_at.get<std::ecs::world>().expect("the world");
                 if (!world.has<GLT::physics::collider_parts>(e)) { return std::ui::edit{}; }
                 GLT::physics::collider_parts& parts = world.get<GLT::physics::collider_parts>(e);
                 mut usize boxes = 0;
@@ -227,17 +233,17 @@ namespace GLT::game {
                 return std::ui::edit{};
             });
             GLT::inspect::register_managed_component_with<GLT::render::geometry>(mut out.inspectors, [](
-                std::raw_ptr<mut u8> scope_at, std::raw_ptr<mut u8> world_at, std::ecs::entity e) -> std::ui::edit {
+                std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 
-                mut std::ui::immediate::scope& s = unsafe { *cast::reinterpret<std::raw_ptr<mut std::ui::immediate::scope>>(scope_at) };
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("a scope");
                 s.muted(f"Made by the engine from the mesh (not saved)");
                 return std::ui::edit{};
             });
-            // the engine's action structs, as the project rebound them
-            out.actions.load(move bindings);
+            // the project's input files, the player's rebindings and the engine's camera
+            out.input.set_root(content.clone());
+            out.input.load(move bindings);
+            GLT::input::add_engine_input(mut out.input);
             out.settings.load(content / "config" / "settings.cfg");
-            GLT::input::register_actions<GLT::game::spectator_actions>(mut out.actions);
-            GLT::input::register_actions<GLT::game::chase_actions>(mut out.actions);
             return out;
         }
 
@@ -247,7 +253,7 @@ namespace GLT::game {
             assets.update();
             asset_changes = assets.take_changes();
             materials.update(mut assets, asset_changes.as_span());
-            _ = packs.update(mut materials);
+            packs.update(mut materials);
         }
     }
 

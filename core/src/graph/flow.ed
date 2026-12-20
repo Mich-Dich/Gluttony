@@ -1,0 +1,475 @@
+import std;
+import graph::expression;
+import graph::document;
+import graph::library;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::graph {
+
+    // CONSTANTS =======================================================================================================
+
+    // How deep data nodes may pull each other (a file whose links go round in a circle stops there)
+    private compile_time u32 pull_depth = 256;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // The node call of node `id` (kind `kind`): its inputs pulled and its settings worked out
+    private template<type H>
+    std::result<GLT::graph::node_call, GLT::graph::flow_problem> call_of(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, GLT::graph::node& n, GLT::graph::node_kind& kind, u32 depth, mut H& host) {
+
+        mut GLT::graph::node_call call = GLT::graph::node_call{ .node = n.id, .kind = n.kind.clone(), .written = n.settings.clone() };
+        // the inputs, by pin: an input taking many links gets a list of them
+        mut std::hash_map<std::string, GLT::graph::value> named = default;
+        for (usize i : 0..kind.inputs.length()) {
+            GLT::graph::pin& p = kind.inputs[i];
+            std::darray<GLT::graph::link> into = doc.links_into(n.id, cast::truncate<u32>(i));
+            mut std::darray<GLT::graph::value> got = default;
+            for (GLT::graph::link& l : into) {
+                GLT::graph::value v = GLT::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+                got.push(move v);
+            }
+            GLT::graph::value v = if (p.many) { GLT::graph::value::list(got.clone()) }
+                else if (got.is_empty()) { GLT::graph::value::number(0.0) } else { got[0].clone() };
+            call.linked.push(!got.is_empty());
+            named.insert(p.name.clone(), v.clone());
+            call.inputs.push(move v);
+        }
+        // the settings: the kind's (written or their defaults) and, for a kind open to any, the others written
+        mut std::darray<std::string> names = default;
+        for (GLT::graph::setting_spec& s : kind.settings) { names.push(s.name.clone()); }
+        if (kind.open_settings) {
+            for (GLT::graph::setting& s : n.settings) { if (!names.contains(s.name)) { names.push(s.name.clone()); } }
+            for (GLT::graph::link& l : doc.links) {
+                if (l.to == n.id && !l.setting.is_empty() && !l.setting.as_str().contains(".") && !names.contains(l.setting)) { names.push(l.setting.clone()); }
+            }
+        }
+        call.names = names.clone();
+        for (std::string& name : names) {
+            match (doc.setting_link(n.id, name.as_str())) {
+                std::some(l) => {
+                    GLT::graph::value v = GLT::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+                    call.settings.insert(name.clone(), GLT::graph::with_parts(doc, lib, mut state, n.id, name.as_str(), move v, depth, mut host)?);
+                    continue;
+                },
+                std::none => {},
+            }
+            mut std::string text = match (kind.setting_named(name.as_str())) {
+                std::some(spec) => spec.text.clone(),
+                std::none => std::string{},
+            };
+            for (GLT::graph::setting& s : n.settings) { if (s.name == name) { text = s.text.clone(); } }
+            bool is_text = match (kind.setting_named(name.as_str())) {
+                std::some(spec) => spec.value_type.as_str() == "string",
+                std::none => false,
+            };
+            GLT::graph::value v = if (GLT::graph::is_expression(text.as_str())) {
+                match (GLT::graph::evaluate(text.as_str(), [&state, &named](std::str key, bool detail) -> std::option<GLT::graph::value> {
+                    if (detail) { return std::none; }
+                    std::string k = std::string::from(key);
+                    match (named.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    match (state.variables.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    match (state.parameters.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    return std::none;
+                })) {
+                    std::ok(v) => move v,
+                    std::error(why) => return std::error(GLT::graph::flow_problem{ .node = n.id, .message = std::format(f"{name.as_str()} = {text.as_str()}: {why.as_str()}") }),
+                }
+            } else {
+                match (GLT::graph::read_plain(text.as_str())) {
+                    std::some(v) => if (is_text && !v.is_text()) { GLT::graph::value::of_text(text.as_str()) } else { move v },
+                    // a bare word is a text (a path, a name)
+                    std::none => GLT::graph::value::of_text(GLT::graph::unquoted(text.as_str()).as_str()),
+                }
+            };
+            call.settings.insert(name.clone(), GLT::graph::with_parts(doc, lib, mut state, n.id, name.as_str(), move v, depth, mut host)?);
+        }
+        return std::ok(move call);
+    }
+
+
+    // `v` (setting `name` of node `id`) with the values linked into its parts ("size.x") in their places
+    private template<type H>
+    std::result<GLT::graph::value, GLT::graph::flow_problem> with_parts(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, u64 id, std::str name, GLT::graph::value v, u32 depth, mut H& host) {
+
+        mut GLT::graph::value out = move v;
+        for (GLT::graph::link& l : doc.links) {
+            if (l.to != id || !l.setting.as_str().starts_with(name) || l.setting.length() != name.length() + 2) { continue; }
+            if (l.setting.as_str().byte(name.length()) != 46) { continue; }
+            std::str p = l.setting.as_str().slice(name.length() + 1, l.setting.length());
+            usize at = if (p == "x") { 0 } else if (p == "y") { 1 } else if (p == "z") { 2 } else if (p == "w") { 3 } else { 99 };
+            if (at > 3) { continue; }
+            GLT::graph::value part = GLT::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+            out.numbers[at] = part.numbers[0];
+            if (out.width < cast::truncate<u32>(at + 1)) { out.width = cast::truncate<u32>(at + 1); }
+        }
+        return std::ok(move out);
+    }
+
+
+    // The value link `l` brings: a data node's output worked out now, a step node's as it last gave it
+    private template<type H>
+    std::result<GLT::graph::value, GLT::graph::flow_problem> pull_link(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, GLT::graph::link& l, u32 depth, mut H& host) {
+
+        GLT::graph::value whole = GLT::graph::pull_at(doc, lib, mut state, l.from, l.output, depth, mut host)?;
+        if (l.part.is_empty()) { return std::ok(move whole); }
+        // a part of a vector by its letter
+        std::str p = l.part.as_str();
+        usize at = if (p == "x") { 0 } else if (p == "y") { 1 } else if (p == "z") { 2 } else if (p == "w") { 3 } else { 99 };
+        if (at < cast<usize>(whole.width)) { return std::ok(GLT::graph::value::number(whole.numbers[at])); }
+        return std::error(GLT::graph::flow_problem{ .node = l.to, .message = std::format(f"the link from {l.from} takes part {p}, which its value hasn't got") });
+    }
+
+
+    private template<type H>
+    std::result<GLT::graph::value, GLT::graph::flow_problem> pull_at(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, u64 id, u32 output, u32 depth, mut H& host) {
+
+        if (depth > GLT::graph::pull_depth) {
+            return std::error(GLT::graph::flow_problem{ .node = id, .message = std::string::from("the data links go round in a circle") });
+        }
+        GLT::graph::node n = match (doc.find(id)) {
+            std::some(found) => found.clone(),
+            std::none => return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"there is no node {id}") }),
+        };
+        GLT::graph::node_kind kind = match (lib.find(n.kind.as_str())) {
+            std::some(k) => k.clone(),
+            std::none => return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"there is no node kind {n.kind.as_str()}") }),
+        };
+        if (kind.dot) {
+            // a reroute: what comes into it
+            std::darray<GLT::graph::link> into = doc.links_into(id, 0);
+            if (into.is_empty()) { return std::error(GLT::graph::flow_problem{ .node = id, .message = std::string::from("nothing links into this reroute") }); }
+            return GLT::graph::pull_link(doc, lib, mut state, into[0], depth + 1, mut host);
+        }
+        if (!kind.is_data()) {
+            // a step node (or an event): what it gave when it last ran
+            match (state.outputs.get(id)) {
+                std::some(given) => {
+                    if (cast<usize>(output) < given.length()) { return std::ok(given[cast<usize>(output)].clone()); }
+                    return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"{n.kind.as_str()} {id} gave no output {output}") });
+                },
+                std::none => return std::error(GLT::graph::flow_problem{ .node = id,
+                    .message = std::format(f"{n.kind.as_str()} {id} hasn't run yet: a value from a step node comes after the line ran it") }),
+            }
+        }
+        state.runs += 1;
+        if (state.runs > state.limit) {
+            return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"more than {state.limit} node runs: a loop that doesn't end") });
+        }
+        mut GLT::graph::node_call call = GLT::graph::call_of(doc, lib, mut state, n, kind, depth, mut host)?;
+        if (GLT::graph::is_flow_node(n.kind.as_str())) {
+            GLT::graph::run_flow_data(mut state, mut call)?;
+        } else {
+            match (host.run_node(mut call)) {
+                std::ok(_) => {},
+                std::error(why) => return std::error(GLT::graph::flow_problem{ .node = id, .message = move why }),
+            }
+        }
+        if (cast<usize>(output) < call.outputs.length()) { return std::ok(call.outputs[cast<usize>(output)].clone()); }
+        return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"{n.kind.as_str()} {id} gave no output {output}") });
+    }
+
+
+    // Runs the line from `start` until it ends
+    private template<type H>
+    std::result<void, GLT::graph::flow_problem> run_line(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, std::option<u64> start, mut H& host) {
+
+        mut std::option<u64> at = start;
+        while (at is std::some(id)) {
+            state.runs += 1;
+            if (state.runs > state.limit) {
+                return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"more than {state.limit} node runs: a loop that doesn't end") });
+            }
+            GLT::graph::node n = match (doc.find(id)) {
+                std::some(found) => found.clone(),
+                std::none => return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"a step goes to node {id}, which isn't there") }),
+            };
+            GLT::graph::node_kind kind = match (lib.find(n.kind.as_str())) {
+                std::some(k) => k.clone(),
+                std::none => return std::error(GLT::graph::flow_problem{ .node = id, .message = std::format(f"there is no node kind {n.kind.as_str()}") }),
+            };
+            // a reroute passes the line on
+            if (kind.dot) {
+                at = doc.step_from(id, 0);
+                continue;
+            }
+            mut GLT::graph::node_call call = GLT::graph::call_of(doc, lib, mut state, n, kind, 0, mut host)?;
+            std::str k = n.kind.as_str();
+            if (k == "for" || k == "while") {
+                // the body line again and again, then on along "completed"
+                mut u64 index = 0;
+                while (true) {
+                    if (k == "for") {
+                        f64 count = call.inputs[0].numbers[0];
+                        if (cast::round<f64>(index) >= count) { break; }
+                    } else {
+                        // the condition pulled again before every pass
+                        GLT::graph::node_call again = GLT::graph::call_of(doc, lib, mut state, n, kind, 0, mut host)?;
+                        if (!again.inputs[0].truth()) { break; }
+                    }
+                    mut std::darray<GLT::graph::value> gave = default;
+                    gave.push(GLT::graph::value::number(cast::round<f64>(index)));
+                    state.outputs.insert(id, move gave);
+                    GLT::graph::run_line(doc, lib, mut state, doc.step_from(id, 0), mut host)?;
+                    index += 1;
+                    if (state.runs > state.limit) { break; }
+                }
+                at = doc.step_from(id, 1);
+                continue;
+            }
+            if (k == "sequence") {
+                // each of its lines in turn
+                for (u32 out : 0..cast::truncate<u32>(kind.step_outs.length())) {
+                    GLT::graph::run_line(doc, lib, mut state, doc.step_from(id, out), mut host)?;
+                }
+                at = std::none;
+                continue;
+            }
+            if (GLT::graph::is_flow_node(k)) {
+                GLT::graph::run_flow_step(mut state, mut call)?;
+            } else {
+                match (host.run_node(mut call)) {
+                    std::ok(_) => {},
+                    std::error(why) => return std::error(GLT::graph::flow_problem{ .node = id, .message = move why }),
+                }
+            }
+            state.outputs.insert(id, call.outputs.clone());
+            at = doc.step_from(id, call.go);
+        }
+        return std::ok();
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A flow data node worked out: value, formula, get_variable
+    private std::result<void, GLT::graph::flow_problem> run_flow_data(mut GLT::graph::flow_state& state, mut GLT::graph::node_call& call) {
+
+        std::str k = call.kind.as_str();
+        if (k == "value") {
+            call.outputs.push(call.setting("value").value_or(GLT::graph::value::number(0.0)));
+        } else if (k == "formula") {
+            call.outputs.push(call.setting("formula").value_or(GLT::graph::value::number(0.0)));
+        } else if (k == "get_variable") {
+            std::string name = call.setting_text("name");
+            match (state.variables.get(name)) {
+                std::some(v) => call.outputs.push(v.clone()),
+                std::none => match (state.parameters.get(name)) {
+                    std::some(v) => call.outputs.push(v.clone()),
+                    std::none => return std::error(GLT::graph::flow_problem{ .node = call.node, .message = std::format(f"there is no variable {name.as_str()}") }),
+                },
+            }
+        }
+        return std::ok();
+    }
+
+
+    // A flow step node run: set_variable, branch
+    private std::result<void, GLT::graph::flow_problem> run_flow_step(mut GLT::graph::flow_state& state, mut GLT::graph::node_call& call) {
+
+        std::str k = call.kind.as_str();
+        if (k == "set_variable") {
+            std::string name = call.setting_text("name");
+            if (!state.variables.contains(name) && !state.parameters.contains(name)) {
+                return std::error(GLT::graph::flow_problem{ .node = call.node, .message = std::format(f"there is no variable {name.as_str()}") });
+            }
+            GLT::graph::value v = if (call.linked[0]) { call.inputs[0].clone() } else { call.setting("value").value_or(GLT::graph::value::number(0.0)) };
+            if (state.variables.contains(name)) { state.variables.insert(name.clone(), v.clone()); }
+            else { state.parameters.insert(name.clone(), v.clone()); }
+            call.outputs.push(move v);
+        } else if (k == "branch") {
+            call.go = if (call.inputs[0].truth()) { 0 } else { 1 };
+        }
+        return std::ok();
+    }
+
+
+    // A node kind of the flow nodes
+    private GLT::graph::node_kind flow_kind(std::str name, std::str title, std::str category, std::str description) {
+
+        return GLT::graph::node_kind{ .name = std::string::from(name), .title = std::string::from(title), .category = std::string::from(category),
+            .description = std::string::from(description) };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type H>
+    std::result<void, GLT::graph::flow_problem> run_from(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, u64 entry, std::darray<GLT::graph::value> given, mut H& host) {
+
+        return GLT::graph::run_from_step(doc, lib, mut state, entry, 0, move given, mut host);
+    }
+
+
+    template<type H>
+    std::result<void, GLT::graph::flow_problem> run_from_step(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, u64 entry, u32 out, std::darray<GLT::graph::value> given, mut H& host) {
+
+        state.runs = 0;
+        state.outputs.insert(entry, move given);
+        return GLT::graph::run_line(doc, lib, mut state, doc.step_from(entry, out), mut host);
+    }
+
+
+    template<type H>
+    std::result<GLT::graph::value, GLT::graph::flow_problem> pull_output(GLT::graph::document& doc, GLT::graph::library& lib,
+        mut GLT::graph::flow_state& state, u64 id, u32 output, mut H& host) {
+
+        return GLT::graph::pull_at(doc, lib, mut state, id, output, 0, mut host);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void add_flow_nodes(mut GLT::graph::library& lib) {
+
+        GLT::graph::pin any_value = GLT::graph::pin{ .name = std::string::from("value") };
+
+        mut GLT::graph::node_kind value = GLT::graph::flow_kind("value", "Value", "Values", "A value written on the node (or worked out from an expression)");
+        value.settings.push(GLT::graph::setting_spec{ .name = std::string::from("value"), .value_type = std::string::from(GLT::graph::any_type),
+            .text = std::string::from("0"), .tooltip = std::string::from("A number, (x, y, z), \"a text\", true, [a list]; or an expression with $names") });
+        value.outputs.push(any_value.clone());
+        lib.add(move value);
+
+        mut GLT::graph::node_kind formula = GLT::graph::flow_kind("formula", "Formula", "Values", "An expression over its inputs $a to $d, the parameters and variables");
+        std::array<std::static_str, 4> letters = ["a", "b", "c", "d"];
+        for (std::static_str n : letters) { formula.inputs.push(GLT::graph::pin{ .name = std::string::from(n) }); }
+        formula.settings.push(GLT::graph::setting_spec{ .name = std::string::from("formula"), .value_type = std::string::from(GLT::graph::any_type),
+            .text = std::string::from("$a"), .tooltip = std::string::from("For example $a * 2 + $speed, max($a, $b), $a > 3") });
+        formula.outputs.push(GLT::graph::pin{ .name = std::string::from("result") });
+        lib.add(move formula);
+
+        mut GLT::graph::node_kind get = GLT::graph::flow_kind("get_variable", "Get variable", "Variables", "What a variable (or a parameter) holds now");
+        get.settings.push(GLT::graph::setting_spec{ .name = std::string::from("name"), .value_type = std::string::from("string"), .tooltip = std::string::from("The variable's name") });
+        get.outputs.push(any_value.clone());
+        lib.add(move get);
+
+        mut GLT::graph::node_kind set = GLT::graph::flow_kind("set_variable", "Set variable", "Variables", "Puts a value into a variable");
+        set.step_in = true;
+        set.step_outs.push(std::string::from("then"));
+        set.inputs.push(any_value.clone());
+        set.settings.push(GLT::graph::setting_spec{ .name = std::string::from("name"), .value_type = std::string::from("string"), .tooltip = std::string::from("The variable's name") });
+        set.settings.push(GLT::graph::setting_spec{ .name = std::string::from("value"), .value_type = std::string::from(GLT::graph::any_type),
+            .text = std::string::from("0"), .tooltip = std::string::from("What it gets when nothing is linked into the input") });
+        set.outputs.push(any_value.clone());
+        lib.add(move set);
+
+        mut GLT::graph::node_kind branch = GLT::graph::flow_kind("branch", "Branch", "Flow", "Goes on along true or false");
+        branch.step_in = true;
+        branch.step_outs.push(std::string::from("true"));
+        branch.step_outs.push(std::string::from("false"));
+        branch.inputs.push(GLT::graph::pin{ .name = std::string::from("condition"), .value_type = std::string::from("bool") });
+        lib.add(move branch);
+
+        mut GLT::graph::node_kind sequence = GLT::graph::flow_kind("sequence", "Sequence", "Flow", "Runs its lines one after the other");
+        sequence.step_in = true;
+        std::array<std::static_str, 4> lines = ["then 1", "then 2", "then 3", "then 4"];
+        for (std::static_str n : lines) { sequence.step_outs.push(std::string::from(n)); }
+        lib.add(move sequence);
+
+        mut GLT::graph::node_kind for_kind = GLT::graph::flow_kind("for", "For", "Flow", "Runs its body line `count` times, then goes on along completed");
+        for_kind.step_in = true;
+        for_kind.step_outs.push(std::string::from("body"));
+        for_kind.step_outs.push(std::string::from("completed"));
+        for_kind.inputs.push(GLT::graph::pin{ .name = std::string::from("count"), .value_type = std::string::from("u32") });
+        for_kind.outputs.push(GLT::graph::pin{ .name = std::string::from("index"), .value_type = std::string::from("u32") });
+        lib.add(move for_kind);
+
+        mut GLT::graph::node_kind while_kind = GLT::graph::flow_kind("while", "While", "Flow", "Runs its body line while the condition holds, then goes on along completed");
+        while_kind.step_in = true;
+        while_kind.step_outs.push(std::string::from("body"));
+        while_kind.step_outs.push(std::string::from("completed"));
+        while_kind.inputs.push(GLT::graph::pin{ .name = std::string::from("condition"), .value_type = std::string::from("bool") });
+        while_kind.outputs.push(GLT::graph::pin{ .name = std::string::from("index"), .value_type = std::string::from("u32") });
+        lib.add(move while_kind);
+    }
+
+
+    std::result<void, GLT::graph::flow_problem> run_flow_node(mut GLT::graph::flow_state& state, mut GLT::graph::node_call& call) {
+
+        std::str k = call.kind.as_str();
+        if (k == "value" || k == "formula" || k == "get_variable") { return GLT::graph::run_flow_data(mut state, mut call); }
+        return GLT::graph::run_flow_step(mut state, mut call);
+    }
+
+
+    bool is_flow_node(std::str kind) {
+
+        return kind == "value" || kind == "formula" || kind == "get_variable" || kind == "set_variable" || kind == "branch"
+            || kind == "sequence" || kind == "for" || kind == "while";
+    }
+
+
+    std::darray<u64> entries_of(GLT::graph::document& doc, std::str kind) {
+
+        mut std::darray<u64> out = default;
+        for (GLT::graph::node& n : doc.nodes) { if (n.kind.as_str() == kind) { out.push(n.id); } }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct node_call {
+
+        std::option<GLT::graph::value> setting(std::str name) {
+
+            std::string key = std::string::from(name);
+            match (this.settings.get(key)) {
+                std::some(v) => return std::some(v.clone()),
+                std::none => return std::none,
+            }
+        }
+
+
+        std::string setting_text(std::str name) {
+
+            match (this.setting(name)) {
+                std::some(v) => return if (v.is_text()) { v.text.clone() } else { v.to_text() },
+                std::none => return std::string{},
+            }
+        }
+    }
+
+
+    struct flow_state {
+
+        static GLT::graph::flow_state start(GLT::graph::document& doc, std::span<GLT::graph::setting> set) {
+
+            mut GLT::graph::flow_state out = GLT::graph::flow_state{};
+            for (GLT::graph::parameter& p : doc.parameters) {
+                mut std::string text = p.text.clone();
+                for (GLT::graph::setting& s : set) { if (s.name == p.name) { text = s.text.clone(); } }
+                GLT::graph::value v = GLT::graph::read_plain(text.as_str()).value_or(GLT::graph::value::of_text(GLT::graph::unquoted(text.as_str()).as_str()));
+                out.parameters.insert(p.name.clone(), move v);
+            }
+            for (GLT::graph::variable& v : doc.variables) {
+                GLT::graph::value start = if (v.text.is_empty()) { GLT::graph::value::number(0.0) }
+                    else { GLT::graph::read_plain(v.text.as_str()).value_or(GLT::graph::value::of_text(GLT::graph::unquoted(v.text.as_str()).as_str())) };
+                out.variables.insert(v.name.clone(), move start);
+            }
+            return out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

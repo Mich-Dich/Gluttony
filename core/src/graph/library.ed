@@ -1,0 +1,377 @@
+import std;
+import graph::document;
+import graph::expression;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::graph {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The element a type is made of: "vec3<f32>" f32, "darray<entity>" entity, "hash_map<string, u32>" u32, "f32" f32
+    private std::string element_of(std::str written) {
+
+        mut std::string t = std::string::from(written.trim());
+        while (true) {
+            std::string now = t.clone();
+            std::str here = now.as_str();
+            match (here.find("<")) {
+                std::some(open) => {
+                    mut std::str inner = here.slice(open + 1, here.length());
+                    if (inner.ends_with(">")) { inner = inner.slice(0, inner.length() - 1); }
+                    // a map's item comes after its key
+                    match (inner.find(",")) {
+                        std::some(comma) => {
+                            if (here.starts_with("hash_map") || here.starts_with("tree_map")) { inner = inner.slice(comma + 1, inner.length()); }
+                            else { inner = inner.slice(0, comma); }
+                        },
+                        std::none => {},
+                    }
+                    t = std::string::from(inner.trim());
+                },
+                std::none => return t,
+            }
+        }
+        return t;
+    }
+
+
+    // A node's name in findings: its label, else its kind and id
+    private std::string named(GLT::graph::node& n) {
+
+        if (!n.label.is_empty()) { return n.label.clone(); }
+        return std::format(f"{n.kind.as_str()} {n.id}");
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    std::darray<GLT::graph::setting_spec> settings_of() {
+
+        T made = T{};
+        mut std::darray<GLT::graph::setting_spec> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            mut GLT::graph::setting_spec spec = GLT::graph::setting_spec{ .name = std::string::from(f.name) };
+            if compile_time (std::is_same<ft, bool>()) {
+                spec.value_type = std::string::from("bool");
+                spec.text = std::string::from(if (f.get(made)) { "true" } else { "false" });
+            } else if compile_time (std::is_float<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+                spec.text = GLT::graph::number_text(cast<f64>(f.get(made)));
+            } else if compile_time (std::is_integer<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+                spec.text = std::format(f"{f.get(made)}");
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                spec.value_type = std::string::from("string");
+                spec.text = f.get(made).clone();
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                spec.value_type = std::string::from("vec2<f32>");
+                std::math::vec2 v = f.get(made);
+                spec.text = std::format(f"({GLT::graph::number_text(cast<f64>(v.x)).as_str()}, {GLT::graph::number_text(cast<f64>(v.y)).as_str()})");
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+                std::math::vec3 v = f.get(made);
+                spec.text = std::format(f"({GLT::graph::number_text(cast<f64>(v.x)).as_str()}, {GLT::graph::number_text(cast<f64>(v.y)).as_str()}, {GLT::graph::number_text(cast<f64>(v.z)).as_str()})");
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                spec.value_type = std::string::from("string");
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) {
+                    spec.choices.push(std::string::from(a.name));
+                    if (f.get(made) == a.make()) { spec.text = std::string::from(a.name); }
+                }
+            } else {
+                spec.value_type = std::string::from(GLT::graph::any_type);
+            }
+            if compile_time (f.has<std::ui::tooltip>()) { spec.tooltip = std::string::from(f.annotation<std::ui::tooltip>().expect("has").text); }
+            if compile_time (f.has<std::ui::range>()) {
+                std::ui::range bounds = f.annotation<std::ui::range>().expect("has");
+                spec.min = bounds.min;
+                spec.max = bounds.max;
+            }
+            if compile_time (f.has<std::ui::step>()) { spec.step = f.annotation<std::ui::step>().expect("has").value; }
+            if compile_time (f.has<std::ui::unit>()) { spec.unit = std::string::from(f.annotation<std::ui::unit>().expect("has").text); }
+            if compile_time (f.has<GLT::graph::assets>()) { spec.assets = std::string::from(f.annotation<GLT::graph::assets>().expect("has").extensions); }
+            if compile_time (f.has<GLT::graph::optional>()) { spec.text = std::string{}; }
+            out.push(move spec);
+        }
+        return out;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void add_value_types(mut GLT::graph::library& lib) {
+
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("bool"), .color = 0xC0504D });
+        std::array<std::static_str, 8> whole = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+        for (std::static_str w : whole) { lib.add_type(GLT::graph::type_spec{ .name = std::string::from(w), .color = 0x4FB0A5, .number = true }); }
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("f32"), .color = 0x8BC34A, .number = true });
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("f64"), .color = 0x6E9B3A, .number = true });
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from("string"), .color = 0xE07BB0 });
+        lib.add_type(GLT::graph::type_spec{ .name = std::string::from(GLT::graph::any_type), .color = 0x9A9A9A });
+    }
+
+
+    std::darray<GLT::graph::finding> check(GLT::graph::document& doc, GLT::graph::library& lib) {
+
+        mut std::darray<GLT::graph::finding> out = default;
+        mut std::darray<std::string> unique_seen = default;
+        for (GLT::graph::node& n : doc.nodes) {
+            match (lib.kind_of(doc, n.id)) {
+                std::some(k) => {
+                    if (k.unique) {
+                        if (unique_seen.contains(n.kind)) {
+                            out.push(GLT::graph::finding{ .node = n.id, .message = std::format(f"a graph has one {k.title.as_str()} at most") });
+                        }
+                        unique_seen.push(n.kind.clone());
+                    }
+                    if (!k.open_settings) {
+                        for (GLT::graph::setting& s : n.settings) {
+                            if (k.setting_named(s.name.as_str()).is_none()) {
+                                out.push(GLT::graph::finding{ .node = n.id, .message = std::format(f"{GLT::graph::named(n).as_str()} has no setting {s.name.as_str()}") });
+                            }
+                        }
+                    }
+                },
+                std::none => out.push(GLT::graph::finding{ .node = n.id, .message = std::format(f"there is no node kind {n.kind.as_str()} in {lib.rules.kind.as_str()} graphs") }),
+            }
+        }
+        for (GLT::graph::link& l : doc.links) {
+            std::option<GLT::graph::node&> from = doc.find(l.from);
+            std::option<GLT::graph::node&> to = doc.find(l.to);
+            if (from.is_none() || to.is_none()) {
+                out.push(GLT::graph::finding{ .node = l.to, .message = std::format(f"a link from {l.from} to {l.to}: a node isn't there") });
+                continue;
+            }
+            std::option<GLT::graph::node_kind> fk = lib.kind_of(doc, l.from);
+            std::option<GLT::graph::node_kind> tk = lib.kind_of(doc, l.to);
+            if (fk.is_none() || tk.is_none()) { continue; }
+            GLT::graph::node_kind a = (move fk).expect("known");
+            GLT::graph::node_kind b = (move tk).expect("known");
+            if (cast<usize>(l.output) >= a.outputs.length() && a.open_outputs) { continue; }
+            // a reroute passes on whatever comes in
+            if (a.dot || b.dot) { continue; }
+            if (cast<usize>(l.output) >= a.outputs.length()) {
+                out.push(GLT::graph::finding{ .node = l.from, .message = std::format(f"{GLT::graph::named(from.expect("there")).as_str()} has no output {l.output}") });
+                continue;
+            }
+            mut std::string from_type = a.outputs[cast<usize>(l.output)].value_type.clone();
+            // a part of the output: its part's type
+            if (!l.part.is_empty()) {
+                std::darray<GLT::graph::pin> parts = lib.parts_of(from_type.as_str());
+                match (parts.position([&l](GLT::graph::pin& p) { return p.name == l.part; })) {
+                    std::some(at) => { from_type = parts[at].value_type.clone(); },
+                    std::none => {
+                        if (from_type.as_str() != GLT::graph::any_type) {
+                            out.push(GLT::graph::finding{ .node = l.to, .message = std::format(f"a {from_type.as_str()} has no part {l.part.as_str()}") });
+                            continue;
+                        }
+                        from_type = std::string::from(GLT::graph::any_type);
+                    },
+                }
+            }
+            if (l.setting.is_empty()) {
+                if (cast<usize>(l.input) >= b.inputs.length()) {
+                    out.push(GLT::graph::finding{ .node = l.to, .message = std::format(f"{GLT::graph::named(to.expect("there")).as_str()} has no input {l.input}") });
+                    continue;
+                }
+                GLT::graph::pin& p = b.inputs[cast<usize>(l.input)];
+                if (!lib.links_into(from_type.as_str(), p.value_type.as_str())) {
+                    out.push(GLT::graph::finding{ .node = l.to,
+                        .message = std::format(f"{from_type.as_str()} doesn't go into {p.name.as_str()} ({p.value_type.as_str()}) of {GLT::graph::named(to.expect("there")).as_str()}") });
+                }
+            } else {
+                std::str field = match (l.setting.as_str().find(".")) {
+                    std::some(dot) => l.setting.as_str().slice(0, dot),
+                    std::none => l.setting.as_str(),
+                };
+                match (b.setting_named(field)) {
+                    std::some(s) => {
+                        // a value into a whole setting: its type fits (into a part of it, as the part says)
+                        if (field.length() == l.setting.length() && !lib.links_into(from_type.as_str(), s.value_type.as_str())) {
+                            out.push(GLT::graph::finding{ .node = l.to,
+                                .message = std::format(f"{from_type.as_str()} doesn't go into {field} ({s.value_type.as_str()}) of {GLT::graph::named(to.expect("there")).as_str()}") });
+                        }
+                    },
+                    std::none => {
+                        if (!b.open_settings) {
+                            out.push(GLT::graph::finding{ .node = l.to, .message = std::format(f"{GLT::graph::named(to.expect("there")).as_str()} has no setting {field}") });
+                        }
+                    },
+                }
+            }
+        }
+        for (GLT::graph::step& s : doc.steps) {
+            if (!lib.rules.steps) {
+                out.push(GLT::graph::finding{ .node = s.from, .message = std::format(f"{lib.rules.kind.as_str()} graphs have no step line") });
+                break;
+            }
+            std::option<GLT::graph::node&> from = doc.find(s.from);
+            std::option<GLT::graph::node&> to = doc.find(s.to);
+            if (from.is_none() || to.is_none()) {
+                out.push(GLT::graph::finding{ .node = s.from, .message = std::format(f"a step from {s.from} to {s.to}: a node isn't there") });
+                continue;
+            }
+            match (lib.kind_of(doc, s.from)) {
+                std::some(k) => {
+                    if (cast<usize>(s.out) >= k.step_outs.length()) {
+                        out.push(GLT::graph::finding{ .node = s.from, .message = std::format(f"{GLT::graph::named(from.expect("there")).as_str()} has no step output {s.out}") });
+                    }
+                },
+                std::none => {},
+            }
+            match (lib.kind_of(doc, s.to)) {
+                std::some(k) => {
+                    if (!k.step_in) {
+                        out.push(GLT::graph::finding{ .node = s.to, .message = std::format(f"{GLT::graph::named(to.expect("there")).as_str()} has no step input") });
+                    }
+                },
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct node_kind {
+
+        bool is_data() {
+
+            return !this.step_in && !this.entry;
+        }
+
+
+        std::option<GLT::graph::setting_spec> setting_named(std::str wanted) {
+
+            for (GLT::graph::setting_spec& s : this.settings) { if (s.name.as_str() == wanted) { return std::some(s.clone()); } }
+            return std::none;
+        }
+    }
+
+
+    struct library {
+
+        void add(GLT::graph::node_kind kind) mut {
+
+            match (this.kind_at.get(kind.name)) {
+                std::some(at) => { this.kinds[at] = move kind; },
+                std::none => {
+                    this.kind_at.insert(kind.name.clone(), this.kinds.length());
+                    this.kinds.push(move kind);
+                },
+            }
+        }
+
+
+        void add_type(GLT::graph::type_spec spec) mut {
+
+            for (usize i : 0..this.types.length()) {
+                if (this.types[i].name == spec.name) {
+                    this.types[i] = move spec;
+                    return;
+                }
+            }
+            this.types.push(move spec);
+        }
+
+
+        std::option<GLT::graph::node_kind&> find(std::str name) {
+
+            std::string key = std::string::from(name);
+            match (this.kind_at.get(key)) {
+                std::some(at) => return std::some(this.kinds[at]),
+                std::none => return std::none,
+            }
+        }
+
+
+        u32 color_of(std::str written) {
+
+            std::string element = GLT::graph::element_of(written);
+            for (GLT::graph::type_spec& t : this.types) { if (t.name == element) { return t.color; } }
+            return 0x9A9A9A;
+        }
+
+
+        bool links_into(std::str from, std::str to) {
+
+            if (from == to || from == GLT::graph::any_type || to == GLT::graph::any_type) { return true; }
+            match (this.fits) {
+                std::some(rule) => return (*rule)(from, to),
+                std::none => {},
+            }
+            mut bool from_number = false;
+            mut bool to_number = false;
+            for (GLT::graph::type_spec& t : this.types) {
+                if (t.name.as_str() == from) { from_number = t.number; }
+                if (t.name.as_str() == to) { to_number = t.number; }
+            }
+            return (from_number && to_number) || to == "string";
+        }
+
+
+        std::option<GLT::graph::node_kind> kind_of(GLT::graph::document& doc, u64 id) {
+
+            match (doc.find(id)) {
+                std::some(n) => match (this.find(n.kind.as_str())) {
+                    std::some(k) => match (this.shape) {
+                        std::some(shaped) => return std::some((*shaped)(doc, n, k.clone())),
+                        std::none => return std::some(k.clone()),
+                    },
+                    std::none => return std::none,
+                },
+                std::none => return std::none,
+            }
+        }
+
+
+        std::darray<GLT::graph::pin> parts_of(std::str written) {
+
+            mut std::darray<GLT::graph::pin> out = default;
+            match (this.parts) {
+                std::some(rule) => {
+                    out = (*rule)(written);
+                    if (!out.is_empty()) { return out; }
+                },
+                std::none => {},
+            }
+            usize width = if (written.starts_with("vec2<")) { 2 } else if (written.starts_with("vec3<")) { 3 } else if (written.starts_with("vec4<")) { 4 } else { 0 };
+            if (width == 0 || !written.ends_with(">")) { return out; }
+            std::str element = written.slice(5, written.length() - 1);
+            std::array<std::static_str, 4> letters = ["x", "y", "z", "w"];
+            for (usize i : 0..width) { out.push(GLT::graph::pin{ .name = std::string::from(letters[i]), .value_type = std::string::from(element) }); }
+            return out;
+        }
+
+
+        std::darray<GLT::graph::node_kind> in_category(std::str category) {
+
+            mut std::darray<GLT::graph::node_kind> out = default;
+            for (GLT::graph::node_kind& k : this.kinds) { if (k.category.as_str() == category) { out.push(k.clone()); } }
+            return out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -40,7 +40,7 @@ namespace GLT::editor {
         f32 h = GLT::editor::status_height(t);
         std::ui::rect area = std::ui::rect{ .y = size.y - h, .width = size.x, .height = h };
         mut std::ui::immediate::scope bar = f.panel(std::hash("editor status bar"), area, 3, 0.0, false);
-        _ = bar.allocate(std::ui::vec2{ .x = size.x, .y = h });
+        bar.allocate(std::ui::vec2{ .x = size.x, .y = h });
         mut std::ui::painter p = bar.painter();
         p.list.fill(area, t.chrome, 0.0);
         p.list.fill(std::ui::rect{ .y = area.y, .width = size.x, .height = 1.0 }, t.line, 0.0);
@@ -89,16 +89,16 @@ namespace GLT::editor {
         mut f32 rx = size.x - 14.0;
         f32 tw = p.measure(tool.as_str(), lit).x;
         rx -= tw;
-        _ = p.text(std::ui::vec2{ .x = rx, .y = y }, tool.as_str(), lit);
+        p.text(std::ui::vec2{ .x = rx, .y = y }, tool.as_str(), lit);
         rx -= 20.0;
         if (!max_keys.is_empty()) {
             f32 mw = p.measure("maximize", dim).x;
             rx -= mw;
-            _ = p.text(std::ui::vec2{ .x = rx, .y = y }, "maximize", dim);
+            p.text(std::ui::vec2{ .x = rx, .y = y }, "maximize", dim);
             rx -= 6.0;
             f32 kw = GLT::editor::keys_width(mut p, max_keys.as_str());
             rx -= kw;
-            _ = GLT::editor::keys(mut p, t, std::ui::vec2{ .x = rx, .y = area.y + 3.0 }, max_keys.as_str());
+            GLT::editor::keys(mut p, t, std::ui::vec2{ .x = rx, .y = area.y + 3.0 }, max_keys.as_str());
         }
     }
 

@@ -173,7 +173,7 @@ namespace GLT::procmesh {
             if (w == v) { continue; }
             u64 a = cast<u64>(g.vertex_points[cast<usize>(v)]);
             u64 b = cast<u64>(g.vertex_points[cast<usize>(w)]);
-            _ = seen.insert((a << 32) | b, v);
+            seen.insert((a << 32) | b, v);
         }
         for (u32 v : 0..vertices) {
             u32 w = out.next[cast<usize>(v)];
@@ -593,9 +593,9 @@ namespace GLT::procmesh {
             for (u32 i : 0..point_count()) { point_map.push(GLT::procmesh::none); }
             for (u32 p : vertex_points.as_span()) { point_map[cast<usize>(p)] = 0; }
             mut u32 kept = 0;
-            for (usize i : 0..point_map.length()) {
-                if (point_map[i] != GLT::procmesh::none) {
-                    point_map[i] = kept;
+            for (mut u32& item : point_map.as_mut_span()) {
+                if (item != GLT::procmesh::none) {
+                    item = kept;
                     kept += 1;
                 }
             }
@@ -624,11 +624,11 @@ namespace GLT::procmesh {
             for (GLT::procmesh::attribute& theirs : other.attributes.as_span()) {
                 if (find(theirs.owner, theirs.name.as_str()).valid()) { continue; }
                 if (theirs.kind == GLT::procmesh::attribute_kind::number) {
-                    _ = add_attribute(theirs.owner, theirs.name.as_str(), theirs.width, theirs.fallback.as_span());
+                    add_attribute(theirs.owner, theirs.name.as_str(), theirs.width, theirs.fallback.as_span());
                 } else if (theirs.kind == GLT::procmesh::attribute_kind::integer) {
-                    _ = add_integer_attribute(theirs.owner, theirs.name.as_str(), theirs.fallback_integer);
+                    add_integer_attribute(theirs.owner, theirs.name.as_str(), theirs.fallback_integer);
                 } else {
-                    _ = add_text_attribute(theirs.owner, theirs.name.as_str(), theirs.texts[cast::truncate<usize>(theirs.fallback_integer)].as_str());
+                    add_text_attribute(theirs.owner, theirs.name.as_str(), theirs.texts[cast::truncate<usize>(theirs.fallback_integer)].as_str());
                 }
             }
             for (std::math::vec3 p : other.positions.as_span()) { positions.push(p); }

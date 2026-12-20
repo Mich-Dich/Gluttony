@@ -36,6 +36,21 @@ namespace GLT::procmesh {
     compile_time std::static_str material_name = "material";
     compile_time std::static_str part_name = "part";
 
+    // The attributes of a hanging piece (procmesh::output): its name (primitive, text), where it hangs from and which way
+    // it swings away (point, 3 each; transform and mirror move them with the points)
+    compile_time std::static_str hang_name = "hang";
+    compile_time std::static_str hang_at_name = "hang_at";
+    compile_time std::static_str hang_away_name = "hang_away";
+
+    // The attributes of an instance (procmesh::output): the procedural mesh asset it shows (primitive, text) and its frame,
+    // the place the copy was put and its axes with their sizes (point, 3 each; transform and mirror move them with the
+    // points)
+    compile_time std::static_str instance_name = "instance";
+    compile_time std::static_str instance_at_name = "instance_at";
+    compile_time std::static_str instance_x_name = "instance_x";
+    compile_time std::static_str instance_y_name = "instance_y";
+    compile_time std::static_str instance_z_name = "instance_z";
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================

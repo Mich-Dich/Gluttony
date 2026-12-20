@@ -28,7 +28,7 @@ namespace GLT::render {
     std::darray<u8> raw_bytes(std::span<T> items) {
 
         if (items.is_empty()) { return std::darray<u8>{}; }
-        return std::darray<u8>::from(unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&items[0]),
+        return std::darray<u8>::from(unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(items[0])),
             items.length() * std::size_of<T>()) });
     }
 

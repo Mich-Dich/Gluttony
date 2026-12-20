@@ -61,7 +61,7 @@ namespace GLT::editor {
     // The mesh section: which mesh asset the entity shows, chosen among the engine's resident meshes and the
     // content's .gmesh files
     private void mesh_section(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
-        std::asset::registry& assets, std::ecs::entity e) {
+        std::asset::registry& assets, std::ecs::entity e, mut GLT::inspect::content_view& view) {
 
         std::string shown = match (world.find<GLT::render::mesh>(e)) {
             std::some(m) => std::string::from(m.asset.path()),
@@ -71,21 +71,16 @@ namespace GLT::editor {
         mut std::darray<std::asset::entry> choices = default;
         for (std::asset::entry& r : assets.residents()) { if (r.kind == mesh_kind) { choices.push(r.clone()); } }
         for (std::asset::entry& c : assets.catalog()) { if (c.kind == mesh_kind) { choices.push(c.clone()); } }
-        mut bool known = false;
-        for (std::asset::entry& c : choices) { if (c.path.as_str() == shown.as_str()) { known = true; } }
-        if (!known) {
-            // a mesh that isn't there (any more): shown as it is named
-            choices.push(std::asset::entry{ .path = shown.clone() });
-        }
-        mut usize at = 0;
-        mut std::darray<std::str> labels = default;
-        for (usize i : 0..choices.length()) {
-            labels.push(choices[i].path.as_str());
-            if (choices[i].path.as_str() == shown.as_str()) { at = i; }
-        }
-        if (w.width(std::ui::px(w.available_width().max(120.0))).combo("", mut at, labels.as_span())) {
-            std::asset::entry& chosen = choices[at];
-            world.get_mut<GLT::render::mesh>(e).asset = std::asset::ref<GLT::render::mesh_asset>::to(chosen.id, chosen.path.as_str());
+        mut std::darray<GLT::inspect::asset_choice> offered = default;
+        for (std::asset::entry& c : choices) { offered.push(GLT::inspect::asset_choice{ .value = c.path.clone() }); }
+        mut std::string picked = shown.clone();
+        mut std::ui::immediate::scope field = w.width(std::ui::px(w.available_width().max(120.0)));
+        if (GLT::inspect::pick_asset(mut field, "", mut picked, offered.as_span(), "", mut view, "gmesh").changed) {
+            for (std::asset::entry& chosen : choices) {
+                if (chosen.path.as_str() == picked.as_str()) {
+                    world.get_mut<GLT::render::mesh>(e).asset = std::asset::ref<GLT::render::mesh_asset>::to(chosen.id, chosen.path.as_str());
+                }
+            }
         }
     }
 
@@ -93,7 +88,7 @@ namespace GLT::editor {
     // The environment's background (sky = material): a list of the background materials and instances the library
     // knows (the engine's, the asset packs', the project's); one that isn't there (any more) is shown as it is named
     private void background_field(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
-        mut GLT::render::material_library& library, std::ecs::entity e) {
+        mut GLT::render::material_library& library, std::ecs::entity e, mut GLT::inspect::content_view& view) {
 
         if (!world.has<GLT::render::environment>(e)) { return; }
         if (world.get<GLT::render::environment>(e).sky != GLT::render::sky_kind::material) { return; }
@@ -103,17 +98,12 @@ namespace GLT::editor {
             std::shared_ptr<GLT::render::material_instance> m = library.find(entry.name.as_str());
             if (!(*m).broken() && (*m).settings().domain == GLT::render::material_domain::background) { names.push(entry.name.clone()); }
         }
-        mut bool known = false;
-        for (std::string& n : names) { if (n.as_str() == shown.as_str()) { known = true; } }
-        if (!known) { names.push(shown.clone()); }
-        mut usize at = 0;
-        mut std::darray<std::str> labels = default;
-        for (usize i : 0..names.length()) {
-            labels.push(names[i].as_str());
-            if (names[i].as_str() == shown.as_str()) { at = i; }
-        }
-        if (w.combo("Background", mut at, labels.as_span())) {
-            world.get_mut<GLT::render::environment>(e).background = names[at].clone();
+        bool known = names.any([&shown](std::string& n) { return n.as_str() == shown.as_str(); });
+        mut std::darray<GLT::inspect::asset_choice> offered = default;
+        for (std::string& n : names) { offered.push(GLT::inspect::asset_choice{ .value = n.clone() }); }
+        mut std::string picked = shown.clone();
+        if (GLT::inspect::pick_asset(mut w, "Background", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
+            world.get_mut<GLT::render::environment>(e).background = move picked;
             GLT::editor::region_changed(mut world, e);
         }
         if (!known) { w.muted(f"{shown.as_str()} isn't a background material the engine knows (an asset pack that isn't copied?)"); }
@@ -264,7 +254,7 @@ namespace GLT::editor {
                 }
                 match (gone) {
                     std::some(i) => {
-                        _ = points.remove(i);
+                        points.remove(i);
                         changed = true;
                     },
                     std::none => {},
@@ -339,7 +329,7 @@ namespace GLT::editor {
         match (remove_at) {
             std::some(i) => {
                 std::string gone = edited.list[i].name.clone();
-                _ = edited.list.remove(i);
+                edited.list.remove(i);
                 changed = true;
                 GLT::editor::notify(mut st, std::format(f"Removed the script {gone.as_str()}").as_str(), false);
             },
@@ -350,8 +340,7 @@ namespace GLT::editor {
         mut std::darray<std::str> labels = std::darray<std::str>::from(["Add script"]);
         mut std::darray<std::shared_ptr<GLT::script::class_table>> offered = default;
         for (std::shared_ptr<GLT::script::class_table>& c : registry.classes()) {
-            mut bool attached = false;
-            for (GLT::script::attached& a : edited.list) { if (a.name.as_str() == (*c).name.as_str()) { attached = true; } }
+            bool attached = edited.list.any([&c](GLT::script::attached& a) { return a.name.as_str() == (*c).name.as_str(); });
             if (attached) { continue; }
             offered.push(c.clone());
         }
@@ -381,8 +370,8 @@ namespace GLT::editor {
 
     private bool listed(std::span<std::string> names, std::str name) {
 
-        for (std::string& n : names) { if (n.as_str() == name) { return true; } }
-        return false;
+        return names.any([&name](std::string& n) { return n.as_str() == name; });
+
     }
 
 
@@ -417,7 +406,10 @@ namespace GLT::editor {
 
         std::str short = GLT::editor::short_name(type_name);
         std::option<GLT::editor::icon> picture =
-            if (short == "transform") { std::some(GLT::editor::icon::translate) }
+            if (short == "terrain_tiles" || short == "terrain_tile") { std::some(GLT::editor::icon::terrain) }
+            else if (type_name.contains("procmesh")) { std::some(GLT::editor::icon::procmesh) }
+            else if (type_name.contains("prefab")) { std::some(GLT::editor::icon::prefab) }
+            else if (short == "transform") { std::some(GLT::editor::icon::translate) }
             else if (short == "mesh" || short == "geometry") { std::some(GLT::editor::icon::mesh) }
             else if (short == "light") { std::some(GLT::editor::icon::point_light) }
             else if (short == "camera") { std::some(GLT::editor::icon::camera) }
@@ -453,27 +445,25 @@ namespace GLT::editor {
             mut std::ui::immediate::scope menu = popup.scroll(wanted.min((room - 150.0 * k).max(120.0 * k)));
             for (GLT::inspect::component_entry& entry : services.inspectors.entries()) {
                 std::str name = entry.type_name;
-                mut bool open = true;
-                for (std::string& c : st.inspector.collapsed) { if (c.as_str() == name) { open = false; } }
+                mut bool open = !st.inspector.collapsed.any([&name](std::string& c) { return c.as_str() == name; });
                 mut std::ui::immediate::scope item = menu.id(entry.id);
                 if (item.toggle(entry.label.as_str(), mut open)) {
                     if (open) { st.inspector.collapsed.retain([name](std::string& c) { return c.as_str() != name; }); }
                     else { st.inspector.collapsed.push(std::string::from(name)); }
-                    _ = st.inspector.chosen.remove(std::string::from(name));       // the new default shows at once
+                    st.inspector.chosen.remove(std::string::from(name));       // the new default shows at once
                     st.settings_changed = true;
                 }
             }
             // the material section is the editor's own (not registered)
             std::str material = std::type_name<GLT::render::material>();
             if (services.inspectors.find(material).is_none()) {
-                mut bool open = true;
-                for (std::string& c : st.inspector.collapsed) { if (c.as_str() == material) { open = false; } }
+                mut bool open = !st.inspector.collapsed.any([&material](std::string& c) { return c.as_str() == material; });
                 if (menu.toggle("Material", mut open)) {
                     if (open) {
                         st.inspector.collapsed.retain([material](std::string& c) { return c.as_str() != material; });
                     }
                     else { st.inspector.collapsed.push(std::string::from(material)); }
-                    _ = st.inspector.chosen.remove(std::string::from(material));
+                    st.inspector.chosen.remove(std::string::from(material));
                     st.settings_changed = true;
                 }
             }
@@ -523,7 +513,7 @@ namespace GLT::editor {
                 .width = is,
                 .height = is
             }, t.accent);
-            _ = p.text(std::ui::vec2{
+            p.text(std::ui::vec2{
                 .x = x + is + (6.0 * k).round(),
                 .y = (r.y + (r.height - style.size * 1.25) * 0.5).round()
             }, label, style);
@@ -533,7 +523,7 @@ namespace GLT::editor {
         mut std::ui::immediate::scope menu = w.popup_at("inspector add", r, wide, resp.clicked);
         if (!menu.visible) { return std::none; }
         if (resp.clicked) { menu.edit_next_field(); }       // typing searches at once
-        _ = menu.width(std::ui::px(wide - (16.0 * k).round())).input_text("", mut st.inspector.add_filter);
+        menu.width(std::ui::px(wide - (16.0 * k).round())).input_text("", mut st.inspector.add_filter);
         std::string wanted = st.inspector.add_filter.as_str().to_lower();
         // the offers: the registered types in their order, the material after them
         mut std::darray<std::string> types = default;
@@ -575,7 +565,7 @@ namespace GLT::editor {
                 std::ui::text_style mono = GLT::editor::ui_mono((10.0 * k).round(), t.faint);
                 f32 tw = p.measure(types[i].as_str(), mono).x;
                 if (row.x + lw + tw + (24.0 * k).round() < row.right()) {
-                    _ = p.text(std::ui::vec2{
+                    p.text(std::ui::vec2{
                         .x = row.right() - tw - (8.0 * k).round(),
                         .y = (row.y + (row.height - mono.size * 1.25) * 0.5).round()
                     }, types[i].as_str(), mono);
@@ -608,10 +598,14 @@ namespace GLT::editor {
                 std::ui::icon::cursor, false);
             std::str message = "Select an entity in World";
             f32 mw = p.measure(message, GLT::editor::ui_text(13.0, t.muted)).x;
-            _ = p.text(std::ui::vec2{ .x = r.x + (r.width - mw) * 0.5, .y = r.y + 76.0 }, message, GLT::editor::ui_text(13.0, t.muted));
+            p.text(std::ui::vec2{ .x = r.x + (r.width - mw) * 0.5, .y = r.y + 76.0 }, message, GLT::editor::ui_text(13.0, t.muted));
             return;
         }
         std::ecs::entity e = st.selected;
+        // what the asset fields of the components need of the Content browser (as a resource: the components are drawn
+        // by the engine's code); taken back after them
+        st.content.refresh_view(w.ctx.in.cursor, st.clock);
+        world.set_resource(st.content.view.clone());
         mut std::darray<std::string> names = world.component_names(e);
         if (world.has<GLT::render::geometry>(e) && !world.has<GLT::render::material>(e)) {
             // drawn with the standard material: its section lets one be chosen
@@ -673,7 +667,7 @@ namespace GLT::editor {
                 std::some(n) => if (n.text.is_empty()) { std::format(f"Entity {e.index}") } else { n.text.clone() },
                 std::none => std::format(f"Entity {e.index}"),
             };
-            _ = p.text(std::ui::vec2{ .x = r.x + 56.0, .y = r.y + 6.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + 56.0, .y = r.y + 6.0 }, title.as_str(), GLT::editor::ui_strong(17.0, t.text));
             mut f32 x = r.x + 56.0;
             std::string ids = std::format(f"#{e.index} · gen {e.generation}");
             x += GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, ids.as_str(), t.muted, t.text.with_alpha(0.06)) + 6.0;
@@ -689,7 +683,7 @@ namespace GLT::editor {
             std::string place = if (world.has<GLT::world::world_entity>(e)) { std::string::from("the world's own") }
                 else { GLT::editor::region_text(world, e) };
             if (!place.is_empty()) {
-                _ = GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, place.as_str(), t.accent, t.accent.with_alpha(0.12));
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = x, .y = r.y + 30.0 }, place.as_str(), t.accent, t.accent.with_alpha(0.12));
             }
         }
         GLT::editor::inspector_settings(mut w, mut st, services, gear, gear_clicked, w.available_height());
@@ -701,7 +695,7 @@ namespace GLT::editor {
                 else {
                     match (services.inspectors.find(type_name.as_str())) {
                         std::some(en) => match (en.add) {
-                            std::some(fn_add) => unsafe { fn_add(cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) },
+                            std::some(fn_add) => fn_add(std::any_mut::of(mut world), e),
                             std::none => {},
                         },
                         std::none => {},
@@ -849,7 +843,7 @@ namespace GLT::editor {
                 std::ui::text_style mono = GLT::editor::ui_mono((10.5 * k).round(), t.faint);
                 f32 tw = p.measure(type_name, mono).x;
                 if (lx + lw + tw + 24.0 < right) {
-                    _ = p.text(std::ui::vec2{ .x = right - tw, .y = r.y + ((head_h - mono.size * 1.25) * 0.5).round() }, type_name, mono);
+                    p.text(std::ui::vec2{ .x = right - tw, .y = r.y + ((head_h - mono.size * 1.25) * 0.5).round() }, type_name, mono);
                 }
                 if (removable) {
                     if (bin_resp.state.hover > 0.0) {
@@ -871,7 +865,9 @@ namespace GLT::editor {
                 if (is_material) {
                     GLT::editor::material_section(mut section, mut st, mut world, mut services.materials, e);
                 } else if (type_name == std::type_name<GLT::render::mesh>()) {
-                    GLT::editor::mesh_section(mut section, mut world, services.assets, e);
+                    mut GLT::inspect::content_view view = world.resource<GLT::inspect::content_view>().clone();
+                    GLT::editor::mesh_section(mut section, mut world, services.assets, e, mut view);
+                    world.set_resource(move view);
                 } else if (type_name == std::type_name<GLT::script::scripts>()) {
                     mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
                     GLT::editor::scripts_section(mut fat, mut st, mut world, services.scripts, e);
@@ -880,11 +876,12 @@ namespace GLT::editor {
                         std::some(en) => {
                             mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
                             if (type_name == std::type_name<GLT::render::environment>()) {
-                                GLT::editor::background_field(mut fat, mut world, mut services.materials, e);
+                                mut GLT::inspect::content_view view = world.resource<GLT::inspect::content_view>().clone();
+                                GLT::editor::background_field(mut fat, mut world, mut services.materials, e, mut view);
+                                world.set_resource(move view);
                             }
                             mut std::ui::immediate::scope drawn = fat.id(en.id);
-                            std::ui::edit edited = unsafe { (en.draw)(cast::reinterpret<std::raw_ptr<mut u8>>(&drawn),
-                                cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) };
+                            std::ui::edit edited = (en.draw)(std::any_mut::of(mut drawn), std::any_mut::of(mut world), e);
                             if (edited.changed) { GLT::editor::region_changed(mut world, e); }
                         },
                         std::none => {
@@ -907,6 +904,8 @@ namespace GLT::editor {
             std::ui::styled::gap(mut section, (6.0 * k).round());
         }
 
+        if (world.has_resource<GLT::inspect::content_view>()) { st.content.view = world.resource<GLT::inspect::content_view>().clone(); }
+
         // after drawing: the section is gone from the next frame on
         match (remove_type) {
             std::some(type_name) => {
@@ -914,7 +913,7 @@ namespace GLT::editor {
                 if (type_name.as_str() == material_type) { world.remove<GLT::render::material>(e); }
                 else {
                     match (services.inspectors.find(type_name.as_str())) {
-                        std::some(en) => unsafe { (en.remove)(cast::reinterpret<std::raw_ptr<mut u8>>(&world), e) },
+                        std::some(en) => (en.remove)(std::any_mut::of(mut world), e),
                         std::none => {},
                     }
                 }

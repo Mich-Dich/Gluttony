@@ -104,7 +104,7 @@ namespace GLT::launcher::pages {
         }
         f32 x = r.x + 16.0;
         std::string id = if (e.source_build) { std::string::from("ENG-SRC") } else { std::format(f"ENG-0{index + 1}") };
-        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 16.0 }, id.as_str(), std::ui::styled::caps(t.faint));
+        p.text(std::ui::vec2{ .x = x, .y = r.y + 16.0 }, id.as_str(), std::ui::styled::caps(t.faint));
         std::str status =
             if (!e.found) { "missing" } else if (is_default) { "default" }
             else if (e.source_build) { "source build" } else { "installed" };
@@ -112,14 +112,14 @@ namespace GLT::launcher::pages {
             if (!e.found) { std::ui::styled::tone::danger } else if (is_default) { std::ui::styled::tone::ok }
             else { std::ui::styled::tone::neutral };
         f32 w = std::ui::styled::tag_width(mut p, status);
-        _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = r.right() - 14.0 - w, .y = r.y + 12.0 }, status, tone);
+        std::ui::styled::tag(mut p, std::ui::vec2{ .x = r.right() - 14.0 - w, .y = r.y + 12.0 }, status, tone);
         p.list.push_clip(r.shrunk(1.0));
-        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 36.0 }, e.label.as_str(),
+        p.text(std::ui::vec2{ .x = x, .y = r.y + 36.0 }, e.label.as_str(),
             std::ui::styled::display(26.0, if (selected) { t.text } else { t.text.mix(t.muted, 0.2) }));
         std::string dir = tail_fitting(mut p, e.dir.as_str(), std::ui::styled::mono(10.5, t.faint), r.width - 32.0);
-        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 72.0 }, dir.as_str(), std::ui::styled::mono(10.5, t.faint));
+        p.text(std::ui::vec2{ .x = x, .y = r.y + 72.0 }, dir.as_str(), std::ui::styled::mono(10.5, t.faint));
         std::string data = std::format(f"PLUGINS {e.plugins.length()}   PROJECTS {users_of(st, index)}");
-        _ = p.text(std::ui::vec2{ .x = x, .y = r.y + 94.0 }, data.as_str(), std::ui::styled::mono(10.5, t.muted));
+        p.text(std::ui::vec2{ .x = x, .y = r.y + 94.0 }, data.as_str(), std::ui::styled::mono(10.5, t.muted));
         p.list.pop_clip();
     }
 
@@ -136,7 +136,7 @@ namespace GLT::launcher::pages {
             bar.spacer();
             if (st.no_dialog) {
                 bar.placeholder("/path/to/an/engine/folder");
-                _ = bar.width(std::ui::px(300.0)).input_text("", mut st.engine_path);
+                bar.width(std::ui::px(300.0)).input_text("", mut st.engine_path);
             }
             if (std::ui::styled::button(mut bar, std::ui::icon::plus, "Add engine", std::ui::variant::primary, 0.0)) {
                 if (st.no_dialog) {
@@ -217,11 +217,11 @@ namespace GLT::launcher::pages {
         std::array<f32, 5> columns_at = [0.0, 0.40, 0.55, 0.72, 0.86];
         std::array<std::str, 5> titles = ["PLUGIN", "SIZE", "CHANGED", "USED BY", "FILE"];
         for (usize c : 0..5) {
-            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[c] * (width - 32.0), .y = table.y + 9.0 },
+            p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[c] * (width - 32.0), .y = table.y + 9.0 },
                 titles[c], std::ui::styled::caps(t.faint));
         }
         if (count == 0) {
-            _ = p.text(std::ui::vec2{ .x = table.x + 16.0, .y = table.y + 44.0 },
+            p.text(std::ui::vec2{ .x = table.x + 16.0, .y = table.y + 44.0 },
                 "no plugins in this engine's plugin folder", std::ui::styled::mono(12.0, t.faint));
         }
         for (usize i : 0..count) {
@@ -233,20 +233,20 @@ namespace GLT::launcher::pages {
             std::string mono = (f.name.as_str().slice(0, f.name.length().min(2))).to_upper();
             p.centered_text(badge, mono.as_str(), std::ui::styled::mono(9.0, t.muted));
             f32 cw = width - 32.0;
-            _ = p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(), std::ui::styled::mono(12.5, t.text));
+            p.text(std::ui::vec2{ .x = badge.right() + 12.0, .y = y + 13.0 }, f.name.as_str(), std::ui::styled::mono(12.5, t.text));
             std::string size = size_text(f.size);
-            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[1] * cw, .y = y + 14.0 }, size.as_str(),
+            p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[1] * cw, .y = y + 14.0 }, size.as_str(),
                 std::ui::styled::mono(11.0, t.muted));
             std::string changed = GLT::launcher::age_text(f.modified, st.now);
-            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[2] * cw, .y = y + 14.0 }, changed.as_str(),
+            p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[2] * cw, .y = y + 14.0 }, changed.as_str(),
                 std::ui::styled::mono(11.0, t.muted));
             usize users = plugin_users(st, f.name.as_str());
             std::string used = std::format(f"{users} PROJECTS");
-            _ = std::ui::styled::tag(mut p, std::ui::vec2{ .x = table.x + 16.0 + columns_at[3] * cw, .y = y + 12.0 },
+            std::ui::styled::tag(mut p, std::ui::vec2{ .x = table.x + 16.0 + columns_at[3] * cw, .y = y + 12.0 },
                 used.as_str(),
                 if (users > 0) { std::ui::styled::tone::ok } else { std::ui::styled::tone::neutral });
             std::string file = std::format(f"{f.name}.so");
-            _ = p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[4] * cw, .y = y + 14.0 }, file.as_str(),
+            p.text(std::ui::vec2{ .x = table.x + 16.0 + columns_at[4] * cw, .y = y + 14.0 }, file.as_str(),
                 std::ui::styled::mono(11.0, t.faint));
         }
         }
