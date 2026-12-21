@@ -9,6 +9,7 @@ import procmesh::recipe;
 import procmesh::output;
 import procmesh::world;
 import procmesh::graph;
+import graph::library;
 import inspect::registry;
 
 
@@ -22,7 +23,7 @@ import inspect::registry;
 //     services' mesh processor when asked), the entity's GLT::render::mesh pointing at it; until it is ready the
 //     entity keeps what it showed;
 //   - its collider, when asked: a box around it, its convex hull or its triangles (GLT::physics::collider);
-//   - its sockets: children with a `mesh_socket` hang at the socket of that name (their follow_parent is set to it);
+//   - its sockets: children with a `mesh_socket` hang at the socket of that name (their transform's local is set to it);
 //   - its hanging pieces (procmesh::output: take_hanging; a tyre on its rope): each a child of its own that it makes
 //     and keeps (a `hanging_piece`, made_at_run_time so it is never saved), drawn with its own mesh
 //     "procmesh:<key>~<n>" and swinging like a pendulum from where it hangs: pushed by gravity and by how the entity
@@ -327,6 +328,8 @@ namespace GLT::procmesh {
         @std::ui::label{ .text = "Builds" }
         GLT::procmesh::build_when                   when = GLT::procmesh::build_when::baked;
         // parameters set on this entity in place of the recipe's (their texts as in the .gpmesh)
+        @std::ui::label{ .text = "Parameters" }
+        @GLT::graph::parameter_values{ .of = "recipe" }
         std::darray<GLT::procmesh::recipe_value>    overrides = default;
         @std::ui::label{ .text = "Seed (0: the recipe's)" }
         u64                                         seed = 0;

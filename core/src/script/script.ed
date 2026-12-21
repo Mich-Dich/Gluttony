@@ -420,7 +420,8 @@ namespace GLT::script {
         mut std::darray<(std::ecs::entity, usize, std::string)> wanted = default;
         world.each([mut &wanted](std::ecs::entity e, GLT::script::scripts& s) {
             for (usize i : 0..s.list.length()) {
-                if (s.list[i].enabled) { wanted.push((e, i, s.list[i].name.clone())); }
+                // (the script graphs run in run_script_graphs)
+                if (s.list[i].enabled && !GLT::script::is_graph_script(s.list[i].name.as_str())) { wanted.push((e, i, s.list[i].name.clone())); }
             }
         });
         // instances nobody asks for any more
@@ -778,6 +779,9 @@ namespace GLT::script {
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool is_graph_script(std::str name) { return name.ends_with(".gscript"); }
+
 
     void run(mut std::ecs::world& world, mut std::event::router& events, mut GLT::script::registry& registry,
         f32 seconds, f64 elapsed, bool running) {

@@ -238,6 +238,16 @@ namespace GLT::editor {
             } else {
                 bool members = world.count() != entries.length() && sync_members(mut world, since);
                 bool patched = patch(mut world, since);
+                // an edit asked for it (a drop onto an entity, out of a parent): the parents are read again, the world
+                // doesn't say whose changed
+                if (relink_asked) {
+                    for (mut GLT::editor::outline_entity& x : entries.as_mut_span()) {
+                        x.parent_entity = match (world.find<std::ecs::parent>(x.entity)) {
+                            std::some(p) => p.value,
+                            std::none => std::ecs::entity::null(),
+                        };
+                    }
+                }
                 if (stale) {
                     rebuild(mut world);                     // too much changed to follow
                 } else if (members || patched || folders_sign != seen_folders || relink_asked) {

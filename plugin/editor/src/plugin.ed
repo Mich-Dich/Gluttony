@@ -27,6 +27,7 @@ import engine::procmesh::recipe;
 import panel::import_window;
 import panel::enum_editor;
 import panel::input_editor;
+import panel::viewport;
 import window::outside;
 import window::presenters;
 import window::scene_link;
@@ -255,6 +256,7 @@ namespace GLT::editor {
             };
             st.world_filter = std::env::variable("GLT_EDITOR_FILTER").value_or(std::string{});
             st.prefab_open = std::env::variable("GLT_EDITOR_PREFAB").value_or(std::string{});
+            st.select_named = std::env::variable("GLT_EDITOR_SELECT").value_or(std::string{});
             st.settings_search = std::env::variable("GLT_EDITOR_SETTINGS_SEARCH").value_or(std::string{});
             if (GLT::editor::env_flag("GLT_EDITOR_OPEN_REGIONS")) {     // the World panel lists every region's entities
                 for (u32 id : 0..65) { st.world.open_regions.push(id); }
@@ -393,6 +395,8 @@ namespace GLT::editor {
             GLT::editor::update_overlay(mut st, mut world);
             GLT::editor::ensure_camera(mut st, mut world);
             GLT::editor::update_pick(mut st, mut world);
+            GLT::editor::select_named(mut st, mut world);
+            GLT::editor::hold_view(mut world);
             GLT::editor::update_gizmo(mut st, mut world);
             GLT::editor::update_icons(mut st, mut world);
             GLT::editor::update_handles(mut st, mut world, ctx.services.scripts);
@@ -407,6 +411,8 @@ namespace GLT::editor {
                 if (own_editing) { GLT::edit::begin(mut documents[k]); }
                 GLT::editor::update_overlay(mut st, mut documents[k]);
                 GLT::editor::update_pick(mut st, mut documents[k]);
+                GLT::editor::select_named(mut st, mut documents[k]);
+                GLT::editor::hold_view(mut documents[k]);
                 GLT::editor::update_gizmo(mut st, mut documents[k]);
                 GLT::editor::update_icons(mut st, mut documents[k]);
                 GLT::editor::update_handles(mut st, mut documents[k], ctx.services.scripts);
@@ -1337,6 +1343,8 @@ namespace GLT::editor {
                         st.play.session = std::some(play);
                         st.play.source = std::some(source);
                         st.play.captured_session = std::some(play);
+                        st.play.in_view = !simulated && in_main;
+                        st.play.show_view = st.play.in_view;
                         if (simulated) {
                             // the View keeps the edited world; every player gets a window of its own, a click picks who plays
                             st.play.captured = false;
@@ -1378,6 +1386,20 @@ namespace GLT::editor {
                     },
                     std::none => GLT::editor::notify(mut st, "Nothing plays: Play first", false),
                 }
+            }
+            // what the played sessions' graphs printed lately, for their views
+            st.play.messages = match (st.play.session) {
+                std::some(play) => match (ctx.sessions.find(play)) {
+                    std::some(s) => GLT::editor::printed_lines(s.world),
+                    std::none => std::darray<GLT::editor::shown_message>{},
+                },
+                std::none => std::darray<GLT::editor::shown_message>{},
+            };
+            for (mut GLT::editor::player_view& v : st.play.others.as_mut_span()) {
+                v.messages = match (ctx.sessions.find(v.session)) {
+                    std::some(s) => GLT::editor::printed_lines(s.world),
+                    std::none => std::darray<GLT::editor::shown_message>{},
+                };
             }
             // the played session ended without the editor (a plugin, the engine)
             match (st.play.session) {
@@ -2003,6 +2025,9 @@ namespace GLT::editor {
             mut bool known = st.active_document == 0;
             for (GLT::editor::prefab_document& d : st.documents) { if (d.names.id == st.active_document) { known = true; } }
             if (!known) { st.active_document = 0; }
+
+            // Play in the View: the View to the front, wherever the focus was
+            if (std::take(mut st.play.show_view)) { GLT::editor::show_view(mut ws); }
 
             // meshes: windows for new ones, to the front when opened again, closed when asked
             for (mut GLT::editor::mesh_document& doc : st.mesh.open.as_mut_span()) {

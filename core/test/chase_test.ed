@@ -1,111 +1,111 @@
 import std;
-import input::runtime;
 import game::session;
 import game::session_manager;
-import game::chase;
 import render::scene;
 import render::follow;
 
 
 
-// The chase camera without a window: a possessed boat with a user-orbited boom, its player's camera actions: the mouse turns
-// the boom around the boat and the wheel zooms it within its limits, and it swings back behind the boat after its
-// return delay. `edaxc test` in core runs it
+// A camera boom without a window: a boat with a boom on it and a camera under the boom. The boom's transform is its
+// pivot and where its arm points, the camera with a zero place hangs at the end of the arm looking back at the pivot,
+// turning the boom swings the camera round, keep_level leaves out the boat's pitch, and the lag catches up. A plain
+// child keeps its local place on its parent whichever of its local and world is changed.
+// `edaxc test` in core runs it
 
-// Input with the mouse moved by (dx, dy) and the wheel turned by `wheel`
-GLT::input::frame_input mouse_of(f32 dx, f32 dy, f32 wheel) {
-
-    mut GLT::input::frame_input out = default;
-    out.mouse_delta = std::math::vec2::make(dx, dy);
-    out.wheel = wheel;
-    return out;
-}
-
-
-// One pass: the input fed, the actions worked out, the booms turned and placed `seconds` later
-void pass(mut std::ecs::world& world, mut GLT::input::input_library& actions, GLT::input::frame_input input, f32 seconds) {
-
-    world.resource_mut<GLT::input::players>().clear_input();
-    world.resource_mut<GLT::input::players>().feed(0, input);
-    actions.evaluate(mut world, seconds);
-    GLT::game::steer_booms(mut world);
-    GLT::render::update_hierarchy(mut world, seconds, false);
-}
-
-
-// The camera's heading around the boat (radians; 0 behind it on +z)
-f32 heading_around(std::ecs::world& world, std::ecs::entity camera) {
-
-    std::math::vec3 at = world.get<GLT::render::transform>(camera).world.c3;
-    return cast<f32>(std::math::atan2(at.x, at.z));
-}
+// Whether `a` and `b` are within a millimetre
+bool near(std::math::vec3 a, std::math::vec3 b) { return std::math::length(a - b) < 0.001; }
 
 
 i32 main() {
 
-    mut GLT::input::input_library actions = GLT::input::input_library::make();
-    GLT::input::add_engine_input(mut actions);
     mut std::ecs::world world = std::ecs::world::make();
     GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
-    std::ecs::entity boat = world.spawn(GLT::render::transform{}, GLT::input::possessed{ .player = 0 });
-    std::ecs::entity camera = world.spawn(GLT::render::transform{}, GLT::render::camera_boom{
-        .pivot = std::math::vec3::zero(),
-        .length = 10.0,
-        .pitch = std::math::deg(0.0),
-        .lag_position = false,
-        .lag_rotation = false,
-        .user_orbit = true,
-        .min_length = 5.0,
-        .max_length = 12.0,
-        .return_delay = 1.0,
-        .return_lag = 20.0,
-    });
-    world.set_parent(camera, boat);
+    std::ecs::entity boat = world.spawn(GLT::render::transform{});
+    // the boom 1 m above the boat's middle, its arm 10 m long, no lag
+    std::ecs::entity boom = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.0, 0.0)) },
+        GLT::render::camera_boom{ .length = 10.0, .lag_position = false, .lag_rotation = false });
+    GLT::render::attach(mut world, boom, boat);
+    std::ecs::entity camera = world.spawn(GLT::render::transform{}, GLT::render::camera{});
+    world.set_parent(camera, boom);
+    GLT::render::update_hierarchy(mut world, 0.016, false);
 
-    // the player has the engine's camera context on from the start
-    pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.016);
-    run_time check (world.resource<GLT::input::players>().has_context(0, GLT::input::camera_context)) else "the camera context is on";
-    run_time check (heading_around(world, camera).abs() < 0.001) else "it starts behind the boat";
+    // the camera with a zero place: at the end of the arm (+z of the boom), looking back at the pivot (-z)
+    std::math::mat4x3 seen = world.get<GLT::render::transform>(camera).world;
+    run_time check (near(seen.c3, std::math::vec3::make(0.0, 1.0, 10.0))) else "the camera at the end of the arm";
+    run_time check (near(-seen.c2, std::math::vec3::make(0.0, 0.0, -1.0))) else "looking back at the pivot";
 
-    // the mouse to the right turns the view right: the camera goes round to the boat's left (-x)
-    pass(mut world, mut actions, mouse_of(200.0, 0.0, 0.0), 0.016);
-    f32 turned = heading_around(world, camera);
-    run_time check (turned < -0.5) else f"turned round to the left ({turned})";
-    std::math::vec3 at = world.get<GLT::render::transform>(camera).world.c3;
-    run_time check ((std::math::length(at) - 10.0).abs() < 0.01) else "still at the boom's length";
-
-    // the mouse down looks further down: the camera rises
-    pass(mut world, mut actions, mouse_of(0.0, 100.0, 0.0), 0.016);
-    run_time check (world.get<GLT::render::transform>(camera).world.c3.y > 1.0) else "the camera rises";
-    // never past the highest pitch
-    pass(mut world, mut actions, mouse_of(0.0, 100000.0, 0.0), 0.016);
+    // the boom's transform turned (a script, the gizmo): the arm swings round the pivot and the camera with it
+    world.get_mut<GLT::render::transform>(boom).world = std::math::mat4x3::trs(std::math::vec3::make(0.0, 1.0, 0.0),
+        std::math::quat::rotation_y(std::math::deg(90.0)), std::math::vec3::one());
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(camera).world.c3, std::math::vec3::make(10.0, 1.0, 0.0)))
+        else "turned 90 degrees: the camera at +x";
+    // turned -30 degrees around its x: the end of the arm goes up, the camera looks down at the pivot
+    world.get_mut<GLT::render::transform>(boom).world = std::math::mat4x3::trs(std::math::vec3::make(0.0, 1.0, 0.0),
+        std::math::quat::rotation_x(std::math::deg(-30.0)), std::math::vec3::one());
+    GLT::render::update_hierarchy(mut world, 0.016, false);
     std::math::vec3 high = world.get<GLT::render::transform>(camera).world.c3;
-    f32 pitch = cast<f32>(std::math::asin(high.y / std::math::length(high)));
-    run_time check ((pitch - cast<f32>(std::math::deg(70.0))).abs() < 0.01) else f"held at 70 degrees ({pitch})";
+    run_time check (high.y > 5.9 && high.y < 6.1 && high.z > 8.6 && high.z < 8.7) else f"tilted: the camera above and behind ({high.y}, {high.z})";
 
-    // the wheel zooms in, never closer than min_length; out, never past max_length
-    for (u32 i : 0..20) { pass(mut world, mut actions, mouse_of(0.0, 0.0, 1.0), 0.016); }
-    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 5.0).abs() < 0.01)
-        else "zoomed in to min_length";
-    for (u32 i : 0..20) { pass(mut world, mut actions, mouse_of(0.0, 0.0, -1.0), 0.016); }
-    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 12.0).abs() < 0.01)
-        else "zoomed out to max_length";
+    // the boat moves and turns: the boom and the camera ride along
+    world.get_mut<GLT::render::transform>(boom).world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.0, 0.0));
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    world.get_mut<GLT::render::transform>(boat).world = std::math::mat4x3::trs(std::math::vec3::make(20.0, 0.0, 0.0),
+        std::math::quat::rotation_y(std::math::deg(90.0)), std::math::vec3::one());
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(camera).world.c3, std::math::vec3::make(30.0, 1.0, 0.0)))
+        else "the boat turned and moved: the camera behind it";
 
-    // left alone, it stays turned until the delay, then swings back behind the boat
-    pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.5);
-    run_time check (heading_around(world, camera) < -0.5) else "still turned before the delay";
-    for (u32 i : 0..60) { pass(mut world, mut actions, mouse_of(0.0, 0.0, 0.0), 0.05); }
-    run_time check (heading_around(world, camera).abs() < 0.01) else "back behind the boat";
-    run_time check (world.get<GLT::render::transform>(camera).world.c3.y.abs() < 0.05) else "and level again";
-    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 12.0).abs() < 0.01)
-        else "the zoom is kept";
+    // keep_level: the boat pitching doesn't pitch the arm; without it, it does
+    world.get_mut<GLT::render::transform>(boat).world = std::math::mat4x3::trs(std::math::vec3::make(20.0, 0.0, 0.0),
+        std::math::quat::rotation_y(std::math::deg(90.0)) * std::math::quat::rotation_x(std::math::deg(20.0)), std::math::vec3::one());
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check ((world.get<GLT::render::transform>(camera).world.c3.y - 1.0).abs() < 0.001) else "level: the camera's height kept";
+    world.get_mut<GLT::render::camera_boom>(boom).keep_level = false;
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check ((world.get<GLT::render::transform>(camera).world.c3.y - 1.0).abs() > 1.0) else "not level: it pitches with the boat";
+    world.get_mut<GLT::render::camera_boom>(boom).keep_level = true;
+    world.get_mut<GLT::render::transform>(boat).world = std::math::mat4x3::identity();
+    GLT::render::update_hierarchy(mut world, 0.016, false);
 
-    // a boom without user_orbit ignores the mouse
-    world.get_mut<GLT::render::camera_boom>(camera).user_orbit = false;
-    pass(mut world, mut actions, mouse_of(300.0, 0.0, 0.0), 0.016);
-    run_time check (heading_around(world, camera).abs() < 0.001) else "no orbit without user_orbit";
-    run_time check ((std::math::length(world.get<GLT::render::transform>(camera).world.c3) - 10.0).abs() < 0.01)
-        else "and its own length";
+    // with lag the arm falls behind a jump and catches up
+    world.get_mut<GLT::render::camera_boom>(boom).lag_position = true;
+    world.get_mut<GLT::render::camera_boom>(boom).max_lag = 0.0;
+    world.get_mut<GLT::render::transform>(boat).world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, -5.0));
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    f32 behind = world.get<GLT::render::transform>(camera).world.c3.z;
+    run_time check (behind > 6.0) else f"lagging behind the jump ({behind})";
+    for (u32 i : 0..400) { GLT::render::update_hierarchy(mut world, 0.016, false); }
+    run_time check ((world.get<GLT::render::transform>(camera).world.c3.z - 5.0).abs() < 0.01) else "caught up";
+
+    // the end of the arm is where boom_end says
+    run_time check (near(GLT::render::boom_end(world, boom).c3, world.get<GLT::render::transform>(camera).world.c3)) else "boom_end";
+
+    // a plain child: its transform's local is its place on the parent, its world follows the parent
+    std::ecs::entity crate = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 0.0, 0.0)) });
+    std::ecs::entity lamp = world.spawn(GLT::render::transform{ .local = std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.0, 0.0)) });
+    world.set_parent(lamp, crate);
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(crate).local.c3, std::math::vec3::make(5.0, 0.0, 0.0))) else "a root's local is its world";
+    run_time check (near(world.get<GLT::render::transform>(lamp).world.c3, std::math::vec3::make(5.0, 2.0, 0.0))) else "the child on its parent";
+    // the parent moved (its world, as the physics does): the child rides along, its local kept
+    world.get_mut<GLT::render::transform>(crate).world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 0.0, 3.0));
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(lamp).world.c3, std::math::vec3::make(5.0, 2.0, 3.0))) else "the child rode along";
+    run_time check (near(world.get<GLT::render::transform>(lamp).local.c3, std::math::vec3::make(0.0, 2.0, 0.0))) else "its local kept";
+    // the child's local edited (the Inspector): its world follows
+    world.get_mut<GLT::render::transform>(lamp).local = std::math::mat4x3::translation(std::math::vec3::make(1.0, 2.0, 0.0));
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(lamp).world.c3, std::math::vec3::make(6.0, 2.0, 3.0))) else "local edited";
+    // the child's world moved (the gizmo): its local follows
+    world.get_mut<GLT::render::transform>(lamp).world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 4.0, 3.0));
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(lamp).local.c3, std::math::vec3::make(0.0, 4.0, 0.0))) else "world moved";
+    // the root's local edited: its world and the child's follow
+    world.get_mut<GLT::render::transform>(crate).local = std::math::mat4x3::identity();
+    world.update();
+    GLT::render::update_hierarchy(mut world, 0.016, false);
+    run_time check (near(world.get<GLT::render::transform>(lamp).world.c3, std::math::vec3::make(0.0, 4.0, 0.0))) else "the root's local edited";
 
     std::println("chase_test: passed");
     return 0;

@@ -711,16 +711,6 @@ namespace GLT::prefab {
                 used.push(id);
                 if (id >= next_part) { next_part = id + 1; }
             }
-            // a child that doesn't follow its parent yet does from here on (as it hangs now)
-            match (world.parent_of(e)) {
-                std::some(p) => {
-                    if (!world.has<GLT::render::follow_parent>(e) && !world.has<GLT::render::camera_boom>(e)
-                        && world.has<GLT::render::transform>(e)) {
-                        GLT::render::attach(mut world, e, p);
-                    }
-                },
-                std::none => {},
-            }
         }
         return GLT::prefab::pack_list(mut world, list.as_span());
     }

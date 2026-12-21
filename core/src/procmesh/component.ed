@@ -633,14 +633,7 @@ namespace GLT::procmesh {
             std::string name = world.get<GLT::procmesh::mesh_socket>(c).name.clone();
             for (GLT::procmesh::socket& s : sockets) {
                 if (s.name.as_str() != name.as_str()) { continue; }
-                if (world.has<GLT::render::follow_parent>(c)) {
-                    if (!(world.get<GLT::render::follow_parent>(c).local == s.frame)) {
-                        world.get_mut<GLT::render::follow_parent>(c).local = s.frame;
-                    }
-                } else {
-                    world.add(c, GLT::render::follow_parent{ .local = s.frame });
-                }
-                if (!world.has<GLT::render::transform>(c)) { world.add(c, GLT::render::transform{}); }
+                GLT::render::set_local(mut world, c, s.frame);
             }
         }
 
@@ -751,7 +744,7 @@ namespace GLT::procmesh {
             };
             if (!same_hang) {
                 GLT::procmesh::hanging_swing swing = GLT::procmesh::resting(piece);
-                world.add(c, GLT::render::follow_parent{ .local = GLT::procmesh::hanging_place(swing) });
+                GLT::render::set_local(mut world, c, GLT::procmesh::hanging_place(swing));
                 world.add(c, swing);
             }
         }
@@ -760,7 +753,7 @@ namespace GLT::procmesh {
             GLT::procmesh::hanging_mesh& piece = pieces[k];
             GLT::procmesh::hanging_swing swing = GLT::procmesh::resting(piece);
             std::math::mat4x3 local = GLT::procmesh::hanging_place(swing);
-            std::ecs::entity c = world.spawn(GLT::render::transform{ .world = parent * local }, GLT::render::follow_parent{ .local = local },
+            std::ecs::entity c = world.spawn(GLT::render::transform{ .local = local, .world = parent * local },
                 GLT::render::mesh::at(piece.path.as_str()), GLT::procmesh::hanging_piece{ .name = piece.name.clone(), .index = cast::truncate<u32>(k) },
                 swing, GLT::prefab::made_at_run_time{}, GLT::world::name{ .text = piece.name.clone() });
             world.set_parent(c, e);
@@ -793,13 +786,12 @@ namespace GLT::procmesh {
             GLT::procmesh::procedural_mesh wanted = GLT::procmesh::instance_mesh(p, it);
             bool same = world.has<GLT::procmesh::procedural_mesh>(c) && GLT::procmesh::same_settings(world.get<GLT::procmesh::procedural_mesh>(c), wanted);
             if (!same) { world.add(c, move wanted); }
-            bool placed = world.has<GLT::render::follow_parent>(c) && world.get<GLT::render::follow_parent>(c).local == it.frame;
-            if (!placed) { world.add(c, GLT::render::follow_parent{ .local = it.frame }); }
+            GLT::render::set_local(mut world, c, it.frame);
         }
         for (usize k : 0..instances.length()) {
             if (shown[k]) { continue; }
             GLT::procmesh::placed_instance& it = instances[k];
-            std::ecs::entity c = world.spawn(GLT::render::transform{ .world = parent * it.frame }, GLT::render::follow_parent{ .local = it.frame },
+            std::ecs::entity c = world.spawn(GLT::render::transform{ .local = it.frame, .world = parent * it.frame },
                 GLT::procmesh::instance_mesh(p, it), GLT::render::material{}, GLT::procmesh::instance_child{ .index = cast::truncate<u32>(k) },
                 GLT::prefab::made_at_run_time{}, GLT::world::name{ .text = GLT::procmesh::instance_title(it.recipe.as_str()) });
             world.set_parent(c, e);
@@ -1481,11 +1473,7 @@ namespace GLT::procmesh {
             f32 h = dt / cast::round<f32>(steps);
             for (u32 i : 0..steps) { GLT::procmesh::swing_step(mut s, pull, h); }
             std::math::mat4x3 local = GLT::procmesh::hanging_place(s);
-            if (world.has<GLT::render::follow_parent>(c)) {
-                if (!(world.get<GLT::render::follow_parent>(c).local == local)) { world.get_mut<GLT::render::follow_parent>(c).local = local; }
-            } else {
-                world.add(c, GLT::render::follow_parent{ .local = local });
-            }
+            GLT::render::set_local(mut world, c, local);
             world.add(c, move s);
         }
     }

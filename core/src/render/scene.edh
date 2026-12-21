@@ -239,6 +239,11 @@ namespace GLT::render {
     // Replaces the lines of the layer `name` in `world`'s debug_draw (made when there is none); no batches clears it
     void set_debug_layer(mut std::ecs::world& world, std::str name, std::darray<GLT::render::debug_batch> batches);
 
+    // The camera `world`'s view shows: the view_override's while it is alive and has a camera, else the active camera
+    // with the lowest order, the oldest entity among equal orders (so the choice doesn't change when entities get or
+    // lose components); none without an active camera
+    std::option<std::ecs::entity> view_camera(mut std::ecs::world& world);
+
     // Registers the component types of this module in `world` with core's code. The application does it before any
     // plugin runs: a type registered by a plugin's code would have to be forgotten when that plugin is unloaded
     void register_components(mut std::ecs::world& world);
@@ -321,17 +326,24 @@ namespace GLT::render {
     }
 
 
-    // Where an entity is in the world: its model matrix (rotation, scale, translation)
+    // Where an entity is: `local`, its place on its parent (rotation, scale, translation; without a parent its place in
+    // the region's frame), is what the tools show and edit; `world`, where that puts it in the region's frame (the
+    // parent's world times `local`), is what the engine reads. render::follow's update_hierarchy keeps them together
+    // every pass: whichever of the two someone changed counts, so code may write either (a body the physics moves its
+    // world, the Inspector its local)
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.transform" }
     struct transform {
 
+        @std::ui::label{ .text = "Place" }
+        std::math::mat4x3                           local = default;
+        @std::ui::hidden
         std::math::mat4x3                           world = default;
     }
 
 
-    // A point of view: the entity's transform places it (looking along -z, y up), this projects. The active camera
-    // with the lowest `order` draws into the main window
+    // A point of view: the entity's transform places it (looking along -z, y up), this projects. What draws into the
+    // main window is view_camera's choice: the active camera with the lowest `order`
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.camera" }
     struct camera {
@@ -439,6 +451,16 @@ namespace GLT::render {
         color,                                      // the camera's clear colour
         provided,                                   // the world's sky_cubemap (code makes one); black without one
         material,                                   // the environment's background material (engine:sky, an asset pack's)
+    }
+
+
+    // The camera a world's view shows and its spectator flies, whatever other cameras it has (a world resource that
+    // tools set: the editor's own camera over a prefab that has cameras of its own). view_camera takes it while it is
+    // alive and has a camera
+    @std::ecs::resource
+    struct view_override {
+
+        std::ecs::entity                            camera = std::ecs::entity::null();
     }
 
 

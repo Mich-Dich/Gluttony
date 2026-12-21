@@ -28,7 +28,6 @@ import game::session;
 import game::session_manager;
 import game::services;
 import game::spectator;
-import game::chase;
 import script::script;
 import script::c_api;
 
@@ -674,7 +673,6 @@ namespace GLT {
                     services.input.evaluate(mut s.world, seconds);
                     // spectators fly also while the session doesn't simulate (an editor's camera)
                     GLT::game::move_spectators(mut s.world, seconds);
-                    GLT::game::steer_booms(mut s.world);
                 },
                 std::none => return,
             }
@@ -703,6 +701,7 @@ namespace GLT {
                         clock.delta, clock.running());
                     GLT::script::run(mut s.world, mut s.events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
                     // the script graphs of entities, after the code scripts
+                    GLT::script::share_components(mut s.world, services.inspectors);
                     GLT::script::run_script_graphs(mut s.world, services.assets.root().clone(), services.scripts, clock.delta, clock.running());
                     GLT::script::post_graph_sounds(mut s.world, mut s.events);
                     // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the

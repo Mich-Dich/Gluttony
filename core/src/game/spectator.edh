@@ -30,15 +30,17 @@ namespace GLT::game {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // Moves and turns every spectator by its actions, `seconds` after the last pass. The camera's frame may be turned
-    // (a region's): looking and moving are in the world's axes, through the frame
+    // Moves and turns every spectator by its actions, `seconds` after the last pass (with a render::view_override, only
+    // its camera). The camera's frame may be turned (a region's): looking and moving are in the world's axes, through
+    // the frame
     void move_spectators(mut std::ecs::world& world, f32 seconds);
 
-    // The active camera with the lowest order, none without one
+    // The camera the view shows (render::view_camera), none without one
     std::option<std::ecs::entity> active_camera(mut std::ecs::world& world);
 
-    // When player `player` controls nothing in `world`, it possesses the active camera as a spectator; the entity it
-    // controls now (none without a camera)
+    // When player `player` controls nothing in `world`, it possesses the active camera as a spectator; with a
+    // render::view_override it always possesses that camera (a tool's view, whatever the world's entities say). The
+    // entity it controls now (none without a camera)
     std::option<std::ecs::entity> possess_default(mut std::ecs::world& world, u32 player);
 
     // TEMPLATE DECLARATION ============================================================================================

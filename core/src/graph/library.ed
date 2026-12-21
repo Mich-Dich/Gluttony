@@ -22,6 +22,46 @@ namespace GLT::graph {
 
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
+    // Whether every field of T is a value component_fields_of takes, a parameter value list, an entity or a place
+    private template<type T>
+    compile_time bool plain_component() {
+
+        mut bool plain = true;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<GLT::graph::parameter_values>() || std::is_same<ft, bool>() || std::is_float<ft>() || std::is_integer<ft>()
+                || std::is_same<ft, std::string>() || std::is_same<ft, std::math::vec2>() || std::is_same<ft, std::math::vec3>()
+                || std::is_same<ft, std::math::vec4>() || std::is_same<ft, std::math::quat>() || std::is_same<ft, std::math::radians>()
+                || std::meta::is_enum<ft>() || std::is_same<ft, std::ecs::entity>() || std::is_same<ft, std::math::mat4x3>()) {
+            } else {
+                plain = false;
+            }
+        }
+        return plain;
+    }
+
+
+    // A parameter list's entries as settings
+    private template<type E>
+    std::darray<GLT::graph::setting> texts_of_list(std::darray<E>& list) {
+
+        mut std::darray<GLT::graph::setting> out = default;
+        for (E& entry : list) { out.push(GLT::graph::setting{ .name = entry.name.clone(), .text = entry.text.clone() }); }
+        return out;
+    }
+
+
+    // Takes the entry `name` out of a parameter list
+    private template<type E>
+    void drop_parameter(mut std::darray<E>& list, std::str name) {
+
+        mut usize i = 0;
+        while (i < list.length()) {
+            if (list[i].name.as_str() == name) { list.remove(i); } else { i += 1; }
+        }
+    }
+
+
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The element a type is made of: "vec3<f32>" f32, "darray<entity>" entity, "hash_map<string, u32>" u32, "f32" f32
@@ -111,6 +151,214 @@ namespace GLT::graph {
             out.push(move spec);
         }
         return out;
+    }
+
+    template<type T>
+    std::darray<GLT::graph::setting_spec> component_fields_of() {
+
+        mut std::darray<GLT::graph::setting_spec> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            mut GLT::graph::setting_spec spec = GLT::graph::setting_spec{ .name = std::string::from(f.name) };
+            mut bool taken = true;
+            if compile_time (f.has<std::ui::hidden>()) {
+                taken = false;
+            } else if compile_time (std::is_same<ft, bool>()) {
+                spec.value_type = std::string::from("bool");
+            } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                spec.value_type = std::string::from("f32");
+                spec.unit = std::string::from("°");
+            } else if compile_time (std::is_float<ft>() || std::is_integer<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                spec.value_type = std::string::from("string");
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                spec.value_type = std::string::from("vec2<f32>");
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+            } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                spec.value_type = std::string::from("vec4<f32>");
+            } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+                spec.unit = std::string::from("°");
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                spec.value_type = std::string::from("string");
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) { spec.choices.push(std::string::from(a.name)); }
+            } else {
+                taken = false;
+            }
+            if (taken) {
+                if compile_time (f.has<std::ui::tooltip>()) { spec.tooltip = std::string::from(f.annotation<std::ui::tooltip>().expect("has").text); }
+                if compile_time (f.has<std::ui::range>()) {
+                    std::ui::range bounds = f.annotation<std::ui::range>().expect("has");
+                    spec.min = bounds.min;
+                    spec.max = bounds.max;
+                }
+                if compile_time (f.has<std::ui::step>()) { spec.step = f.annotation<std::ui::step>().expect("has").value; }
+                if compile_time (f.has<std::ui::unit>()) { spec.unit = std::string::from(f.annotation<std::ui::unit>().expect("has").text); }
+                if compile_time (f.has<GLT::graph::assets>()) { spec.assets = std::string::from(f.annotation<GLT::graph::assets>().expect("has").extensions); }
+                out.push(move spec);
+            }
+        }
+        // what a T made with its defaults has (shown where nothing is given), for a T of plain values only (a T{} of
+        // another, a geometry's shared data, isn't one to make)
+        if compile_time (GLT::graph::plain_component<T>()) {
+            std::darray<GLT::graph::value> defaults = GLT::graph::component_values_of<T>(T{});
+            for (usize k : 0..out.length().min(defaults.length())) {
+                out[k].text = if (out[k].value_type.as_str() == "bool") { std::string::from(if (defaults[k].truth()) { "true" } else { "false" }) }
+                    else { defaults[k].to_text() };
+            }
+        }
+        return out;
+    }
+
+
+    template<type T>
+    std::darray<GLT::graph::value> component_values_of(T& made) {
+
+        mut std::darray<GLT::graph::value> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<std::ui::hidden>()) {
+            } else if compile_time (std::is_same<ft, bool>()) {
+                out.push(GLT::graph::value::number(if (f.get(made)) { 1.0 } else { 0.0 }));
+            } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                out.push(GLT::graph::value::number(cast<f64>(cast<f32>(f.get(made))) * 57.29577951308232));
+            } else if compile_time (std::is_float<ft>() || std::is_integer<ft>()) {
+                out.push(GLT::graph::value::number(cast::round<f64>(f.get(made))));
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                out.push(GLT::graph::value::of_text(f.get(made).as_str()));
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                std::math::vec2 v = f.get(made);
+                std::array<f64, 2> parts = [cast<f64>(v.x), cast<f64>(v.y)];
+                out.push(GLT::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                std::math::vec3 v = f.get(made);
+                std::array<f64, 3> parts = [cast<f64>(v.x), cast<f64>(v.y), cast<f64>(v.z)];
+                out.push(GLT::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                std::math::vec4 v = f.get(made);
+                std::array<f64, 4> parts = [cast<f64>(v.x), cast<f64>(v.y), cast<f64>(v.z), cast<f64>(v.w)];
+                out.push(GLT::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                std::math::euler_angles e = f.get(made).to_euler();
+                std::array<f64, 3> parts = [cast<f64>(cast<f32>(e.pitch)) * 57.29577951308232, cast<f64>(cast<f32>(e.yaw)) * 57.29577951308232,
+                    cast<f64>(cast<f32>(e.roll)) * 57.29577951308232];
+                out.push(GLT::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                mut std::static_str named = "";
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) {
+                    if (f.get(made) == a.make()) { named = a.name; }
+                }
+                out.push(GLT::graph::value::of_text(named));
+            }
+        }
+        return out;
+    }
+
+
+    template<type T>
+    std::string put_component_value(mut T& made, std::str name, GLT::graph::value& value) {
+
+        mut bool found = false;
+        mut std::string problem = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if (!found && f.name == name) {
+                found = true;
+                if compile_time (f.has<std::ui::hidden>()) {
+                    problem = std::format(f"{name} isn't one a graph sets");
+                } else if compile_time (std::is_same<ft, bool>()) {
+                    f.get(mut made) = value.truth();
+                } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                    f.get(mut made) = std::math::deg(cast::round<f32>(value.numbers[0]));
+                } else if compile_time (std::is_float<ft>()) {
+                    f.get(mut made) = cast::round<ft>(value.numbers[0]);
+                } else if compile_time (std::is_integer<ft>()) {
+                    f.get(mut made) = cast::saturate<ft>(std::math::round(value.numbers[0]));
+                } else if compile_time (std::is_same<ft, std::string>()) {
+                    f.get(mut made) = if (value.is_text()) { value.text.clone() } else { value.to_text() };
+                } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                    f.get(mut made) = std::math::vec2::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]));
+                } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                    f.get(mut made) = std::math::vec3::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]),
+                        cast::round<f32>(value.numbers[2]));
+                } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                    f.get(mut made) = std::math::vec4::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]),
+                        cast::round<f32>(value.numbers[2]), cast::round<f32>(value.numbers[3]));
+                } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                    f.get(mut made) = std::math::quat::from_euler(std::math::deg(cast::round<f32>(value.numbers[0])),
+                        std::math::deg(cast::round<f32>(value.numbers[1])), std::math::deg(cast::round<f32>(value.numbers[2])));
+                } else if compile_time (std::meta::is_enum<ft>()) {
+                    match (std::meta::from_name<ft>(value.text.as_str())) {
+                        std::some(v) => { f.get(mut made) = v; },
+                        std::none => { problem = std::format(f"{name} = {value.text.as_str()}: not one of its choices"); },
+                    }
+                } else {
+                    problem = std::format(f"{name} isn't one a graph sets");
+                }
+            }
+        }
+        if (found) { return problem; }
+        // a parameter of what the component's parameter values are for
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<GLT::graph::parameter_values>()) {
+                if (!found) {
+                    found = true;
+                    GLT::graph::put_parameter(mut f.get(mut made), name, value.to_text());
+                }
+            }
+        }
+        if (found) { return std::string{}; }
+        return std::format(f"it has no {name}");
+    }
+
+
+    template<type T>
+    std::static_str parameters_named_by() {
+
+        mut std::static_str out = "";
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<GLT::graph::parameter_values>()) { out = f.annotation<GLT::graph::parameter_values>().expect("has").of; }
+        }
+        return out;
+    }
+
+
+    template<type E>
+    void put_parameter(mut std::darray<E>& list, std::str name, std::string text) {
+
+        for (mut E& entry : list.as_mut_span()) {
+            if (entry.name.as_str() == name) {
+                entry.text = move text;
+                return;
+            }
+        }
+        list.push(E{ .name = std::string::from(name), .text = move text });
+    }
+
+    template<type T>
+    std::darray<GLT::graph::setting> parameter_texts_of(T& made) {
+
+        mut std::darray<GLT::graph::setting> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<GLT::graph::parameter_values>()) {
+                out = GLT::graph::texts_of_list(f.get(made));
+            }
+        }
+        return out;
+    }
+
+
+    template<type T>
+    void put_parameter_text(mut T& made, std::str name, std::str text) {
+
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<GLT::graph::parameter_values>()) {
+                if (text.is_empty()) { GLT::graph::drop_parameter(mut f.get(mut made), name); }
+                else { GLT::graph::put_parameter(mut f.get(mut made), name, std::string::from(text)); }
+            }
+        }
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================

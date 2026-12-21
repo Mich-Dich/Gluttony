@@ -5,10 +5,11 @@ import render::scene;
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// Entities that move with their parent. Transforms are places in the region's frame, each entity's own; an entity
-// with a parent and a `follow_parent` is kept at the parent's place times its own `local` one, so a camera, a mesh or
-// an empty offset rides along with the body it hangs from. A `camera_boom` holds its entity (a camera, or the parent
-// of one) behind and above its parent, looking at it, with lag and smoothing that can be switched on and off.
+// Entities that move with their parent. A transform's `local` is the entity's place on its parent and its `world` that
+// place in the region's frame; an entity with a parent is kept at the parent's world times its local, so a camera, a
+// mesh or an empty offset rides along with the body it hangs from. Writing either counts: a changed world (the physics,
+// a script, the gizmo) gives the local that puts it there, a changed local (the Inspector) the world. A `camera_boom`
+// is an offset whose children hang from the end of its arm, with lag and smoothing that can be switched on and off.
 //
 // update_hierarchy() places them every pass, parents before their children: after physics and the scripts moved the
 // bodies, before the meshes are synced and the frame is drawn.
@@ -28,66 +29,58 @@ namespace GLT::render {
     // Registers the component types of this module in `world` with core's code
     void register_follow(mut std::ecs::world& world);
 
-    // Places the followers and the booms of `world`, parents before children. `seconds` is the simulated time of the
-    // pass (lag); `snap` places booms where they want to be at once (a world that doesn't simulate, the first pass)
+    // Keeps every transform's local and world together, parents before children, and places the booms. `seconds` is the
+    // simulated time of the pass (lag); `snap` places booms where they want to be at once (a world that doesn't
+    // simulate, the first pass)
     void update_hierarchy(mut std::ecs::world& world, f32 seconds, bool snap);
 
-    // Makes `child` a child of `parent` that follows it from where it is now (its follow_parent's local place taken
-    // from both transforms)
+    // Makes `child` a child of `parent` that follows it from where it is now (its local place taken from both worlds)
     void attach(mut std::ecs::world& world, std::ecs::entity child, std::ecs::entity parent);
 
     // Takes `child` from its parent; it stays where it is
     void detach(mut std::ecs::world& world, std::ecs::entity child);
 
-    // Turns the boom `e` by a player: `yaw` and `pitch` radians on top of its own (pitch kept between its min_pitch and
-    // max_pitch), its length times `zoom` (kept between min_length and max_length). Does nothing on a boom without
-    // user_orbit. The turn eases back behind the parent after return_delay seconds without input
-    void orbit_boom(mut std::ecs::world& world, std::ecs::entity e, f32 yaw, f32 pitch, f32 zoom);
+    // Puts `e` at `local` on its parent (a transform given when it has none); written only when it differs
+    void set_local(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local);
+
+    // Where the children of the boom `e` hang from: the end of its arm (its transform moved `length` along its +z)
+    std::math::mat4x3 boom_end(std::ecs::world& world, std::ecs::entity e);
 
     // TEMPLATE DECLARATION ============================================================================================
 
     // COMPONENTS ======================================================================================================
 
-    // Moves with the parent: the transform is the parent's times `local`. A transform changed by anyone else (the
-    // editor's gizmo, a script) changes `local` instead, so the entity can be placed where it should hang
-    @std::ecs::tracked
-    @std::ecs::persist{ .name = "glt.follow_parent" }
-    struct follow_parent {
-
-        @std::ui::label{ .text = "Place on the parent" }
-        std::math::mat4x3                           local = std::math::mat4x3::identity();
-    }
-
-
-    // What update_hierarchy wrote last (a transform that isn't it was moved by someone else)
+    // What update_hierarchy left a transform at (a part that isn't that was changed by someone else)
     @std::ecs::transient
     struct follow_state {
 
-        std::math::mat4x3                           written = default;
+        std::math::mat4x3                           world = default;
+        std::math::mat4x3                           local = default;
     }
 
 
-    // A camera arm: puts the entity `length` meters behind the parent's `pivot`, looking at it from `pitch` above.
-    // With `follow_yaw` it turns with the parent's heading; `keep_level` leaves out the parent's pitch and roll (a
-    // boat rocking on waves doesn't rock the view). Each lag is how fast it catches up (per second; higher is
-    // tighter) and can be switched off. Children of the boom's entity follow it (a camera under it). With
-    // `user_orbit` the player who controls the parent turns it with the mouse and zooms with the wheel
-    // (the camera actions of input::runtime); after `return_delay` seconds without that it swings back behind the parent
-    // (0: it stays where it was turned)
+    // The pass update_hierarchy last looked at the transforms in (a world resource): the ones changed since are kept
+    // together again
+    @std::ecs::resource
+    struct hierarchy_pass {
+
+        u32                                         tick = 0;
+    }
+
+
+    // A camera arm (a spring arm): an offset that lags. The boom's entity hangs from its parent like any child: its
+    // place on the parent (its transform's local) is the arm's pivot and its rotation where the arm points. Its children hang from the end of the arm, `length` metres along the boom's +z: a camera under it
+    // with a zero transform sits at the end and looks back along -z at the pivot. Turning the boom's transform (a
+    // script, the gizmo) swings the arm around the pivot. With `keep_level` the arm takes only its parent's heading,
+    // not its pitch and roll (a boat rocking on waves doesn't rock the view). Each lag is how fast the arm catches up
+    // with where it should be (per second; higher is tighter) and can be switched off
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.camera_boom" }
     struct camera_boom {
 
-        @std::ui::label{ .text = "Pivot (on the parent)" }
-        std::math::vec3                             pivot = std::math::vec3::make(0.0, 1.0, 0.0);
-        @std::ui::range{ .min = 0.0, .max = 100.0 }
+        @std::ui::range{ .min = 0.0, .max = 200.0 }
         @std::ui::unit{ .text = "m" }
         f32                                         length = 8.0;
-        @std::ui::label{ .text = "Pitch (down)" }
-        std::math::radians                          pitch = std::math::deg(15.0);
-        @std::ui::label{ .text = "Yaw (around the parent)" }
-        std::math::radians                          yaw = std::math::deg(0.0);
-        bool                                        follow_yaw = true;
         bool                                        keep_level = true;
         bool                                        lag_position = true;
         @std::ui::range{ .min = 0.1, .max = 60.0 }
@@ -103,40 +96,16 @@ namespace GLT::render {
         @std::ui::range{ .min = 0.0, .max = 50.0 }
         @std::ui::unit{ .text = "m" }
         f32                                         max_lag = 6.0;
-        bool                                        user_orbit = false;
-        @std::ui::label{ .text = "Orbit speed (per mouse unit)" }
-        @std::ui::range{ .min = 0.0, .max = 0.05 }
-        f32                                         orbit_speed = 0.004;
-        @std::ui::label{ .text = "Lowest pitch" }
-        std::math::radians                          min_pitch = std::math::deg(-10.0);
-        @std::ui::label{ .text = "Highest pitch" }
-        std::math::radians                          max_pitch = std::math::deg(70.0);
-        @std::ui::range{ .min = 0.0, .max = 100.0 }
-        @std::ui::unit{ .text = "m" }
-        f32                                         min_length = 3.0;
-        @std::ui::range{ .min = 0.0, .max = 200.0 }
-        @std::ui::unit{ .text = "m" }
-        f32                                         max_length = 30.0;
-        @std::ui::range{ .min = 0.0, .max = 30.0 }
-        @std::ui::unit{ .text = "s" }
-        f32                                         return_delay = 2.0;
-        @std::ui::range{ .min = 0.1, .max = 60.0 }
-        f32                                         return_lag = 1.5;
     }
 
 
-    // Where a boom's pivot and heading are while they lag
+    // Where a boom's pivot and rotation are while they lag
     @std::ecs::transient
     struct camera_boom_state {
 
-        std::math::vec3                             pivot = default;
-        f32                                         heading = 0.0;          // radians around y
-        std::math::quat                             tilt = std::math::quat::identity();     // the parent's pitch and roll (keep_level off)
+        std::math::vec3                             at = default;
+        std::math::quat                             rotation = std::math::quat::identity();
         bool                                        started = false;
-        f32                                         orbit_yaw = 0.0;        // radians the player turned it
-        f32                                         orbit_pitch = 0.0;
-        f32                                         zoom = 1.0;             // times length
-        f32                                         idle = 0.0;             // seconds since the player turned it
     }
 
     // CLASS DECLARATION ===============================================================================================

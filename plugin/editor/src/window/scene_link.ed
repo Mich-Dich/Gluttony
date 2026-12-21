@@ -105,6 +105,9 @@ namespace GLT::editor {
             return;
         }
         t.request(st.scene.wanted);
+        // drawn only while a panel shows it (its tab in front); the first frames draw anyway, to have an image
+        t.set_shown(st.scene.drawn || st.scene.texture.is_none());
+        st.scene.drawn = false;
         st.scene.statistics = t.statistics();
         // the overlay's history: a sample per renderer frame, the last 180
         match (st.scene.statistics) {

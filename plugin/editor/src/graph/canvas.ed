@@ -159,13 +159,7 @@ namespace GLT::editor {
     }
 
 
-    // The field of a setting, by its type and what its spec says: a checkbox for a bool, a combo of its choices, the
-    // asset picker for an asset, a number bar between its bounds for a number with them (min < max, the proc-mesh editor's) and a number to drag for one without, a
-    // number to drag per part for a vector, a text field for a text or anything else (an expression, or a type the
-    // editor has no control for). `expression`: it is typed as an expression (with $names) in place of its control
-    // (an expression written shows as one anyway); `compact`: on a node (no bounded bar, no unit, no switch). The new text
-    // when it changed ("" takes the setting out)
-    private std::option<std::string> graph_value_field(mut std::ui::immediate::scope& row, GLT::graph::library& lib, GLT::graph::setting_spec& spec,
+    std::option<std::string> graph_value_field(mut std::ui::immediate::scope& row, GLT::graph::library& lib, GLT::graph::setting_spec& spec,
         std::str written, mut GLT::inspect::content_view& view, mut bool& expression, bool compact) {
 
         std::str value_type = spec.value_type.as_str();
@@ -1024,13 +1018,24 @@ namespace GLT::editor {
     }
 
 
-    // A row of the Members panel's lists: a name, a type, a default; whether it changed
+    // A row of the Members panel's lists: a swatch of its type's colour, its name, its type and what it starts as,
+    // edited with the control its type wants (graph_value_field: a number bar between a parameter's bounds, a checkbox, a
+    // combo of its choices, a field per part); whether it changed
     private bool graph_member_row(mut std::ui::immediate::scope& w, GLT::graph::library& lib, mut std::string& name, mut std::string& value_type,
-        mut std::string& text, mut bool& remove, f32 dense) {
+        mut std::string& text, mut bool& remove, f32 dense, GLT::graph::setting_spec bounds) {
 
         mut bool changed = false;
-        f32 room = w.available_width();
         mut std::ui::immediate::scope row = w.row();
+        {
+            // its type's colour
+            std::ui::theme look = row.painter().tokens;
+            f32 height = (look.controls.row_height * look.density).round();
+            f32 swatch = (height * 0.36).round();
+            std::ui::rect r = row.allocate(std::ui::vec2{ .x = swatch + 4.0, .y = height });
+            mut std::ui::painter p = row.painter();
+            p.list.fill(std::ui::rect{ .x = r.x + 2.0, .y = (r.y + (height - swatch) * 0.5).round(), .width = swatch, .height = swatch },
+                std::ui::color::hex(lib.color_of(value_type.as_str())), 2.0);
+        }
         mut std::string typed = name.clone();
         if (row.width(std::ui::px((130.0 * dense).round())).input_text("", mut typed)) {
             std::string word = typed.as_str().trim().replace(" ", "_");
@@ -1055,10 +1060,51 @@ namespace GLT::editor {
             changed = true;
         }
         row.tooltip("Its type");
-        row.placeholder("default");
-        if (row.width(std::ui::px((room - 290.0 * dense).max(60.0))).input_text("", mut text)) { changed = true; }
-        row.tooltip("What it starts as");
+        // what it starts as, with its type's control
+        GLT::graph::setting_spec spec = GLT::graph::setting_spec{ .name = name.clone(), .value_type = value_type.clone(), .text = std::string::from("0"),
+            .tooltip = bounds.tooltip.clone(), .choices = bounds.choices.clone(), .min = bounds.min, .max = bounds.max, .step = bounds.step };
+        mut GLT::inspect::content_view view = default;
+        mut bool expression = false;
+        match (GLT::editor::graph_value_field(mut row, lib, spec, text.as_str(), mut view, mut expression, false)) {
+            std::some(t) => {
+                text = t;
+                changed = true;
+            },
+            std::none => {},
+        }
         if (row.icon_button(std::ui::icon::trash, "Remove it")) { remove = true; }
+        return changed;
+    }
+
+
+    // A parameter's bounds and what it means, under its row: the lowest and highest value (a number bar between them when
+    // lowest < highest), the step a drag takes, the tooltip and the choices (words, or an enum asset's path); whether
+    // they changed
+    private bool graph_parameter_details(mut std::ui::immediate::scope& w, mut GLT::graph::parameter& p, f32 dense) {
+
+        mut bool changed = false;
+        bool number = p.value_type.as_str() == "f32" || p.value_type.as_str() == "f64" || p.value_type.as_str().starts_with("i")
+            || p.value_type.as_str().starts_with("u");
+        if (number) {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("lowest", mut p.min, 0.1)) { changed = true; }
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("highest", mut p.max, 0.1)) { changed = true; }
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("step", mut p.step, 0.01)) { changed = true; }
+            row.tooltip("Between lowest and highest (lowest < highest) its value is a number bar; step: how much a drag changes it");
+        }
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            row.placeholder("what it means (the tooltip)");
+            if (row.width(std::ui::fill(1.0)).input_text("", mut p.tooltip)) { changed = true; }
+        }
+        if (p.value_type.as_str() == "string") {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            row.placeholder("choices: words, or an enum asset (.genum)");
+            if (row.width(std::ui::fill(1.0)).input_text("", mut p.choices)) { changed = true; }
+        }
         return changed;
     }
 
@@ -1381,6 +1427,7 @@ namespace GLT::editor {
                             }
                             for (usize k : 0..kind.settings.length()) {
                                 GLT::graph::setting_spec s = kind.settings[k].clone();
+                                if (s.hidden) { continue; }
                                 bool linked = doc.links.any([id, &s](GLT::graph::link& l) {
                                     return l.to == id && (l.setting == s.name || l.setting.as_str().starts_with(std::format(f"{s.name.as_str()}.").as_str()));
                                 });
@@ -1793,7 +1840,7 @@ namespace GLT::editor {
         // its kind's settings, then the further ones it takes
         mut std::darray<GLT::graph::setting_spec> rows = default;
         match (found) {
-            std::some(k) => { for (GLT::graph::setting_spec& s : k.settings) { rows.push(s.clone()); } },
+            std::some(k) => { for (GLT::graph::setting_spec& s : k.settings) { if (!s.hidden) { rows.push(s.clone()); } } },
             std::none => {},
         }
         usize own = rows.length();
@@ -1874,7 +1921,13 @@ namespace GLT::editor {
                 mut GLT::graph::parameter p = doc.parameters[i].clone();
                 mut bool gone = false;
                 mut std::ui::immediate::scope one = w.id(i);
-                if (GLT::editor::graph_member_row(mut one, lib, mut p.name, mut p.value_type, mut p.text, mut gone, dense)) {
+                mut std::darray<std::string> choices = default;
+                for (std::str word : p.choices.as_str().split(' ')) { if (!word.is_empty() && !word.ends_with(".genum")) { choices.push(std::string::from(word)); } }
+                GLT::graph::setting_spec bounds = GLT::graph::setting_spec{ .tooltip = p.tooltip.clone(), .choices = move choices,
+                    .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+                mut bool edited = GLT::editor::graph_member_row(mut one, lib, mut p.name, mut p.value_type, mut p.text, mut gone, dense, move bounds);
+                if (GLT::editor::graph_parameter_details(mut one, mut p, dense)) { edited = true; }
+                if (edited) {
                     GLT::editor::graph_remember(mut c, doc, std::format(f"parameter {i}").as_str());
                     doc.parameters[i] = move p;
                     changed = true;
@@ -1904,7 +1957,7 @@ namespace GLT::editor {
                 mut GLT::graph::variable v = doc.variables[i].clone();
                 mut bool gone = false;
                 mut std::ui::immediate::scope one = w.id(1000000 + i);
-                if (GLT::editor::graph_member_row(mut one, lib, mut v.name, mut v.value_type, mut v.text, mut gone, dense)) {
+                if (GLT::editor::graph_member_row(mut one, lib, mut v.name, mut v.value_type, mut v.text, mut gone, dense, GLT::graph::setting_spec{})) {
                     GLT::editor::graph_remember(mut c, doc, std::format(f"variable {i}").as_str());
                     doc.variables[i] = move v;
                     changed = true;

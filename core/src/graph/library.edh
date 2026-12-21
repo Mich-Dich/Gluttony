@@ -1,5 +1,6 @@
 import std;
 import graph::document;
+import graph::expression;
 
 
 
@@ -52,6 +53,8 @@ namespace GLT::graph {
         f64                                         max = 0.0;
         f64                                         step = 0.0;
         std::string                                 unit = default;
+        // kept by the node, not shown or linked in the editor (which variable a variable node is: chosen when it is made)
+        bool                                        hidden = false;
     }
 
 
@@ -67,6 +70,14 @@ namespace GLT::graph {
     // On a field of a node's settings struct: it starts empty (the node does without it) in place of the field's value
     annotation(std::meta::target::field)
     struct optional { }
+
+    // On a list field of a component whose entries have a `name` and a `text` (GLT::graph::setting): it holds values for
+    // the parameters of the graph or recipe named by the component's text field `of`. Tools show each as its parameter's
+    // type wants; graph nodes that set the component take the parameters as settings of their names
+    annotation(std::meta::target::field)
+    struct parameter_values {
+        std::static_str                             of = "";
+    }
 
 
     // A kind of node
@@ -209,5 +220,37 @@ namespace GLT::graph {
     // (std::ui::unit), the assets it names (assets) and whether it starts empty (optional)
     template<type T>
     std::darray<GLT::graph::setting_spec> settings_of();
+
+    // The fields of the component type T a graph reads and writes, as settings with settings_of's rules, each with what
+    // a T made with its defaults has (a node that sets the component leaves a field it isn't given as it is). Taken: the numbers, bool, string,
+    // vec2, vec3, vec4, enums, an angle (std::math::radians, in degrees) and a rotation (std::math::quat, as degrees
+    // around x, y and z: vec3<f32>); left out: other types and @std::ui::hidden fields
+    template<type T>
+    std::darray<GLT::graph::setting_spec> component_fields_of();
+
+    // The values of `made`'s fields of component_fields_of, in that order
+    template<type T>
+    std::darray<GLT::graph::value> component_values_of(T& made);
+
+    // Puts `value` into `made`: the field `name` (one of component_fields_of), else the parameter `name` of its
+    // parameter_values field (as the value's text). The problem ("": none)
+    template<type T>
+    std::string put_component_value(mut T& made, std::str name, GLT::graph::value& value);
+
+    // The name of T's field its parameter_values are for ("": it has none)
+    template<type T>
+    std::static_str parameters_named_by();
+
+    // Sets the entry `name` of a parameter list (entries with a `name` and a `text`) to `text`, added when it isn't there
+    template<type E>
+    void put_parameter(mut std::darray<E>& list, std::str name, std::string text);
+
+    // The parameter values of `made` (its parameter_values field) as written: each a name and a text
+    template<type T>
+    std::darray<GLT::graph::setting> parameter_texts_of(T& made);
+
+    // Sets the parameter `name` of `made`'s parameter values to `text` as written ("": takes it out, the default counts)
+    template<type T>
+    void put_parameter_text(mut T& made, std::str name, std::str text);
 
 }

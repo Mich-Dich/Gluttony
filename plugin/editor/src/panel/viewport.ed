@@ -748,6 +748,32 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    // The lines the game's graphs printed, newest at the top, in the view `r`'s top right corner: each on its own glass,
+    // fading out
+    private void draw_printed(mut std::ui::painter& p, std::ui::styled::tokens& t, std::span<GLT::editor::shown_message> lines, std::ui::rect r,
+        f32 pad) {
+
+        f32 k = t.density;
+        std::ui::text_style base = GLT::editor::ui_text((13.0 * k).round(), t.text);
+        f32 line_h = (24.0 * k).round();
+        f32 widest = (r.width * 0.6).max(80.0);
+        mut f32 y = r.y + pad;
+        mut usize i = lines.length();
+        while (i > 0 && y + line_h < r.bottom() - pad) {
+            i -= 1;
+            GLT::editor::shown_message& m = lines[i];
+            std::ui::text_style style = GLT::editor::ui_text((13.0 * k).round(), t.text.with_alpha(m.fade));
+            f32 w = p.measure(m.text.as_str(), base).x.min(widest);
+            std::ui::rect back = std::ui::rect{ .x = (r.right() - pad - w - 16.0 * k).round(), .y = y, .width = (w + 16.0 * k).round(), .height = line_h - 4.0 };
+            p.list.fill(back, t.base.with_alpha(0.6 * m.fade), (4.0 * k).round());
+            p.list.push_clip(back);
+            p.text(std::ui::vec2{ .x = back.x + (8.0 * k).round(), .y = (back.y + (back.height - style.size * 1.25) * 0.5).round() }, m.text.as_str(), style);
+            p.list.pop_clip();
+            y += line_h;
+        }
+    }
+
+
     // The statistics in the View's bottom left corner: the GPU's and the pass's milliseconds of the recent frames as a
     // plot, their newest values, and what was drawn
     private void statistics_overlay(mut std::ui::painter& p, GLT::editor::state& st, std::ui::rect r, f32 pad,
@@ -832,6 +858,7 @@ namespace GLT::editor {
         // can show the image: on the main window's device)
         std::option<std::ui::texture> shown = st.scene.texture;
         if (main || shown.is_some()) {
+            st.scene.drawn = true;
             st.scene.wanted = std::windowing::size{
                     .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
                     .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0))
@@ -925,7 +952,13 @@ namespace GLT::editor {
         }
 
         // the view the renderer draws: a pill that opens the renderer's views
-        if ((main || shown.is_some()) && !st.scene.views.is_empty()) {
+        // playing in the View: the game's own view, without the editing bars; what its graphs print shows top right
+        bool playing_here = main && st.play.in_view && st.play.session.is_some();
+        if (playing_here && shown.is_some()) {
+            mut std::ui::painter p = d.painter();
+            GLT::editor::draw_printed(mut p, t, st.play.messages.as_span(), r, pad);
+        }
+        if ((main || shown.is_some()) && !st.scene.views.is_empty() && !playing_here) {
             usize chosen = st.scene.chosen.min(st.scene.views.length() - 1);
             std::str label = st.scene.views[chosen].as_str();
             f32 arrow = (8.0 * k).round();
@@ -994,8 +1027,8 @@ namespace GLT::editor {
             }
         }
         if (main && shown.is_some()) { GLT::editor::view_icons(mut d, mut st, icons, r); }
-        if (main) { GLT::editor::gizmo(mut d, mut st, r); }
-        GLT::editor::gizmo_overlay(mut d, mut st, icons, r.right() - pad, r.y + pad);
+        if (main && !playing_here) { GLT::editor::gizmo(mut d, mut st, r); }
+        if (!playing_here) { GLT::editor::gizmo_overlay(mut d, mut st, icons, r.right() - pad, r.y + pad); }
 
         // a left click on the image (a press let go where it began, on no gizmo handle, icon or button) picks what is
         // under it: update_pick does it next pass
@@ -1122,6 +1155,20 @@ namespace GLT::editor {
         }
     }
 
+    std::darray<GLT::editor::shown_message> printed_lines(std::ecs::world& world) {
+
+        mut std::darray<GLT::editor::shown_message> out = default;
+        if (!world.has_resource<GLT::script::screen_messages>()) { return out; }
+        GLT::script::screen_messages& shown = world.resource<GLT::script::screen_messages>();
+        for (GLT::script::screen_message& m : shown.lines) {
+            f64 left = GLT::script::message_seconds - (shown.clock - m.at);
+            if (left <= 0.0) { continue; }
+            out.push(GLT::editor::shown_message{ .text = m.text.clone(), .fade = cast::round<f32>(left.min(1.0)) });
+        }
+        return out;
+    }
+
+
     void player_panel(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, usize index, bool main) {
 
         std::ui::styled::tokens t = st.tokens;
@@ -1158,6 +1205,7 @@ namespace GLT::editor {
             },
         }
         if (captured) { std::ui::styled::outline(mut p, r, t.accent, radius, 2.0); }
+        if (v.texture.is_some()) { GLT::editor::draw_printed(mut p, t, v.messages.as_span(), r, pad); }
         std::string label = std::format(f"Player {v.number} · session {v.session.index}");
         GLT::editor::pill(mut p, std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label.as_str(), t.text.with_alpha(0.9), glass);
         std::str note =

@@ -29,6 +29,16 @@ namespace GLT::game {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The render::view_override's camera while it is alive and has a camera
+    private std::option<std::ecs::entity> overridden_view(mut std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::render::view_override>()) { return std::none; }
+        std::ecs::entity e = world.resource<GLT::render::view_override>().camera;
+        if (world.alive(e) && world.has<GLT::render::camera>(e) && world.has<GLT::render::transform>(e)) { return std::some(e); }
+        return std::none;
+    }
+
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -42,6 +52,24 @@ namespace GLT::game {
             flying.push(e);
             by.push(p.player);
         });
+        // a tool's view: only its camera flies
+        match (GLT::game::overridden_view(mut world)) {
+            std::some(only) => {
+                for (usize k : 0..flying.length()) {
+                    if (flying[k] == only) {
+                        u32 player = by[k];
+                        flying = std::darray<std::ecs::entity>::from([only]);
+                        by = std::darray<u32>::from([player]);
+                        break;
+                    }
+                }
+                if (flying.length() != 1 || flying[0] != only) {
+                    flying = std::darray<std::ecs::entity>{};
+                    by = std::darray<u32>{};
+                }
+            },
+            std::none => {},
+        }
         for (usize k : 0..flying.length()) {
             std::ecs::entity e = flying[k];
             // its player's camera actions (the engine's camera context)
@@ -82,22 +110,24 @@ namespace GLT::game {
     }
 
 
-    std::option<std::ecs::entity> active_camera(mut std::ecs::world& world) {
-
-        mut std::option<std::ecs::entity> best = std::none;
-        mut i32 order = 0;
-        world.each([mut &best, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
-            if (c.active && (best.is_none() || c.order < order)) {
-                best = std::some(e);
-                order = c.order;
-            }
-        });
-        return best;
-    }
+    std::option<std::ecs::entity> active_camera(mut std::ecs::world& world) { return GLT::render::view_camera(mut world); }
 
 
     std::option<std::ecs::entity> possess_default(mut std::ecs::world& world, u32 player) {
 
+        std::option<std::ecs::entity> held = GLT::game::overridden_view(mut world);
+        match (held) {
+            std::some(camera) => {
+                bool has = match (world.find<GLT::input::possessed>(camera)) {
+                    std::some(p) => p.player == player,
+                    std::none => false,
+                };
+                if (!has) { world.add(camera, GLT::input::possessed{ .player = player }); }
+                if (!world.has<GLT::game::spectator>(camera)) { world.add(camera, GLT::game::spectator{}); }
+                return held;
+            },
+            std::none => {},
+        }
         mut std::option<std::ecs::entity> controlled = std::none;
         world.each([mut &controlled, player](std::ecs::entity e, GLT::input::possessed& p) {
             if (p.player == player) { controlled = std::some(e); }

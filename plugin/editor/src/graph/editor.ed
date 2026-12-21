@@ -44,7 +44,7 @@ namespace GLT::editor {
     private std::string named_recipe(GLT::graph::document& doc, GLT::graph::library& lib, u64 id) {
 
         match (doc.find(id)) {
-            std::some(n) => match (lib.find(n.kind.as_str())) {
+            std::some(n) => match (lib.kind_of(doc, id)) {
                 std::some(kind) => {
                     if (!kind.open_settings) { return std::string{}; }
                     for (GLT::graph::setting_spec& s : kind.settings) {
@@ -97,6 +97,23 @@ namespace GLT::editor {
 
         if (path.ends_with(std::format(f".{GLT::script::graph_extension}").as_str())) { return std::some(GLT::script::script_library()); }
         return std::none;
+    }
+
+
+    std::darray<GLT::graph::parameter> asset_parameters(mut GLT::editor::state& st, mut GLT::game::services& services, std::str path) {
+
+        if (path.is_empty()) { return std::darray<GLT::graph::parameter>{}; }
+        std::filesystem::path root = services.assets.root().clone();
+        std::string key = std::format(f"{path} {GLT::editor::file_stamp(root.clone() / path)} {services.generators.generation()}");
+        match (st.graphs.asset_parameters.get(key)) {
+            std::some(found) => return found.clone(),
+            std::none => {},
+        }
+        mut std::darray<GLT::graph::parameter> read = GLT::script::recipe_parameters(root, path, services.generators);
+        for (mut GLT::graph::parameter& p : read.as_mut_span()) { p.choices = GLT::editor::choice_words(root, p.choices.as_str()); }
+        if (st.graphs.asset_parameters.length() > 64) { st.graphs.asset_parameters.clear(); }
+        st.graphs.asset_parameters.insert(move key, read.clone());
+        return read;
     }
 
 
@@ -214,6 +231,12 @@ namespace GLT::editor {
         if (at >= st.graphs.open.length()) { return; }
         f32 dense = st.tokens.density;
         std::filesystem::path root = services.assets.root().clone();
+        // a script graph's component nodes know the component types the Inspector shows (made again when they change)
+        if (st.graphs.open[at].path.as_str().ends_with(std::format(f".{GLT::script::graph_extension}").as_str())
+            && st.graphs.open[at].library_types != services.inspectors.entries().length()) {
+            st.graphs.open[at].library = GLT::script::script_library_of(services.inspectors);
+            st.graphs.open[at].library_types = services.inspectors.entries().length();
+        }
         // the picked node's further settings: the parameters of the recipe it names (read again when the recipe or its
         // file changed)
         {

@@ -144,6 +144,15 @@ namespace GLT::editor {
     // The title a node shows: its label, else its kind's title (or the kind's name when the library hasn't got it)
     std::string graph_node_title(GLT::graph::library& lib, GLT::graph::node& n);
 
+    // The field of a setting, by its type and what its spec says: a checkbox for a bool, a combo of its choices, the
+    // asset picker for an asset, a number bar between its bounds for a number with them (min < max, the proc-mesh editor's) and a number to drag for one without, a
+    // number to drag per part for a vector, a text field for a text or anything else (an expression, or a type the
+    // editor has no control for). `expression`: it is typed as an expression (with $names) in place of its control
+    // (an expression written shows as one anyway); `compact`: on a node (no bounded bar, no unit, no switch). The new text
+    // when it changed ("" takes the setting out)
+    std::option<std::string> graph_value_field(mut std::ui::immediate::scope& row, GLT::graph::library& lib, GLT::graph::setting_spec& spec,
+        std::str written, mut GLT::inspect::content_view& view, mut bool& expression, bool compact);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================

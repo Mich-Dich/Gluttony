@@ -194,10 +194,15 @@ namespace GLT {
                 std::trace::zone waiting = std::trace::begin("wait for render thread");
                 wait();
             }
-            mut std::plugin<GLT::api::renderer> renderer = match (std::take(mut current)) {
-                std::some(r) => move r,
-                std::none => return,
+            // a hidden view (its tab behind another) isn't drawn: nothing extracted, nothing rendered; once shown again
+            // the renderer takes the whole world as new (it missed the changes in between)
+            bool hidden = match (target) {
+                std::some(t) => !(*t).is_shown() && !(*t).preview_asked(),
+                std::none => false,
             };
+            if (hidden) { first = true; }
+            mut std::option<std::plugin<GLT::api::renderer>> main = if (hidden) { std::none } else { std::take(mut current) };
+            if (!hidden && main.is_none()) { return; }
             std::windowing::size size = match (target) {
                 std::some(t) => (*t).requested(),
                 std::none => framebuffer,
@@ -206,19 +211,22 @@ namespace GLT {
                 first = true;                               // another session: its entities are new to the renderer
                 drawn = session;
             }
-            match (sessions.find_mut(session)) {
-                std::some(s) => {
-                    mut GLT::api::extract_context ctx = GLT::api::extract_context{
-                        .world = s.world,
-                        .services = services,
-                        .frame = pass,
-                        .delta_time = delta_time,
-                        .framebuffer = size,
-                        .first = first,
-                    };
-                    std::trace::zone traced = std::trace::begin("extract");
-                    renderer->extract(mut ctx);
-                    first = false;
+            match (mut main) {
+                std::some(renderer) => match (sessions.find_mut(session)) {
+                    std::some(s) => {
+                        mut GLT::api::extract_context ctx = GLT::api::extract_context{
+                            .world = s.world,
+                            .services = services,
+                            .frame = pass,
+                            .delta_time = delta_time,
+                            .framebuffer = size,
+                            .first = first,
+                        };
+                        std::trace::zone traced = std::trace::begin("extract");
+                        renderer->extract(mut ctx);
+                        first = false;
+                    },
+                    std::none => {},
                 },
                 std::none => {},
             }
@@ -252,7 +260,7 @@ namespace GLT {
                 handed.push(GLT::view_renderer{ .id = v.id, .renderer = std::some(move r) });
             }
             match (jobs.sender().send(GLT::render_job{
-                .renderer = std::some(move renderer),
+                .renderer = move main,
                 .views = move handed,
                 .frame = pass
             })) {
@@ -427,7 +435,8 @@ namespace GLT {
         // The renderers a job carried: the active one and each view's, back in their places
         void take_back(mut GLT::render_job& job) mut {
 
-            current = std::take(mut job.renderer);
+            // (a job without the renderer: its view was hidden and it stayed here)
+            if (job.renderer.is_some()) { current = std::take(mut job.renderer); }
             for (mut GLT::view_renderer& back : job.views) {
                 for (mut GLT::view_slot& v : views) {
                     if (v.id == back.id) { v.renderer = std::take(mut back.renderer); }

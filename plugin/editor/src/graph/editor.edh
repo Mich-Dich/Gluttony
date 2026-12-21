@@ -47,6 +47,10 @@ namespace GLT::editor {
     // Writes the open graph `at` to its file; whether it could
     bool save_graph(mut GLT::editor::state& st, usize at);
 
+    // The parameters of the graph or recipe `path` (content-relative) names, their choices as words: what an entity's
+    // parameter values are for (kept, read again when the file or the loaded generators change)
+    std::darray<GLT::graph::parameter> asset_parameters(mut GLT::editor::state& st, mut GLT::game::services& services, std::str path);
+
     // The panels of the active graph (st.graphs.active)
     void graph_editor_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
     void graph_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services);

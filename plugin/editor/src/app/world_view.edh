@@ -34,6 +34,13 @@ namespace GLT::editor {
     // where the View's cursor wants it (written into the entity's scripts component)
     void update_handles(mut GLT::editor::state& st, mut std::ecs::world& world, GLT::script::registry& scripts);
 
+    // Makes the editor's own camera (a camera under the editor's helpers, as a prefab has it) the one `world`'s view
+    // shows and flies (render::view_override), whatever cameras the edited content has; none without such a camera
+    void hold_view(mut std::ecs::world& world);
+
+    // Selects the entity of `world` named st.select_named, once it is there (for pictures and tests)
+    void select_named(mut GLT::editor::state& st, mut std::ecs::world& world);
+
     // The session the editor edits: the open prefab's in prefab mode, else the primary one (the world)
     GLT::game::session_id edited_session(GLT::editor::state& st, GLT::game::session_manager& sessions);
 

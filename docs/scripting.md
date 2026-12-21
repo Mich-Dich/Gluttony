@@ -57,23 +57,32 @@ Fields:
 
 ## Script graphs
 
-Script graphs (`.gscript`, visual scripting: `docs/roadmap/visual_scripting.md`) run on entities with a `script_graph`
-component. While a graph is edited it is interpreted; the editor also writes it as Edax into `code/src/graph/` (before
+Script graphs (`.gscript`, visual scripting: `docs/roadmap/visual_scripting.md`) are scripts like the game code's
+classes: an entry of the entity's Scripts component names the graph file (its content path) and carries its parameter
+values, and an entity can run several graphs and classes, in the list's order. Older saves' separate script graph
+component is taken into the Scripts list when they load. While a graph is edited it is interpreted; the editor also writes it as Edax into `code/src/graph/` (before
 every build and when the graph is saved), and once the game code is built the engine runs that code for as long as the
 graph's file is the text it was written from. Those files start with "// Written by the editor from the script graph"
 and are written again every time: change the graph, not them.
 
 The events: **On start** (once), **On update** (every pass, its seconds), **On physics step** (before every fixed step
-of the physics, its seconds: forces pushed there act all through the step) and **On input action** (below). Besides
-the flow nodes, the nodes work on entities (Self, Find child, Find entity: the first of the world with a name, Spawn prefab: an
-instance of a prefab where a marker entity is or at a position, Get position, Set position, Get axes: an entity's own
-x, y and z in the world), meshes (Set procedural mesh: a recipe and its parameters' values; Get procedural mesh: an
-entity's recipe, whether its mesh is built, the value it sets for a parameter), physics (Set rigid body, Add force at a
-point or the center of mass in the world's or the entity's axes, Add torque, Get velocity, Water depth at a point,
-Float on water: the entity floats as a box of sensors), the camera (Orbit camera: the player-orbited camera booms below
-an entity, turned by a look action and zoomed by the wheel) and sound (Play sound). Inside On physics step the physics
-nodes read the bodies as they are before the step; elsewhere they read them as the last pass left them and a force
-pushes during the next step only.
+of the physics, its seconds: forces pushed there act all through the step) and **On input action** (below). Besides the
+flow nodes (a variable node is typed: its variable's name and type), the nodes work on entities (Self, Find child, Find
+entity: the first of the world with a name, Spawn prefab: an instance of a prefab where a marker entity is or at a
+position, Get position, Set position, Get rotation, Set rotation: degrees around x, y and z in the world, Get axes: an
+entity's own x, y and z in the world), on any component the Inspector shows (Get component: whether the entity has it
+and each field; Set component, Add component, Remove component: each field a setting of its type, as the Inspector shows
+it, left as it is when nothing is given; a component that holds parameter values, a Procedural mesh or a Script graph,
+takes the parameters of its recipe or graph as further settings), meshes (Get procedural mesh: an entity's recipe,
+whether its mesh is built, the value it sets for a parameter), physics (Add force at a point or the center of mass in
+the world's or the entity's axes, Add torque, Get velocity, Water depth at a point, Float on water: the entity floats as
+a box of sensors) and sound (Play sound). Inside On physics step the physics nodes read the bodies as they are before
+the step; elsewhere they read them as the last pass left them and a force pushes during the next step only.
+
+A camera boom (the Camera boom component) is an offset with a lag: its transform is the pivot and where the arm points,
+its children hang from the end of the arm (`length` along its +z), so a camera under it with a zero transform looks back
+at the pivot. A script swings it with Set rotation and changes its arm with Set component (see Storm Keeper's
+player.gscript); selected in the editor it shows its arm and a cross at each end.
 
 ## Input
 

@@ -16,6 +16,7 @@ import audio::sound;
 import prefab::prefab;
 import input::runtime;
 import game::session;
+import inspect::registry;
 
 
 
@@ -30,9 +31,14 @@ i32 main() {
 
     // a boat script: on start the hull gets its procedural mesh, its length from a parameter and its width linked from
     // a formula; every pass a counter goes up and the boat moves along x
-    std::str text = "// The boat\nscript {\n}\nparameter length {\n    type = f32;\n    value = 8;\n}\nvariable passes {\n    type = u32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 find_child at (0, 160) {\n    name = hull;\n}\nnode 3 set_procedural_mesh at (260, 0) {\n    recipe = boat/boat.gpgraph;\n    collision = recipe;\n    length = $length;\n    kind = \"motor_yacht\";\n}\nnode 4 formula at (0, 300) {\n    formula = $length / 3;\n}\nnode 5 on_update at (0, 500) {\n}\nnode 6 set_variable at (260, 500) {\n    name = passes;\n    value = $passes + 1;\n}\nnode 7 get_position at (260, 640) {\n}\nnode 8 formula at (500, 640) {\n    formula = $a + (1, 0, 0);\n}\nnode 9 set_position at (520, 500) {\n}\nstep 1 -> 3;\nstep 5 -> 6;\nstep 6 -> 9;\nlink 2 -> 3.0;\nlink 4 -> 3.width;\nlink 7 -> 8.0;\nlink 8 -> 9.1;\n";
+    std::str text = "// The boat\nscript {\n}\nparameter length {\n    type = f32;\n    value = 8;\n}\nvariable passes {\n    type = u32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 find_child at (0, 160) {\n    name = hull;\n}\nnode 3 add_component at (260, 0) {\n    component = \"Procedural mesh\";\n    recipe = boat/boat.gpgraph;\n    when = live;\n    collision = recipe;\n    length = $length;\n    kind = \"motor_yacht\";\n}\nnode 4 formula at (0, 300) {\n    formula = $length / 3;\n}\nnode 5 on_update at (0, 500) {\n}\nnode 6 set_variable at (260, 500) {\n    name = passes;\n    value = $passes + 1;\n}\nnode 7 get_position at (260, 640) {\n}\nnode 8 formula at (500, 640) {\n    formula = $a + (1, 0, 0);\n}\nnode 9 set_position at (520, 500) {\n}\nstep 1 -> 3;\nstep 5 -> 6;\nstep 6 -> 9;\nlink 2 -> 3.0;\nlink 4 -> 3.width;\nlink 7 -> 8.0;\nlink 8 -> 9.1;\n";
     GLT::graph::document doc = GLT::graph::read_document(text).expect("the script reads");
-    GLT::graph::library lib = GLT::script::script_library();
+    // the component types the component nodes reach (the Inspector's)
+    mut GLT::inspect::registry inspectors = GLT::inspect::registry::make();
+    GLT::inspect::register_component<GLT::procmesh::procedural_mesh>(mut inspectors);
+    GLT::inspect::register_component<GLT::physics::rigid_body>(mut inspectors);
+    GLT::inspect::register_component<GLT::render::camera_boom>(mut inspectors);
+    GLT::graph::library lib = GLT::script::script_library_of(inspectors);
     std::darray<GLT::graph::finding> found = GLT::graph::check(doc, lib);
     for (GLT::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
     run_time check (found.is_empty()) else "a good script graph has no findings";
@@ -49,11 +55,12 @@ i32 main() {
     GLT::procmesh::register_components(mut world);
     GLT::script::register_script_graphs(mut world);
     std::ecs::entity boat = world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("boat") },
-        GLT::script::script_graph{ .graph = std::string::from("boat.gscript"),
-            .values = std::darray<GLT::graph::setting>::from([GLT::graph::setting{ .name = std::string::from("length"), .text = std::string::from("12") }]) });
+        GLT::script::running_graph("boat.gscript",
+            std::darray<GLT::graph::setting>::from([GLT::graph::setting{ .name = std::string::from("length"), .text = std::string::from("12") }])));
     std::ecs::entity hull = world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("hull") });
     world.set_parent(hull, boat);
     world.update();
+    GLT::script::share_components(mut world, inspectors);
 
     // the editor's world doesn't run them
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, false);
@@ -78,14 +85,14 @@ i32 main() {
     std::ecs::filter since = std::ecs::filter::make().changed<GLT::procmesh::procedural_mesh>();
     world.each(since, [mut &changed](std::ecs::entity e, GLT::procmesh::procedural_mesh& m) { changed = true; });
     run_time check (!changed && tick > 0) else "the same mesh isn't set again";
-    GLT::graph::value passes = world.resource<GLT::script::graph_files>().runs.get(boat).expect("its run").flow.variables.get(std::string::from("passes")).expect("there").clone();
+    GLT::graph::value passes = world.resource<GLT::script::graph_files>().runs.get(boat).expect("its run")[0].flow.variables.get(std::string::from("passes")).expect("there").clone();
     run_time check (passes.numbers[0] == 2.0) else "its variable lives between passes";
 
     // a broken graph says where, and the entity stops running it
     _ = std::filesystem::write_text(folder / "boat.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 set_position at (0, 0) {\n}\nnode 3 teleport at (0, 0) {\n}\nstep 1 -> 2;\n");
     std::thread::sleep(std::time::duration::milliseconds(20));
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
-    std::string problem = world.resource<GLT::script::graph_files>().runs.get(boat).expect("its run").problem.clone();
+    std::string problem = world.resource<GLT::script::graph_files>().runs.get(boat).expect("its run")[0].problem.clone();
     run_time check (problem.as_str().contains("teleport")) else f"the problem names the node ({problem.as_str()})";
 
     // stopped: the runs end
@@ -96,13 +103,32 @@ i32 main() {
 
     // reroutes on the step line and on a link, and a value linked into a part of a setting
     _ = std::filesystem::write_text(folder / "parts.gscript", "variable v {\n    type = vec3<f32>;\n    value = (0, 0, 0);\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 reroute at (100, 0) {\n}\nnode 3 value at (0, 100) {\n    value = (1, 2, 3);\n}\nnode 4 formula at (0, 200) {\n    formula = 5;\n}\nnode 5 reroute at (100, 200) {\n}\nnode 6 set_variable at (200, 0) {\n    name = v;\n}\nstep 1 -> 2;\nstep 2 -> 6;\nlink 4 -> 5.0;\nlink 5 -> 3.value.y;\nlink 3 -> 6.0;\n");
-    std::ecs::entity parts = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("parts.gscript") });
+    std::ecs::entity parts = world.spawn(GLT::render::transform{}, GLT::script::running_graph("parts.gscript", std::darray<GLT::graph::setting>{}));
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
-    GLT::script::script_graph_state ran = world.resource<GLT::script::graph_files>().runs.get(parts).expect("its run").clone();
+    GLT::script::script_graph_state ran = world.resource<GLT::script::graph_files>().runs.get(parts).expect("its run")[0].clone();
     GLT::graph::value v = ran.flow.variables.get(std::string::from("v")).expect("there").clone();
     run_time check (ran.problem.is_empty() && v.numbers[0] == 1.0 && v.numbers[1] == 5.0 && v.numbers[2] == 3.0)
         else f"reroutes pass on, a part takes its value ({ran.problem.as_str()} {v.numbers[1]})";
-    GLT::graph::library script_lib = GLT::script::script_library();
+    // two graphs on one entity, each with its own variables, and an old save's script graph component taken in as
+    // a third entry of its scripts
+    _ = std::filesystem::write_text(folder / "count.gscript", "variable n {\n    type = f32;\n    value = 0;\n}\nnode 1 on_update at (0, 0) {\n}\nnode 2 formula at (0, 100) {\n    formula = $n + 1;\n}\nnode 3 set_variable at (300, 0) {\n    variable = \"n\";\n}\nstep 1 -> 3;\nlink 2 -> 3.0;\n");
+    mut GLT::script::scripts both = GLT::script::running_graph("parts.gscript", std::darray<GLT::graph::setting>{});
+    both.list.push(GLT::script::attached{ .name = std::string::from("count.gscript") });
+    std::ecs::entity pair = world.spawn(GLT::render::transform{}, move both,
+        GLT::script::old_script_graph{ .graph = std::string::from("count.gscript") });
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    run_time check (!world.has<GLT::script::old_script_graph>(pair) && world.get<GLT::script::scripts>(pair).list.length() == 2)
+        else "the old component taken in (the same graph not twice)";
+    std::darray<GLT::script::script_graph_state> pair_runs = world.resource<GLT::script::graph_files>().runs.get(pair).expect("its runs").clone();
+    run_time check (pair_runs.length() == 2 && pair_runs[0].graph.as_str() == "parts.gscript" && pair_runs[1].graph.as_str() == "count.gscript")
+        else "both graphs run, in the list's order";
+    run_time check (pair_runs[1].flow.variables.get(std::string::from("n")).expect("there").numbers[0] == 2.0) else "the second keeps its own variables";
+    world.get_mut<GLT::script::scripts>(pair).list[1].enabled = false;
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    run_time check (world.resource<GLT::script::graph_files>().runs.get(pair).expect("its runs").length() == 1) else "a switched off graph stops";
+
+    GLT::graph::library script_lib = GLT::script::script_library_of(inspectors);
     run_time check (script_lib.parts_of("vec3<f32>").length() == 3 && script_lib.parts_of("f32").is_empty()) else "a vector's parts";
 
     // what set_procedural_mesh takes: a graph recipe's parameters, an Edax recipe's values while its code isn't loaded
@@ -120,7 +146,7 @@ i32 main() {
 
     // the physics, camera, sound and mesh nodes: a body set, a sound asked for, the axes and a recipe's value read; without
     // a physics plugin the pushes do nothing; while the game runs the physics step hook is there
-    _ = std::filesystem::write_text(folder / "ship.gscript", "variable x {\n    type = vec3<f32>;\n    value = (0, 0, 0);\n}\nvariable recipe_value {\n    type = f32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 set_rigid_body at (200, 0) {\n    mass = 1200;\n    angular_damping = 0.3;\n    center_of_mass = (0, -0.5, 0);\n}\nnode 3 play_sound at (400, 0) {\n    sound = \"sound/horn.gsound\";\n    volume = 0.5;\n}\nnode 4 add_force at (600, 0) {\n    force = (100, 0, 0);\n    at = (1, 0, 0);\n    space = entity;\n}\nnode 5 set_variable at (800, 0) {\n    name = x;\n}\nnode 6 get_axes at (800, 200) {\n}\nnode 7 set_variable at (1000, 0) {\n    name = recipe_value;\n}\nnode 8 get_procedural_mesh at (1000, 200) {\n    parameter = length;\n}\nnode 9 on_physics_step at (0, 400) {\n}\nnode 10 float_on_water at (200, 400) {\n}\nnode 11 water_depth at (200, 600) {\n}\nnode 12 get_velocity at (200, 700) {\n}\nnode 13 orbit_camera at (400, 400) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 7;\nstep 9 -> 10;\nstep 10 -> 13;\nlink 6.0 -> 5.0;\nlink 8.2 -> 7.0;\nlink 12.3 -> 13.zoom;\n");
+    _ = std::filesystem::write_text(folder / "ship.gscript", "variable x {\n    type = vec3<f32>;\n    value = (0, 0, 0);\n}\nvariable recipe_value {\n    type = f32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 add_component at (200, 0) {\n    component = \"Rigid body\";\n    mass = 1200;\n    angular_damping = 0.3;\n    center_of_mass_offset = (0, -0.5, 0);\n}\nnode 3 play_sound at (400, 0) {\n    sound = \"sound/horn.gsound\";\n    volume = 0.5;\n}\nnode 4 add_force at (600, 0) {\n    force = (100, 0, 0);\n    at = (1, 0, 0);\n    space = entity;\n}\nnode 5 set_variable at (800, 0) {\n    name = x;\n}\nnode 6 get_axes at (800, 200) {\n}\nnode 7 set_variable at (1000, 0) {\n    name = recipe_value;\n}\nnode 8 get_procedural_mesh at (1000, 200) {\n    parameter = length;\n}\nnode 9 on_physics_step at (0, 400) {\n}\nnode 10 float_on_water at (200, 400) {\n}\nnode 11 water_depth at (200, 600) {\n}\nnode 12 get_velocity at (200, 700) {\n}\nnode 13 set_component at (400, 400) {\n    component = \"Rigid body\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 7;\nstep 9 -> 10;\nstep 10 -> 13;\nlink 6.0 -> 5.0;\nlink 8.2 -> 7.0;\nlink 12.3 -> 13.linear_damping;\n");
     GLT::graph::document ship_doc = GLT::graph::read_document(std::filesystem::read_text(folder / "ship.gscript").expect("written").as_str()).expect("it reads");
     std::darray<GLT::graph::finding> ship_found = GLT::graph::check(ship_doc, script_lib);
     for (GLT::graph::finding& f : ship_found) { std::println(f"ship finding at {f.node}: {f.message.as_str()}"); }
@@ -130,13 +156,13 @@ i32 main() {
         GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::zero(), std::math::quat::rotation_y(std::math::deg(90.0)), std::math::vec3::one()) },
         GLT::procmesh::procedural_mesh{ .recipe = std::string::from("boat/hull.gpgraph"),
             .overrides = std::darray<GLT::procmesh::recipe_value>::from([GLT::procmesh::recipe_value{ .name = std::string::from("length"), .text = std::string::from("12") }]) },
-        GLT::script::script_graph{ .graph = std::string::from("ship.gscript") });
+        GLT::script::running_graph("ship.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
-    GLT::script::script_graph_state sailed = world.resource<GLT::script::graph_files>().runs.get(ship).expect("its run").clone();
+    GLT::script::script_graph_state sailed = world.resource<GLT::script::graph_files>().runs.get(ship).expect("its run")[0].clone();
     run_time check (sailed.problem.is_empty()) else f"the ship's graph runs ({sailed.problem.as_str()})";
     GLT::physics::rigid_body body = world.get<GLT::physics::rigid_body>(ship).clone();
-    run_time check (body.mass == 1200.0 && body.angular_damping == 0.3 && body.center_of_mass_offset.y == -0.5) else "set_rigid_body";
+    run_time check (body.mass == 1200.0 && body.angular_damping == 0.3 && body.center_of_mass_offset.y == -0.5) else "add_component: a rigid body with the fields given";
     run_time check (world.resource<GLT::script::graph_sounds>().sounds.length() == 1
         && world.resource<GLT::script::graph_sounds>().sounds[0].volume == 0.5) else "play_sound asks for its sound";
     mut std::event::router events = std::event::router::make();
@@ -150,14 +176,14 @@ i32 main() {
     run_time check (world.has_resource<GLT::physics::step_hooks>()) else "the physics step hook is added while the game runs";
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, false);
     run_time check (!world.resource<GLT::script::graph_files>().hooked) else "and taken away when it stops";
-    // the settings come from annotated structs (graph::settings_of): types, defaults, bounds, choices, assets
-    GLT::graph::node_kind body_kind = script_lib.find("set_rigid_body").expect("there").clone();
+    // a component node's settings are its component's fields by reflection: types, bounds, units, choices, each empty
+    GLT::graph::node_kind body_kind = script_lib.kind_of(ship_doc, 2).expect("there");
     GLT::graph::setting_spec mass_spec = body_kind.setting_named("mass").expect("there").clone();
-    run_time check (mass_spec.value_type.as_str() == "f32" && mass_spec.text.as_str() == "0" && mass_spec.max == 100000.0
+    run_time check (mass_spec.value_type.as_str() == "f32" && mass_spec.text.as_str() == "0" && body_kind.setting_named("linear_damping").expect("there").max == 1.0
         && mass_spec.unit.as_str() == "kg") else f"a number with its bounds and unit ({mass_spec.value_type.as_str()} {mass_spec.text.as_str()})";
     GLT::graph::setting_spec motion_spec = body_kind.setting_named("motion").expect("there").clone();
-    run_time check (motion_spec.value_type.as_str() == "string" && motion_spec.text.as_str() == "dynamic" && motion_spec.choices.length() == 3)
-        else "an enum: its alternatives as choices, its default by name";
+    run_time check (motion_spec.value_type.as_str() == "string" && motion_spec.choices.length() == 3) else "an enum: its alternatives as choices";
+    run_time check (body_kind.title.as_str() == "Add Rigid body") else f"titled with its component ({body_kind.title.as_str()})";
     GLT::graph::setting_spec at_spec = script_lib.find("add_force").expect("there").setting_named("at").expect("there").clone();
     run_time check (at_spec.value_type.as_str() == "vec3<f32>" && at_spec.text.is_empty()) else "an optional vector starts empty";
     GLT::graph::setting_spec sound_spec = script_lib.find("play_sound").expect("there").setting_named("sound").expect("there").clone();
@@ -168,10 +194,10 @@ i32 main() {
     _ = std::filesystem::write_text(folder / "spawn.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 find_entity at (300, 160) {\n    name = \"Player start\";\n}\nnode 3 spawn_prefab at (300, 0) {\n    prefab = \"player/player.gprefab\";\n    name = \"Player\";\n}\nnode 4 possess at (600, 0) {\n    player = 0;\n}\nstep 1 -> 3;\nstep 3 -> 4;\nlink 2.0 -> 3.0;\nlink 3.0 -> 4.0;\n");
     std::ecs::entity marker = world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 0.0, -3.0)) },
         GLT::world::name{ .text = std::string::from("Player start") });
-    std::ecs::entity spawner = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("spawn.gscript") });
+    std::ecs::entity spawner = world.spawn(GLT::render::transform{}, GLT::script::running_graph("spawn.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
-    run_time check (world.resource<GLT::script::graph_files>().runs.get(spawner).expect("its run").problem.is_empty()) else "the spawn graph runs";
+    run_time check (world.resource<GLT::script::graph_files>().runs.get(spawner).expect("its run")[0].problem.is_empty()) else "the spawn graph runs";
     mut std::ecs::entity spawned = std::ecs::entity::null();
     world.each([mut &spawned](std::ecs::entity e, GLT::world::name& n) { if (n.text.as_str() == "Player") { spawned = e; } });
     run_time check (world.alive(spawned) && world.get<GLT::prefab::instance>(spawned).prefab.path() == "player/player.gprefab") else "an instance of the prefab";
@@ -190,19 +216,26 @@ i32 main() {
     // (the problems of the graphs above were shown on the screen too: not counted below)
     if (world.has_resource<GLT::script::screen_messages>()) { world.resource_mut<GLT::script::screen_messages>().lines.clear(); }
 
-    // a chase camera under the possessed entity: its player sees through it, before the spectator camera
-    std::ecs::entity spectator = world.spawn(GLT::render::transform{}, GLT::render::camera{ .active = true, .order = -3 });
-    _ = std::filesystem::write_text(folder / "chase.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 add_chase_camera at (300, 0) {\n    length = 20;\n    yaw = -90;\n}\nnode 3 print at (600, 0) {\n    text = \"aboard\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\n");
-    world.add(spawned, GLT::script::script_graph{ .graph = std::string::from("chase.gscript") });
+    // the component and rotation nodes: a boom added with its length, read back, the entity turned and its turn read
+    _ = std::filesystem::write_text(folder / "parts2.gscript", "variable arm {\n    type = f32;\n    value = 0;\n}\nvariable turned {\n    type = vec3<f32>;\n    value = (0, 0, 0);\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 add_component at (300, 0) {\n    component = \"Camera boom\";\n    length = 20;\n}\nnode 3 get_component at (300, 200) {\n    component = \"Camera boom\";\n}\nnode 4 set_variable at (600, 0) {\n    variable = \"arm\";\n}\nnode 5 set_rotation at (900, 0) {\n}\nnode 6 value at (900, 200) {\n    value = (0, 90, 0);\n}\nnode 7 get_rotation at (1200, 200) {\n}\nnode 8 set_variable at (1200, 0) {\n    variable = \"turned\";\n}\nnode 9 print at (1500, 0) {\n    text = \"aboard\";\n}\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 5;\nstep 5 -> 8;\nstep 8 -> 9;\nlink 3.1 -> 4.0;\nlink 6 -> 5.1;\nlink 7 -> 8.0;\n");
+    GLT::graph::document parts_doc = GLT::graph::read_document(std::filesystem::read_text(folder / "parts2.gscript").expect("written").as_str()).expect("it reads");
+    std::darray<GLT::graph::finding> parts_found = GLT::graph::check(parts_doc, script_lib);
+    for (GLT::graph::finding& f : parts_found) { std::println(f"parts finding at {f.node}: {f.message.as_str()}"); }
+    run_time check (parts_found.is_empty()) else "the component and rotation nodes check";
+    GLT::graph::node_kind arm_kind = script_lib.kind_of(parts_doc, 4).expect("there");
+    run_time check (arm_kind.title.as_str() == "Set arm" && arm_kind.inputs[0].value_type.as_str() == "f32") else f"a variable node of its variable's type ({arm_kind.title.as_str()})";
+    run_time check (script_lib.kind_of(parts_doc, 3).expect("there").outputs[1].value_type.as_str() == "f32") else "get_component gives each field typed";
+    world.add(spawned, GLT::script::running_graph("parts2.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
+    GLT::script::share_components(mut world, inspectors);
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
-    mut std::ecs::entity eye = std::ecs::entity::null();
-    world.each([mut &eye](std::ecs::entity e, GLT::world::name& n) { if (n.text.as_str() == "Chase camera") { eye = e; } });
-    run_time check (world.alive(eye) && world.get<GLT::render::camera>(eye).active && world.get<GLT::render::camera>(eye).order < -3)
-        else "the chase camera takes the view";
-    std::ecs::entity boom = world.parent_of(eye).expect("a boom");
-    run_time check (world.get<GLT::render::camera_boom>(boom).length == 20.0 && world.parent_of(boom).expect("a parent") == spawned) else "the boom under the entity";
-    run_time check (world.get<GLT::render::camera>(spectator).active) else "the other camera stays (another player's)";
+    GLT::script::script_graph_state turned_run = world.resource<GLT::script::graph_files>().runs.get(spawned).expect("its run")[0].clone();
+    run_time check (turned_run.problem.is_empty()) else f"it runs ({turned_run.problem.as_str()})";
+    run_time check (world.get<GLT::render::camera_boom>(spawned).length == 20.0) else "add_component: the boom with its length";
+    run_time check (turned_run.flow.variables.get(std::string::from("arm")).expect("there").numbers[0] == 20.0) else "get_component: its length read back";
+    GLT::graph::value turn = turned_run.flow.variables.get(std::string::from("turned")).expect("there").clone();
+    run_time check ((turn.numbers[1] - 90.0).abs() < 0.01 && turn.numbers[0].abs() < 0.01) else f"set and get rotation ({turn.numbers[0]}, {turn.numbers[1]})";
+    run_time check ((world.get<GLT::render::transform>(spawned).world.c3.x - 5.0).abs() < 0.001) else "turned where it is";
     GLT::script::screen_messages& printed = world.resource<GLT::script::screen_messages>();
     run_time check (printed.lines.length() == 1 && printed.lines[0].text.as_str() == "aboard") else "print shows the line";
     for (usize i : 0..500) { GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true); }
@@ -212,7 +245,7 @@ i32 main() {
     world.set_resource(GLT::game::session_clock{});
     std::str spawn_once = "variable passes {\n    type = u32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 spawn_prefab at (300, 0) {\n    prefab = \"player/player.gprefab\";\n    name = \"Ship\";\n}\nnode 3 on_update at (0, 200) {\n}\nnode 4 set_variable at (300, 200) {\n    name = passes;\n    value = $passes + 1;\n}\nstep 1 -> 2;\nstep 3 -> 4;\n";
     _ = std::filesystem::write_text(folder / "once.gscript", spawn_once);
-    std::ecs::entity once = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("once.gscript") });
+    std::ecs::entity once = world.spawn(GLT::render::transform{}, GLT::script::running_graph("once.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
     world.resource_mut<GLT::game::session_clock>().paused = true;
@@ -223,16 +256,27 @@ i32 main() {
     with_code.add_graph(GLT::script::graph_code{ .path = std::string::from("once.gscript"), .key = GLT::script::graph_text_key(spawn_once),
         .run = idle_run });
     GLT::script::run_script_graphs(mut world, folder.clone(), with_code, 0.016, true);
-    GLT::graph::value once_passes = world.resource<GLT::script::graph_files>().runs.get(once).expect("its run").flow.variables.get(std::string::from("passes")).expect("there").clone();
+    GLT::graph::value once_passes = world.resource<GLT::script::graph_files>().runs.get(once).expect("its run")[0].flow.variables.get(std::string::from("passes")).expect("there").clone();
     run_time check (once_passes.numbers[0] == 2.0) else "its variables kept: it went on, not started again";
     mut usize ships = 0;
     world.each([mut &ships](std::ecs::entity e, GLT::world::name& n) { if (n.text.as_str() == "Ship") { ships += 1; } });
     run_time check (ships == 1) else "one ship: a pause or compiled code coming doesn't run on_start again";
+    // the game code unloaded while it runs: the run lets go of the compiled code at once (the physics step runs its
+    // lines before run_script_graphs comes again), and takes it back when it is there again
+    run_time check (world.resource<GLT::script::graph_files>().runs.get(once).expect("its run")[0].code.is_some()) else "it runs compiled";
+    usize let_go = GLT::script::release_graph_code(mut world, [](std::raw_ptr<u8> code) { return true; });
+    run_time check (let_go == 1 && world.resource<GLT::script::graph_files>().runs.get(once).expect("its run")[0].code.is_none())
+        else "unloaded code is let go of";
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    GLT::script::run_script_graphs(mut world, folder.clone(), with_code, 0.016, true);
+    run_time check (world.resource<GLT::script::graph_files>().runs.get(once).expect("its run")[0].code.is_some()) else "and taken back";
+    GLT::graph::value later_passes = world.resource<GLT::script::graph_files>().runs.get(once).expect("its run")[0].flow.variables.get(std::string::from("passes")).expect("there").clone();
+    run_time check (later_passes.numbers[0] == 3.0) else "its variables kept through the unload (one more interpreted pass)";
 
     // a player that takes an entity no camera ever comes under is told so (once), on the screen and in the log
     std::ecs::entity blind = world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("Blind boat") });
     _ = std::filesystem::write_text(folder / "blind.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 possess at (300, 0) {\n    player = 1;\n}\nstep 1 -> 2;\n");
-    world.add(blind, GLT::script::script_graph{ .graph = std::string::from("blind.gscript") });
+    world.add(blind, GLT::script::running_graph("blind.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
     for (usize i : 0..30) { GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true); }
     run_time check (world.resource<GLT::script::screen_messages>().lines.is_empty()) else "not told before view_wait";

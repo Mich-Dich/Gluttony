@@ -775,21 +775,12 @@ namespace forward_plus {
                 });
             }
 
-            // the active camera with the lowest order; none: looking down -z from (0, 0, 5)
-            mut std::option<GLT::render::camera> best = std::none;
-            mut std::option<std::ecs::entity> chosen = std::none;
-            ctx.world.each([mut &best, mut &chosen](std::ecs::entity e, GLT::render::camera& c,
-                GLT::render::transform& t) {
-                if (!c.active) { return; }
-                bool better = match (best) {
-                    std::some(b) => c.order < b.order,
-                    std::none => true,
-                };
-                if (better) {
-                    best = std::some(c);
-                    chosen = std::some(e);
-                }
-            });
+            // the view's camera (render::view_camera); none: looking down -z from (0, 0, 5)
+            std::option<std::ecs::entity> chosen = GLT::render::view_camera(mut ctx.world);
+            std::option<GLT::render::camera> best = match (chosen) {
+                std::some(e) => std::some(ctx.world.get<GLT::render::camera>(e)),
+                std::none => std::none,
+            };
             view_camera = best.value_or(GLT::render::camera{});
             camera_post = match (chosen) {
                 std::some(e) => match (ctx.world.find<GLT::render::post_process>(e)) {
@@ -976,19 +967,8 @@ namespace forward_plus {
         std::darray<std::ecs::entity>                           warned = default;               // geometries it can't draw, told once
 
 
-        // The active camera with the lowest order
-        std::option<std::ecs::entity> chosen_camera(mut GLT::api::extract_context& ctx) {
-
-            mut std::option<std::ecs::entity> chosen = std::none;
-            mut i32 order = 0;
-            ctx.world.each([mut &chosen, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
-                if (c.active && (chosen.is_none() || c.order < order)) {
-                    chosen = std::some(e);
-                    order = c.order;
-                }
-            });
-            return chosen;
-        }
+        // The view's camera (render::view_camera)
+        std::option<std::ecs::entity> chosen_camera(mut GLT::api::extract_context& ctx) { return GLT::render::view_camera(mut ctx.world); }
 
 
         // The session's particles (GLT::render::particle_state of the emitters) relative to the eye of `space`, as they

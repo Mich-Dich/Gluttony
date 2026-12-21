@@ -212,6 +212,16 @@ namespace GLT::api {
         std::windowing::size requested();
 
 
+        // Host: whether it shows the image now (false: the view is hidden, a tab behind another; the render system then
+        // neither extracts nor draws for it, unless a material preview is asked for). Shown when made
+        void set_shown(bool on);
+
+        bool is_shown();
+
+        // Whether a material preview is asked for and not taken yet
+        bool preview_asked();
+
+
         // Renderer: the views it can draw ("Lit", "Light complexity", ...), the first being the normal one. Host: which
         // one to draw (an index into views(), 0 when out of range)
         void offer_views(std::span<std::str> names);

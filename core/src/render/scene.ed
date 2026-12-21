@@ -102,6 +102,29 @@ namespace GLT::render {
         return (cast::truncate<u32>(exponent) << 27) | (bm << 18) | (gm << 9) | rm;
     }
 
+    std::option<std::ecs::entity> view_camera(mut std::ecs::world& world) {
+
+        if (world.has_resource<GLT::render::view_override>()) {
+            std::ecs::entity chosen = world.resource<GLT::render::view_override>().camera;
+            if (world.alive(chosen) && world.has<GLT::render::camera>(chosen) && world.has<GLT::render::transform>(chosen)) { return std::some(chosen); }
+        }
+        mut std::option<std::ecs::entity> best = std::none;
+        mut i32 order = 0;
+        world.each([mut &best, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
+            if (!c.active) { return; }
+            bool better = match (best) {
+                std::some(b) => c.order < order || (c.order == order && e.index < b.index),
+                std::none => true,
+            };
+            if (better) {
+                best = std::some(e);
+                order = c.order;
+            }
+        });
+        return best;
+    }
+
+
     void register_components(mut std::ecs::world& world) {
 
         world.register_component<GLT::render::geometry>();

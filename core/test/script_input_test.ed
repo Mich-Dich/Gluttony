@@ -33,7 +33,7 @@ GLT::input::frame_input keys_down(std::span<std::static_str> keys) {
 
 f64 variable(std::ecs::world& world, std::ecs::entity e, std::str name) {
 
-    return world.resource<GLT::script::graph_files>().runs.get(e).expect("its run").flow.variables.get(std::string::from(name)).expect("there").numbers[0];
+    return world.resource<GLT::script::graph_files>().runs.get(e).expect("its run")[0].flow.variables.get(std::string::from(name)).expect("there").numbers[0];
 }
 
 
@@ -61,7 +61,7 @@ i32 main() {
     world.register_component<GLT::input::possessed>();
     world.set_resource(GLT::input::players::make());
     GLT::script::registry no_code = GLT::script::registry::make();
-    std::ecs::entity player = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("player.gscript") });
+    std::ecs::entity player = world.spawn(GLT::render::transform{}, GLT::script::running_graph("player.gscript", std::darray<GLT::graph::setting>{}));
     world.update();
 
     // a pass as a session has it: the input fed, the actions worked out, then the graphs
@@ -81,7 +81,7 @@ i32 main() {
         }
         world.resource_mut<GLT::input::players>().clear_input();
     }
-    std::string problem = world.resource<GLT::script::graph_files>().runs.get(player).expect("its run").problem.clone();
+    std::string problem = world.resource<GLT::script::graph_files>().runs.get(player).expect("its run")[0].problem.clone();
     run_time check (problem.is_empty()) else f"it runs ({problem.as_str()})";
     // held from the second pass to the fifth: started at once, triggered from 0.3 s on (two passes), completed after
     run_time check (variable(world, player, "starts") == 1.0) else f"started once ({variable(world, player, "starts")})";

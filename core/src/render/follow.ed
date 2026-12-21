@@ -52,116 +52,119 @@ namespace GLT::render {
     }
 
 
-    // The parent's transform times the follower's local place, written when it changed; a transform someone else moved
-    // takes a new local place instead
-    private void place_follower(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 parent) {
+    // Keeps `e`'s local and world together on the parent place `parent`: a world someone changed gives the local that
+    // puts it there, else its local (changed, or a parent that moved) the world
+    private void place_child(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 parent) {
 
-        if (!world.has<GLT::render::transform>(e)) { return; }
-        std::math::mat4x3 now = world.get<GLT::render::transform>(e).world;
-        match (world.find<GLT::render::follow_state>(e)) {
-            std::some(s) => {
-                if (s.written != now) {
-                    // moved by someone else: it hangs there from now on
-                    world.get_mut<GLT::render::follow_parent>(e).local = std::math::inverse(parent) * now;
-                    world.get_mut<GLT::render::follow_state>(e).written = now;
-                    return;
-                }
-            },
-            std::none => {},
+        GLT::render::transform t = world.get<GLT::render::transform>(e);
+        mut std::math::mat4x3 local = t.local;
+        mut std::math::mat4x3 placed = t.world;
+        if (GLT::render::world_counts(world, e, t)) { local = std::math::inverse(parent) * t.world; }
+        else { placed = parent * t.local; }
+        if (!(local == t.local) || !(placed == t.world)) {
+            mut GLT::render::transform& w = world.get_mut<GLT::render::transform>(e);
+            w.local = local;
+            w.world = placed;
         }
-        std::math::mat4x3 wanted = parent * world.get<GLT::render::follow_parent>(e).local;
-        if (now != wanted) { world.get_mut<GLT::render::transform>(e).world = wanted; }
-        if (world.has<GLT::render::follow_state>(e)) { world.get_mut_unmarked<GLT::render::follow_state>(e).written = wanted; }
-        else { world.add(e, GLT::render::follow_state{ .written = wanted }); }
+        GLT::render::remember(mut world, e, placed, local);
     }
 
 
-    // The pitch a user-turned boom looks down from: its own plus the player's, between its limits
-    private f32 orbit_pitch_of(GLT::render::camera_boom& b, f32 added) {
+    // Whether `e`'s world is what counts for its place (else its local): the one of the two that changed since the last
+    // pass, the world when both did unless it was cleared (a whole transform written with only a world, or only a
+    // local); on a first sight the world when only it was given (an old save, made where it should be), else the local
+    // (an untouched child sits on its parent)
+    private bool world_counts(std::ecs::world& world, std::ecs::entity e, GLT::render::transform t) {
 
-        f32 low = cast<f32>(b.min_pitch);
-        f32 high = cast<f32>(b.max_pitch).max(low);
-        return (cast<f32>(b.pitch) + added).max(low).min(high);
+        std::math::mat4x3 none = std::math::mat4x3::identity();
+        return match (world.find<GLT::render::follow_state>(e)) {
+            std::some(s) => {
+                bool new_world = !(t.world == s.world);
+                bool new_local = !(t.local == s.local);
+                if (new_world && new_local) { !(t.world == none) || t.local == none }
+                else { new_world }
+            },
+            std::none => t.local == none && !(t.world == none),
+        };
     }
 
 
-    // The length of a user-zoomed boom, between its limits
-    private f32 orbit_length_of(GLT::render::camera_boom& b, f32 zoom) {
+    // What update_hierarchy left `e`'s transform at
+    private void remember(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 placed, std::math::mat4x3 local) {
 
-        f32 high = b.max_length.max(b.min_length);
-        return (b.length * zoom).max(b.min_length).min(high);
+        if (world.has<GLT::render::follow_state>(e)) {
+            mut GLT::render::follow_state& s = world.get_mut_unmarked<GLT::render::follow_state>(e);
+            s.world = placed;
+            s.local = local;
+        } else {
+            world.add(e, GLT::render::follow_state{ .world = placed, .local = local });
+        }
     }
 
 
-    // Puts a boom's entity behind its parent's pivot, looking at it, lagging as its settings say
+    // Where a boom's parent holds it from: the parent's place, with keep_level only its heading (no pitch, roll or scale)
+    private std::math::mat4x3 boom_holder(GLT::render::camera_boom& b, std::math::mat4x3 parent) {
+
+        if (!b.keep_level) { return parent; }
+        return std::math::mat4x3::trs(parent.c3, std::math::quat::rotation_y(std::math::rad(GLT::render::heading_of(parent))),
+            std::math::vec3::one());
+    }
+
+
+    // Places a boom's entity where its parent holds it times its local place, lagging there as its settings say; a
+    // world someone else changed takes a new local place instead (the arm turned by a script or the gizmo)
     private void place_boom(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 parent, f32 seconds, bool snap) {
 
-        if (!world.has<GLT::render::transform>(e)) { return; }
         GLT::render::camera_boom b = world.get<GLT::render::camera_boom>(e);
+        std::math::mat4x3 holder = GLT::render::boom_holder(b, parent);
+        GLT::render::transform t = world.get<GLT::render::transform>(e);
+        mut std::math::mat4x3 local = t.local;
+        mut bool moved = false;
+        if (GLT::render::world_counts(world, e, t)) {
+            local = std::math::inverse(holder) * t.world;
+            // (moved by someone else, not a first sight: no lag to where it was put)
+            moved = world.has<GLT::render::follow_state>(e);
+        }
+        std::math::mat4x3 wanted = holder * local;
+        std::math::quat turned = GLT::render::rotation_of(wanted);
         mut GLT::render::camera_boom_state s = match (world.find<GLT::render::camera_boom_state>(e)) {
             std::some(found) => found,
             std::none => GLT::render::camera_boom_state{},
         };
-        std::math::vec3 pivot = std::math::transform_point(parent, b.pivot);
-        f32 heading = if (b.follow_yaw) { GLT::render::heading_of(parent) } else { 0.0 };
-        // the parent's pitch and roll: its rotation without the heading
-        std::math::quat tilt = if (b.keep_level) { std::math::quat::identity() } else {
-            std::math::normalize(std::math::conjugate(std::math::quat::rotation_y(std::math::rad(heading)))
-                * GLT::render::rotation_of(parent))
-        };
-        if (snap || !s.started) {
-            s.pivot = pivot;
-            s.heading = heading;
-            s.tilt = tilt;
+        if (snap || !s.started || moved) {
+            // (moved by someone else: where it is, not where it lagged to)
+            s.at = wanted.c3;
+            s.rotation = turned;
             s.started = true;
         } else {
             if (b.lag_position) {
                 f32 across = GLT::render::catch_up(b.position_lag, seconds);
                 f32 up = if (b.smooth_height) { GLT::render::catch_up(b.height_lag, seconds) } else { across };
-                s.pivot = std::math::vec3::make(s.pivot.x + (pivot.x - s.pivot.x) * across, s.pivot.y + (pivot.y - s.pivot.y) * up,
-                    s.pivot.z + (pivot.z - s.pivot.z) * across);
+                s.at = std::math::vec3::make(s.at.x + (wanted.c3.x - s.at.x) * across, s.at.y + (wanted.c3.y - s.at.y) * up,
+                    s.at.z + (wanted.c3.z - s.at.z) * across);
                 if (b.max_lag > 0.0) {
-                    std::math::vec3 behind = s.pivot - pivot;
+                    std::math::vec3 behind = s.at - wanted.c3;
                     f32 far = std::math::length(behind);
-                    if (far > b.max_lag) { s.pivot = pivot + behind * (b.max_lag / far); }
+                    if (far > b.max_lag) { s.at = wanted.c3 + behind * (b.max_lag / far); }
                 }
             } else {
-                s.pivot = pivot;
+                s.at = wanted.c3;
             }
             if (b.lag_rotation) {
-                f32 turn = GLT::render::catch_up(b.rotation_lag, seconds);
-                // the short way round
-                mut f32 delta = heading - s.heading;
-                while (delta > std::math::pi) { delta -= std::math::tau; }
-                while (delta < -std::math::pi) { delta += std::math::tau; }
-                s.heading += delta * turn;
-                s.tilt = std::math::nlerp(s.tilt, tilt, turn);
+                // (nlerp goes the short way round)
+                s.rotation = std::math::nlerp(s.rotation, turned, GLT::render::catch_up(b.rotation_lag, seconds));
             } else {
-                s.heading = heading;
-                s.tilt = tilt;
+                s.rotation = turned;
             }
         }
-        if (!b.user_orbit) {
-            s.orbit_yaw = 0.0;
-            s.orbit_pitch = 0.0;
-            s.zoom = 1.0;
-        } else if (!snap) {
-            s.idle += seconds;
-            if (b.return_delay > 0.0 && s.idle > b.return_delay) {
-                f32 back = GLT::render::catch_up(b.return_lag, seconds);
-                while (s.orbit_yaw > std::math::pi) { s.orbit_yaw -= std::math::tau; }
-                while (s.orbit_yaw < -std::math::pi) { s.orbit_yaw += std::math::tau; }
-                s.orbit_yaw -= s.orbit_yaw * back;
-                s.orbit_pitch -= s.orbit_pitch * back;
-            }
+        std::math::vec3 size = std::math::vec3::make(std::math::length(wanted.c0), std::math::length(wanted.c1), std::math::length(wanted.c2));
+        std::math::mat4x3 placed = std::math::mat4x3::trs(s.at, s.rotation, size);
+        if (!(t.world == placed) || !(t.local == local)) {
+            mut GLT::render::transform& w = world.get_mut<GLT::render::transform>(e);
+            w.world = placed;
+            w.local = local;
         }
-        f32 pitch = if (b.user_orbit) { GLT::render::orbit_pitch_of(b, s.orbit_pitch) } else { cast<f32>(b.pitch) };
-        f32 length = if (b.user_orbit) { GLT::render::orbit_length_of(b, s.zoom) } else { b.length };
-        std::math::quat turned = std::math::normalize(std::math::quat::rotation_y(std::math::rad(s.heading + s.orbit_yaw) + b.yaw)
-            * s.tilt * std::math::quat::rotation_x(std::math::rad(-pitch)));
-        std::math::vec3 at = s.pivot + turned * std::math::vec3::make(0.0, 0.0, length);
-        std::math::mat4x3 wanted = std::math::mat4x3::trs(at, turned, std::math::vec3::one());
-        if (!(world.get<GLT::render::transform>(e).world == wanted)) { world.get_mut<GLT::render::transform>(e).world = wanted; }
+        GLT::render::remember(mut world, e, placed, local);
         if (world.has<GLT::render::camera_boom_state>(e)) { world.get_mut_unmarked<GLT::render::camera_boom_state>(e) = s; }
         else { world.add(e, s); }
     }
@@ -172,7 +175,6 @@ namespace GLT::render {
 
     void register_follow(mut std::ecs::world& world) {
 
-        world.register_component<GLT::render::follow_parent>();
         world.register_component<GLT::render::follow_state>();
         world.register_component<GLT::render::camera_boom>();
         world.register_component<GLT::render::camera_boom_state>();
@@ -181,8 +183,15 @@ namespace GLT::render {
 
     void update_hierarchy(mut std::ecs::world& world, f32 seconds, bool snap) {
 
-        if (world.count_with<GLT::render::follow_parent>() == 0 && world.count_with<GLT::render::camera_boom>() == 0) { return; }
-        // the tops of the trees: entities with children and no parent
+        // the entities without a parent whose transform changed since the last pass: their local is their world
+        u32 since = if (world.has_resource<GLT::render::hierarchy_pass>()) { world.resource<GLT::render::hierarchy_pass>().tick } else { 0 };
+        mut std::darray<std::ecs::entity> changed = default;
+        std::ecs::filter moved = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
+        world.each(moved, [mut &changed](std::ecs::entity e, GLT::render::transform& t) { changed.push(e); });
+        for (std::ecs::entity e : changed) {
+            if (world.parent_of(e).is_none()) { GLT::render::place_child(mut world, e, std::math::mat4x3::identity()); }
+        }
+        // the trees, every pass, parents before their children: a child stays on its parent as the parent moves
         mut std::darray<std::ecs::entity> tops = default;
         world.each([mut &tops](std::ecs::entity e, std::ecs::children& c) { tops.push(e); });
         tops.retain([&world](std::ecs::entity e) { return world.parent_of(e).is_none(); });
@@ -194,12 +203,19 @@ namespace GLT::render {
                     std::some(p) => p,
                     std::none => continue,
                 };
-                if (!world.alive(parent) || !world.has<GLT::render::transform>(parent)) { continue; }
-                std::math::mat4x3 from = world.get<GLT::render::transform>(parent).world;
+                if (!world.has<GLT::render::transform>(e)) { continue; }
+                // (a parent without a transform holds it as if it had none)
+                std::math::mat4x3 from = if (!world.alive(parent) || !world.has<GLT::render::transform>(parent)) { std::math::mat4x3::identity() }
+                    // a boom's children hang from the end of its arm
+                    else if (world.has<GLT::render::camera_boom>(parent)) { GLT::render::boom_end(world, parent) }
+                    else { world.get<GLT::render::transform>(parent).world };
                 if (world.has<GLT::render::camera_boom>(e)) { GLT::render::place_boom(mut world, e, from, seconds, snap); }
-                else if (world.has<GLT::render::follow_parent>(e)) { GLT::render::place_follower(mut world, e, from); }
+                else { GLT::render::place_child(mut world, e, from); }
             }
         }
+        // (one tick back: what changes later in this tick is looked at again next pass)
+        u32 now = world.tick();
+        world.set_resource(GLT::render::hierarchy_pass{ .tick = if (now > 0) { now - 1 } else { 0 } });
     }
 
 
@@ -211,18 +227,20 @@ namespace GLT::render {
         world.each_descendant(child, [mut &below, parent](std::ecs::entity d) { if (d == parent) { below = true; } });
         if (below) { return; }
         world.set_parent(child, parent);
-        std::math::mat4x3 from = match (world.find<GLT::render::transform>(parent)) {
-            std::some(t) => t.world,
-            std::none => std::math::mat4x3::identity(),
-        };
+        // (a boom's children hang from the end of its arm)
+        std::math::mat4x3 from = if (world.has<GLT::render::camera_boom>(parent)) { GLT::render::boom_end(world, parent) }
+            else { match (world.find<GLT::render::transform>(parent)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            } };
         std::math::mat4x3 now = match (world.find<GLT::render::transform>(child)) {
             std::some(t) => t.world,
             std::none => std::math::mat4x3::identity(),
         };
         std::math::mat4x3 local = std::math::inverse(from) * now;
-        if (world.has<GLT::render::follow_parent>(child)) { world.get_mut<GLT::render::follow_parent>(child).local = local; }
-        else { world.add(child, GLT::render::follow_parent{ .local = local }); }
-        if (world.has<GLT::render::follow_state>(child)) { world.remove<GLT::render::follow_state>(child); }
+        // where it is stays: its local from both worlds
+        world.add(child, GLT::render::transform{ .local = local, .world = now });
+        GLT::render::remember(mut world, child, now, local);
     }
 
 
@@ -230,26 +248,38 @@ namespace GLT::render {
 
         if (!world.alive(child)) { return; }
         if (world.parent_of(child).is_some()) { world.remove_parent(child); }
-        if (world.has<GLT::render::follow_parent>(child)) { world.remove<GLT::render::follow_parent>(child); }
-        if (world.has<GLT::render::follow_state>(child)) { world.remove<GLT::render::follow_state>(child); }
+        match (world.find<GLT::render::transform>(child)) {
+            std::some(t) => {
+                std::math::mat4x3 now = t.world;
+                world.add(child, GLT::render::transform{ .local = now, .world = now });
+                GLT::render::remember(mut world, child, now, now);
+            },
+            std::none => {},
+        }
     }
 
-    void orbit_boom(mut std::ecs::world& world, std::ecs::entity e, f32 yaw, f32 pitch, f32 zoom) {
 
-        if (!world.alive(e) || !world.has<GLT::render::camera_boom>(e)) { return; }
-        GLT::render::camera_boom b = world.get<GLT::render::camera_boom>(e);
-        if (!b.user_orbit || (yaw == 0.0 && pitch == 0.0 && zoom == 1.0)) { return; }
-        mut GLT::render::camera_boom_state s = match (world.find<GLT::render::camera_boom_state>(e)) {
-            std::some(found) => found,
-            std::none => GLT::render::camera_boom_state{},
+    void set_local(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local) {
+
+        if (!world.alive(e)) { return; }
+        if (!world.has<GLT::render::transform>(e)) {
+            world.add(e, GLT::render::transform{ .local = local });
+            return;
+        }
+        if (!(world.get<GLT::render::transform>(e).local == local)) { world.get_mut<GLT::render::transform>(e).local = local; }
+    }
+
+    std::math::mat4x3 boom_end(std::ecs::world& world, std::ecs::entity e) {
+
+        std::math::mat4x3 at = match (world.find<GLT::render::transform>(e)) {
+            std::some(t) => t.world,
+            std::none => std::math::mat4x3::identity(),
         };
-        s.orbit_yaw += yaw;
-        // what is past a limit isn't kept: turning back answers at once
-        s.orbit_pitch = GLT::render::orbit_pitch_of(b, s.orbit_pitch + pitch) - cast<f32>(b.pitch);
-        if (b.length > 0.0) { s.zoom = GLT::render::orbit_length_of(b, s.zoom * zoom) / b.length; }
-        s.idle = 0.0;
-        if (world.has<GLT::render::camera_boom_state>(e)) { world.get_mut_unmarked<GLT::render::camera_boom_state>(e) = s; }
-        else { world.add(e, s); }
+        f32 length = match (world.find<GLT::render::camera_boom>(e)) {
+            std::some(b) => b.length,
+            std::none => 0.0,
+        };
+        return at * std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.0, length));
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

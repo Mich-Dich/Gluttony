@@ -325,6 +325,13 @@ namespace GLT::editor {
     }
 
 
+    void show_view(mut std::ui::dock::workspace& ws) {
+
+        ws.reopen(GLT::editor::viewport_name);
+        ws.reopen(GLT::editor::scene_name);
+    }
+
+
     bool document_focused_main(mut std::ui::dock::workspace& ws) {
 
         std::string focused = ws.focused_window();

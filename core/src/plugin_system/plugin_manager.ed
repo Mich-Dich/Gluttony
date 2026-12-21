@@ -9,6 +9,7 @@ import game::session;
 import game::session_manager;
 import game::services;
 import script::script;
+import script::graph;
 import procmesh::recipe;
 
 
@@ -228,6 +229,12 @@ namespace GLT::plugin_manager {
                             usize released = GLT::script::release_code(mut s.world, [&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
                             if (released > 0) {
                                 std::log::debug(f"plugin [{state.known[i].name.as_str()}] leaves session [{s.name.as_str()}]: [{released}] scripts kept for later");
+                            }
+                            // its compiled script graphs: their runs go on interpreted (the physics step would call the
+                            // unloaded code before run_script_graphs sees it is gone)
+                            usize graphs = GLT::script::release_graph_code(mut s.world, [&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+                            if (graphs > 0) {
+                                std::log::debug(f"plugin [{state.known[i].name.as_str()}] leaves session [{s.name.as_str()}]: [{graphs}] script graphs go on interpreted");
                             }
                             std::ecs::forget_report forgotten =
                                 s.world.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });

@@ -93,17 +93,59 @@ namespace GLT::inspect {
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
                 if (w.alive(e)) { w.remove<C>(e); }
             },
+            .fields = []() -> std::darray<GLT::graph::setting_spec> {
+
+                mut std::darray<GLT::graph::setting_spec> out = GLT::graph::component_fields_of<C>();
+                // asset fields name the content's files of their extensions (picked with the asset picker)
+                for compile_time (std::meta::field f : std::meta::fields<C>()) {
+                    if compile_time (f.has<GLT::inspect::asset>()) {
+                        for (mut GLT::graph::setting_spec& s : out.as_mut_span()) {
+                            if (s.name.as_str() == f.name) { s.assets = std::string::from(f.annotation<GLT::inspect::asset>().expect("has").extensions); }
+                        }
+                    }
+                    if compile_time (f.has<std::ui::label>()) {
+                        for (mut GLT::graph::setting_spec& s : out.as_mut_span()) {
+                            if (s.name.as_str() == f.name && s.tooltip.is_empty()) { s.tooltip = std::string::from(f.annotation<std::ui::label>().expect("has").text); }
+                        }
+                    }
+                }
+                return out;
+            },
+            .parameters_of = GLT::graph::parameters_named_by<C>(),
+            .read = [](std::any_mut world_at, std::ecs::entity e) -> std::option<std::darray<GLT::graph::value>> {
+
+                mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+                if (!w.alive(e) || !w.has<C>(e)) { return std::none; }
+                return std::some(GLT::graph::component_values_of<C>(w.get<C>(e)));
+            },
+            .write = [](std::any_mut world_at, std::ecs::entity e, std::str name, GLT::graph::value& value) -> std::string {
+
+                mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+                if (!w.alive(e) || !w.has<C>(e)) { return std::string::from("the entity hasn't got it"); }
+                return GLT::graph::put_component_value<C>(mut w.get_mut<C>(e), name, value);
+            },
+            .parameter_texts = [](std::any_mut world_at, std::ecs::entity e) -> std::darray<GLT::graph::setting> {
+
+                mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+                if (!w.alive(e) || !w.has<C>(e)) { return std::darray<GLT::graph::setting>{}; }
+                return GLT::graph::parameter_texts_of<C>(w.get<C>(e));
+            },
+            .put_parameter = [](std::any_mut world_at, std::ecs::entity e, std::str name, std::str text) {
+
+                mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
+                if (w.alive(e) && w.has<C>(e)) { GLT::graph::put_parameter_text<C>(mut w.get_mut<C>(e), name, text); }
+            },
         };
     }
 
 
-    // Whether a field of C is an asset field (@asset)
+    // Whether a field of C is an asset field (@asset) or parameter values (drawn by the tools, from what they are for)
     private template<type C>
     compile_time bool has_asset_fields() {
 
         mut bool found = false;
         for compile_time (std::meta::field f : std::meta::fields<C>()) {
-            if compile_time (f.has<GLT::inspect::asset>()) { found = true; }
+            if compile_time (f.has<GLT::inspect::asset>() || f.has<GLT::graph::parameter_values>()) { found = true; }
         }
         return found;
     }
@@ -122,7 +164,9 @@ namespace GLT::inspect {
         if compile_time (GLT::inspect::has_asset_fields<C>()) {
             // field by field: the asset fields as drop-downs of the content's assets
             for compile_time (std::meta::field f : std::meta::fields<C>()) {
-                if compile_time (f.has<GLT::inspect::asset>()) {
+                if compile_time (f.has<GLT::graph::parameter_values>()) {
+                    // (the Inspector shows each parameter as its type wants, after the fields)
+                } else if compile_time (f.has<GLT::inspect::asset>()) {
                     std::str label = if compile_time (f.has<std::ui::label>()) { f.annotation<std::ui::label>().expect("has").text }
                         else { std::ui::label_of(f.name) };
                     mut std::string& text = f.get(mut value);

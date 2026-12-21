@@ -1,6 +1,7 @@
 
 import std;
 import app::state;
+import engine::script::graph;
 import ui::icons;
 
 
@@ -30,6 +31,10 @@ namespace GLT::editor {
     // The view of another player's session (st.play.others[index]): the renderer's image of it at the window's size,
     // and its name. A click gives it the keyboard and mouse (Escape takes them back). Only the main window shows it
     void player_panel(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, usize index, bool main);
+
+    // What the graphs of a played world printed lately (script::screen_messages), each with how faded it is: the last
+    // second of a line's time it fades out
+    std::darray<GLT::editor::shown_message> printed_lines(std::ecs::world& world);
 
     // TEMPLATE DECLARATION ============================================================================================
 

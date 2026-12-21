@@ -171,6 +171,7 @@ namespace GLT::editor {
         std::darray<std::string>                    views = default;        // "Lit", "Light complexity", ...
         usize                                       chosen = 0;
         std::windowing::size                        wanted = default;       // the Scene's image area this frame, in pixels
+        bool                                        drawn = false;          // a panel showed the Scene's image since the renderer last asked
         f32                                         pixel_scale = 1.0;      // framebuffer pixels per UI unit (HiDPI)
         std::string                                 status = default;       // why there is no image
         bool                                        detached = false;       // another plugin took the renderer: the pill asks again
@@ -925,6 +926,14 @@ namespace GLT::editor {
     // Play: a copy of the edited world, a session of its own, shown in the Scene while it runs
     // Another player's session while Play runs ("Player 2", ...): the view the renderer draws of it into a target of
     // its own, shown in a window of its own in the viewport
+    // A line the game's graphs printed, as a view shows it: its text, and how much of it is still seen (1 new, 0 gone)
+    struct shown_message {
+
+        std::string                                 text = default;
+        f32                                         fade = 1.0;
+    }
+
+
     struct player_view {
 
         u32                                         number = 2;
@@ -939,6 +948,7 @@ namespace GLT::editor {
         bool                                        hovered = false;
         bool                                        clicked = false;        // clicked this frame (in whichever window shows it)
         std::option<GLT::platform::window_handle>   window = std::none;     // the simulation window showing it (none: the main one)
+        std::darray<GLT::editor::shown_message>     messages = default;     // what its session's graphs printed lately
     }
 
 
@@ -1009,6 +1019,9 @@ namespace GLT::editor {
         GLT::editor::play_mode                      mode = GLT::editor::play_mode::in_editor;
         std::darray<GLT::editor::player_view>       others = default;
         u64                                         last_view = 0;          // where a view's id comes from
+        bool                                        in_view = false;        // player 1 plays in the View (its editing bars hide)
+        bool                                        show_view = false;      // the View comes to the front (Play started in it)
+        std::darray<GLT::editor::shown_message>     messages = default;     // what player 1's session's graphs printed lately
     }
 
 
@@ -1088,6 +1101,7 @@ namespace GLT::editor {
         std::string                                 problem = default;
         std::string                                 extra_for = default;
         std::darray<GLT::graph::parameter>          extra = default;
+        usize                                       library_types = 0;      // the component types its library knows
         bool                                        show_request = false;
         bool                                        close_request = false;
         bool                                        save_request = false;
@@ -1099,6 +1113,10 @@ namespace GLT::editor {
 
         std::darray<GLT::editor::graph_document>    open = default;
         usize                                       active = 0;
+        // the parameters of graphs and recipes the Inspector shows values for, by path, file stamp and generators
+        std::hash_map<std::string, std::darray<GLT::graph::parameter>> asset_parameters = default;
+        // the types and controls the Inspector draws parameter values with (a script graph's)
+        std::option<GLT::graph::library>            value_library = std::none;
     }
 
 
@@ -1190,6 +1208,7 @@ namespace GLT::editor {
         u64                                         active_document = 0;
         u64                                         next_document = 1;
         std::string                                 prefab_open = default;  // a .gprefab to open (content-relative), asked this frame
+        std::string                                 select_named = default; // an entity to select by its name once there (GLT_EDITOR_SELECT)
         // the enum asset open in its window (none: closed)
         std::option<GLT::editor::enum_document>     enum_open = std::none;
         GLT::editor::input_window                   inputs = default;

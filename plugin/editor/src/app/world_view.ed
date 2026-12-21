@@ -2,6 +2,7 @@
 import std;
 import engine::render::scene;
 import engine::render::mesh;
+import engine::render::follow;
 import engine::world::space;
 import engine::world::naming;
 import engine::prefab::prefab;
@@ -180,6 +181,16 @@ namespace GLT::editor {
     }
 
 
+    // Three lines of `size` metres crossing at `at`
+    private void debug_cross(mut GLT::render::debug_batch& batch, std::math::vec3 at, f32 size, std::math::vec4 color) {
+
+        f32 h = size * 0.5;
+        GLT::render::debug_line(mut batch, at - std::math::vec3::make(h, 0.0, 0.0), at + std::math::vec3::make(h, 0.0, 0.0), color);
+        GLT::render::debug_line(mut batch, at - std::math::vec3::make(0.0, h, 0.0), at + std::math::vec3::make(0.0, h, 0.0), color);
+        GLT::render::debug_line(mut batch, at - std::math::vec3::make(0.0, 0.0, h), at + std::math::vec3::make(0.0, 0.0, h), color);
+    }
+
+
     // The selection's outlines in the debug drawing (measured again when the selection changes or a geometry arrives)
     private void draw_selection(mut GLT::editor::gizmo_state& g, std::math::vec4 accent, mut std::ecs::world& world,
         std::span<std::ecs::entity> chosen, std::option<std::ecs::entity> camera) {
@@ -207,6 +218,45 @@ namespace GLT::editor {
             mut GLT::render::debug_batch batch = GLT::render::debug_batch{ .frame = b.entity, .on_top = true };
             GLT::render::debug_box(mut batch, world.get<GLT::render::transform>(b.entity).world, b.low, b.high, color);
             batches.push(move batch);
+            // a camera: what it sees as a cone with a rectangular end (the image's sides, 2 m out, at 16:9), a cross where
+            // it is and an arrow along its up
+            match (world.find<GLT::render::camera>(b.entity)) {
+                std::some(cam) => {
+                    std::math::mat4x3 m = world.get<GLT::render::transform>(b.entity).world;
+                    std::math::vec3 at = m.c3;
+                    std::math::vec3 right = GLT::editor::unit_or(m.c0, std::math::vec3::make(1.0, 0.0, 0.0));
+                    std::math::vec3 up = GLT::editor::unit_or(m.c1, std::math::vec3::make(0.0, 1.0, 0.0));
+                    std::math::vec3 ahead = -GLT::editor::unit_or(m.c2, std::math::vec3::make(0.0, 0.0, 1.0));
+                    f32 reach = 2.0;
+                    f32 half_high = reach * (cast<f32>(cam.vertical_fov) * 0.5).tan();
+                    f32 half_wide = half_high * (16.0 / 9.0);
+                    std::math::vec3 middle = at + ahead * reach;
+                    std::array<std::math::vec3, 4> corner = [middle - right * half_wide - up * half_high, middle + right * half_wide - up * half_high,
+                        middle + right * half_wide + up * half_high, middle - right * half_wide + up * half_high];
+                    mut GLT::render::debug_batch seen = GLT::render::debug_batch{ .frame = b.entity, .on_top = true };
+                    for (usize k : 0..4) {
+                        GLT::render::debug_line(mut seen, at, corner[k], color);
+                        GLT::render::debug_line(mut seen, corner[k], corner[(k + 1) % 4], color);
+                    }
+                    GLT::editor::debug_cross(mut seen, at, 0.25, color);
+                    std::math::vec3 tip = at + up * (half_high + 0.4);
+                    GLT::render::debug_line(mut seen, at, tip, color);
+                    GLT::render::debug_line(mut seen, tip, tip - up * 0.15 - right * 0.1, color);
+                    GLT::render::debug_line(mut seen, tip, tip - up * 0.15 + right * 0.1, color);
+                    batches.push(move seen);
+                },
+                std::none => {},
+            }
+            // a camera boom: its arm, from the pivot to where its children hang, a cross at each end
+            if (world.has<GLT::render::camera_boom>(b.entity)) {
+                std::math::vec3 from = world.get<GLT::render::transform>(b.entity).world.c3;
+                std::math::vec3 to = GLT::render::boom_end(world, b.entity).c3;
+                mut GLT::render::debug_batch arm = GLT::render::debug_batch{ .frame = b.entity, .on_top = true };
+                GLT::render::debug_line(mut arm, from, to, color);
+                GLT::editor::debug_cross(mut arm, from, 0.25, color);
+                GLT::editor::debug_cross(mut arm, to, 0.25, color);
+                batches.push(move arm);
+            }
         }
         GLT::render::set_debug_layer(mut world, "editor selection", move batches);
     }
@@ -342,18 +392,7 @@ namespace GLT::editor {
     }
 
 
-    std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world) {
-
-        mut std::option<std::ecs::entity> best = std::none;
-        mut i32 order = 0;
-        world.each([mut &best, mut &order](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
-            if (c.active && (best.is_none() || c.order < order)) {
-                best = std::some(e);
-                order = c.order;
-            }
-        });
-        return best;
-    }
+    std::option<std::ecs::entity> scene_camera(mut std::ecs::world& world) { return GLT::render::view_camera(mut world); }
 
 
     GLT::game::session_id edited_session(GLT::editor::state& st, GLT::game::session_manager& sessions) {
@@ -389,6 +428,47 @@ namespace GLT::editor {
             if (t > 0.0 && t < 300.0) { reach = t; }
         }
         return std::math::mat4x3::translation(from + along * reach);
+    }
+
+
+    void hold_view(mut std::ecs::world& world) {
+
+        // still the one set
+        if (world.has_resource<GLT::render::view_override>()) {
+            std::ecs::entity was = world.resource<GLT::render::view_override>().camera;
+            if (world.alive(was) && world.has<GLT::render::camera>(was) && world.has<GLT::render::transform>(was)) { return; }
+        }
+        mut std::darray<std::ecs::entity> cameras = default;
+        world.each([mut &cameras](std::ecs::entity e, GLT::render::camera& c) { cameras.push(e); });
+        mut std::ecs::entity own = std::ecs::entity::null();
+        for (std::ecs::entity e : cameras) {
+            // the camera or one above it the editor's helpers
+            mut std::option<std::ecs::entity> at = std::some(e);
+            while (own.is_null()) {
+                std::ecs::entity here = match (at) {
+                    std::some(x) => x,
+                    std::none => break,
+                };
+                if (world.has<GLT::prefab::editor_only>(here)) { own = e; }
+                at = world.parent_of(here);
+            }
+        }
+        if (!own.is_null()) { world.set_resource(GLT::render::view_override{ .camera = own }); }
+        else if (world.has_resource<GLT::render::view_override>()) { world.take_resource<GLT::render::view_override>(); }
+    }
+
+
+    void select_named(mut GLT::editor::state& st, mut std::ecs::world& world) {
+
+        if (st.select_named.is_empty()) { return; }
+        mut std::ecs::entity found = std::ecs::entity::null();
+        std::str wanted = st.select_named.as_str();
+        world.each([mut &found, wanted](std::ecs::entity e, GLT::world::name& n) { if (found.is_null() && n.text.as_str() == wanted) { found = e; } });
+        if (found.is_null()) { return; }
+        st.select_named = std::string{};
+        st.selected = found;
+        st.outline.selection = std::darray<std::ecs::entity>::from([found]);
+        st.outline.model.invalidate();
     }
 
 

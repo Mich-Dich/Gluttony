@@ -2,6 +2,9 @@
 import std;
 import world::space;
 import inspect::marks;
+import graph::expression;
+import graph::document;
+import graph::library;
 
 
 
@@ -86,6 +89,18 @@ namespace GLT::inspect {
         std::option<std::fn_ptr<void(std::any_mut, std::ecs::entity)>> add = std::none;
         // takes C away from the entity
         std::fn_ptr<void(std::any_mut, std::ecs::entity)> remove;
+        // C's fields a graph reads and writes (GLT::graph::component_fields_of), and the field its parameter values are
+        // for ("": none)
+        std::fn_ptr<std::darray<GLT::graph::setting_spec>()> fields;
+        std::static_str                             parameters_of = "";
+        // the values of those fields of the entity's C, in order (none: the entity hasn't got C)
+        std::fn_ptr<std::option<std::darray<GLT::graph::value>>(std::any_mut, std::ecs::entity)> read;
+        // puts a value into a field (or a parameter value) of the entity's C, marked changed; the problem ("": none)
+        std::fn_ptr<std::string(std::any_mut, std::ecs::entity, std::str, GLT::graph::value&)> write;
+        // the entity's parameter values as written (empty: it hasn't got C, or C has none), and setting one by its text
+        // ("": taken out, the default counts), marked changed
+        std::fn_ptr<std::darray<GLT::graph::setting>(std::any_mut, std::ecs::entity)> parameter_texts;
+        std::fn_ptr<void(std::any_mut, std::ecs::entity, std::str, std::str)> put_parameter;
     }
 
     // STATIC VARIABLES ================================================================================================

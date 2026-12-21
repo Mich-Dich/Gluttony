@@ -292,12 +292,14 @@ namespace path_tracer {
         if (needed <= slot.scratch_capacity) { return std::ok(); }
         mut u64 capacity = slot.scratch_capacity.max(1u64 << 20);
         while (capacity < needed) { capacity *= 2; }
-        slot.scratch = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
+        mut vk::buffer<GLT::platform::vulkan> larger = vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
             .size = capacity,
             .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             .memory = vk::memory_usage::gpu_only,
             .name = "path tracer scratch"
         })?;
+        // (builds recorded earlier in this frame may use the old one)
+        slot.kept_buffers.push(std::replace(mut slot.scratch, move larger));
         slot.scratch_capacity = capacity;
         return std::ok();
     }
@@ -335,6 +337,7 @@ namespace path_tracer {
         mut std::darray<u64> built = default;
         mut std::darray<std::ecs::entity> meshes = default;
         mut std::darray<u64> serials = default;
+        mut std::darray<usize> parts = default;
         for (std::ecs::entity e : s.unbuilt) {
             match (s.meshes.get(e)) {
                 std::some(mesh) => {
@@ -347,6 +350,7 @@ namespace path_tracer {
                     }
                     meshes.push(e);
                     serials.push(mesh.serial);
+                    parts.push(mesh.parts.length());
                 },
                 std::none => {},
             }
@@ -359,6 +363,7 @@ namespace path_tracer {
             .queries = move queries,
             .meshes = move meshes,
             .serials = move serials,
+            .parts = move parts,
         });
         s.unbuilt.clear();
         return std::ok();
@@ -369,6 +374,7 @@ namespace path_tracer {
         u64 command_buffer) {
 
         mut bool any = false;
+        mut std::darray<vk::acceleration_structure<GLT::platform::vulkan>> copied_from = default;
         mut usize i = 0;
         while (i < s.compactions.length()) {
             std::option<std::darray<u64>> measured = s.compactions[i].queries.read();
@@ -380,20 +386,25 @@ namespace path_tracer {
                 },
             };
             path_tracer::pending_compaction done = s.compactions.remove(i);
+            // each mesh's sizes start where the ones before it end, whether those meshes are still there or not (a
+            // mesh gone or made anew since is passed over, with its sizes)
             mut usize next = 0;
             for (usize m : 0..done.meshes.length()) {
+                usize first = next;
+                next += done.parts[m];
+                if (next > sizes.length()) { break; }
                 match (s.meshes.get_mut(done.meshes[m])) {
                     std::some(mesh) => {
-                        if (mesh.serial != done.serials[m]) { continue; }
-                        for (mut path_tracer::gpu_part& part : mesh.parts) {
-                            u64 size = sizes[next];
-                            next += 1;
+                        if (mesh.serial != done.serials[m] || mesh.parts.length() != done.parts[m]) { continue; }
+                        for (usize k : 0..mesh.parts.length()) {
+                            mut path_tracer::gpu_part& part = mesh.parts[k];
+                            u64 size = sizes[first + k];
                             if (size == 0 || size >= part.structure.size()) { continue; }
                             mut vk::acceleration_structure<GLT::platform::vulkan> small =
                                 vk::acceleration_structure<GLT::platform::vulkan>::make(g, vk::structure_level::bottom, size,
                                 "path tracer mesh part (compacted)")?;
                             vk::compact(g, command_buffer, part.structure, small);
-                            part.structure = move small;
+                            copied_from.push(std::replace(mut part.structure, move small));
                             any = true;
                         }
                     },
@@ -402,6 +413,8 @@ namespace path_tracer {
             }
         }
         if (any) { vk::build_barrier(g, command_buffer); }
+        // this frame copies from them (once a frame: the slot's list was emptied when the frame began)
+        s.slots[cast<usize>(s.slot)].kept_structures = move copied_from;
         return std::ok(any);
     }
 

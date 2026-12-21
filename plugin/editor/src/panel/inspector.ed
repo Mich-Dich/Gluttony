@@ -17,6 +17,12 @@ import ui::widgets;
 import ui::search;
 import app::outline_edit;
 import engine::script::script;
+import engine::script::graph;
+import engine::graph::document;
+import engine::graph::expression;
+import engine::graph::library;
+import graph::canvas;
+import graph::editor;
 
 
 
@@ -39,6 +45,85 @@ namespace GLT::editor {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The parameter values of the entity's component of `en`: parameter_list over the graph or recipe its field
+    // `parameters_of` names, the values read from and written to the component. True when one changed
+    private bool parameter_rows(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        mut GLT::game::services& services, GLT::inspect::component_entry& en, std::ecs::entity e) {
+
+        // the path its parameters come from: the field `parameters_of`
+        std::darray<GLT::graph::setting_spec> fields = (en.fields)();
+        std::darray<GLT::graph::value> values = (en.read)(std::any_mut::of(mut world), e).value_or(std::darray<GLT::graph::value>{});
+        mut std::string path = default;
+        for (usize i : 0..fields.length().min(values.length())) {
+            if (fields[i].name.as_str() == en.parameters_of) { path = values[i].text.clone(); }
+        }
+        std::darray<GLT::graph::setting> before = (en.parameter_texts)(std::any_mut::of(mut world), e);
+        mut std::darray<GLT::graph::setting> written = before.clone();
+        if (!GLT::editor::parameter_list(mut w, mut st, mut world, mut services, path.as_str(), mut written)) { return false; }
+        // what changed: the ones set or set otherwise, then the ones taken back to the graph's own
+        for (GLT::graph::setting& now : written) {
+            if (!before.any([&now](GLT::graph::setting& b) { return b.name == now.name && b.text == now.text; })) {
+                (en.put_parameter)(std::any_mut::of(mut world), e, now.name.as_str(), now.text.as_str());
+            }
+        }
+        for (GLT::graph::setting& b : before) {
+            if (!written.any([&b](GLT::graph::setting& now) { return now.name == b.name; })) {
+                (en.put_parameter)(std::any_mut::of(mut world), e, b.name.as_str(), "");
+            }
+        }
+        return true;
+    }
+
+
+    // A row per parameter of the graph or recipe at `path`, drawn as the graph editor draws a setting of that type (a
+    // number bar between its bounds, a combo of its choices, a checkbox), the default when `written` doesn't set it;
+    // an edit is set in `written`, a value taken back to the default is taken out. True when one changed
+    private bool parameter_list(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
+        mut GLT::game::services& services, std::str path, mut std::darray<GLT::graph::setting>& written) {
+
+        std::darray<GLT::graph::parameter> declared = GLT::editor::asset_parameters(mut st, mut services, path);
+        if (declared.is_empty()) { return false; }
+        if (st.graphs.value_library.is_none()) { st.graphs.value_library = std::some(GLT::script::script_library()); }
+        GLT::graph::library lib = st.graphs.value_library.clone().expect("made");
+        mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
+            world.resource<GLT::inspect::content_view>().clone() } else { GLT::inspect::content_view{} };
+        f32 k = st.tokens.density;
+        f32 name_width = (120.0 * k).round();
+        mut bool changed = false;
+        std::ui::styled::gap(mut w, (4.0 * k).round());
+        w.muted(f"Parameters of {path}");
+        for (usize i : 0..declared.length()) {
+            GLT::graph::parameter& p = declared[i];
+            mut std::darray<std::string> choices = default;
+            for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
+            GLT::graph::setting_spec spec = GLT::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
+                .tooltip = p.tooltip.clone(), .choices = move choices, .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+            mut std::string now = default;
+            for (GLT::graph::setting& s : written) { if (s.name == p.name) { now = s.text.clone(); } }
+            mut std::ui::immediate::scope one = w.id(i);
+            mut std::ui::immediate::scope row = one.row();
+            row.width(std::ui::px(name_width)).text(f"{GLT::inspect::label_of(p.name.as_str()).as_str()}");
+            row.tooltip(if (p.tooltip.is_empty()) { std::format(f"{p.name.as_str()}: {p.value_type.as_str()}") }
+                else { std::format(f"{p.tooltip.as_str()} ({p.name.as_str()}: {p.value_type.as_str()})") }.as_str());
+            if (!now.is_empty() && row.icon_button(std::ui::icon::undo, "Back to the graph's own value")) {
+                written.retain([&p](GLT::graph::setting& s) { return s.name != p.name; });
+                changed = true;
+                continue;
+            }
+            mut bool expression = false;
+            match (GLT::editor::graph_value_field(mut row, lib, spec, now.as_str(), mut view, mut expression, false)) {
+                std::some(text) => {
+                    written.retain([&p](GLT::graph::setting& s) { return s.name != p.name; });
+                    written.push(GLT::graph::setting{ .name = p.name.clone(), .text = move text });
+                    changed = true;
+                },
+                std::none => {},
+            }
+        }
+        if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
+        return changed;
+    }
 
     // "in crypt · roaming", "global" while the world has regions, "" without them
     private std::string region_text(std::ecs::world& world, std::ecs::entity e) {
@@ -273,10 +358,11 @@ namespace GLT::editor {
     }
 
 
-    // The scripts section: each attached script with its switch, the editor of each editable field and a button that
-    // takes it off, then the game code's scripts it hasn't yet to add
+    // The scripts section: each attached script, a game code class or a script graph alike, with its switch, a button
+    // that takes it off and its values (a class's editable fields; a graph's file and typed parameters), then one list
+    // to add a game code class or a script graph file it hasn't yet
     private void scripts_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        GLT::script::registry& registry, std::ecs::entity e) {
+        mut GLT::game::services& services, std::ecs::entity e) {
 
         mut GLT::script::scripts edited = match (world.find<GLT::script::scripts>(e)) {
             std::some(s) => s.clone(),
@@ -287,13 +373,37 @@ namespace GLT::editor {
         for (usize i : 0..edited.list.length()) {
             std::string name = edited.list[i].name.clone();
             mut std::ui::immediate::scope one = w.id(std::hash(name.as_str()) ^ cast<u64>(i));
+            bool graph = GLT::script::is_graph_script(name.as_str());
             {
                 mut std::ui::immediate::scope head = one.row();
                 f32 room = (head.available_width() - 84.0).max(80.0);
-                if (head.width(std::ui::px(room)).toggle(name.as_str(), mut edited.list[i].enabled)) { changed = true; }
+                // (a graph by its file's name, the path below)
+                std::string shown = if (graph) { std::string::from(std::filesystem::path::from(name.as_str()).stem()) } else { name.clone() };
+                if (head.width(std::ui::px(room)).toggle(shown.as_str(), mut edited.list[i].enabled)) { changed = true; }
                 if (head.button("Remove")) { remove_at = std::some(i); }
             }
-            match (registry.find(name.as_str())) {
+            if (graph) {
+                // its file and its parameters
+                mut std::string path = name.clone();
+                {
+                    mut std::ui::immediate::scope file = one.id(cast<u64>(1));
+                    if (GLT::inspect::asset_field(mut file, mut world, "Graph", mut path, "gscript").changed && path.as_str() != name.as_str() && !path.is_empty()) {
+                        edited.list[i].name = path.clone();
+                        changed = true;
+                    }
+                }
+                mut std::darray<GLT::graph::setting> parameters = edited.list[i].parameters.clone();
+                {
+                    mut std::ui::immediate::scope rows = one.id(cast<u64>(2));
+                    if (GLT::editor::parameter_list(mut rows, mut st, mut world, mut services, edited.list[i].name.as_str(), mut parameters)) {
+                        edited.list[i].parameters = move parameters;
+                        changed = true;
+                    }
+                }
+                std::ui::styled::gap(mut one, 4.0);
+                continue;
+            }
+            match (services.scripts.find(name.as_str())) {
                 std::none => {
                     one.muted(f"Not in the game code: build it (<project>/code), or remove the script");
                 },
@@ -336,29 +446,43 @@ namespace GLT::editor {
             std::none => {},
         }
 
-        // the game code's scripts it hasn't yet
-        mut std::darray<std::str> labels = std::darray<std::str>::from(["Add script"]);
+        // the game code's classes and the script graph files it hasn't yet, in one list
+        mut std::darray<std::string> labels = std::darray<std::string>::from([std::string::from("Add script")]);
         mut std::darray<std::shared_ptr<GLT::script::class_table>> offered = default;
-        for (std::shared_ptr<GLT::script::class_table>& c : registry.classes()) {
+        for (std::shared_ptr<GLT::script::class_table>& c : services.scripts.classes()) {
             bool attached = edited.list.any([&c](GLT::script::attached& a) { return a.name.as_str() == (*c).name.as_str(); });
             if (attached) { continue; }
             offered.push(c.clone());
         }
-        for (std::shared_ptr<GLT::script::class_table>& c : offered) { labels.push((*c).name.as_str()); }
-        if (offered.is_empty()) {
-            if (registry.classes().is_empty()) {
-                w.muted(f"No scripts yet: the game code (<project>/code) has none, or isn't built");
+        for (std::shared_ptr<GLT::script::class_table>& c : offered) { labels.push((*c).name.clone()); }
+        mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
+            world.resource<GLT::inspect::content_view>().clone() } else { GLT::inspect::content_view{} };
+        mut std::darray<std::string> graphs = GLT::inspect::content_files(mut view, "gscript");
+        if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
+        graphs.retain([&edited](std::string& g) { return !edited.list.any([&g](GLT::script::attached& a) { return a.name == g; }); });
+        for (std::string& g : graphs) { labels.push(std::format(f"{g.as_str()} (graph)")); }
+        if (offered.is_empty() && graphs.is_empty()) {
+            if (edited.list.is_empty()) {
+                w.muted(f"No scripts yet: the game code (<project>/code) has no classes or isn't built, and the content has no .gscript graphs");
             }
         } else {
+            mut std::darray<std::str> shown = default;
+            for (std::string& l : labels) { shown.push(l.as_str()); }
             mut usize picked = 0;
-            if (w.width(std::ui::px(w.available_width().max(120.0))).combo("", mut picked, labels.as_span()) && picked > 0) {
-                GLT::script::class_table& chosen = *offered[picked - 1];
-                edited.list.push(GLT::script::attached{
-                    .name = chosen.name.clone(),
-                    .values = GLT::script::defaults_of(chosen)
-                });
+            if (w.width(std::ui::px(w.available_width().max(120.0))).combo("", mut picked, shown.as_span()) && picked > 0) {
+                if (picked <= offered.length()) {
+                    GLT::script::class_table& chosen = *offered[picked - 1];
+                    edited.list.push(GLT::script::attached{
+                        .name = chosen.name.clone(),
+                        .values = GLT::script::defaults_of(chosen)
+                    });
+                    GLT::editor::notify(mut st, std::format(f"Added the script {chosen.name.as_str()}").as_str(), false);
+                } else {
+                    std::string chosen = graphs[picked - 1 - offered.length()].clone();
+                    GLT::editor::notify(mut st, std::format(f"Added the script graph {chosen.as_str()}").as_str(), false);
+                    edited.list.push(GLT::script::attached{ .name = move chosen });
+                }
                 changed = true;
-                GLT::editor::notify(mut st, std::format(f"Added the script {chosen.name.as_str()}").as_str(), false);
             }
         }
         if (changed) {
@@ -870,7 +994,7 @@ namespace GLT::editor {
                     world.set_resource(move view);
                 } else if (type_name == std::type_name<GLT::script::scripts>()) {
                     mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
-                    GLT::editor::scripts_section(mut fat, mut st, mut world, services.scripts, e);
+                    GLT::editor::scripts_section(mut fat, mut st, mut world, mut services, e);
                 } else {
                     match (entry) {
                         std::some(en) => {
@@ -880,9 +1004,16 @@ namespace GLT::editor {
                                 GLT::editor::background_field(mut fat, mut world, mut services.materials, e, mut view);
                                 world.set_resource(move view);
                             }
-                            mut std::ui::immediate::scope drawn = fat.id(en.id);
-                            std::ui::edit edited = (en.draw)(std::any_mut::of(mut drawn), std::any_mut::of(mut world), e);
-                            if (edited.changed) { GLT::editor::region_changed(mut world, e); }
+                            {
+                                mut std::ui::immediate::scope drawn = fat.id(en.id);
+                                std::ui::edit edited = (en.draw)(std::any_mut::of(mut drawn), std::any_mut::of(mut world), e);
+                                if (edited.changed) { GLT::editor::region_changed(mut world, e); }
+                            }
+                            // parameter values: each as its parameter's type wants (what the graph or recipe declares)
+                            if (!en.parameters_of.is_empty()) {
+                                mut std::ui::immediate::scope rows = fat.id(en.id + 1);
+                                if (GLT::editor::parameter_rows(mut rows, mut st, mut world, mut services, en, e)) { GLT::editor::region_changed(mut world, e); }
+                            }
                         },
                         std::none => {
                             section.muted(f"Not registered for the Inspector (GLT::inspect::register_component)");

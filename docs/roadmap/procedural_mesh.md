@@ -243,7 +243,7 @@ In Edax: `ctx.world.terrain_height(x, z)`, `ctx.world.cast_ray(...)`, `ctx.world
 | LODs, clusters on a worker | `mesh_optimizer`, `shared_processor` | there |
 | Meshes without a file | `GLT::render::mesh` from a geometry | to check: may need a path for a mesh made in memory to reach the renderer by handle |
 | Convex hulls | `std::geometry` or the physics plugin (Jolt has one) | to add |
-| Attached entities following sockets | `follow_parent` | there; socket lookup is new |
+| Attached entities following sockets | the transform's local place | there; socket lookup is new |
 | Terrain heights on the CPU | `terrain::field`'s `height_at` | there; a provider interface in core so recipes don't depend on the terrain plugin is new |
 | Rays and overlaps | `GLT::physics` simulation (`cast_ray`, `cast_ray_all`, `overlap_sphere`) | there; a box overlap and a read-only snapshot for workers are new |
 | Water surface | `GLT::render::water_height` | there |
@@ -400,7 +400,7 @@ straight-line code.
 - Colliders: box around the mesh, convex hull and triangle mesh through `GLT::physics::collider` (the physics plugin
   already builds hulls and meshes from the entity's geometry).
 - Sockets: `add_socket` / `sockets_of` in `output` (unused points with a `socket` name and two axes); children with
-  `mesh_socket` get their `follow_parent` set to the frame and move with the mesh.
+  `mesh_socket` get their transform's local place set to the frame and move with the mesh.
 - LODs through the services' mesh processor (`levels`, built on the worker after the recipe).
 - Bake: `write_baked` and `bake_variants`, *Bake* in the Procedural mesh editor (the recipe's own mesh and every variant
   in use, refused while the recipe has unsaved changes); baked entities load `<recipe>_<key>.gmesh` and its `.sockets`

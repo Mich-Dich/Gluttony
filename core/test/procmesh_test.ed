@@ -768,15 +768,15 @@ void on_entities() {
             && (world.get<GLT::physics::collider_parts>(footed).pieces[0].half_extent.y - 0.1).abs() < 0.001) else "the recipe's collider: the foot plate";
         run_time check (world.has<GLT::render::material>(a) && world.get<GLT::render::material>(a).for_slot(0) == "test:post_wood")
             else "the slot named like a material is drawn with it";
-        run_time check (world.has<GLT::render::follow_parent>(lamp)
-            && (world.get<GLT::render::follow_parent>(lamp).local.c3.y - 2.0).abs() < 0.001) else "the lamp hangs at its socket";
+        run_time check (world.has<GLT::render::transform>(lamp)
+            && (world.get<GLT::render::transform>(lamp).local.c3.y - 2.0).abs() < 0.001) else "the lamp hangs at its socket";
 
         // live: a changed value builds again, and the lamp follows the new top
         mut GLT::procmesh::procedural_mesh taller = post.clone();
         taller.overrides.push(GLT::procmesh::recipe_value{ .name = std::string::from("height"), .text = std::string::from("4") });
         world.add(a, move taller);
         bool rebuilt = passes_until(mut world, mut generators, mut assets, mut cache, [a, lamp](std::ecs::world& w) {
-            return (w.get<GLT::render::follow_parent>(lamp).local.c3.y - 4.0).abs() < 0.001;
+            return (w.get<GLT::render::transform>(lamp).local.c3.y - 4.0).abs() < 0.001;
         });
         run_time check (rebuilt && !(shown_mesh(world, a) == a_mesh)) else "changed live";
 
@@ -799,7 +799,7 @@ void on_entities() {
         u64 started = cache.builds_started;
         bool shown = passes_until(mut world, mut generators, mut assets, mut cache, [d](std::ecs::world& w) { return !shown_mesh(w, d).is_empty(); });
         run_time check (shown && shown_mesh(world, d) == file && cache.builds_started == started) else "the baked file, nothing built";
-        run_time check ((world.get<GLT::render::follow_parent>(d_lamp).local.c3.y - 2.0).abs() < 0.001) else "its sockets from beside it";
+        run_time check ((world.get<GLT::render::transform>(d_lamp).local.c3.y - 2.0).abs() < 0.001) else "its sockets from beside it";
         GLT::render::mesh_asset from_disk = match (assets.load<GLT::render::mesh_asset>(file.as_str())) {
             std::ok(r) => assets.get(r).expect("loaded").clone(),
             std::error(_) => GLT::render::mesh_asset::of(GLT::render::geometry_data::build(GLT::render::topology::triangles).share()),
@@ -860,7 +860,7 @@ void hanging_pieces() {
         run_time check (!right.is_null() && shown_mesh(world, right) == std::format(f"{shown_mesh(world, wall).as_str()}~0")) else "drawn with its own mesh";
         run_time check (world.has<GLT::prefab::made_at_run_time>(right)
             && GLT::prefab::saved_entities(world, world.children_of(wall)).is_empty()) else "never saved";
-        run_time check ((world.get<GLT::render::follow_parent>(right).local.c3.x - 0.1).abs() < 0.001) else "it hangs where the recipe puts it";
+        run_time check ((world.get<GLT::render::transform>(right).local.c3.x - 0.1).abs() < 0.001) else "it hangs where the recipe puts it";
 
         // speeding up along +z: it lags behind (-z); moving towards -x: the +x one swings out (+x); towards +x: it stays
         // on the wall
@@ -872,7 +872,7 @@ void hanging_pieces() {
         }
         GLT::procmesh::hanging_swing lagging = world.get<GLT::procmesh::hanging_swing>(right).clone();
         run_time check (lagging.down.z < -0.02) else f"it lags when the wall speeds up ({lagging.down.z})";
-        run_time check (!(world.get<GLT::render::follow_parent>(right).local == std::math::mat4x3::translation(std::math::vec3::make(0.1, 2.0, 0.0))))
+        run_time check (!(world.get<GLT::render::transform>(right).local == std::math::mat4x3::translation(std::math::vec3::make(0.1, 2.0, 0.0))))
             else "and is drawn turned";
         std::array<f32, 2> ways = [-1.0, 1.0];
         for (f32 way : ways) {

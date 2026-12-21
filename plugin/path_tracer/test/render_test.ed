@@ -461,6 +461,22 @@ std::exit_code main() {
     std::math::vec3 now_blue = rgb(recoloured, cast::saturate<u32>(ball_now.x), cast::saturate<u32>(ball_now.y));
     run_time check (now_blue.z > now_blue.x + 40.0) else "a new colour shows at once (its pixels start again)";
 
+    // two meshes made in one frame, the first made anew before their structures were made smaller: the second's stays
+    // its own (it took the first's size once, far too small for it)
+    std::ecs::entity early = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.05, 0.05, 0.05)) },
+        placed_at(std::math::vec3::make(-3.0, 0.05, 1.5)), GLT::render::material{ .asset = std::string::from("engine:standard") });
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(0.5, 96, 48) }, placed_at(std::math::vec3::make(-2.2, 2.6, 0.0)),
+        GLT::render::material{ .asset = std::string::from("engine:standard"),
+            .overrides = std::darray<GLT::render::parameter_override>::from([set("base_color", GLT::render::parameter_value::vector(std::math::vec4::make(0.05, 0.9, 0.05, 1.0)))]) });
+    run_frames(mut plugin, mut world, mut services, mut frame, 1);
+    world.get_mut<GLT::render::geometry>(early).data = GLT::render::shapes::box(std::math::vec3::make(0.06, 0.06, 0.06));
+    run_frames(mut plugin, mut world, mut services, mut frame, 8);
+    gpu.wait_idle();
+    std::image::rgba8 after_remake = read_back(gpu, (*target).latest().expect("an image"));
+    std::math::vec2 green_ball = pixel_of(eye, std::math::vec3::make(-2.2, 2.6, 0.0));
+    std::math::vec3 at_green = rgb(after_remake, cast::saturate<u32>(green_ball.x), cast::saturate<u32>(green_ball.y));
+    run_time check (at_green.y > at_green.x + 40.0 && at_green.y > at_green.z + 40.0) else "the mesh made beside a remade one is still traced";
+
     plugin.detach();
     gpu.wait_idle();
 

@@ -462,6 +462,7 @@ namespace path_tracer {
         vk::compaction_queries<GLT::platform::vulkan> queries;
         std::darray<std::ecs::entity>               meshes = default;   // whose parts, in order
         std::darray<u64>                            serials = default;  // of those meshes (a newer one isn't compacted)
+        std::darray<usize>                          parts = default;    // how many parts of each (its sizes in the query)
     }
 
 
@@ -582,6 +583,11 @@ namespace path_tracer {
         u64                                         scene_version = 0;      // render_state.scene_version it was built from
         vk::buffer<GLT::platform::vulkan>           scratch;
         u64                                         scratch_capacity = 0;
+        // what the slot's frame replaced after its commands began to use it (the structures compacted ones were copied
+        // from, an outgrown scratch buffer): kept until the slot's next frame, when the GPU is done with this one. (Let
+        // go at once they would go after the device's next submission, which on a shared device can be another's)
+        std::darray<vk::acceleration_structure<GLT::platform::vulkan>> kept_structures = default;
+        std::darray<vk::buffer<GLT::platform::vulkan>> kept_buffers = default;
         vk::descriptor_arena<GLT::platform::vulkan> sets;
         // the material preview's scene: its frame, lights, instance, structure and parameter block
         vk::buffer<GLT::platform::vulkan>           preview_globals;

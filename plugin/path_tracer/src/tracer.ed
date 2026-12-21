@@ -91,6 +91,20 @@ namespace path_tracer {
     }
 
 
+    // Whether a number is neither infinite nor NaN (such a number in a ray structure's box can make its build or the
+    // rays through it take seconds, or hang the GPU)
+    private bool finite(f32 v) { return v - v == 0.0; }
+
+
+    // Whether every number of a placement is finite
+    private bool finite_place(std::math::mat4x3& m) {
+        return path_tracer::finite(m.c0.x) && path_tracer::finite(m.c0.y) && path_tracer::finite(m.c0.z)
+            && path_tracer::finite(m.c1.x) && path_tracer::finite(m.c1.y) && path_tracer::finite(m.c1.z)
+            && path_tracer::finite(m.c2.x) && path_tracer::finite(m.c2.y) && path_tracer::finite(m.c2.z)
+            && path_tracer::finite(m.c3.x) && path_tracer::finite(m.c3.y) && path_tracer::finite(m.c3.z);
+    }
+
+
     // How many of `pixels` (the image's width or height) the paths are traced at, `scale` of them
     private u32 traced_pixels(u32 pixels, f32 scale) {
         return cast::saturate<u32>(cast::round<f32>(pixels) * scale.clamp(0.25, 1.0) + 0.5).clamp(1, pixels.max(1));
@@ -321,6 +335,15 @@ namespace path_tracer {
             });
             for (mut path_tracer::located& l : where) {
                 l.model = space.relative_of(ctx.world, l.entity, l.model);
+                // a placement gone wrong (a body that blew up): the mesh is left out of the rays, told once
+                if (!path_tracer::finite_place(l.model)) {
+                    mut bool told = false;
+                    for (std::ecs::entity w : warned) { if (w == l.entity) { told = true; } }
+                    if (!told) {
+                        std::log::warn(f"path tracer: {l.entity} isn't traced: its place isn't a finite number");
+                        warned.push(l.entity);
+                    }
+                }
                 // a skinned mesh's pose this frame (GLT::animation::finish_poses made it)
                 if (ctx.world.find<GLT::animation::skeleton_pose>(l.entity) is std::some(pose)) {
                     l.skin = match (pose.skin) {
@@ -329,6 +352,7 @@ namespace path_tracer {
                     };
                 }
             }
+            where.retain([](path_tracer::located& l) { return path_tracer::finite_place(l.model); });
             // how far the camera moved since last frame (what last frame's places relative to it are off by)
             std::math::vec3<f64> eye_now = space.eye().at;
             eye_moved = if (ctx.first) { std::math::vec3::make(0.0, 0.0, 0.0) } else {
@@ -411,20 +435,12 @@ namespace path_tracer {
                 sky_provided = false;
             }
 
-            // the active camera with the lowest order; none: looking down -z from (0, 0, 5)
-            mut std::option<GLT::render::camera> best = std::none;
-            mut std::option<std::ecs::entity> chosen = std::none;
-            ctx.world.each([mut &best, mut &chosen](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
-                if (!c.active) { return; }
-                bool better = match (best) {
-                    std::some(b) => c.order < b.order,
-                    std::none => true,
-                };
-                if (better) {
-                    best = std::some(c);
-                    chosen = std::some(e);
-                }
-            });
+            // the view's camera (render::view_camera); none: looking down -z from (0, 0, 5)
+            std::option<std::ecs::entity> chosen = GLT::render::view_camera(mut ctx.world);
+            std::option<GLT::render::camera> best = match (chosen) {
+                std::some(e) => std::some(ctx.world.get<GLT::render::camera>(e)),
+                std::none => std::none,
+            };
             view_camera = best.value_or(GLT::render::camera{});
             camera_post = match (chosen) {
                 std::some(e) => match (ctx.world.find<GLT::render::post_process>(e)) {
@@ -672,6 +688,9 @@ namespace path_tracer {
         void gather_particles(mut GLT::api::extract_context& ctx, GLT::world::view_space& space) mut {
 
             particle_list.clear();
+            // lighting another renderer: it draws the particles itself, and rays through thousands of spray boxes
+            // (every non-opaque box runs its shaders) cost more than the shadows they would cast
+            if (hosted) { return; }
             if (ctx.world.count_with<GLT::render::particle_state>() == 0) { return; }
             f32 seconds = frame_delta.clamp(0.0, 0.25);
             mut std::darray<path_tracer::gpu_particle> found = default;
@@ -692,6 +711,9 @@ namespace path_tracer {
                     std::math::vec3 moving = std::math::transform_vector(place, p.velocity);
                     f32 size = (em.start_size + (em.end_size - em.start_size) * t) * p.size * 0.5;
                     if (size <= 0.0) { continue; }
+                    if (!path_tracer::finite(at.x) || !path_tracer::finite(at.y) || !path_tracer::finite(at.z)
+                        || !path_tracer::finite(size) || !path_tracer::finite(moving.x) || !path_tracer::finite(moving.y)
+                        || !path_tracer::finite(moving.z)) { continue; }
                     std::math::vec4 c = em.start_color + (em.end_color - em.start_color) * t;
                     f32 speed = std::math::length(moving);
                     bool stretched = em.stretch > 0.0 && speed > 1e-4;
@@ -1105,12 +1127,14 @@ namespace path_tracer {
                 }
             }
             removals.clear();
+            mut u64 made_triangles = 0;
             for (path_tracer::upload& u : geometry_uploads) {
                 s.mesh_serial += 1;
                 match (path_tracer::make_mesh(g, *u.data, s.mesh_serial)) {
                     std::ok(mesh) => {
+                        made_triangles += mesh.triangles;
                         s.meshes.insert(u.entity, move mesh);
-                        s.unbuilt.push(u.entity);
+                        if (!s.unbuilt.contains(u.entity)) { s.unbuilt.push(u.entity); }
                     },
                     std::error(why) => {
                         s.meshes.remove(u.entity);
@@ -1122,6 +1146,11 @@ namespace path_tracer {
                         }
                     },
                 }
+            }
+            // many at once (a world shown anew, a lot of meshes changed in one frame): their structures are all built
+            // in this frame, which shows as a long one
+            if (geometry_uploads.length() >= 200 || made_triangles >= 4000000) {
+                std::log::info(f"path tracer: {geometry_uploads.length()} meshes with {made_triangles} triangles made for the rays in one frame");
             }
             geometry_uploads.clear();
         }
@@ -1267,6 +1296,9 @@ namespace path_tracer {
 
             s.slot = f.slot;
             usize at = cast<usize>(s.slot);
+            // (the slot's last frame is done: what it still used can go)
+            s.slots[at].kept_structures.clear();
+            s.slots[at].kept_buffers.clear();
             s.slots[at].sets.reset();
             s.post = camera_post;
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);

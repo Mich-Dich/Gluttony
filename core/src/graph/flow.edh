@@ -91,6 +91,10 @@ namespace GLT::graph {
     // Adds the flow nodes to `lib` (in the categories Flow, Values and Variables)
     void add_flow_nodes(mut GLT::graph::library& lib);
 
+    // A variable node (get_variable, set_variable) of `doc` as it shows: titled with its variable's name, its pins and
+    // its value setting of that variable's type (a parameter's too). Any other node as `kind` is
+    GLT::graph::node_kind shape_variable_node(GLT::graph::document& doc, GLT::graph::node& n, GLT::graph::node_kind kind);
+
     // Whether `kind` is one of the flow nodes (run by run_from itself)
     bool is_flow_node(std::str kind);
 

@@ -99,6 +99,9 @@ namespace GLT::editor {
     // Whether the stack last pressed in is the edited world's (the Viewport or a panel inside it)
     bool document_focused_main(mut std::ui::dock::workspace& ws);
 
+    // Brings the Viewport and its View to the front of their stacks (opened again when they were closed)
+    void show_view(mut std::ui::dock::workspace& ws);
+
     // Every editor window of a dockspace (the main one, or an outside stack's): each draws where the workspace puts it.
     // `main`: the main window's frame, whose presenter shows the renderer's image (st.scene.texture)
     void draw_windows(mut std::ui::dock::space& space, mut GLT::editor::state& st, mut std::ecs::world& world,

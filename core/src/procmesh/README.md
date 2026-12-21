@@ -395,7 +395,7 @@ recipe makes:
   what it showed.
 - **Sockets**: `GLT::procmesh::add_socket(mut g, "lamp", at, facing, up)` in a recipe (last: fuse and delete take
   unused points with them) names a frame on the mesh. A child entity with `GLT::procmesh::mesh_socket{ .name = "lamp" }`
-  hangs there: its `follow_parent` is set to the socket, and follows the mesh when it changes.
+  hangs there: its transform's local place is set to the socket, and follows the mesh when it changes.
 - **Hanging pieces**: `GLT::procmesh::mark_hanging(mut g, "tyre", at, away)` (the *hang* node, Out) makes a part
   swing on the entity instead of being part of its mesh: a tyre on its rope over a boat's side. The piece's primitives
   get the text `hang`, its points where it hangs from (`hang_at`) and which way it may swing away from what it lies

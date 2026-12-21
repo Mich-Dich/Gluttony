@@ -2,7 +2,6 @@
 import std;
 import game::session;
 import game::spectator;
-import game::chase;
 import input::runtime;
 import render::scene;
 import render::mesh;

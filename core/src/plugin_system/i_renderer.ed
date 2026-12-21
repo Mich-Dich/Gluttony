@@ -31,6 +31,7 @@ namespace GLT::api {
         std::option<GLT::api::render_statistics>    statistics = std::none;
         GLT::api::detail_controls                   detail = default;
         bool                                        closed = false;         // no renderer draws into it any more
+        bool                                        hidden = false;         // the host doesn't show it now
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -76,6 +77,27 @@ namespace GLT::api {
 
             std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
             return (*s).requested;
+        }
+
+
+        void set_shown(bool on) {
+
+            mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            (*s).hidden = !on;
+        }
+
+
+        bool is_shown() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return !(*s).hidden;
+        }
+
+
+        bool preview_asked() {
+
+            std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
+            return (*s).preview.is_some();
         }
 
 
