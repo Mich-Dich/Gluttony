@@ -59,6 +59,19 @@ namespace forward_plus {
         f32                                         detail = 1.0;
         @std::ui::tooltip{ .text = "Lights cast shadows (those set to)" }
         bool                                        shadows = true;
+        @std::ui::group{ .name = "Resolution" }
+        @std::ui::range{ .min = 0.25, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of the image's width and height the 3D view is drawn at (scaled up to the image after): 0.5 draws a quarter of the pixels. With a GPU budget the most it climbs to" }
+        f32                                         resolution = 1.0;
+        @std::ui::group{ .name = "Resolution" }
+        @std::ui::unit{ .text = "ms" }
+        @std::ui::range{ .min = 0.0, .max = 50.0 }
+        @std::ui::tooltip{ .text = "The GPU time a frame may take (0: off, the resolution stays as set): over it the resolution drops, well under it the resolution climbs back, so a slow GPU draws fewer pixels and a fast one all of them" }
+        f32                                         gpu_budget = 0.0;
+        @std::ui::group{ .name = "Resolution" }
+        @std::ui::range{ .min = 0.25, .max = 1.0 }
+        @std::ui::tooltip{ .text = "With a GPU budget: the least resolution it drops to" }
+        f32                                         lowest_resolution = 0.5;
         @std::ui::group{ .name = "Ambient occlusion" }
         @std::ui::tooltip{ .text = "Screen-space ambient occlusion (where the camera's post process asks for it)" }
         bool                                        ambient_occlusion = true;

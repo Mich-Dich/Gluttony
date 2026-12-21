@@ -143,7 +143,7 @@ namespace forward_plus {
         std::math::vec4                                             water_area = default;       // its square's center relative to the camera (x, z), half its side
         std::math::vec4                                             water_absorption = default; // rgb per meter
         std::math::vec4                                             water_scatter = default;    // rgb: the colour of deep water
-        std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves
+        std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves, the sum of their heights
         std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
         u64                                                         traced = 0;                 // the path tracer's lighting texels, one per pixel (path_tracer::lighting_request)
         u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
@@ -744,6 +744,7 @@ namespace forward_plus {
         u64                                                         wire = 0;               // the Wireframe view's edges (0: none)
         u64                                                         debug_vertex = 0;       // the debug lines
         u64                                                         debug_fragment = 0;
+        u64                                                         depth_upscale = 0;      // the frame's depth scaled up to the image's
     }
 
 
@@ -833,6 +834,8 @@ namespace forward_plus {
         std::darray<forward_plus::mesh_pipelines>                   pipelines = default;
         std::darray<i32>                                            tonemap_formats = default;
         std::darray<vk::pipeline<GLT::platform::vulkan>>            tonemaps = default;
+        // the frame's depth scaled up to the image's (made with the first tonemap pipeline)
+        std::option<vk::pipeline<GLT::platform::vulkan>>            depth_upscale = std::none;
         // per tonemap format: the debug lines tested against the depth, and the ones on top
         vk::pipeline_layout<GLT::platform::vulkan>                  debug_layout;
         std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_tested = default;

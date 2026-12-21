@@ -28,6 +28,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file of the plugin optimized, debug builds included (importing big models); to step through one file in
+        // a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(factory, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(factory, core, "engine");
         graph.link(factory, api);
         std::trace::add_options(mut graph, factory);            // -Dtracing=on|off, -Dtrace_allocations=on|off

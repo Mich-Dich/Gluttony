@@ -12,6 +12,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file of the plugin optimized, debug builds included (its CPU side runs every frame); to step through
+        // one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(forward_plus, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(forward_plus, core, "engine");
         // the path tracer's modules as `path_tracer::...`: its tracer lights the scene by rays when asked (optional)
         std::build::project tracer = graph.dependency(std::build::local{ .path = "../path_tracer" });

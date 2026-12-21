@@ -16,7 +16,8 @@ import engine::settings::registry;
 // blocks on a floor under a sun from above, its lower block on joint 0, its upper one on joint 1. In its rest the
 // column stands; posed (joint 1 turned 90° around z at the blocks' seam) its upper block points right, where the image
 // is red only then. With traced shadows (no shadow maps) the floor under the bent arm is dark only when the path
-// tracer's copy of the mesh is skinned too. Without ray tracing the shadow checks are left out.
+// tracer's copy of the mesh is skinned too. Without ray tracing the shadow checks are left out. Drawn at half the
+// resolution, the bent arm is still where it is, and depth-tested debug lines are hidden by the floor as at the full one.
 // GLT_FORWARD_SKINNED_PNG=<prefix> saves the images
 
 namespace vk = std::graphics::vulkan;
@@ -149,6 +150,20 @@ u32 red_right_of(std::image::rgba8& image, u32 from) {
 }
 
 
+// Pixels close to `colour` (0 to 255, each channel within 100)
+u32 coloured(std::image::rgba8& image, std::math::vec3 colour) {
+
+    mut u32 out = 0;
+    for (u32 y : 0..height) {
+        for (u32 x : 0..width) {
+            std::math::vec3 c = rgb(image, x, y);
+            if (std::math::abs(c.x - colour.x) < 100.0 && std::math::abs(c.y - colour.y) < 100.0 && std::math::abs(c.z - colour.z) < 100.0) { out += 1; }
+        }
+    }
+    return out;
+}
+
+
 // Red pixels in rows above `to`
 u32 red_above(std::image::rgba8& image, u32 to) {
 
@@ -276,6 +291,33 @@ std::exit_code main() {
     run_time check (red_right_of(standing, middle) < 5) else "standing, nothing red is right of the column";
     run_time check (red_right_of(bent, middle) > 40) else "bent, the arm is drawn where the skin puts it";
     run_time check (red_above(bent, top) * 2 < red_above(standing, top)) else "bent, the column's top is gone";
+
+    // drawn at half the resolution and scaled up: the bent arm where it was. Depth-tested debug lines over the image
+    // are tested against the depth scaled up to the image's size: a green one over the floor in front of the column is
+    // seen, a magenta one under the floor is hidden, at the full resolution and at half of it
+    std::image::rgba8 bent_half = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
+        forward_plus::render_settings{ .shadows = false, .resolution = 0.5 }, 3, "bent_half");
+    std::println(f"half the resolution: red right of the column {red_right_of(bent_half, middle)} bent");
+    run_time check (red_right_of(bent_half, middle) > 40) else "half the resolution, scaled up: the arm where it was";
+    mut std::darray<GLT::render::debug_vertex> lines = default;
+    lines.push(GLT::render::debug_vertex{ .at = std::math::vec3::make(-3.0, 0.3, 1.0), .color = std::math::vec4::make(0.0, 1.0, 0.0, 1.0) });
+    lines.push(GLT::render::debug_vertex{ .at = std::math::vec3::make(3.0, 0.3, 1.0), .color = std::math::vec4::make(0.0, 1.0, 0.0, 1.0) });
+    lines.push(GLT::render::debug_vertex{ .at = std::math::vec3::make(-3.0, -0.3, 0.5), .color = std::math::vec4::make(1.0, 0.0, 1.0, 1.0) });
+    lines.push(GLT::render::debug_vertex{ .at = std::math::vec3::make(3.0, -0.3, 0.5), .color = std::math::vec4::make(1.0, 0.0, 1.0, 1.0) });
+    mut std::darray<GLT::render::debug_batch> batches = default;
+    batches.push(GLT::render::debug_batch{ .lines = move lines });
+    GLT::render::set_debug_layer(mut world, "test", move batches);
+    std::array<f32, 2> shares = [1.0, 0.5];
+    for (f32 share : shares) {
+        std::image::rgba8 lined = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
+            forward_plus::render_settings{ .shadows = false, .resolution = share }, 3, "lines");
+        u32 seen = coloured(lined, std::math::vec3::make(0.0, 255.0, 0.0));
+        u32 hidden = coloured(lined, std::math::vec3::make(255.0, 0.0, 255.0));
+        std::println(f"debug lines at resolution {share}: {seen} pixels of the one over the floor, {hidden} of the one under it");
+        run_time check (seen > 20) else "the line over the floor is drawn";
+        run_time check (hidden == 0) else "the floor hides the line under it";
+    }
+    GLT::render::set_debug_layer(mut world, "test", default);
 
     // a skin with fewer matrices than the mesh's joints isn't used: drawn as stored (standing)
     world.get_mut<GLT::animation::skeleton_pose>(body).skin = rows_of(std::darray<std::math::mat4x3>::from([std::math::mat4x3::identity()]).as_span());

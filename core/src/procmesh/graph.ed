@@ -11,6 +11,9 @@ import procmesh::ops;
 import procmesh::nodes;
 import asset::templates;
 
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
 
 
 // FORWARD DECLARATIONS ================================================================================================

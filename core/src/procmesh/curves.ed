@@ -2,6 +2,9 @@ import std;
 import procmesh::geometry;
 import procmesh::ops;
 
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
 
 
 // FORWARD DECLARATIONS ================================================================================================

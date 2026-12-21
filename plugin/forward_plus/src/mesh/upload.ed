@@ -670,6 +670,19 @@ namespace forward_plus {
         };
         d.add_color(format);
         s.tonemaps.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, d, 0)?);
+        if (s.depth_upscale.is_none() && s.shaders.depth_upscale != 0) {
+            // depth only: every pixel written, whatever was there
+            vk::graphics_pipeline_desc scaled = vk::graphics_pipeline_desc{
+                .layout = s.tonemap_layout.handle(),
+                .vertex = s.shaders.tonemap_vertex,
+                .fragment = s.shaders.depth_upscale,
+                .depth_test = true,
+                .depth_write = true,
+                .depth_compare = vk::VK_COMPARE_OP_ALWAYS,
+                .depth_format = forward_plus::depth_format
+            };
+            s.depth_upscale = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, scaled, 0)?);
+        }
         // the debug lines over the finished image: tested against the frame's depth (not written), or on top
         mut vk::graphics_pipeline_desc lines = vk::graphics_pipeline_desc{
             .layout = s.debug_layout.handle(),

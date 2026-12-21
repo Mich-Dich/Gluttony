@@ -20,6 +20,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file of the plugin optimized, debug builds included (its waves are sampled every frame); to step
+        // through one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(water, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(water, core, "engine");
         // what a game imports as `water::...` (Storm Keeper's harbour makes oceans)
         graph.export_modules(water, "water", "src");

@@ -78,6 +78,14 @@ namespace build {
             .root = "tool/graph_time.ed",
             .modules = "src"
         });
+        // how fast the engine's heavy modules run (tool/mode_bench.ed, tool/mode_bench.sh): in a debug build their hot
+        // files are optimized by their own @std::optimize; `--mode=release` optimizes everything
+        graph.add_executable(std::build::edax_target{
+            .name = "mode_bench",
+            .root = "tool/mode_bench.ed",
+            .modules = "src"
+        });
+
         graph.add_test(std::build::edax_target{
             .name = "procmesh_graph_test",
             .root = "test/procmesh_graph_test.ed",

@@ -11,6 +11,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file of the plugin optimized, debug builds included (its sky runs every frame); to step through one
+        // file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(space_sky, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(space_sky, core, "engine");
         std::trace::add_options(mut graph, space_sky);          // -Dtracing=on|off, -Dtrace_allocations=on|off
 

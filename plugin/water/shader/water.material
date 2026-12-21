@@ -165,6 +165,18 @@ void load_wash(out vec4 b[WASH]) {
         params.wake_wash_8, params.wake_wash_9, params.wake_wash_10, params.wake_wash_11);
 }
 
+// Wave `index` of `w`, picked by comparing instead of indexing with a number known only at run time: an array indexed
+// that way has to be kept in memory a lane can address, which is slow on some GPUs (Intel's put it in scratch memory)
+vec4 wave_at(vec4 w[WAVES], int index) {
+    vec4 picked = vec4(0.0);
+    for (int i = 0; i < WAVES; i++) {
+        if (i == index) {
+            picked = w[i];
+        }
+    }
+    return picked;
+}
+
 // The phase wave numbers `n` have at the camera's place in its tile, exactly: the whole meters in integers (mod a tile),
 // the rest in floats
 float camera_phase(vec2 n, vec3 camera) {
@@ -308,7 +320,7 @@ vec3 breakers_shift(vec4 w[WAVES], vec2 at, vec3 camera, vec3 camera_tile, float
         if (pa[b].x < 0.0) {
             continue;
         }
-        vec4 carrier = w[int(pa[b].x)];
+        vec4 carrier = wave_at(w, int(pa[b].x));
         float group_phase;
         float lobe_phase;
         breaker_point p = breaker_at(pa[b], pb[b], pc[b], carrier, at, camera, camera_tile, smallest, group_phase, lobe_phase);
@@ -566,7 +578,7 @@ void surface(surface_input i, inout surface_output o) {
         if (pa[b].x < 0.0) {
             continue;
         }
-        vec4 carrier = w[int(pa[b].x)];
+        vec4 carrier = wave_at(w, int(pa[b].x));
         float group_phase;
         float lobe_phase;
         breaker_point p = breaker_at(pa[b], pb[b], pc[b], carrier, at, camera, i.camera_tile, mesh_smallest, group_phase, lobe_phase);
@@ -665,15 +677,21 @@ void surface(surface_input i, inout surface_output o) {
     float amount = clamp(params.look.z * 5.0, 0.0, 1.0);
     coverage = max(coverage, max(white_water, wake_foam) * amount);
     dense = max(dense, smoothstep(0.3, 0.75, wake_foam)) * amount;
-    // the pattern spread over 0 to 1, so a little coverage already shows its brightest streaks
-    float pattern = clamp((foam_pattern(world, i.time, pixel) - 0.5) * 2.4 + 0.5, 0.0, 1.0);
-    float soft = mix(0.15, 0.5, smoothstep(0.02, 0.5, pixel));
-    float foam = smoothstep(1.0 - coverage, 1.0 - coverage + soft, pattern) * smoothstep(0.0, 0.1, coverage) * 0.9;
-    // fresh white water is whole; what is older breaks up into lace
-    foam *= mix(foam_lace(world, i.time, pixel), 1.0, dense);
-    // (tumbling water is never even: lighter and darker where it is thicker and thinner)
-    float tumbling = 0.72 + 0.28 * value_noise(world * 2.6 + vec2(i.time * 0.7, i.time * 0.3)) * (0.6 + 0.4 * value_noise(world * 9.0 - vec2(i.time)));
-    foam = mix(foam, mix(tumbling, 0.85, smoothstep(0.1, 0.6, pixel)), dense);
+    // (the patterns only where there is foam: most of the sea has none, and they are its most costly part)
+    float foam = 0.0;
+    if (coverage > 0.0) {
+        // the pattern spread over 0 to 1, so a little coverage already shows its brightest streaks
+        float pattern = clamp((foam_pattern(world, i.time, pixel) - 0.5) * 2.4 + 0.5, 0.0, 1.0);
+        float soft = mix(0.15, 0.5, smoothstep(0.02, 0.5, pixel));
+        foam = smoothstep(1.0 - coverage, 1.0 - coverage + soft, pattern) * smoothstep(0.0, 0.1, coverage) * 0.9;
+        // fresh white water is whole; what is older breaks up into lace
+        foam *= mix(foam_lace(world, i.time, pixel), 1.0, dense);
+    }
+    if (dense > 0.0) {
+        // (tumbling water is never even: lighter and darker where it is thicker and thinner)
+        float tumbling = 0.72 + 0.28 * value_noise(world * 2.6 + vec2(i.time * 0.7, i.time * 0.3)) * (0.6 + 0.4 * value_noise(world * 9.0 - vec2(i.time)));
+        foam = mix(foam, mix(tumbling, 0.85, smoothstep(0.1, 0.6, pixel)), dense);
+    }
 
     vec3 shown;                                     // what the surface adds, already weighed by `cover`
     float cover;                                    // how much of what is behind it it hides

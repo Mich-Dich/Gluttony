@@ -1,4 +1,5 @@
 import std;
+import render::follow;
 import graph::expression;
 import graph::document;
 import graph::library;
@@ -14,7 +15,15 @@ import physics::body;
 import audio::sound;
 import prefab::prefab;
 import input::runtime;
+import game::session;
 
+
+
+// A compiled graph that does nothing (it stands for game code that came while a graph ran interpreted)
+std::result<void, std::string> idle_run(mut GLT::script::graph_frame& f, u32 event) {
+
+    return std::ok();
+}
 
 
 i32 main() {
@@ -169,6 +178,67 @@ i32 main() {
     run_time check (world.get<GLT::render::transform>(spawned).world.c3.x == 5.0 && world.get<GLT::render::transform>(spawned).world.c3.z == -3.0)
         else "where the marker is";
     run_time check (world.get<GLT::input::possessed>(spawned).player == 0) else "the first player takes it";
+    run_time check (world.has<GLT::script::view_pending>(spawned)) else "no camera under it yet: the view waits for one";
+    // a camera that comes under it later (as a prefab instance's): the player's view moves to it
+    std::ecs::entity late = world.spawn(GLT::render::transform{}, GLT::render::camera{ .active = false });
+    world.set_parent(late, spawned);
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    run_time check (world.get<GLT::render::camera>(late).active && !world.has<GLT::script::view_pending>(spawned))
+        else "the view moves to the camera that came";
+    world.destroy(late);
+
+    // (the problems of the graphs above were shown on the screen too: not counted below)
+    if (world.has_resource<GLT::script::screen_messages>()) { world.resource_mut<GLT::script::screen_messages>().lines.clear(); }
+
+    // a chase camera under the possessed entity: its player sees through it, before the spectator camera
+    std::ecs::entity spectator = world.spawn(GLT::render::transform{}, GLT::render::camera{ .active = true, .order = -3 });
+    _ = std::filesystem::write_text(folder / "chase.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 add_chase_camera at (300, 0) {\n    length = 20;\n    yaw = -90;\n}\nnode 3 print at (600, 0) {\n    text = \"aboard\";\n}\nstep 1 -> 2;\nstep 2 -> 3;\n");
+    world.add(spawned, GLT::script::script_graph{ .graph = std::string::from("chase.gscript") });
+    world.update();
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    mut std::ecs::entity eye = std::ecs::entity::null();
+    world.each([mut &eye](std::ecs::entity e, GLT::world::name& n) { if (n.text.as_str() == "Chase camera") { eye = e; } });
+    run_time check (world.alive(eye) && world.get<GLT::render::camera>(eye).active && world.get<GLT::render::camera>(eye).order < -3)
+        else "the chase camera takes the view";
+    std::ecs::entity boom = world.parent_of(eye).expect("a boom");
+    run_time check (world.get<GLT::render::camera_boom>(boom).length == 20.0 && world.parent_of(boom).expect("a parent") == spawned) else "the boom under the entity";
+    run_time check (world.get<GLT::render::camera>(spectator).active) else "the other camera stays (another player's)";
+    GLT::script::screen_messages& printed = world.resource<GLT::script::screen_messages>();
+    run_time check (printed.lines.length() == 1 && printed.lines[0].text.as_str() == "aboard") else "print shows the line";
+    for (usize i : 0..500) { GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true); }
+    run_time check (world.resource<GLT::script::screen_messages>().lines.is_empty()) else "and it goes after a while";
+    // a spawner runs once: neither a pause nor its compiled code coming (the game code built while it plays) starts it
+    // again, so it spawns one ship, not two
+    world.set_resource(GLT::game::session_clock{});
+    std::str spawn_once = "variable passes {\n    type = u32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 spawn_prefab at (300, 0) {\n    prefab = \"player/player.gprefab\";\n    name = \"Ship\";\n}\nnode 3 on_update at (0, 200) {\n}\nnode 4 set_variable at (300, 200) {\n    name = passes;\n    value = $passes + 1;\n}\nstep 1 -> 2;\nstep 3 -> 4;\n";
+    _ = std::filesystem::write_text(folder / "once.gscript", spawn_once);
+    std::ecs::entity once = world.spawn(GLT::render::transform{}, GLT::script::script_graph{ .graph = std::string::from("once.gscript") });
+    world.update();
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    world.resource_mut<GLT::game::session_clock>().paused = true;
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, false);
+    world.resource_mut<GLT::game::session_clock>().paused = false;
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    mut GLT::script::registry with_code = GLT::script::registry::make();
+    with_code.add_graph(GLT::script::graph_code{ .path = std::string::from("once.gscript"), .key = GLT::script::graph_text_key(spawn_once),
+        .run = idle_run });
+    GLT::script::run_script_graphs(mut world, folder.clone(), with_code, 0.016, true);
+    GLT::graph::value once_passes = world.resource<GLT::script::graph_files>().runs.get(once).expect("its run").flow.variables.get(std::string::from("passes")).expect("there").clone();
+    run_time check (once_passes.numbers[0] == 2.0) else "its variables kept: it went on, not started again";
+    mut usize ships = 0;
+    world.each([mut &ships](std::ecs::entity e, GLT::world::name& n) { if (n.text.as_str() == "Ship") { ships += 1; } });
+    run_time check (ships == 1) else "one ship: a pause or compiled code coming doesn't run on_start again";
+
+    // a player that takes an entity no camera ever comes under is told so (once), on the screen and in the log
+    std::ecs::entity blind = world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("Blind boat") });
+    _ = std::filesystem::write_text(folder / "blind.gscript", "node 1 on_start at (0, 0) {\n}\nnode 2 possess at (300, 0) {\n    player = 1;\n}\nstep 1 -> 2;\n");
+    world.add(blind, GLT::script::script_graph{ .graph = std::string::from("blind.gscript") });
+    world.update();
+    for (usize i : 0..30) { GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true); }
+    run_time check (world.resource<GLT::script::screen_messages>().lines.is_empty()) else "not told before view_wait";
+    for (usize i : 0..60) { GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true); }
+    std::darray<GLT::script::screen_message>& told = world.resource<GLT::script::screen_messages>().lines;
+    run_time check (told.length() == 1 && told[0].text.contains("\"Blind boat\", but no camera is under it")) else "told once that no camera is under it";
     std::println("script_graph_test: everything passed");
     return 0;
 }

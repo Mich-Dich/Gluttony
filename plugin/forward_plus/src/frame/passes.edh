@@ -25,15 +25,19 @@ namespace forward_plus {
     // `cube` (imported), `size` texels a side
     void background_pass(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture cube, u32 size);
 
-    // Adds the passes of a frame of `width` x `height` to `graph` (begun, `target` imported): the culling and the depth
-    // prepass of the opaque and masked surfaces, the shadow views (culled, then drawn into the shadow atlas), the light
-    // culling into the clusters, the forward pass (surfaces, then blended draws) into the HDR target, bloom and
-    // exposure, and the tonemapping into `target` with the tonemap pipeline `tonemap`. `keep` marks the last pass as
-    // having side effects (an offscreen image nobody presents). Returns the shadow atlas and the ambient occlusion (the
-    // preview's forward pass binds them too)
+    // A side of `side` pixels at `share` of it (the frame's resolution): at least one pixel, rounded to the nearest
+    u32 scaled_side(u32 side, f32 share);
+
+    // Adds the passes of a frame drawn at `width` x `height` to `graph` (begun, `target` imported, `shown_width` x
+    // `shown_height`): the culling and the depth prepass of the opaque and masked surfaces, the shadow views (culled,
+    // then drawn into the shadow atlas), the light culling into the clusters, the forward pass (surfaces, then blended
+    // draws) into the HDR target, bloom and exposure, and the tonemapping into `target` with the tonemap pipeline
+    // `tonemap` (scaling the image up when it was drawn smaller; the debug lines are then tested against the depth
+    // scaled up too). `keep` marks the last pass as having side effects (an offscreen image nobody presents). Returns
+    // the shadow atlas and the ambient occlusion (the preview's forward pass binds them too)
     forward_plus::lighting_inputs add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
-        usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep);
+        usize tonemap, u32 width, u32 height, u32 shown_width, u32 shown_height, std::math::vec4 clear, bool keep);
 
 
     // Adds the passes of the material preview (s.preview) into `target` (imported, s.preview's size): its own depth

@@ -277,6 +277,8 @@ namespace forward_plus {
                 std::embed_text("../shader/particle.frag"), "forward_plus/particle.frag", shaders::stage::fragment)?);
             debug_fragment = std::some(forward_plus::compile_plain(made, mut compiler,
                 std::embed_text("../shader/debug.frag"), "forward_plus/debug.frag", shaders::stage::fragment)?);
+            depth_upscale_shader = std::some(forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/depth_upscale.frag"), "forward_plus/depth_upscale.frag", shaders::stage::fragment)?);
             // the Wireframe view needs polygons drawn as lines
             if (made.info().wireframe) {
                 wire_shader = std::some(forward_plus::compile_plain(made, mut compiler,
@@ -844,6 +846,7 @@ namespace forward_plus {
             tonemap_fragment = std::none;
             debug_vertex = std::none;
             debug_fragment = std::none;
+            depth_upscale_shader = std::none;
             particle_vertex = std::none;
             particle_fragment = std::none;
             histogram_shader = std::none;
@@ -897,6 +900,7 @@ namespace forward_plus {
         std::option<vk::shader<GLT::platform::vulkan>>          tonemap_fragment = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          debug_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          debug_fragment = std::none;
+        std::option<vk::shader<GLT::platform::vulkan>>          depth_upscale_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          particle_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          particle_fragment = std::none;
         // the session's particles relative to the eye, farthest first
@@ -956,6 +960,13 @@ namespace forward_plus {
         u64                                                     cache_generation = 0;
 
         u64                                                     frames_drawn = 0;
+        // the share of the image's width and height the frame is drawn at (render_settings' resolution, moved by its
+        // gpu_budget), the frames left before it may move again (the GPU's timings are of a frame a few frames old), and
+        // the size of the frame being recorded (begin_record → finish_record)
+        f32                                                     resolution_now = 1.0;
+        u32                                                     resolution_wait = 0;
+        u32                                                     drawn_width = 1;
+        u32                                                     drawn_height = 1;
         bool                                                    failed = false;                 // an error was logged (once)
         // the ray traced lighting (render_settings' traced_*): the path tracer lighting this renderer's pixels, made when
         // first asked for; `rays_failed` once it couldn't be (no ray tracing: asked for again after a new attach)
@@ -1060,6 +1071,7 @@ namespace forward_plus {
             if (wire_shader is std::some(sh)) { h.wire = sh.handle(); }
             if (debug_vertex is std::some(sh)) { h.debug_vertex = sh.handle(); }
             if (debug_fragment is std::some(sh)) { h.debug_fragment = sh.handle(); }
+            if (depth_upscale_shader is std::some(sh)) { h.depth_upscale = sh.handle(); }
             return h;
         }
 
@@ -1078,6 +1090,40 @@ namespace forward_plus {
             std::result<bool, std::string> drawn = draw_with(g, mut s);
             state = std::some(move s);
             return drawn;
+        }
+
+
+        // The resolution for the next frames from the GPU time `gpu_ms` of a recent one: as set without a budget; with
+        // one a step down while the GPU is over it (as far as its share of the budget asks for, the pixels going with the
+        // square of the side), a step up while it is well under it, then the timings of frames at the new size awaited
+        void follow_budget(f64 gpu_ms) mut {
+
+            f32 most = settings.resolution.clamp(0.25, 1.0);
+            f32 least = settings.lowest_resolution.clamp(0.25, most);
+            if (settings.gpu_budget <= 0.0) {
+                resolution_now = most;
+                resolution_wait = 0;
+                return;
+            }
+            if (resolution_wait > 0) {
+                resolution_wait -= 1;
+                return;
+            }
+            if (gpu_ms <= 0.0) { return; }
+            f32 budget = settings.gpu_budget;
+            f32 spent = cast::round<f32>(gpu_ms);
+            mut f32 next = resolution_now;
+            if (spent > budget) {
+                next = resolution_now * std::math::sqrt(budget / spent).max(0.7);
+                next = std::math::floor(next * 16.0) / 16.0;
+            } else if (spent < budget * 0.7) {
+                next = resolution_now + 1.0 / 16.0;
+            }
+            next = next.clamp(least, most);
+            if (next != resolution_now) {
+                resolution_now = next;
+                resolution_wait = 8;
+            }
         }
 
 
@@ -1101,17 +1147,18 @@ namespace forward_plus {
                 std::some(t) => draw_offscreen(g, mut s, mut frame_graph, t.clone()),
                 std::none => draw_window(g, mut s, mut frame_graph, width, height),
             };
-            // what a frame a few frames ago drew, for the host's views
+            // what a frame a few frames ago drew: the resolution follows its GPU time, the host's views show it
+            mut f64 gpu_ms = 0.0;
+            mut f64 geometry_ms = 0.0;
+            for (rg::pass_timing& timing : frame_graph.timings()) {
+                gpu_ms += timing.milliseconds;
+                if (timing.name == "instance culling" || timing.name == "cluster culling" || timing.name == "depth prepass" || timing.name == "forward") { geometry_ms += timing.milliseconds; }
+            }
+            follow_budget(gpu_ms);
             match (target) {
                 std::some(t) => {
-                    mut f64 gpu_ms = 0.0;
-                    mut f64 geometry_ms = 0.0;
                     // the exposure a recent frame finished with (exposure_data after its bins)
                     std::darray<f32> metered = s.exposure.read<f32>(1024, 2);
-                    for (rg::pass_timing& timing : frame_graph.timings()) {
-                        gpu_ms += timing.milliseconds;
-                        if (timing.name == "instance culling" || timing.name == "cluster culling" || timing.name == "depth prepass" || timing.name == "forward") { geometry_ms += timing.milliseconds; }
-                    }
                     (*t).publish_statistics(GLT::api::render_statistics{
                         .frame = frames_drawn,
                         .draws = counted.records,
@@ -1299,13 +1346,16 @@ namespace forward_plus {
             s.post.occlusion_radius = s.post.occlusion_radius * settings.occlusion_radius.clamp(0.25, 4.0);
             s.occlusion_quality = settings.occlusion_quality;
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);
+            drawn_width = forward_plus::scaled_side(f.width.max(1), resolution_now);
+            drawn_height = forward_plus::scaled_side(f.height.max(1), resolution_now);
             {
                 std::trace::zone traced = std::trace::begin("forward+ ray traced lighting");
                 record_rays(g, mut s, f);
             }
             {
                 std::trace::zone traced = std::trace::begin("forward+ frame data");
-                write_globals(mut s, f.width.max(1), f.height.max(1))?;
+                write_globals(mut s, drawn_width, drawn_height,
+                    cast::round<f32>(f.width.max(1)) / cast::round<f32>(f.height.max(1)))?;
             }
             usize tonemap = forward_plus::tonemap_for(g, mut s, f.format)?;
             {
@@ -1325,8 +1375,8 @@ namespace forward_plus {
 
             std::math::vec4 clear = if (s.globals.sky.x > 0.5) { std::math::vec4::make(0.0, 0.0, 0.0, 1.0) } else { view_camera.clear_color };
             std::trace::zone traced = std::trace::begin("forward+ record");
-            forward_plus::lighting_inputs inputs = forward_plus::add_passes(mut frame_graph, s, shown, tonemap, f.width.max(1), f.height.max(1),
-                clear, offscreen);
+            forward_plus::lighting_inputs inputs = forward_plus::add_passes(mut frame_graph, s, shown, tonemap, drawn_width, drawn_height,
+                f.width.max(1), f.height.max(1), clear, offscreen);
             s.background_pending = false;   // drawn in this frame's passes
             if (preview is std::some(p)) { forward_plus::add_preview_passes(mut frame_graph, s, p, tonemap, inputs); }
             frame_graph.execute(f.commands, mut s)?;
@@ -1341,8 +1391,8 @@ namespace forward_plus {
             rays_drawn = false;
             if (rays.is_none()) { return; }
             usize at = cast<usize>(s.slot);
-            u32 width = f.width.max(1);
-            u32 height = f.height.max(1);
+            u32 width = drawn_width;
+            u32 height = drawn_height;
             u64 bytes = cast<u64>(width) * cast<u64>(height) * path_tracer::lighting_texel_bytes * 2;
             if (s.slots[at].traced.is_none() || s.slots[at].traced_bytes < bytes) {
                 match (vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
@@ -1388,8 +1438,9 @@ namespace forward_plus {
         }
 
 
-        // Writes the frame's data and lights into the slot's buffers (the slot's last frame has finished)
-        std::result<void, std::string> write_globals(mut forward_plus::render_state& s, u32 width, u32 height) mut {
+        // Writes the frame's data and lights into the slot's buffers (the slot's last frame has finished): drawn at
+        // `width` x `height`, the image's `aspect` (the same when drawn smaller)
+        std::result<void, std::string> write_globals(mut forward_plus::render_state& s, u32 width, u32 height, f32 aspect) mut {
 
             usize at = cast<usize>(s.slot);
             s.slots[at].sets.reset();
@@ -1413,7 +1464,7 @@ namespace forward_plus {
             f32 h = cast::round<f32>(height);
             f32 near = view_camera.near.max(0.001);
             f32 far = view_camera.far.min(settings.draw_distance).max(near * 2.0);
-            mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov, w / h, near, far);
+            mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov, aspect, near, far);
             projection.c1.y = -projection.c1.y;                         // Vulkan's clip space has y down
             std::math::mat4 view = std::math::affine_inverse(camera_world.to_mat4());
             u32 grid_x = (width + forward_plus::tile_pixels - 1) / forward_plus::tile_pixels;
@@ -1478,6 +1529,7 @@ namespace forward_plus {
                     f64 unit = std::math::tau_f64 / GLT::render::world_tile;
                     usize used = highest.length().min(forward_plus::water_waves);
                     s.globals.water_waves = default;
+                    mut f32 reach = 0.0;
                     for (usize i : 0..used) {
                         std::math::vec4 wave = highest[i];
                         f64 kx = cast<f64>(wave.x) * unit;
@@ -1486,8 +1538,9 @@ namespace forward_plus {
                         f64 at_eye = phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64;
                         s.globals.water_waves[i] = std::math::vec4::make(cast::round<f32>(kx), cast::round<f32>(kz), wave.z,
                             cast::round<f32>(at_eye));
+                        reach += wave.z;
                     }
-                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), 0.0, 0.0);
+                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), reach, 0.0);
                 },
                 std::none => {},
             }
@@ -1519,7 +1572,7 @@ namespace forward_plus {
                 .world = camera_world,
                 .view_projection = s.globals.view_projection,
                 .vertical_fov = view_camera.vertical_fov,
-                .aspect = w / h,
+                .aspect = aspect,
                 .near = near,
                 .far = far,
                 .eye = eye_world,

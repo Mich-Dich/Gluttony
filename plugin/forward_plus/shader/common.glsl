@@ -86,7 +86,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 water_area;            // the square's center relative to the camera (x, z), half its side
     vec4 water_absorption;      // rgb per meter
     vec4 water_scatter;         // rgb: the colour of deep water
-    vec4 water_shape;           // the crests' lean (chop), how many water_waves
+    vec4 water_shape;           // the crests' lean (chop), how many water_waves, the sum of their heights (m: the most
+                                // they lift the surface above the level)
     vec4 water_waves[16];       // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
     traced_list traced;         // the path tracer's lighting of this frame's pixels (TRACED_* in traced_flags), then
                                 // with TRACED_REFLECTIONS one more each for the glass and water in front
@@ -195,12 +196,31 @@ float water_surface(frame_data f, vec2 p) {
     return f.water_level.x + height;
 }
 
-// How many meters `p` (camera relative) is under the water's surface (0: above it or beside the square)
-float water_depth(frame_data f, vec3 p) {
+// The water's surface over `p` (camera relative) where `p` can be under it, for water_depth_from and water_path_from:
+// the waves lift it no more than water_shape.z over the level, so a point higher than that is above it without
+// working the waves out. -1e30 (far below everything) there, without water, and beside the square while the camera is
+// above the water (water_path_from looks at the surface beside the square only from under it)
+float water_surface_near(frame_data f, vec3 p) {
+    if (!water_on(f) || p.y >= f.water_level.x + f.water_shape.z) {
+        return -1e30;
+    }
+    if (!camera_under_water(f) && !over_water(f, p.xz)) {
+        return -1e30;
+    }
+    return water_surface(f, p.xz);
+}
+
+// How many meters `p` (camera relative) is under the water's surface (0: above it or beside the square), the surface
+// over it being `surface` (water_surface_near)
+float water_depth_from(frame_data f, vec3 p, float surface) {
     if (!water_on(f) || !over_water(f, p.xz)) {
         return 0.0;
     }
-    return max(water_surface(f, p.xz) - p.y, 0.0);
+    return max(surface - p.y, 0.0);
+}
+
+float water_depth(frame_data f, vec3 p) {
+    return water_depth_from(f, p, water_surface_near(f, p));
 }
 
 // How far along `dir` (from the camera) the ray meets the surface: from where it meets the level, moved to the waves
@@ -214,24 +234,29 @@ float water_crossing(frame_data f, vec3 dir) {
 }
 
 // How far the ray from the camera to `p` (camera relative) goes through water: under the surface the camera sees
-// through water until the ray comes up through the level; above it, from where the ray goes down through the level
-float water_path(frame_data f, vec3 p) {
+// through water until the ray comes up through the level; above it, from where the ray goes down through the level.
+// `surface` the surface over `p` (water_surface_near)
+float water_path_from(frame_data f, vec3 p, float surface) {
     if (!water_on(f)) {
         return 0.0;
     }
     float dist = length(p);
     vec3 dir = p / max(dist, 1e-6);
     if (camera_under_water(f)) {
-        if (dir.y > 1e-5 && p.y > water_surface(f, p.xz)) {
+        if (dir.y > 1e-5 && p.y > surface) {
             return min(dist, water_crossing(f, dir));
         }
         return dist;
     }
-    if (!over_water(f, p.xz) || p.y >= water_surface(f, p.xz)) {
+    if (!over_water(f, p.xz) || p.y >= surface) {
         return 0.0;
     }
     float enter = dir.y < -1e-5 ? min(water_crossing(f, dir), dist) : 0.0;
     return max(dist - enter, 0.0);
+}
+
+float water_path(frame_data f, vec3 p) {
+    return water_path_from(f, p, water_surface_near(f, p));
 }
 
 // `color` seen through `path` meters of water: absorbed (red first), and the water's own colour where it is thick

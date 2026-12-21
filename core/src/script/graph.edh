@@ -22,16 +22,20 @@ import audio::sound;
 // (input::runtime: the step output of each thing that happened this pass: started, ongoing, triggered, completed,
 // canceled). The graph's parameters can be set per entity (`values`); its variables live as long as the entity runs it.
 //
-// The nodes (script_library): the flow nodes every graph has (graph::flow: value, formula, variables, branch,
-// sequence, for, while), the events (on_start, on_update), and nodes that work on entities: self (the entity running
-// it), find_child (a child by name, deep), print, set_procedural_mesh (puts a procedural mesh on an entity: the recipe
-// and, as further settings, the values of the recipe's parameters; it is built in the background and built again when
-// a value changes, the old mesh shown meanwhile), get_procedural_mesh (an entity's recipe and the values of its
-// parameters), get_position, set_position and get_axes; input: possess (a local player controls the entity),
-// add_mapping_context and remove_mapping_context (for the player controlling an entity), get_input_action and the event
-// on_input_action; physics (physics::body, nothing without a physics plugin): set_rigid_body, add_force, add_torque,
-// get_velocity, water_depth and float_on_water (an entity floats on the water as a box of sensors); the camera:
-// orbit_camera (turns the player-orbited camera booms below an entity); and play_sound.
+// The nodes (script_library): the flow nodes every graph has (graph::flow: value, formula, variables, branch, sequence,
+// for, while), the events (on_start, on_update), and nodes that work on entities: self (the entity running it),
+// find_child (a child by name, deep), set_procedural_mesh (puts a procedural mesh on an entity: the recipe and, as
+// further settings, the values of the recipe's parameters; it is built in the background and built again when a value
+// changes, the old mesh shown meanwhile), get_procedural_mesh (an entity's recipe and the values of its parameters),
+// get_position, set_position and get_axes; add_chase_camera (a camera boom the player orbits, with a camera, under an
+// entity: the view of whoever controls it); input: possess (a local player controls the entity and sees through the
+// first camera under it, and is told on the screen when none comes), add_mapping_context and remove_mapping_context
+// (for the player controlling an entity), get_input_action and the event on_input_action; physics (physics::body,
+// nothing without a physics plugin):
+// set_rigid_body, add_force, add_torque, get_velocity, water_depth and float_on_water (an entity floats on the water as
+// a box of sensors); the camera: orbit_camera (turns the player-orbited camera booms below an entity); play_sound; and
+// print (to the log, and over the game's view in the editor: screen_messages). A graph that stops says why there
+// too, as a warning in the log and a line over the view.
 //
 // Inside on_physics_step the physics nodes read the bodies as they are before the step and push them during it; in
 // the other lines they read them as the last pass left them, and a force pushes during the next step only.
@@ -47,6 +51,13 @@ namespace GLT::script {
 
     // The event a compiled graph's run takes for its on_physics_step nodes
     compile_time u32 physics_event = 0xfffffff0;
+
+    // How long a possessed entity may go without a camera under it before its player is told (s of the game)
+    compile_time f32 view_wait = 1.0;
+
+    // How long a printed line stays on the screen (s), and how many stay at most
+    compile_time f64 message_seconds = 6.0;
+    compile_time usize message_lines = 12;
 
     // The name of the physics step hook that runs the on_physics_step lines
     compile_time std::static_str physics_hook_name = "script graphs";
@@ -123,6 +134,33 @@ namespace GLT::script {
     }
 
 
+    // A line a print node printed, and when (its screen_messages' clock, in seconds)
+    struct screen_message {
+
+        std::string                                 text = default;
+        f64                                         at = 0.0;
+    }
+
+
+    // On an entity a player took (possess) before a camera was under it (a prefab instance built a pass later, a camera
+    // added later): the player's view moves to the first camera that comes under it. When none came after view_wait
+    // seconds of the game, the player is told on the screen and in the log (once): the view stays where it was
+    struct view_pending {
+        u32                                         player = 0;
+        f32                                         waited = 0.0;           // the game's seconds since it was taken
+        bool                                        told = false;
+    }
+
+    // What print nodes printed lately, for the editor to show over the game's view while it plays, and the game's
+    // running seconds they are timed by; a line goes message_seconds after it was printed
+    @std::ecs::resource
+    struct screen_messages {
+
+        std::darray<GLT::script::screen_message>    lines = default;
+        f64                                         clock = 0.0;
+    }
+
+
     // The sounds play_sound nodes asked for this pass, posted on the session's router by post_graph_sounds
     @std::ecs::resource
     struct graph_sounds {
@@ -143,10 +181,16 @@ namespace GLT::script {
     void register_script_graphs(mut std::ecs::world& world);
 
     // Runs the script graphs of `world`'s entities for a pass of `seconds` (see the top of this file), reading them from
-    // the content folder `content` (the world's graph_files made on its first pass); when the session doesn't run its
-    // game, the runs end (they start again with the next simulated pass). A graph whose compiled code `registry` has
-    // for its file's text runs that; any other (just changed, or no game code) is interpreted
+    // the content folder `content` (the world's graph_files made on its first pass); while the game is paused the runs
+    // wait as they are, and when the session doesn't simulate at all (an editor's world) they end (and start again with
+    // the next simulated pass). A graph whose compiled code `registry` has for its file's text runs that; any other (just
+    // changed, or no game code) is interpreted, and a run goes on where it was when its compiled code comes or goes
+    // (the game code built or reloaded while it plays): only another graph or a changed file starts it again
     void run_script_graphs(mut std::ecs::world& world, std::filesystem::path content, GLT::script::registry& registry, f32 seconds, bool running);
+
+    // Makes the first camera below `pawn` (itself included) the one the session shows: active, and ordered before every
+    // other active camera. Whether there was one
+    bool take_view(mut std::ecs::world& world, std::ecs::entity pawn);
 
     // Posts the sounds the script graphs of `world` asked for on `events` (the session's router: the audio plugin plays
     // them); after run_script_graphs

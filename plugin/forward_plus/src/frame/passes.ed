@@ -735,9 +735,16 @@ namespace forward_plus {
     }
 
 
+    u32 scaled_side(u32 side, f32 share) {
+
+        f32 scaled = cast::round<f32>(side) * share.clamp(0.0, 1.0) + 0.5;
+        return cast::truncate<u32>(scaled).clamp(1, side.max(1));
+    }
+
+
     forward_plus::lighting_inputs add_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph,
         forward_plus::render_state& s, rg::texture target,
-        usize tonemap, u32 width, u32 height, std::math::vec4 clear, bool keep) {
+        usize tonemap, u32 width, u32 height, u32 shown_width, u32 shown_height, std::math::vec4 clear, bool keep) {
 
         rg::texture depth = graph.create_texture(rg::texture_desc{
             .name = "depth",
@@ -877,6 +884,8 @@ namespace forward_plus {
                 unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), groups, 1, 1); }
             });
         }
+        // the forward pass in two parts, each timed on its own: the opaque and masked surfaces with the sky behind them,
+        // then what is blended over them (the water among it), the particles and the Wireframe view's edges
         {
             mut auto pass = graph.pass("forward");
             pass.color(hdr, rg::load_op::clear, rg::clear_value::rgba(clear.x, clear.y, clear.z, clear.w));
@@ -903,6 +912,24 @@ namespace forward_plus {
                         unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
                     }
                 }
+                ctx.end_rendering();
+            });
+        }
+        {
+            mut auto pass = graph.pass("forward blended");
+            pass.color(hdr, rg::load_op::load, rg::clear_value{});
+            pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
+            pass.use_buffer(clusters, rg::access_kind::storage_read);
+            pass.use_texture(atlas.all(), rg::access_kind::sampled);
+            pass.use_texture(ambient.all(), rg::access_kind::sampled);
+            if (background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
+            pass.run([clusters, inputs](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                forward_plus::bind_lighting(mut st, mut ctx, inputs);
+                u64 cluster_address = ctx.buffer_address(clusters);
                 forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::blended, st.globals_address, cluster_address, 3);
                 // the particles over what is blended, farthest first
                 usize slot_now = cast<usize>(st.slot);
@@ -950,11 +977,45 @@ namespace forward_plus {
                 forward_plus::tonemap_into(mut st, mut ctx, hdr, std::some(bloom.mip(0)), tonemap, mode);
             });
         }
-        // the debug lines over the finished image
+        // the debug lines over the finished image, tested against its depth: the frame's, or scaled up to the image's
+        // size when the frame was drawn smaller
         if (s.slots[slot_at].debug_tested + s.slots[slot_at].debug_on_top > 0) {
+            mut rg::texture lines_depth = depth;
+            if (width != shown_width || height != shown_height) {
+                lines_depth = graph.create_texture(rg::texture_desc{
+                    .name = "depth, scaled up",
+                    .format = rg::pixel_format::d32_float,
+                    .width = shown_width,
+                    .height = shown_height
+                });
+                mut auto scale_pass = graph.pass("depth scaled up");
+                scale_pass.use_texture(depth.all(), rg::access_kind::sampled);
+                scale_pass.depth(lines_depth, rg::load_op::dont_care, rg::clear_value::depth_of(1.0));
+                scale_pass.run([depth](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                    usize at = cast<usize>(st.slot);
+                    u64 set = st.slots[at].sets.allocate(st.tonemap_set.handle());
+                    st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(depth),
+                        st.nearest.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    st.slots[at].sets.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(depth),
+                        st.nearest.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    ctx.begin_rendering();
+                    match (st.depth_upscale) {
+                        std::some(pipe) => {
+                            pipe.bind(ctx.commands());
+                            unsafe {
+                                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    st.tonemap_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
+                                ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0);
+                            }
+                        },
+                        std::none => {},
+                    }
+                    ctx.end_rendering();
+                });
+            }
             mut auto pass = graph.pass("debug lines");
             pass.color(target, rg::load_op::load, rg::clear_value{});
-            pass.depth_test(depth);
+            pass.depth_test(lines_depth);
             if (keep) { pass.side_effects(); }
             pass.run([tonemap](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 usize at = cast<usize>(st.slot);
@@ -964,6 +1025,7 @@ namespace forward_plus {
                 std::array<u64, 1> offsets = [0];
                 unsafe { ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 1, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0])); }
                 std::math::mat4 view_projection = st.globals.view_projection;
+                ctx.begin_rendering();
                 if (tested > 0) {
                     st.debug_tested[tonemap].bind(ctx.commands());
                     st.debug_layout.push(ctx.commands(), view_projection);
@@ -974,6 +1036,7 @@ namespace forward_plus {
                     st.debug_layout.push(ctx.commands(), view_projection);
                     unsafe { ctx.vk().vkCmdDraw(ctx.commands(), on_top, 1, tested, 0); }
                 }
+                ctx.end_rendering();
             });
         }
         return inputs;

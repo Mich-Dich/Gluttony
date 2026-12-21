@@ -104,7 +104,9 @@ meters; its foam and its slopes are per pixel.
 roughens the surface instead). From above: Fresnel reflection of a sky gradient and of the sun (its glitter sharpens
 and blurs with the roughness), crests that glow in `glow_color` where the sun is behind them, and foam where the crests are steep and high: the
 crests' steepness at that pixel (so far crests foam too) eats into a pattern of streaks along the wind with holes in
-it, so foam breaks into patches instead of fading as a whole; detail smaller than a few pixels fades to its average.
+it, so foam breaks into patches instead of fading as a whole; detail smaller than a few pixels fades to its average. The foam's
+noise is only worked out where there is foam (most of the sea has none), and the breakers pick their carrier wave by
+comparing, not by an index known only at run time (an array indexed so goes to slow memory on Intel GPUs).
 The material writes its depth first (`depth_write`): only the nearest layer of the water is drawn, so a near crest
 hides the water behind it at low angles. A wave is water all the way through: where the view goes on above the water
 level behind the surface (a crest seen from the side, in front of the sky, a quay or the sea behind it), the surface

@@ -18,6 +18,10 @@ import render::water;
 import render::follow;
 import audio::sound;
 import prefab::prefab;
+import game::session;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
 
 
 
@@ -37,6 +41,35 @@ namespace GLT::script {
 
         @std::ui::tooltip{ .text = "The child's name as the World panel shows it" }
         std::string                                 name = default;
+    }
+
+    private struct chase_camera_settings {
+
+        @std::ui::tooltip{ .text = "The point it looks at (m, the entity's own space)" }
+        std::math::vec3                             pivot = std::math::vec3::make(0.0, 1.5, 0.0);
+        @std::ui::tooltip{ .text = "How far behind the pivot the camera is" }
+        @std::ui::range{ .min = 1.0, .max = 100.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         length = 14.0;
+        @std::ui::tooltip{ .text = "How far it looks down" }
+        @std::ui::range{ .min = -5.0, .max = 75.0 }
+        @std::ui::unit{ .text = "°" }
+        f32                                         pitch = 20.0;
+        @std::ui::tooltip{ .text = "Where around the entity it is: 0 behind its +z (an entity whose front is -z, as a camera's), -90 behind an entity whose front is +x" }
+        @std::ui::range{ .min = -180.0, .max = 180.0 }
+        @std::ui::unit{ .text = "°" }
+        f32                                         yaw = 0.0;
+        @std::ui::tooltip{ .text = "How close the wheel brings it" }
+        @std::ui::range{ .min = 0.5, .max = 50.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         min_length = 4.0;
+        @std::ui::tooltip{ .text = "How far the wheel takes it" }
+        @std::ui::range{ .min = 1.0, .max = 300.0 }
+        @std::ui::unit{ .text = "m" }
+        f32                                         max_length = 60.0;
+        @std::ui::range{ .min = 20.0, .max = 120.0 }
+        @std::ui::unit{ .text = "°" }
+        f32                                         field_of_view = 65.0;
     }
 
     private struct find_entity_settings {
@@ -248,6 +281,43 @@ namespace GLT::script {
                     GLT::prefab::part{ .id = GLT::prefab::root_part },
                     GLT::prefab::instance{ .prefab = std::asset::ref<GLT::prefab::prefab_asset>::to(std::uuid{}, path.as_str()) });
                 call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(made)));
+            } else if (k == "add_chase_camera") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::error(std::string::from("the entity isn't there")); }
+                std::math::mat4x3 place = match (this.world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::identity(),
+                };
+                GLT::render::camera_boom wanted = GLT::render::camera_boom{
+                    .pivot = GLT::script::vector_setting(call, "pivot").value_or(std::math::vec3::make(0.0, 1.5, 0.0)),
+                    .length = GLT::script::number_setting(call, "length", 14.0).max(0.5),
+                    .pitch = std::math::deg(GLT::script::number_setting(call, "pitch", 20.0)),
+                    .yaw = std::math::deg(GLT::script::number_setting(call, "yaw", 0.0)),
+                    .user_orbit = true,
+                    .min_length = GLT::script::number_setting(call, "min_length", 4.0).max(0.1),
+                    .max_length = GLT::script::number_setting(call, "max_length", 60.0).max(0.2),
+                    .min_pitch = std::math::deg(-5.0),
+                    .max_pitch = std::math::deg(75.0),
+                };
+                // the boom made before (a graph started again): changed, not made twice
+                mut std::ecs::entity boom = GLT::script::child_named(this.world, e, GLT::script::chase_boom_name);
+                if (this.world.alive(boom)) {
+                    this.world.add(boom, move wanted);
+                } else {
+                    boom = this.world.spawn(GLT::render::transform{ .world = place }, move wanted,
+                        GLT::world::name{ .text = std::string::from(GLT::script::chase_boom_name) });
+                    this.world.set_parent(boom, e);
+                    std::ecs::entity eye = this.world.spawn(GLT::render::transform{ .world = place }, GLT::render::follow_parent{},
+                        GLT::render::camera{ .vertical_fov = std::math::deg(GLT::script::number_setting(call, "field_of_view", 65.0)), .near = 0.1,
+                            .far = 4000.0, .active = false },
+                        GLT::world::name{ .text = std::string::from("Chase camera") });
+                    this.world.set_parent(eye, boom);
+                }
+                // its player sees through it at once
+                if (this.world.has<GLT::input::possessed>(e)) {
+                    if (GLT::script::take_view(mut this.world, e)) {}
+                }
+                call.outputs.push(GLT::graph::value::of_handle(GLT::script::entity_handle(boom)));
             } else if (k == "get_position") {
                 std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
                 std::math::vec3 at = match (this.world.find<GLT::render::transform>(e)) {
@@ -263,12 +333,21 @@ namespace GLT::script {
                 mut GLT::render::transform& t = this.world.get_mut<GLT::render::transform>(e);
                 t.world.c3 = std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2]));
             } else if (k == "print") {
-                std::log::info(f"{call.setting_text("text").as_str()}");
+                std::string text = call.setting_text("text");
+                std::log::info(f"{text.as_str()}");
+                if (!this.world.has_resource<GLT::script::screen_messages>()) { this.world.set_resource(GLT::script::screen_messages{}); }
+                mut GLT::script::screen_messages& shown = this.world.resource_mut<GLT::script::screen_messages>();
+                f64 now = shown.clock;
+                shown.lines.push(GLT::script::screen_message{ .text = move text, .at = now });
+                while (shown.lines.length() > GLT::script::message_lines) { shown.lines.remove(0); }
             } else if (k == "add_mapping_context" || k == "remove_mapping_context") {
                 std::string context = call.setting_text("context");
                 if (context.is_empty()) { return std::error(std::string::from("no mapping context")); }
                 if (!this.world.has_resource<GLT::input::players>()) { return std::ok(); }
-                u32 player = GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self));
+                u32 player = match (GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self))) {
+                    std::some(p) => p,
+                    std::none => return std::error(std::string::from("nobody controls the entity: possess it first")),
+                };
                 if (k == "add_mapping_context") {
                     i32 priority = match (call.setting("priority")) {
                         std::some(v) => cast::saturate<i32>(std::math::round(v.numbers[0])),
@@ -290,16 +369,26 @@ namespace GLT::script {
                 this.world.each([mut &before, player](std::ecs::entity other, GLT::input::possessed& p) { if (p.player == player) { before.push(other); } });
                 for (std::ecs::entity other : before) { if (other != e) { this.world.remove<GLT::input::possessed>(other); } }
                 this.world.add(e, GLT::input::possessed{ .player = player });
+                // the player sees through its camera, as soon as it has one
+                if (GLT::script::take_view(mut this.world, e)) {
+                    if (this.world.has<GLT::script::view_pending>(e)) { this.world.remove<GLT::script::view_pending>(e); }
+                } else {
+                    this.world.add(e, GLT::script::view_pending{ .player = player });
+                }
             } else if (k == "get_input_action") {
                 std::string action = call.setting_text("action");
-                u32 player = GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self));
-                // an action no context of the player maps (yet): nothing, as a zero vector (it reads as 0 too)
-                GLT::input::action_state state = if (this.world.has_resource<GLT::input::players>()) {
-                    match (this.world.resource<GLT::input::players>().action(player, action.as_str())) {
-                        std::some(a) => a.clone(),
-                        std::none => GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 },
-                    }
-                } else { GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 } };
+                std::option<u32> player = GLT::script::player_for(this.world, GLT::script::target_of(call, 0, this.self));
+                // an action no context of the player maps (yet), or an entity nobody controls: nothing, as a zero vector
+                // (it reads as 0 too)
+                GLT::input::action_state state = match (player) {
+                    std::some(p) => if (this.world.has_resource<GLT::input::players>()) {
+                        match (this.world.resource<GLT::input::players>().action(p, action.as_str())) {
+                            std::some(a) => a.clone(),
+                            std::none => GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 },
+                        }
+                    } else { GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 } },
+                    std::none => GLT::input::action_state{ .value_type = GLT::input::value_type::axis3 },
+                };
                 call.outputs.push(GLT::script::action_value(state));
                 call.outputs.push(GLT::graph::value::number(if (state.state == GLT::input::trigger_state::triggered) { 1.0 } else { 0.0 }));
                 call.outputs.push(GLT::graph::value::number(cast<f64>(state.elapsed)));
@@ -548,10 +637,10 @@ namespace GLT::script {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // The player that controls `e` (its possessed component); else player 0
-    private u32 player_for(std::ecs::world& world, std::ecs::entity e) {
+    // The player that controls `e` (its possessed component); none when nobody does (its input nodes read nothing)
+    private std::option<u32> player_for(std::ecs::world& world, std::ecs::entity e) {
 
-        return if (world.alive(e)) { GLT::input::player_of(world, e).value_or(0) } else { 0 };
+        return if (world.alive(e)) { GLT::input::player_of(world, e) } else { std::none };
     }
 
 
@@ -607,6 +696,10 @@ namespace GLT::script {
 
 
     // The first entity below `e` (children, then theirs) called `name`
+    // The name of the boom add_chase_camera makes (found again by it)
+    private compile_time std::static_str chase_boom_name = "Chase camera boom";
+
+
     // The first entity of the world called `name` (null when none is)
     private std::ecs::entity entity_named(mut std::ecs::world& world, std::str name) {
 
@@ -882,6 +975,11 @@ namespace GLT::script {
         mut GLT::graph::flow_state& flow, std::option<GLT::script::graph_code>& code, f32 seconds) {
 
         if (!world.has_resource<GLT::input::players>()) { return std::string{}; }
+        // an entity nobody controls hears no input
+        u32 player = match (GLT::script::player_for(world, e)) {
+            std::some(p) => p,
+            std::none => return std::string{},
+        };
         // what happened, in the order Unreal fires it, and the step output each goes on with
         std::array<GLT::input::action_event, 5> order = [GLT::input::action_event::started, GLT::input::action_event::ongoing,
             GLT::input::action_event::triggered, GLT::input::action_event::completed, GLT::input::action_event::canceled];
@@ -891,7 +989,6 @@ namespace GLT::script {
                 std::some(t) => GLT::script::plain(t.as_str(), true).text.clone(),
                 std::none => continue,
             };
-            u32 player = GLT::script::player_for(world, e);
             GLT::input::action_state state = match (world.resource<GLT::input::players>().action(player, action.as_str())) {
                 std::some(a) => a.clone(),
                 std::none => continue,
@@ -1011,6 +1108,15 @@ namespace GLT::script {
         set_position.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
         set_position.inputs.push(GLT::script::pin_of("position", "vec3<f32>", "Where it goes"));
         lib.add(move set_position);
+
+        mut GLT::graph::node_kind chase = GLT::script::kind_of("add_chase_camera", "Add chase camera", "Camera",
+            "Puts a camera boom the player orbits (the mouse turns it, the wheel zooms) with a camera under an entity; whoever controls the entity sees through it");
+        chase.step_in = true;
+        chase.step_outs.push(std::string::from("then"));
+        chase.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        chase.settings = GLT::graph::settings_of<GLT::script::chase_camera_settings>();
+        chase.outputs.push(GLT::script::pin_of("boom", "entity", "The boom (orbit_camera turns it)"));
+        lib.add(move chase);
 
         mut GLT::graph::node_kind find_entity = GLT::script::kind_of("find_entity", "Find entity", "Entities",
             "The first entity of the world with a name: a marker placed in the world (Player start), a door, a camera");
@@ -1164,7 +1270,8 @@ namespace GLT::script {
         possess.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
         lib.add(move possess);
 
-        mut GLT::graph::node_kind print = GLT::script::kind_of("print", "Print", "Debug", "Writes a text to the log");
+        mut GLT::graph::node_kind print = GLT::script::kind_of("print", "Print", "Debug",
+            "Writes a text to the log, and over the game's view for a few seconds (in the editor's View, top right)");
         print.settings = GLT::graph::settings_of<GLT::script::print_settings>();
         print.step_in = true;
         print.step_outs.push(std::string::from("then"));
@@ -1226,6 +1333,29 @@ namespace GLT::script {
     }
 
 
+    // `text` as a warning in the log and as a line over the game's view (screen_messages), so a player sees what went
+    // wrong without the log open
+    private void show_problem(mut std::ecs::world& world, std::str text) {
+
+        std::log::warn(f"{text}");
+        if (!world.has_resource<GLT::script::screen_messages>()) { world.set_resource(GLT::script::screen_messages{}); }
+        mut GLT::script::screen_messages& shown = world.resource_mut<GLT::script::screen_messages>();
+        f64 now = shown.clock;
+        shown.lines.push(GLT::script::screen_message{ .text = std::string::from(text), .at = now });
+        while (shown.lines.length() > GLT::script::message_lines) { shown.lines.remove(0); }
+    }
+
+
+    // What stopped the graph `graph` on `e` (by its name, when it has one)
+    private std::string problem_text(std::ecs::world& world, std::ecs::entity e, std::str graph, std::str problem) {
+
+        return match (world.find<GLT::world::name>(e)) {
+            std::some(n) => std::format(f"script graph {graph} on \"{n.text.as_str()}\" stopped: {problem}"),
+            std::none => std::format(f"script graph {graph} on {e} stopped: {problem}"),
+        };
+    }
+
+
     void run_script_graphs(mut std::ecs::world& world, std::filesystem::path content, GLT::script::registry& registry, f32 seconds, bool running) {
 
         if (!world.has_resource<GLT::script::graph_files>()) {
@@ -1233,7 +1363,10 @@ namespace GLT::script {
             world.set_resource(GLT::script::graph_files{ .root = move content, .library = GLT::script::script_library() });
         }
         if (!running) {
-            // the runs end; they start again when the game runs
+            // paused (the session simulates, the game doesn't run this pass): the runs wait as they are, so on_start
+            // doesn't run again when the game goes on
+            if (world.has_resource<GLT::game::session_clock>() && world.resource<GLT::game::session_clock>().simulating) { return; }
+            // the session doesn't simulate (an editor's world): the runs end; they start again when the game runs
             if (!world.resource<GLT::script::graph_files>().runs.is_empty()) {
                 world.resource_mut<GLT::script::graph_files>().runs = std::hash_map<std::ecs::entity, GLT::script::script_graph_state>{};
             }
@@ -1242,6 +1375,39 @@ namespace GLT::script {
                 GLT::physics::remove_step_hook(mut world, GLT::script::physics_hook_name);
             }
             return;
+        }
+        // a player's entity whose camera came after it was taken: the view moves to it
+        if (running) {
+            mut std::darray<std::ecs::entity> waiting = default;
+            world.each([mut &waiting](std::ecs::entity e, GLT::script::view_pending& v) { waiting.push(e); });
+            for (std::ecs::entity e : waiting) {
+                bool still = match (world.find<GLT::input::possessed>(e)) {
+                    std::some(p) => p.player == world.get<GLT::script::view_pending>(e).player,
+                    std::none => false,
+                };
+                if (!still || GLT::script::take_view(mut world, e)) {
+                    world.remove<GLT::script::view_pending>(e);
+                    continue;
+                }
+                mut GLT::script::view_pending& pending = world.get_mut<GLT::script::view_pending>(e);
+                pending.waited += seconds;
+                if (pending.waited >= GLT::script::view_wait && !pending.told) {
+                    pending.told = true;
+                    u32 player = pending.player;
+                    std::string name = match (world.find<GLT::world::name>(e)) {
+                        std::some(n) => n.text.clone(),
+                        std::none => std::format(f"{e}"),
+                    };
+                    GLT::script::show_problem(mut world, std::format(f"player {player} controls \"{name.as_str()}\", but no camera is under it: the view stays where it was (give it a camera, e.g. with an Add chase camera node)").as_str());
+                }
+            }
+        }
+        // the printed lines' clock: the game's running seconds; old lines go
+        if (world.has_resource<GLT::script::screen_messages>()) {
+            mut GLT::script::screen_messages& shown = world.resource_mut<GLT::script::screen_messages>();
+            shown.clock += cast<f64>(seconds);
+            f64 now = shown.clock;
+            shown.lines.retain([now](GLT::script::screen_message& m) { return now - m.at < GLT::script::message_seconds; });
         }
         if (!world.resource<GLT::script::graph_files>().hooked) {
             world.resource_mut<GLT::script::graph_files>().hooked = true;
@@ -1278,20 +1444,26 @@ namespace GLT::script {
                 std::some(c) => if (c.key == file.key) { std::some(c.clone()) } else { std::none },
                 std::none => std::none,
             };
-            bool fresh = state.graph != g.graph || state.stamp != file.stamp || state.compiled != code.is_some();
+            // only another graph or a changed file starts it again: when its compiled code comes or goes (the game code
+            // built or reloaded while it runs) the same graph goes on where it was, its variables kept
+            bool fresh = state.graph != g.graph || state.stamp != file.stamp;
+            if (!fresh) {
+                state.compiled = code.is_some();
+                state.code = code.clone();
+            }
             if (fresh) {
-                // (again) from the start: another graph, its file changed, or its compiled code came or went
+                // (again) from the start: another graph, or its file changed
                 state = GLT::script::script_graph_state{ .graph = g.graph.clone(), .stamp = file.stamp, .problem = file.problem.clone(),
                     .compiled = code.is_some(), .code = code.clone() };
                 if (!file.problem.is_empty()) {
-                    std::log::warn(f"script graph {g.graph.as_str()}: {file.problem.as_str()}");
+                    GLT::script::show_problem(mut world, std::format(f"script graph {g.graph.as_str()}: {file.problem.as_str()}").as_str());
                 } else {
                     state.flow = GLT::graph::flow_state::start(file.doc, g.values.as_span());
                     state.problem = match (code) {
                         std::some(c) => GLT::script::run_compiled(mut world, e, c, mut state.flow, 0, 0.0, std::darray<GLT::graph::value>{}),
                         std::none => GLT::script::run_event(mut world, e, file.doc, files.library, mut state.flow, "on_start", std::darray<GLT::graph::value>{}),
                     };
-                    if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+                    if (!state.problem.is_empty()) { GLT::script::show_problem(mut world, GLT::script::problem_text(world, e, g.graph.as_str(), state.problem.as_str()).as_str()); }
                 }
             }
             if (state.problem.is_empty() && world.alive(e)) {
@@ -1303,11 +1475,11 @@ namespace GLT::script {
                         GLT::script::run_event(mut world, e, file.doc, files.library, mut state.flow, "on_update", move given)
                     },
                 };
-                if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+                if (!state.problem.is_empty()) { GLT::script::show_problem(mut world, GLT::script::problem_text(world, e, g.graph.as_str(), state.problem.as_str()).as_str()); }
             }
             if (state.problem.is_empty() && world.alive(e)) {
                 state.problem = GLT::script::run_input_events(mut world, e, file.doc, files.library, mut state.flow, code, seconds);
-                if (!state.problem.is_empty()) { std::log::warn(f"script graph {g.graph.as_str()} on {e}: {state.problem.as_str()}"); }
+                if (!state.problem.is_empty()) { GLT::script::show_problem(mut world, GLT::script::problem_text(world, e, g.graph.as_str(), state.problem.as_str()).as_str()); }
             }
             if (world.alive(e)) { files.runs.insert(e, move state); }
         }
@@ -1318,6 +1490,41 @@ namespace GLT::script {
         }
         for (std::ecs::entity e : ended) { files.runs.remove(e); }
         world.resource_mut<GLT::script::graph_files>() = move files;
+    }
+
+
+    bool take_view(mut std::ecs::world& world, std::ecs::entity pawn) {
+
+        // the first camera below it, nearest first
+        mut std::ecs::entity camera = std::ecs::entity::null();
+        mut std::darray<std::ecs::entity> open = default;
+        open.push(pawn);
+        mut usize at = 0;
+        while (at < open.length() && camera.is_null()) {
+            std::ecs::entity e = open[at];
+            at += 1;
+            if (world.has<GLT::render::camera>(e)) {
+                camera = e;
+            } else {
+                for (std::ecs::entity c : world.children_of(e)) { open.push(c); }
+            }
+        }
+        if (camera.is_null()) { return false; }
+        mut i32 first = 0;
+        mut bool any = false;
+        world.each([mut &first, mut &any, camera](std::ecs::entity e, GLT::render::camera& c) {
+            if (e != camera && c.active && (!any || c.order < first)) {
+                first = c.order;
+                any = true;
+            }
+        });
+        GLT::render::camera now = world.get<GLT::render::camera>(camera).clone();
+        if (!now.active || (any && now.order >= first)) {
+            mut GLT::render::camera& c = world.get_mut<GLT::render::camera>(camera);
+            c.active = true;
+            if (any && c.order >= first) { c.order = first - 1; }
+        }
+        return true;
     }
 
 

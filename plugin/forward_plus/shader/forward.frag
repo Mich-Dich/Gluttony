@@ -299,14 +299,24 @@ void main() {
         occluded *= texture(ambient_occlusion, gl_FragCoord.xy * f.screen.zw).r;
     }
     vec3 color = ambient * base * (1.0 - 0.5 * metallic) * occluded + o.emissive;
+    // a surface without diffuse or specular light of its own (black, specular 0: the water's, which lights itself)
+    // takes nothing from the lights, so their shadows aren't looked up either
+    vec3 diffuse_part = base * (1.0 - metallic);
+    bool takes_light = max(max(f0.r, f0.g), f0.b) > 0.0 || max(max(diffuse_part.r, diffuse_part.g), diffuse_part.b) > 0.0;
+    uint directionals = takes_light ? f.directional_count : 0u;
 
     vec3 g = shadow_normal();
     float view_depth = -(f.view * vec4(v_world, 1.0)).z;
     // under the water's surface the sun's light comes through the water above (absorbed on its way down) and is focused
     // into caustics by the waves
-    float under = water_depth(f, v_world);
+    // (the surface over this point once, for the depth here and the water on the way to it below; blended surfaces
+    // only look through water from under it)
 #if defined(MATERIAL_BLEND_TRANSLUCENT) || defined(MATERIAL_BLEND_ADDITIVE)
-    under = 0.0;                                    // the water's own surface and what floats in it
+    float surface_here = camera_under_water(f) ? water_surface_near(f, v_world) : -1e30;
+    float under = 0.0;                              // the water's own surface and what floats in it
+#else
+    float surface_here = water_surface_near(f, v_world);
+    float under = water_depth_from(f, v_world, surface_here);
 #endif
     if (under > 0.0) {
         color *= exp(-f.water_absorption.rgb * under);   // the sky's light comes down through the water too
@@ -324,7 +334,7 @@ void main() {
         vec3 reflected = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
         color += reflected * traced_reflection * occluded * (1.0 - smoothstep(0.25, 0.4, roughness));
     }
-    for (uint i = 0u; i < f.directional_count; i++) {
+    for (uint i = 0u; i < directionals; i++) {
         light l = f.lights.items[i];
         vec3 to_sun = -l.direction_kind.xyz;
         if (traced && (f.traced_flags & TRACED_SHADOWS) != 0u && float(i) == f.sun.z) {
@@ -363,7 +373,7 @@ void main() {
         uint index = tile.x + tile.y * f.grid.x + slice * f.grid.x * f.grid.y;
         count = pc.clusters.values[index];
         uint first = cluster_total(f) + index * MAX_LIGHTS_PER_CLUSTER;
-        uint listed = min(count, MAX_LIGHTS_PER_CLUSTER);
+        uint listed = takes_light ? min(count, MAX_LIGHTS_PER_CLUSTER) : 0u;
         for (uint k = 0u; k < listed; k++) {
             light l = f.lights.items[pc.clusters.values[first + k]];
             vec3 to_light = l.position_range.xyz - v_world;
@@ -392,11 +402,10 @@ void main() {
     } else {
         // the water between the camera and the surface (from above: what is under the level; from below: everything),
         // then the fog of the air (none under water)
-        float in_water = water_path(f, v_world);
 #if defined(MATERIAL_BLEND_TRANSLUCENT) || defined(MATERIAL_BLEND_ADDITIVE)
-        if (!camera_under_water(f)) {
-            in_water = 0.0;
-        }
+        float in_water = camera_under_water(f) ? water_path_from(f, v_world, surface_here) : 0.0;
+#else
+        float in_water = water_path_from(f, v_world, surface_here);
 #endif
         if (in_water > 0.0) {
 #ifdef MATERIAL_BLEND_ADDITIVE

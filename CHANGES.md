@@ -1,3 +1,19 @@
+# Gluttony changes (2026-12-21)
+
+Written straight into `~/workspace/Gluttony`. Needs the Edax changes of the same day (`@std::optimize` as a file
+annotation): build and install edaxc first. Nothing was committed.
+
+- **Hot code optimized in debug builds.** 24 core files start with `@std::optimize{ .level = speed };`:
+  `animation/` (animator, clip, graph, ik, pose, skeleton), `procmesh/` (geometry, ops, curves, edits, nodes, solid,
+  sdf, collider, output, graph), `graph/` (runtime, expression, flow), `render/` (particles, shapes, follow, mesh) and
+  `script/graph.ed`. The editor-facing code (procmesh component, convert, recipe, library, the material system, the
+  application) stays unoptimized and steppable.
+- **Whole plugins at speed** (`g.optimize_files(t, "src/**/*.ed", speed)` in their build.ed): forward_plus,
+  path_tracer, water, terrain, mesh_optimizer, physics, audio, space_sky, assimp_factory. Not: editor, world,
+  engine_factory. A file of them can still say `@std::optimize{ .level = none };` to be stepped through.
+- **`core/tool/mode_bench.ed`** (`sh tool/mode_bench.sh` in core): animation, particles and a procedural graph timed in
+  the debug build and in release.
+
 # Gluttony changes (2026-12-20)
 
 Written straight into `~/workspace/Gluttony`. Needs the Edax changes of the same day. Nothing was committed.
