@@ -15,6 +15,7 @@ namespace build {
         // step through one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
         graph.optimize_files(audio, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(audio, core, "engine");
+        graph.link(audio, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
         std::trace::add_options(mut graph, audio);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: sounds played through the player into an offline mixer, without a sound card

@@ -4,12 +4,10 @@ import render::scene;
 import render::mesh;
 import render::mesh_processing;
 import physics::body;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::output;
 import procmesh::world;
 import procmesh::graph;
-import graph::library;
 import inspect::registry;
 
 
@@ -231,7 +229,7 @@ namespace GLT::procmesh {
     // date, and every entity whose variant is ready given its mesh, collider and sockets. `seconds`: the pass's real
     // time; `simulating`: the session runs its game (on_load entities don't build again then)
     void update_procedural_meshes(mut std::ecs::world& world, mut GLT::procmesh::generator_registry& generators,
-        mut std::asset::registry& assets, std::option<std::shared_ptr<GLT::render::mesh_processor>> processor,
+        mut std::asset::registry& assets, std::option<GLT::render::shared_processor> processor,
         mut GLT::procmesh::variant_cache& cache, u64 session, f32 seconds, bool simulating);
 
 
@@ -329,7 +327,7 @@ namespace GLT::procmesh {
         GLT::procmesh::build_when                   when = GLT::procmesh::build_when::baked;
         // parameters set on this entity in place of the recipe's (their texts as in the .gpmesh)
         @std::ui::label{ .text = "Parameters" }
-        @GLT::graph::parameter_values{ .of = "recipe" }
+        @std::graph::parameter_values{ .of = "recipe" }
         std::darray<GLT::procmesh::recipe_value>    overrides = default;
         @std::ui::label{ .text = "Seed (0: the recipe's)" }
         u64                                         seed = 0;

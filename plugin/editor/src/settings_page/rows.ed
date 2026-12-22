@@ -192,16 +192,16 @@ namespace GLT::editor {
             st.world_choices_at = st.clock;
         }
         std::str current = if (editor) { st.editor_world.as_str() } else { st.game_world.as_str() };
-        mut std::darray<GLT::inspect::asset_choice> offered = default;
-        for (std::string& w : st.world_choices) { offered.push(GLT::inspect::asset_choice{ .value = w.clone() }); }
+        mut std::darray<std::ui::files::choice> offered = default;
+        for (std::string& w : st.world_choices) { offered.push(std::ui::files::choice{ .value = w.clone() }); }
         mut std::string picked = std::string::from(current);
         mut std::ui::immediate::scope row = inner.row();
         mut std::ui::immediate::scope field = row.width(std::ui::px(row.available_width().min(420.0)));
         st.content.refresh_view(field.ctx.in.cursor, st.clock);
-        if (!GLT::inspect::pick_asset(mut field, "", mut picked, offered.as_span(), if (editor) { "The game's world" } else { "" },
+        if (!std::ui::files::pick(mut field, "", mut picked, offered.as_span(), if (editor) { "The game's world" } else { "" },
             mut st.content.view, "world").changed) { return; }
         std::str key = if (editor) { "editor_world" } else { "world" };
-        match (GLT::editor::set_project_value(st.project_file, key, picked.as_str())) {
+        match (std::config::set_value(st.project_file, key, picked.as_str())) {
             std::ok(_) => {
                 if (editor) { st.editor_world = picked.clone(); } else { st.game_world = picked.clone(); }
                 std::string said = if (picked.is_empty()) { std::format(f"{key}: the game's world") } else { std::format(f"{key}: {picked.as_str()}") };

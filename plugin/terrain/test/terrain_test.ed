@@ -3,7 +3,6 @@ import std;
 import engine::render::scene;
 import field;
 import ground;
-import engine::procmesh::geometry;
 import engine::procmesh::recipe;
 import engine::procmesh::graph;
 import engine::procmesh::nodes;
@@ -99,7 +98,7 @@ void ground() {
     terrain::ground_node node = terrain::ground_node{ .size = 64.0, .resolution = 32, .height = -7.0, .relief = 1.5, .edge_width = 0.0,
         .island_radius = 12.0 };
     terrain::field f = terrain::field_of(node);
-    GLT::procmesh::geometry g = terrain::ground_of(f);
+    std::modeling::geometry g = terrain::ground_of(f);
     run_time check (g.point_count() == 32 * 32 && g.primitive_count() == 31 * 31) else "a point per sample, a quad per cell";
     std::array<u32, 4> picks = [0, 17, 500, 1023];
     for (u32 p : picks) {
@@ -120,7 +119,7 @@ void ground() {
     auto values = program.defaults();
     mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, values.as_span(), 3, mut cache, mut ctx);
     std::string problem = r.problem.clone();
-    GLT::procmesh::geometry made = std::take(mut r.made).expect(problem.as_str());
+    std::modeling::geometry made = std::take(mut r.made).expect(problem.as_str());
     run_time check (made.point_count() == 32 * 32) else "the graph's ground";
 }
 

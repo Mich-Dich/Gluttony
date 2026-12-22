@@ -1,5 +1,4 @@
 import std;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::graph;
 

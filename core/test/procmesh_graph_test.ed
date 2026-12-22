@@ -1,16 +1,10 @@
 import std;
-import graph::expression;
-import graph::runtime;
 import script::script;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::types;
-import procmesh::curves;
 import procmesh::nodes;
 import procmesh::graph;
-import procmesh::ops;
 import procmesh::edits;
-import procmesh::solid;
 import procmesh::convert;
 import procmesh::component;
 import asset::templates;
@@ -26,45 +20,45 @@ import world::naming;
 // The expressions graphs' settings are written in
 void expressions() {
 
-    auto look = [](std::str name, bool detail) -> std::option<GLT::graph::value> {
-        if (!detail && name == "length") { return std::some(GLT::graph::value::number(6.0)); }
+    auto look = [](std::str name, bool detail) -> std::option<std::graph::value> {
+        if (!detail && name == "length") { return std::some(std::graph::value::number(6.0)); }
         if (!detail && name == "size") {
             std::array<f64, 3> parts = [1.0, 2.0, 3.0];
-            return std::some(GLT::graph::value::vector(parts.as_span()));
+            return std::some(std::graph::value::vector(parts.as_span()));
         }
-        if (!detail && name == "kind") { return std::some(GLT::graph::value::of_text("oak")); }
-        if (detail && name == "primitives") { return std::some(GLT::graph::value::number(120.0)); }
+        if (!detail && name == "kind") { return std::some(std::graph::value::of_text("oak")); }
+        if (detail && name == "primitives") { return std::some(std::graph::value::number(120.0)); }
         return std::none;
     };
-    run_time check (GLT::graph::evaluate("$length * 0.5 + 1", look).expect("reads").numbers[0] == 4.0) else "arithmetic";
-    run_time check (GLT::graph::evaluate("(0, $length / 2, -1)", look).expect("reads").to_text().as_str() == "(0, 3, -1)") else "a vector";
-    run_time check (GLT::graph::evaluate("$size * 2", look).expect("reads").to_text().as_str() == "(2, 4, 6)") else "a vector times a number";
-    run_time check (GLT::graph::evaluate("$size.y", look).expect("reads").numbers[0] == 2.0) else "a part";
-    run_time check (GLT::graph::evaluate("@primitives < 500 && $length >= 6", look).expect("reads").numbers[0] == 1.0) else "comparisons";
-    run_time check (GLT::graph::evaluate("\"row_\" + $length", look).expect("reads").text.as_str() == "row_6") else "texts joined";
-    run_time check (GLT::graph::evaluate("if($length > 7, 1, max(2, -3))", look).expect("reads").numbers[0] == 2.0) else "functions";
-    run_time check (GLT::graph::evaluate("-(1 + 2) * 2", look).expect("reads").numbers[0] == -6.0) else "minus";
-    run_time check (GLT::graph::evaluate("round(cos(60) * 10)", look).expect("reads").numbers[0] == 5.0) else "degrees";
-    run_time check (GLT::graph::evaluate("$width", look).is_error()) else "an unknown parameter";
-    run_time check (GLT::graph::evaluate("1 +", look).is_error()) else "an expression cut short";
-    run_time check (GLT::graph::is_expression("$a") && !GLT::graph::is_expression("\"$a\"") && !GLT::graph::is_expression("1.5")) else "expressions told";
+    run_time check (std::graph::evaluate("$length * 0.5 + 1", look).expect("reads").numbers[0] == 4.0) else "arithmetic";
+    run_time check (std::graph::evaluate("(0, $length / 2, -1)", look).expect("reads").to_text().as_str() == "(0, 3, -1)") else "a vector";
+    run_time check (std::graph::evaluate("$size * 2", look).expect("reads").to_text().as_str() == "(2, 4, 6)") else "a vector times a number";
+    run_time check (std::graph::evaluate("$size.y", look).expect("reads").numbers[0] == 2.0) else "a part";
+    run_time check (std::graph::evaluate("@primitives < 500 && $length >= 6", look).expect("reads").numbers[0] == 1.0) else "comparisons";
+    run_time check (std::graph::evaluate("\"row_\" + $length", look).expect("reads").text.as_str() == "row_6") else "texts joined";
+    run_time check (std::graph::evaluate("if($length > 7, 1, max(2, -3))", look).expect("reads").numbers[0] == 2.0) else "functions";
+    run_time check (std::graph::evaluate("-(1 + 2) * 2", look).expect("reads").numbers[0] == -6.0) else "minus";
+    run_time check (std::graph::evaluate("round(cos(60) * 10)", look).expect("reads").numbers[0] == 5.0) else "degrees";
+    run_time check (std::graph::evaluate("$width", look).is_error()) else "an unknown parameter";
+    run_time check (std::graph::evaluate("1 +", look).is_error()) else "an expression cut short";
+    run_time check (std::graph::is_expression("$a") && !std::graph::is_expression("\"$a\"") && !std::graph::is_expression("1.5")) else "expressions told";
 }
 
 
 // Waves, keys and the cache
 void runtime() {
 
-    mut std::darray<GLT::graph::edge> edges = default;
-    edges.push(GLT::graph::edge{ .from = 0, .to = 2 });
-    edges.push(GLT::graph::edge{ .from = 1, .to = 2 });
-    edges.push(GLT::graph::edge{ .from = 2, .to = 3 });
-    std::darray<std::darray<u32>> w = GLT::graph::waves(4, edges.as_span()).expect("no cycle");
+    mut std::darray<std::graph::edge> edges = default;
+    edges.push(std::graph::edge{ .from = 0, .to = 2 });
+    edges.push(std::graph::edge{ .from = 1, .to = 2 });
+    edges.push(std::graph::edge{ .from = 2, .to = 3 });
+    std::darray<std::darray<u32>> w = std::graph::waves(4, edges.as_span()).expect("no cycle");
     run_time check (w.length() == 3 && w[0].length() == 2 && w[2][0] == 3) else "three waves";
-    edges.push(GLT::graph::edge{ .from = 3, .to = 1 });
-    run_time check (GLT::graph::waves(4, edges.as_span()).is_error()) else "a cycle found";
-    run_time check (GLT::graph::mix(1, 2) != GLT::graph::mix(2, 1)) else "keys mixed in order";
+    edges.push(std::graph::edge{ .from = 3, .to = 1 });
+    run_time check (std::graph::waves(4, edges.as_span()).is_error()) else "a cycle found";
+    run_time check (std::graph::mix(1, 2) != std::graph::mix(2, 1)) else "keys mixed in order";
 
-    mut GLT::graph::result_cache<std::string> cache = default;
+    mut std::graph::result_cache<std::string> cache = default;
     cache.begin();
     cache.put(1, std::string::from("a"));
     cache.put(2, std::string::from("b"));
@@ -74,7 +68,7 @@ void runtime() {
     cache.sweep();
     run_time check (cache.length() == 1) else "an unused result dropped";
 
-    mut GLT::graph::budget b = GLT::graph::budget{ .limit = 3 };
+    mut std::graph::budget b = std::graph::budget{ .limit = 3 };
     mut u32 ran = 0;
     while (b.spend([&ran]() -> std::string { return std::format(f"at {ran}"); })) { ran += 1; }
     run_time check (ran == 3 && b.where.as_str() == "at 3") else f"the budget ({ran}, {b.where.as_str()})";
@@ -98,19 +92,19 @@ private compile_time std::static_str post_graph = "// a post\nprocedural_graph {
 
 
 // The same post in Edax
-GLT::procmesh::geometry post_in_code(f32 height) {
+std::modeling::geometry post_in_code(f32 height) {
 
-    mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(0.3, height, 0.3));
-    GLT::procmesh::transform(mut g, std::math::mat4x3::translation(std::math::vec3::make(0.0, height / 2.0, 0.0)), "");
-    GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::make(0.0, 1.0, 0.0), 10.0);
-    GLT::procmesh::extrude(mut g, "top", GLT::procmesh::extrude_settings{ .distance = height * 0.1, .inset = 0.05, .separate = true });
-    GLT::procmesh::normals(mut g, 30.0);
+    mut std::modeling::geometry g = std::modeling::box(std::math::vec3::make(0.3, height, 0.3));
+    std::modeling::transform(mut g, std::math::mat4x3::translation(std::math::vec3::make(0.0, height / 2.0, 0.0)), "");
+    std::modeling::group_by_normal(mut g, "top", std::math::vec3::make(0.0, 1.0, 0.0), 10.0);
+    std::modeling::extrude(mut g, "top", std::modeling::extrude_settings{ .distance = height * 0.1, .inset = 0.05, .separate = true });
+    std::modeling::normals(mut g, 30.0);
     return g;
 }
 
 
 // Whether two geometries are the same: points, primitives and normals
-bool same_geometry(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b) {
+bool same_geometry(std::modeling::geometry& a, std::modeling::geometry& b) {
 
     if (a.point_count() != b.point_count() || a.primitive_count() != b.primitive_count() || a.vertex_count() != b.vertex_count()) { return false; }
     for (u32 i : 0..a.point_count()) {
@@ -139,23 +133,23 @@ void graph_like_edax() {
     GLT::procmesh::generator_table table = GLT::procmesh::graph_table(asset, "post.gpgraph", registry, std::none).expect("a table");
     run_time check (table.parameters.length() == 1 && table.parameters[0].max == 4.0) else "its parameter";
     mut GLT::procmesh::context ctx = GLT::procmesh::context::make(3);
-    GLT::procmesh::geometry plain = GLT::procmesh::run(table, std::darray<GLT::script::field_value>{}.as_span(), mut ctx).expect("it builds");
-    GLT::procmesh::geometry code = post_in_code(1.5);
+    std::modeling::geometry plain = GLT::procmesh::run(table, std::darray<GLT::script::field_value>{}.as_span(), mut ctx).expect("it builds");
+    std::modeling::geometry code = post_in_code(1.5);
     run_time check (same_geometry(plain, code)) else f"the graph makes what Edax makes ({plain.primitive_count()} and {code.primitive_count()})";
     mut std::darray<GLT::script::field_value> values = default;
     values.push(GLT::script::encode<f64>("height", 2.5));
     mut GLT::procmesh::context ctx2 = GLT::procmesh::context::make(3);
-    GLT::procmesh::geometry taller = GLT::procmesh::run(table, values.as_span(), mut ctx2).expect("it builds");
-    GLT::procmesh::geometry code_taller = post_in_code(2.5);
+    std::modeling::geometry taller = GLT::procmesh::run(table, values.as_span(), mut ctx2).expect("it builds");
+    std::modeling::geometry code_taller = post_in_code(2.5);
     run_time check (same_geometry(taller, code_taller)) else "with a parameter set too";
 }
 
 // A code node of the test: lifts the points above y = 0 by `height`
-@GLT::procmesh::code{ .name = "lift", .over = GLT::procmesh::owner::point }
+@GLT::procmesh::code{ .name = "lift", .over = std::modeling::owner::point }
 struct lift {
     f32 height = 0.2;
 
-    void run(mut GLT::procmesh::geometry& g, u32 index, mut GLT::procmesh::context& ctx) mut {
+    void run(mut std::modeling::geometry& g, u32 index, mut GLT::procmesh::context& ctx) mut {
         if (g.positions[cast<usize>(index)].y > 0.0) { g.positions[cast<usize>(index)].y += height; }
     }
 }
@@ -164,21 +158,21 @@ struct lift {
 // A node of the test's own: `count` boards side by side on top of its input's bounds
 @GLT::procmesh::node{ .name = "boards", .category = "Test" }
 struct boards {
-    @GLT::procmesh::input GLT::procmesh::geometry base = default;
+    @GLT::procmesh::input std::modeling::geometry base = default;
     u32 count = 3;
 
-    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+    std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
         std::math::aabb<f32> b = base.bounds();
-        mut std::darray<GLT::procmesh::geometry> parts = default;
+        mut std::darray<std::modeling::geometry> parts = default;
         parts.push(std::take(mut base));
         f32 width = (b.max.x - b.min.x) / cast::round<f32>(count);
         for (u32 i : 0..count) {
-            mut GLT::procmesh::geometry board = GLT::procmesh::box(std::math::vec3::make(width * 0.9, 0.05, b.max.z - b.min.z));
+            mut std::modeling::geometry board = std::modeling::box(std::math::vec3::make(width * 0.9, 0.05, b.max.z - b.min.z));
             f32 x = b.min.x + width * (cast::round<f32>(i) + 0.5);
-            GLT::procmesh::transform(mut board, std::math::mat4x3::translation(std::math::vec3::make(x, b.max.y + 0.025, 0.0)), "");
+            std::modeling::transform(mut board, std::math::mat4x3::translation(std::math::vec3::make(x, b.max.y + 0.025, 0.0)), "");
             parts.push(move board);
         }
-        return GLT::procmesh::merge(parts.as_span());
+        return std::modeling::merge(parts.as_span());
     }
 }
 
@@ -214,20 +208,20 @@ void loops() {
 
     GLT::procmesh::graph_result r = run_text(steps_graph, 0, std::none);
     run_time check (r.problem.is_empty()) else f"the steps run ({r.problem.as_str()})";
-    GLT::procmesh::geometry steps = r.made.clone().expect("made");
+    std::modeling::geometry steps = r.made.clone().expect("made");
     run_time check (steps.primitive_count() == 20) else f"four quads with four walls each ({steps.primitive_count()})";
     run_time check ((steps.bounds().max.y - 0.4).abs() < 1.0e-5) else f"the last one 0.4 up ({steps.bounds().max.y})";
     // the same in code
-    mut GLT::procmesh::geometry grid = GLT::procmesh::grid(std::math::vec2::make(2.0, 2.0), 2, 2);
-    mut std::darray<GLT::procmesh::geometry> pieces = default;
+    mut std::modeling::geometry grid = std::modeling::grid(std::math::vec2::make(2.0, 2.0), 2, 2);
+    mut std::darray<std::modeling::geometry> pieces = default;
     for (u32 p : 0..4) {
         mut std::darray<bool> keep = default;
         for (u32 q : 0..4) { keep.push(q == p); }
-        mut GLT::procmesh::geometry piece = GLT::procmesh::primitive_piece(grid, keep.as_span());
-        GLT::procmesh::extrude(mut piece, "", GLT::procmesh::extrude_settings{ .distance = 0.1 + cast::round<f32>(p) * 0.1 });
+        mut std::modeling::geometry piece = GLT::procmesh::primitive_piece(grid, keep.as_span());
+        std::modeling::extrude(mut piece, "", std::modeling::extrude_settings{ .distance = 0.1 + cast::round<f32>(p) * 0.1 });
         pieces.push(move piece);
     }
-    GLT::procmesh::geometry in_code = GLT::procmesh::merge(pieces.as_span());
+    std::modeling::geometry in_code = std::modeling::merge(pieces.as_span());
     run_time check (same_geometry(steps, in_code)) else "the loop makes what the code makes";
 
     std::shared_ptr<std::thread_pool> pool = std::shared_ptr<std::thread_pool>::make(std::thread_pool::make(std::thread_pool::options{ .threads = 4 }));
@@ -250,7 +244,7 @@ void loops() {
 
     // while: the current geometry three times up by 1
     std::str feedback_graph = "procedural_graph {\n    seed = 1;\n}\nvariable up_current {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (300, 0) {\n}\nnode 3 while at (600, 0) called \"up\" {\n    limit = 3;\n}\nnode 4 transform at (900, 460) {\n    translate = (0, 1, 0);\n}\nnode 5 set_variable at (1200, 460) {\n    variable = \"up_current\";\n}\nnode 6 output at (900, 0) {\n}\nnode 7 get_variable at (640, 330) {\n    variable = \"up_current\";\n}\nnode 8 set_variable at (560, -200) {\n    variable = \"up_current\";\n}\nstep 1 -> 2;\nstep 2 -> 8;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 3.1 -> 6;\nstep 8 -> 3;\nlink 2 -> 8.0;\nlink 7 -> 4.0;\nlink 4 -> 5.0;\nlink 7 -> 6.0;\nlink 7 -> 3.0;\n";
-    GLT::procmesh::geometry raised = run_text(feedback_graph, 0, std::none).made.clone().expect("made");
+    std::modeling::geometry raised = run_text(feedback_graph, 0, std::none).made.clone().expect("made");
     run_time check ((raised.bounds().min.y - 2.5).abs() < 1.0e-5 && raised.primitive_count() == 6) else f"moved up three times ({raised.bounds().min.y})";
 
     // while: subdivided until 100 faces or more
@@ -275,9 +269,9 @@ void graph_parts() {
     std::str sub_graph = "procedural_graph {\n    seed = 1;\n}\nnode 9 start at (-300, 0) {\n}\nnode 1 box at (0, 0) {\n}\nnode 4 bevel at (300, 0) called \"rounded\" {\n    width = 0.1;\n}\nnode 6 lift at (600, 0) {\n    height = 0.5;\n}\nnode 7 boards at (900, 0) {\n    count = 4;\n}\nnode 8 output at (1200, 0) {\n}\nstep 9 -> 1;\nstep 1 -> 4;\nstep 4 -> 6;\nstep 6 -> 7;\nstep 7 -> 8;\nlink 1 -> 4.0;\nlink 4 -> 6.0;\nlink 6 -> 7.0;\nlink 7 -> 8.0;\n";
     GLT::procmesh::graph_result r = run_text(sub_graph, 0, std::none);
     run_time check (r.problem.is_empty()) else f"it runs ({r.problem.as_str()})";
-    mut GLT::procmesh::geometry code = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0));
+    mut std::modeling::geometry code = std::modeling::box(std::math::vec3::make(1.0, 1.0, 1.0));
     GLT::procmesh::bevel(mut code, "", 0.1);
-    GLT::procmesh::geometry made = r.made.clone().expect("made");
+    std::modeling::geometry made = r.made.clone().expect("made");
     run_time check (made.primitive_count() == code.primitive_count() + 24) else f"bevelled, with four boards ({made.primitive_count()})";
     run_time check ((made.bounds().max.y - (0.5 + 0.5 + 0.05)).abs() < 1.0e-4) else f"lifted, the boards on top ({made.bounds().max.y})";
     // the bevel as the target
@@ -465,22 +459,22 @@ void values_and_points() {
     GLT::procmesh::graph_result again = run_text(path_graph, 6, std::none);
     run_time check (GLT::procmesh::value_part(again.made.clone().expect("a value"), 0) == tall) else "the same random number every run";
     GLT::procmesh::graph_result posts = run_text(path_graph, 11, std::none);
-    GLT::procmesh::geometry pg = posts.made.clone().expect("posts");
+    std::modeling::geometry pg = posts.made.clone().expect("posts");
     std::math::aabb<f32> pb = pg.bounds();
     run_time check ((cast<f64>(pb.max.y) - tall).abs() < 0.001 && pb.min.y.abs() < 0.001) else f"posts from 0 up to the height ({pb.min.y} to {pb.max.y}, {tall})";
     GLT::procmesh::graph_result places = run_text(path_graph, 5, std::none);
-    GLT::procmesh::geometry places_g = places.made.clone().expect("places");
+    std::modeling::geometry places_g = places.made.clone().expect("places");
     run_time check (places_g.primitive_count() == 0 && places_g.point_count() > 8) else f"places are points ({places_g.point_count()})";
     run_time check (pg.primitive_count() == places_g.point_count() * 6) else "a post at every place";
     GLT::procmesh::graph_result path = run_text(path_graph, 4, std::none);
-    GLT::procmesh::geometry curve = path.made.clone().expect("a curve");
+    std::modeling::geometry curve = path.made.clone().expect("a curve");
     run_time check (curve.primitive_count() == 1 && !curve.is_closed(0) && curve.point_count() == 51) else f"one open curve through six places ({curve.point_count()} points)";
     GLT::procmesh::graph_result all = run_text(path_graph, 0, std::none);
     run_time check (all.problem.is_empty() && all.made.is_some()) else f"the fence: {all.problem.as_str()}";
 
     // a number spread over a vector setting
     std::str spread = "procedural_graph {\n    seed = 1;\n}\nnode 3 start at (0, 0) {\n}\nnode 1 number at (260, -200) {\n    value = 0.5;\n}\nnode 2 box at (300, 0) {\n}\nstep 3 -> 2;\nlink 1 -> 2.size;\n";
-    GLT::procmesh::geometry cube = run_text(spread, 2, std::none).made.clone().expect("a box");
+    std::modeling::geometry cube = run_text(spread, 2, std::none).made.clone().expect("a box");
     std::math::vec3 size = cube.bounds().max - cube.bounds().min;
     run_time check ((size.x - 0.5).abs() < 0.0001 && (size.y - 0.5).abs() < 0.0001) else f"a number spread over the size ({size.x}, {size.y})";
 
@@ -526,7 +520,7 @@ void values_and_points() {
     std::str formula = "procedural_graph {\n    seed = 1;\n}\nnode 4 start at (0, 0) {\n}\nnode 1 number at (0, 0) {\n    value = 3;\n}\nnode 2 math at (0, 120) {\n    formula = \"((x/f)+0,5)/b\";\n    f = 2;\n    b = 4;\n}\nnode 3 math at (0, 240) {\n    formula = \"v * k\";\n    types = \"v: vector\";\n    v = (1, 2, 3);\n    k = 2;\n}\nlink 1 -> 2.x;\n";
     f64 worked = GLT::procmesh::value_part(run_text(formula, 2, std::none).made.clone().expect("a value"), 0);
     run_time check (worked == 0.5) else f"((3 / 2) + 0,5) / 4 = 0.5 ({worked})";
-    GLT::procmesh::geometry scaled = run_text(formula, 3, std::none).made.clone().expect("a vector");
+    std::modeling::geometry scaled = run_text(formula, 3, std::none).made.clone().expect("a vector");
     run_time check (GLT::procmesh::value_part(scaled, 2) == 6.0) else "(1, 2, 3) * 2";
 
     // local variables: a number a loop adds to (read as $total too) and a text set once
@@ -552,9 +546,9 @@ void values_and_points() {
     run_time check (GLT::procmesh::type_name(typed_asset.parameters[1].value_type).as_str() == "hash_map<string, f32>") else "a map parameter";
     run_time check (GLT::procmesh::write_graph(GLT::procmesh::parse_graph(GLT::procmesh::write_graph(typed_asset).as_str()).expect("again")) == GLT::procmesh::write_graph(typed_asset))
         else "types written back the same";
-    GLT::graph::value small = GLT::procmesh::value_in(run_text(typed_graph, 5, std::none).made.clone().expect("a value")).expect("a value");
+    std::graph::value small = GLT::procmesh::value_in(run_text(typed_graph, 5, std::none).made.clone().expect("a value")).expect("a value");
     run_time check (small.to_text().as_str() == "255") else f"a u8 stops at 255 ({small.to_text().as_str()})";
-    GLT::graph::value heights = GLT::procmesh::value_in(run_text(typed_graph, 6, std::none).made.clone().expect("a list")).expect("a list");
+    std::graph::value heights = GLT::procmesh::value_in(run_text(typed_graph, 6, std::none).made.clone().expect("a list")).expect("a list");
     run_time check (heights.to_text().as_str() == "[0, 2.5, 5]") else f"the loop's list ({heights.to_text().as_str()})";
     GLT::procmesh::graph_result summed = run_text(typed_graph, 7, std::none);
     run_time check (summed.problem.is_empty() && GLT::procmesh::value_part(summed.made.clone().expect("a number"), 0) == 14.5) else f"2.5 + 1.5 + 7.5 + 3 = 14.5 ({summed.problem.as_str()})";
@@ -597,7 +591,7 @@ void values_and_points() {
     std::str in_turn = "procedural_graph {\n    seed = 1;\n}\nvariable shape {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (200, 0) {\n}\nnode 3 set_variable at (400, 0) {\n    variable = \"shape\";\n}\nnode 4 sequence at (600, 0) {\n    steps = 3;\n}\nnode 5 get_variable at (600, 200) {\n    variable = \"shape\";\n}\nnode 6 transform at (800, 0) {\n    translate = (0, 1, 0);\n}\nnode 7 set_variable at (1000, 0) {\n    variable = \"shape\";\n}\nnode 8 transform at (800, 200) {\n    translate = (1, 0, 0);\n}\nnode 9 set_variable at (1000, 200) {\n    variable = \"shape\";\n}\nnode 10 output at (800, 400) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 6;\nstep 6 -> 7;\nstep 4.1 -> 8;\nstep 8 -> 9;\nstep 4.2 -> 10;\nlink 2 -> 3.0;\nlink 5 -> 6.0;\nlink 6 -> 7.0;\nlink 5 -> 8.0;\nlink 8 -> 9.0;\nlink 5 -> 10.0;\n";
     GLT::procmesh::graph_result turns = run_text(in_turn, 0, std::none);
     std::math::vec3 moved = turns.made.clone().expect("geometry").bounds().center();
-    std::math::vec3 still = GLT::procmesh::box(std::math::vec3::make(1.0, 1.0, 1.0)).bounds().center();
+    std::math::vec3 still = std::modeling::box(std::math::vec3::make(1.0, 1.0, 1.0)).bounds().center();
     run_time check (std::math::length(moved - still - std::math::vec3::make(1.0, 1.0, 0.0)) < 1.0e-4) else f"up, then across ({moved.x}, {moved.y}, {moved.z})";
     GLT::procmesh::graph_asset sequenced = GLT::procmesh::parse_graph("procedural_graph {\n    seed = 1;\n}\nnode 1 sequence at (0, 0) {\n    steps = 3;\n}\nnode 2 null at (200, 0) {\n}\nstep 1.4 -> 2;\n").expect("it reads");
     run_time check (GLT::procmesh::sequence_count(sequenced, 1) == 5) else f"a step linked at 4 shows 5 ({GLT::procmesh::sequence_count(sequenced, 1)})";
@@ -749,14 +743,14 @@ void shaped_copies() {
     std::str shaped = "procedural_graph {\n    seed = 1;\n}\nnode 7 start at (0, 0) {\n}\nnode 1 line at (300, 0) {\n    from = (0, 0, -2);\n    to = (0, 0, 2);\n}\nnode 2 points_on_curve at (600, 0) {\n    count = 5;\n}\nnode 3 polyline at (900, 0) {\n    points = [(0, 0.2, 0), (0.5, 1, 0), (1, 0.2, 0)];\n}\nnode 4 ramp_curve at (1200, 0) {\n    name = scale_x;\n    from = -2;\n    to = 2;\n}\nnode 5 box at (1500, 0) {\n    size = (1, 1, 0.1);\n}\nnode 6 copy_to_points at (1800, 0) {\n}\nstep 7 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 4;\nstep 4 -> 5;\nstep 5 -> 6;\nlink 1 -> 2.0;\nlink 2 -> 4.0;\nlink 3 -> 4.1;\nlink 5 -> 6.0;\nlink 4 -> 6.1;\n";
     GLT::procmesh::graph_result ramped = run_text(shaped, 4, std::none);
     run_time check (ramped.problem.is_empty()) else f"ramp_curve: {ramped.problem.as_str()}";
-    GLT::procmesh::geometry points = ramped.made.clone().expect("places");
-    GLT::procmesh::handle h = points.find(GLT::procmesh::owner::point, "scale_x");
+    std::modeling::geometry points = ramped.made.clone().expect("places");
+    std::modeling::handle h = points.find(std::modeling::owner::point, "scale_x");
     run_time check (h.valid() && points.point_count() == 5) else "scale_x on five places";
     std::array<f32, 5> wanted = [0.2, 0.6, 1.0, 0.6, 0.2];
     for (u32 i : 0..5) {
         run_time check ((points.get_f32(h, i) - wanted[cast<usize>(i)]).abs() < 1.0e-5) else f"place {i}: {points.get_f32(h, i)}";
     }
-    GLT::procmesh::geometry copies = run_text(shaped, 6, std::none).made.clone().expect("copies");
+    std::modeling::geometry copies = run_text(shaped, 6, std::none).made.clone().expect("copies");
     std::math::aabb<f32> cb = copies.bounds();
     run_time check ((cb.max.x - 0.5).abs() < 1.0e-5 && (cb.max.y - 0.5).abs() < 1.0e-5) else f"the middle copy full width, all full height ({cb.max.x}, {cb.max.y})";
     mut f32 end_width = 0.0;
@@ -768,8 +762,8 @@ void shaped_copies() {
 
     // a boolean's operation typed without quotes
     std::str bare = "procedural_graph {\n    seed = 1;\n}\nnode 4 start at (0, 0) {\n}\nnode 1 box at (300, 0) {\n}\nnode 2 box at (600, 0) {\n    center = (0.5, 0, 0);\n}\nnode 3 boolean at (900, 0) {\n    operation = intersect;\n}\nstep 4 -> 1;\nstep 1 -> 2;\nstep 2 -> 3;\nlink 1 -> 3.0;\nlink 2 -> 3.1;\n";
-    GLT::procmesh::geometry cut = run_text(bare, 3, std::none).made.clone().expect("cut");
-    run_time check ((GLT::procmesh::volume_of(cut) - 0.5).abs() < 1.0e-5) else f"an intersection, unquoted ({GLT::procmesh::volume_of(cut)})";
+    std::modeling::geometry cut = run_text(bare, 3, std::none).made.clone().expect("cut");
+    run_time check ((std::modeling::volume_of(cut) - 0.5).abs() < 1.0e-5) else f"an intersection, unquoted ({std::modeling::volume_of(cut)})";
 }
 
 // Reroutes (dots a link or the step line passes through), a list of spline points made in the graph (make with a type,
@@ -788,11 +782,11 @@ void reroutes_and_spline_lists() {
     // the pushes make two spline points: from the origin (out handle along x) to (3, 0, 0) (in handle back along x)
     GLT::procmesh::graph_result list = run_text(made, 5, std::none);
     run_time check (list.problem.is_empty()) else f"the list: {list.problem.as_str()}";
-    GLT::graph::value points = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
+    std::graph::value points = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
     run_time check (points.items.length() == 2) else f"two spline points ({points.to_text().as_str()})";
     GLT::procmesh::graph_result run = run_text(made, 0, std::none);
     run_time check (run.problem.is_empty()) else f"the spline: {run.problem.as_str()}";
-    GLT::procmesh::geometry curve = run.made.clone().expect("a curve");
+    std::modeling::geometry curve = run.made.clone().expect("a curve");
     run_time check (curve.point_count() == 5 && (curve.positions[2].x - 1.5).abs() < 1.0e-4 && (curve.positions[4].x - 3.0).abs() < 1.0e-4)
         else f"a straight curve through the points, its handles a third of the way ({curve.point_count()} points)";
     // shown: a reroute shows what it passes on
@@ -804,10 +798,10 @@ void reroutes_and_spline_lists() {
     GLT::procmesh::graph_asset upgraded = GLT::procmesh::parse_graph(older).expect("the older spline reads");
     run_time check (upgraded.setting(2, "handles_in").is_none() && upgraded.setting(2, "handles_out").is_none()) else "the handles are in the points now";
     GLT::procmesh::data_type list_type = GLT::procmesh::type_named("darray<spline_point>").expect("a type");
-    GLT::graph::value read = GLT::procmesh::read_typed(list_type, upgraded.setting(2, "points").expect("points").as_str()).expect("spline points");
-    GLT::procmesh::spline_point second = GLT::procmesh::spline_point_of(read.items[1]);
+    std::graph::value read = GLT::procmesh::read_typed(list_type, upgraded.setting(2, "points").expect("points").as_str()).expect("spline points");
+    std::modeling::spline_point second = GLT::procmesh::spline_point_of(read.items[1]);
     run_time check (read.items.length() == 2 && !second.collinear && (second.handle_in.x + 1.0).abs() < 1.0e-6) else "each point with its own handles";
-    GLT::procmesh::geometry same = run_text(older, 2, std::none).made.clone().expect("the older curve");
+    std::modeling::geometry same = run_text(older, 2, std::none).made.clone().expect("the older curve");
     run_time check (same.point_count() == 5 && (same.positions[2].x - 1.5).abs() < 1.0e-4) else "it makes the same curve";
 }
 
@@ -822,9 +816,9 @@ void split_spline_points() {
     run_time check (written.as_str().contains("link 3.0.handle_out -> 4.item.handle_out;")) else f"written by the fields' names: {written.as_str()}";
     GLT::procmesh::graph_result list = run_text(made, 4, std::none);
     run_time check (list.problem.is_empty()) else f"the list: {list.problem.as_str()}";
-    GLT::graph::value items = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
+    std::graph::value items = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
     run_time check (items.items.length() == 1) else f"one spline point ({items.to_text().as_str()})";
-    GLT::procmesh::spline_point pushed = GLT::procmesh::spline_point_of(items.items[0]);
+    std::modeling::spline_point pushed = GLT::procmesh::spline_point_of(items.items[0]);
     run_time check (std::math::length(pushed.handle_out - std::math::vec3::make(0.0, 2.0, 0.0)) < 1.0e-6 && std::math::length(pushed.point) < 1.0e-6
         && std::math::length(pushed.handle_in) < 1.0e-6) else f"only its out handle linked ({items.to_text().as_str()})";
 }
@@ -884,18 +878,18 @@ void enums_and_results() {
     std::darray<GLT::script::field_value> values = program.defaults();
     GLT::procmesh::graph_result electric = GLT::procmesh::evaluate_graph(program, values.as_span(), 0, mut cache, mut ctx);
     run_time check (electric.problem.is_empty()) else f"electric runs: {electric.problem.as_str()}";
-    GLT::procmesh::geometry made = electric.made.clone().expect("made");
+    std::modeling::geometry made = electric.made.clone().expect("made");
     run_time check ((made.bounds().max.y - 1.25).abs() < 1.0e-4 && (made.bounds().max.x - 1.0).abs() < 1.0e-4)
         else f"the block of 2 and the sphere on its top, placed by the included graph's output ({made.bounds().max.x}, {made.bounds().max.y})";
     // diesel: the other step
     mut std::darray<GLT::script::field_value> diesel = default;
-    diesel.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), GLT::graph::value::of_text("diesel")));
+    diesel.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), std::graph::value::of_text("diesel")));
     mut GLT::procmesh::graph_cache cache2 = GLT::procmesh::graph_cache{};
     GLT::procmesh::graph_result first = GLT::procmesh::evaluate_graph(program, diesel.as_span(), 0, mut cache2, mut ctx);
     run_time check (first.problem.is_empty() && (first.made.clone().expect("made").bounds().max.x - 2.5).abs() < 1.0e-4) else f"diesel steps along its own step: {first.problem.as_str()}";
     // an item it hasn't got
     mut std::darray<GLT::script::field_value> wrong = default;
-    wrong.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), GLT::graph::value::of_text("steam")));
+    wrong.push(GLT::procmesh::field_of_value("drive", GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string), std::graph::value::of_text("steam")));
     GLT::procmesh::graph_result none = GLT::procmesh::evaluate_graph(program, wrong.as_span(), 0, mut cache2, mut ctx);
     run_time check (none.problem.as_str().contains("isn't an item of parts/propulsion.genum") && none.failed_node == 2) else f"an item it hasn't got: {none.problem.as_str()}";
 }
@@ -904,15 +898,15 @@ void enums_and_results() {
 void rays_and_ghosts() {
 
     // a ray down onto a 2 m box from above meets its top, then (the second place) its bottom
-    GLT::procmesh::geometry cube = GLT::procmesh::box(std::math::vec3::make(2.0, 2.0, 2.0));
-    std::option<GLT::procmesh::ray_hit_result> top = GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -3.0, 0.0), 0.0, 1);
+    std::modeling::geometry cube = std::modeling::box(std::math::vec3::make(2.0, 2.0, 2.0));
+    std::option<std::modeling::ray_hit_result> top = std::modeling::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -3.0, 0.0), 0.0, 1);
     run_time check (top.is_some()) else "the ray meets the box";
-    GLT::procmesh::ray_hit_result first = top.expect("met");
+    std::modeling::ray_hit_result first = top.expect("met");
     run_time check ((first.point.y - 1.0).abs() < 0.0001 && (first.distance - 4.0).abs() < 0.0001 && first.normal.y.abs() > 0.99) else "its top first";
-    GLT::procmesh::ray_hit_result second = GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 2).expect("met twice");
+    std::modeling::ray_hit_result second = std::modeling::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 2).expect("met twice");
     run_time check ((second.point.y + 1.0).abs() < 0.0001) else "its bottom second";
-    run_time check (GLT::procmesh::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 3.0, 1).is_none()) else "out of reach";
-    run_time check (GLT::procmesh::ray_hit(cube, std::math::vec3::make(5.0, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 1).is_none()) else "beside it";
+    run_time check (std::modeling::ray_hit(cube, std::math::vec3::make(0.2, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 3.0, 1).is_none()) else "out of reach";
+    run_time check (std::modeling::ray_hit(cube, std::math::vec3::make(5.0, 5.0, 0.3), std::math::vec3::make(0.0, -1.0, 0.0), 0.0, 1).is_none()) else "beside it";
 
     // the node in a graph: a box read by a variable, the ray's point moves a sphere
     std::str text = "procedural_graph {\n    seed = 1;\n    ghost = 2;\n    ghost_on_top = true;\n}\nvariable target {\n    type = geometry;\n}\n"
@@ -931,7 +925,7 @@ void rays_and_ghosts() {
     std::darray<GLT::script::field_value> values = program.defaults();
     mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, values.as_span(), 8, mut cache, mut ctx);
     std::string problem = r.problem.clone();
-    GLT::procmesh::geometry made = std::take(mut r.made).expect(problem.as_str());
+    std::modeling::geometry made = std::take(mut r.made).expect(problem.as_str());
     std::math::aabb<f32> b = made.bounds();
     run_time check ((b.min.z + b.max.z) / 2.0 > 0.99 && (b.min.z + b.max.z) / 2.0 < 1.01) else "the sphere sits where the ray met the box's side";
 }
@@ -959,7 +953,7 @@ private compile_time std::static_str isle_graph = "procedural_graph {\n    seed 
 void terrains_and_instances() {
 
     // brushes on a grid: raise in the middle (not past the radius), level to a height, a falloff's numbers
-    mut GLT::procmesh::geometry ground = GLT::procmesh::grid(std::math::vec2::make(20.0, 20.0), 20, 20);
+    mut std::modeling::geometry ground = std::modeling::grid(std::math::vec2::make(20.0, 20.0), 20, 20);
     GLT::procmesh::brush(mut ground, GLT::procmesh::brush_mode::raise, std::math::vec3::make(0.0, 0.0, 0.0), 5.0, 0.5,
         std::math::vec3::make(0.0, 1.0, 0.0), 2.0, GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "");
     std::math::aabb<f32> raised = ground.bounds();
@@ -976,7 +970,7 @@ void terrains_and_instances() {
     run_time check ((middle - 1.0).abs() < 1.0e-5 && outside > 1.0) else f"levelled inside, the slope outside it stays ({middle}, {outside})";
     GLT::procmesh::falloff_attribute(mut ground, "near", std::math::vec3::make(0.0, 0.0, 0.0), 5.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
         1.0, GLT::procmesh::mask_combine::set);
-    GLT::procmesh::handle near = ground.find(GLT::procmesh::owner::point, "near");
+    std::modeling::handle near = ground.find(std::modeling::owner::point, "near");
     mut f32 most = 0.0;
     mut f32 far_out = 1.0;
     for (u32 i : 0..ground.point_count()) {
@@ -988,7 +982,7 @@ void terrains_and_instances() {
     run_time check ((most - 1.0).abs() < 1.0e-5 && (far_out - 1.0).abs() < 1.0e-5) else "1 in the middle, 0 past the radius";
 
     // falloffs added up into one mask: noise over everything, stronger where the mask is higher, none where it is 0
-    mut GLT::procmesh::geometry rough = GLT::procmesh::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
+    mut std::modeling::geometry rough = std::modeling::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
     GLT::procmesh::falloff_attribute(mut rough, "rugged", std::math::vec3::make(-30.0, 0.0, 0.0), 15.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
         1.0, GLT::procmesh::mask_combine::add);
     GLT::procmesh::falloff_attribute(mut rough, "rugged", std::math::vec3::make(30.0, 0.0, 0.0), 15.0, 0.5, std::math::vec3::make(0.0, 1.0, 0.0),
@@ -996,7 +990,7 @@ void terrains_and_instances() {
     std::array<GLT::procmesh::noise_kind, 4> kinds = [GLT::procmesh::noise_kind::smooth, GLT::procmesh::noise_kind::ridged,
         GLT::procmesh::noise_kind::billow, GLT::procmesh::noise_kind::cells];
     for (GLT::procmesh::noise_kind kind : kinds) {
-        mut GLT::procmesh::geometry patch = rough.clone();
+        mut std::modeling::geometry patch = rough.clone();
         GLT::procmesh::brush(mut patch, GLT::procmesh::brush_mode::noise, std::math::vec3::make(0.0, 0.0, 0.0), 0.0, 0.0,
             std::math::vec3::make(0.0, 1.0, 0.0), 2.0, kind, 6.0, 4, 0.5, 4.0, 3, "rugged");
         mut f32 west = 0.0;
@@ -1028,7 +1022,7 @@ void terrains_and_instances() {
     std::darray<GLT::script::field_value> values = program.defaults();
     GLT::procmesh::graph_result island = GLT::procmesh::evaluate_graph(program, values.as_span(), 0, mut cache, mut ctx);
     run_time check (island.problem.is_empty()) else f"the template builds: {island.problem.as_str()}";
-    GLT::procmesh::geometry land = island.made.clone().expect("ground");
+    std::modeling::geometry land = island.made.clone().expect("ground");
     std::math::aabb<f32> lb = land.bounds();
     run_time check (land.point_count() == 129 * 129 && lb.max.y > 15.0 && lb.min.y < 0.0 && lb.min.y > -6.0 && lb.min.x.abs() < 0.01
         && (lb.max.x - 256.0).abs() < 0.01) else f"tile (0, 0): a hill, rough all over ({land.point_count()} points, {lb.min.y} to {lb.max.y})";
@@ -1041,7 +1035,7 @@ void terrains_and_instances() {
     mut GLT::procmesh::context isle_ctx = GLT::procmesh::context::make(1);
     GLT::procmesh::graph_result built = GLT::procmesh::evaluate_graph(isle_program, values.as_span(), 0, mut isle_cache, mut isle_ctx);
     run_time check (built.problem.is_empty()) else f"the isle builds: {built.problem.as_str()}";
-    mut GLT::procmesh::geometry whole = built.made.clone().expect("made");
+    mut std::modeling::geometry whole = built.made.clone().expect("made");
     u32 everything = whole.primitive_count();
     std::darray<GLT::procmesh::placed_instance> taken = GLT::procmesh::take_instances(mut whole);
     run_time check (taken.length() == 5 && whole.primitive_count() == 64 && everything > 64) else f"5 posts taken out ({taken.length()}, {whole.primitive_count()} of {everything} left)";
@@ -1128,7 +1122,7 @@ void tiled_terrains() {
     std::darray<GLT::script::field_value> none = default;
     mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{ .shared = true };
     cache.results.begin();
-    mut std::darray<GLT::procmesh::geometry> made = default;
+    mut std::darray<std::modeling::geometry> made = default;
     for (GLT::procmesh::tile_place& t : tiles.all(1)) {
         mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
         ctx.tile = std::some(t);
@@ -1145,8 +1139,8 @@ void tiled_terrains() {
     mut std::hash_map<i64, std::math::vec3> normals = default;
     mut usize shared = 0;
     mut usize differ = 0;
-    for (GLT::procmesh::geometry& g : made) {
-        GLT::procmesh::handle n = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name);
+    for (std::modeling::geometry& g : made) {
+        std::modeling::handle n = g.find(std::modeling::owner::vertex, std::modeling::normal_name);
         run_time check (n.valid()) else "vertex normals";
         // each point's normal from its first vertex (smooth ground: its vertices agree), once per tile
         mut std::hash_map<i64, bool> here = default;
@@ -1187,17 +1181,17 @@ void tiled_terrains() {
     std::darray<GLT::script::field_value> values = GLT::procmesh::values_of(table, named, mut problems);
     run_time check (problems.is_empty()) else "tile_x and tile_z read as values";
     mut GLT::procmesh::context as_recipe = GLT::procmesh::context::make(1);
-    GLT::procmesh::geometry local = GLT::procmesh::run(table, values.as_span(), mut as_recipe).expect("built");
+    std::modeling::geometry local = GLT::procmesh::run(table, values.as_span(), mut as_recipe).expect("built");
     std::math::aabb<f32> lb = local.bounds();
     run_time check ((lb.min.x + 32.0).abs() < 1.0e-3 && (lb.max.x - 32.0).abs() < 1.0e-3 && (lb.min.z + 32.0).abs() < 1.0e-3
         && (lb.min.y - b5.min.y).abs() < 1.0e-4 && (lb.max.y - b5.max.y).abs() < 1.0e-4) else f"tile (1, 0) around its middle ({lb.min.x}, {lb.max.x})";
 
     // brushes along a curve: dig a channel (only down), its edge wandering when asked
-    mut GLT::procmesh::geometry flat = GLT::procmesh::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
-    GLT::procmesh::transform(mut flat, std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.0, 0.0)), "");
+    mut std::modeling::geometry flat = std::modeling::grid(std::math::vec2::make(100.0, 100.0), 50, 50);
+    std::modeling::transform(mut flat, std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.0, 0.0)), "");
     std::array<std::math::vec3, 2> ends = [std::math::vec3::make(-40.0, 0.0, 0.0), std::math::vec3::make(40.0, 0.0, 0.0)];
     std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
-    mut GLT::procmesh::geometry dug = flat.clone();
+    mut std::modeling::geometry dug = flat.clone();
     GLT::procmesh::brush(mut dug, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 0.0, up, -3.0,
         GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
     mut bool channel = true;
@@ -1208,11 +1202,11 @@ void tiled_terrains() {
         if (away && (q.y - 2.0).abs() > 1.0e-4) { channel = false; }
     }
     run_time check (channel) else "a channel 3 m deep along the line, the rest as it was";
-    mut GLT::procmesh::geometry not_up = flat.clone();
+    mut std::modeling::geometry not_up = flat.clone();
     GLT::procmesh::brush(mut not_up, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 0.0, up, 10.0,
         GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
     run_time check ((not_up.bounds().max.y - 2.0).abs() < 1.0e-5) else "dig never raises";
-    mut GLT::procmesh::geometry ragged = flat.clone();
+    mut std::modeling::geometry ragged = flat.clone();
     GLT::procmesh::brush(mut ragged, GLT::procmesh::brush_mode::dig, std::math::vec3::make(0.0, 0.0, 0.0), ends.as_span(), 5.0, 0.0, 8.0, up, -3.0,
         GLT::procmesh::noise_kind::smooth, 1.0, 1, 0.5, 0.0, 1, "", std::none);
     mut usize moved_edge = 0;
@@ -1220,9 +1214,9 @@ void tiled_terrains() {
     run_time check (moved_edge > 0) else "a wandering edge";
 
     // a skirt: a wall below every open edge of a 2 x 2 grid (8 of them), facing out, its points 5 m lower
-    mut GLT::procmesh::skirt_node skirt = GLT::procmesh::skirt_node{ .source = GLT::procmesh::grid(std::math::vec2::make(10.0, 10.0), 2, 2), .depth = 5.0 };
+    mut GLT::procmesh::skirt_node skirt = GLT::procmesh::skirt_node{ .source = std::modeling::grid(std::math::vec2::make(10.0, 10.0), 2, 2), .depth = 5.0 };
     mut GLT::procmesh::context skirt_ctx = GLT::procmesh::context::make(1);
-    GLT::procmesh::geometry skirted = skirt.build(mut skirt_ctx);
+    std::modeling::geometry skirted = skirt.build(mut skirt_ctx);
     run_time check (skirted.primitive_count() == 12 && skirted.point_count() == 9 + 8) else f"8 walls ({skirted.primitive_count()})";
     run_time check ((skirted.bounds().min.y + 5.0).abs() < 1.0e-5) else "5 m deep";
     mut bool outward = true;

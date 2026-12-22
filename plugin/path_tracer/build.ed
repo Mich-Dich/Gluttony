@@ -16,6 +16,7 @@ namespace build {
         // std::build::optimization::none };`
         graph.optimize_files(path_tracer, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(path_tracer, core, "engine");
+        graph.link(path_tracer, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
         // the tracer for other renderers as `path_tracer::...` (forward_plus's ray traced lighting)
         graph.export_modules(path_tracer, "path_tracer", "src");
         std::trace::add_options(mut graph, path_tracer);              // -Dtracing=on|off, -Dtrace_allocations=on|off

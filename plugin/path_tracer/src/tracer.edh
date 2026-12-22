@@ -2,7 +2,6 @@
 import std;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
-import engine::settings::registry;
 
 
 
@@ -41,12 +40,16 @@ namespace path_tracer {
         u32                                         height = 0;
         u32                                         flags = 0;
         bool                                        caustics = true;
+        // a timestamp query of the host's (its VkQueryPool and the query's index; 0: none) written where the scene's
+        // structures are done and the rays begin, so the host can tell the two apart in the GPU's time
+        u64                                         timer = 0;
+        u32                                         timer_query = 0;
     }
 
 
     // What the game settings window shows of the path tracer: how many paths, how deep, how long it accumulates
-    @GLT::settings::page{ .title = "Path tracer", .note = "How many paths the path tracer traces and how far they go (every camera)",
-        .window = GLT::settings::window::game }
+    @std::settings::page{ .title = "Path tracer", .note = "How many paths the path tracer traces and how far they go (every camera)",
+        .window = "game" }
     struct trace_settings {
 
         @std::ui::range{ .min = 0.25, .max = 1.0 }

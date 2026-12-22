@@ -1,7 +1,9 @@
 
 import std;
 import game::session;
+import game::services;
 import platform::window_types;
+import platform::window_system;
 
 
 
@@ -20,7 +22,7 @@ namespace GLT::game {
     // FUNCTION DECLARATION ============================================================================================
 
     // Registers the engine's component types in `world` and gives it the resources every session's world has: an empty
-    // world map, the clock (simulating unless `role` is editor or preview) and the players
+    // world map, the clock (simulating unless `role` is edited or preview) and the players
     void prepare_world(mut std::ecs::world& world, GLT::game::session_role role);
 
     // Copies every entity of `from` into `to` with the components that can be saved (std::ecs::world::save_entities:
@@ -53,6 +55,17 @@ namespace GLT::game {
         void end(GLT::game::session_id id) mut;
 
         std::option<GLT::game::session&> find(GLT::game::session_id id);
+
+        // The start of a pass for every session (GLT::game::session::begin_pass): the focused one gets the keyboard and
+        // mouse of its input window (`main_window` unless a tool chose another), the others none
+        void begin_pass(f32 seconds, mut GLT::platform::window_system& windows, GLT::platform::window_handle main_window,
+            mut GLT::game::services& services) mut;
+
+        // Every session's own systems (GLT::game::session::update), after the plugins updated the sessions
+        void update(mut GLT::game::services& services, std::thread_pool& workers, f32 seconds, mut std::timing::lane_timer& timing) mut;
+
+        // The end of the pass for every session (GLT::game::session::end_pass)
+        void end_pass() mut;
 
         std::option<mut GLT::game::session&> find_mut(GLT::game::session_id id) mut;
 
@@ -87,7 +100,7 @@ namespace GLT::game {
         // copy), and puts it back
         std::option<std::unique_ptr<GLT::game::session>> take(GLT::game::session_id id) mut;
 
-        void put_back(std::unique_ptr<GLT::game::session> s) mut;
+        void put_back(std::unique_ptr<GLT::game::session> session) mut;
 
         // Drops the ended session `id`
         void remove(GLT::game::session_id id) mut;

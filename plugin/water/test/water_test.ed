@@ -139,29 +139,41 @@ void rings() {
         std::math::vec2<f64>::make(1000.0 + 1500.0, 3000.0),
         std::math::vec2<f64>::make(77.77, 2222.5),
     ];
+    // ... and however high it is: the rings grow with the height
+    std::array<f32, 6> heights = [0.0, 3.0, 11.0, 47.0, 300.0, 2500.0];
     for (std::math::vec2<f64> camera_world : cameras) {
-        std::math::vec2<f64> camera = camera_world - std::math::floor(camera_world / water::tile) * water::tile;
-        std::math::vec2<f64> square = square_world - camera_world;
-        for (u32 i : 0..4000) {
-            seed = std::math::noise::hash(seed);
-            f64 u = cast::round<f64>(seed & 0xffff) / 65536.0;
-            seed = std::math::noise::hash(seed);
-            f64 v = cast::round<f64>(seed & 0xffff) / 65536.0;
-            // near the camera more often: the rings are small there
-            f64 spread = if (i % 2 == 0) { half_side } else { 20.0 };
-            std::math::vec2<f64> point = if (i % 2 == 0) {
-                square + std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread * 0.999, (v * 2.0 - 1.0) * spread * 0.999)
-            } else {
-                std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread, (v * 2.0 - 1.0) * spread)
-            };
-            bool in_square = std::math::abs(point.x - square.x) < half_side && std::math::abs(point.y - square.y) < half_side;
-            if (!in_square) { continue; }
-            u32 over = water::clipmap::rings_over(l, camera, point, square, half_side);
-            run_time check (over == 1) else f"{over} rings over a point of the square (camera {camera_world}, point {point})";
-            checked += 1;
+        for (f32 height : heights) {
+            std::math::vec2<f64> camera = camera_world - std::math::floor(camera_world / water::tile) * water::tile;
+            std::math::vec2<f64> square = square_world - camera_world;
+            for (u32 i : 0..1000) {
+                seed = std::math::noise::hash(seed);
+                f64 u = cast::round<f64>(seed & 0xffff) / 65536.0;
+                seed = std::math::noise::hash(seed);
+                f64 v = cast::round<f64>(seed & 0xffff) / 65536.0;
+                // near the camera more often: the rings are small there
+                f64 spread = if (i % 2 == 0) { half_side } else { 20.0 };
+                std::math::vec2<f64> point = if (i % 2 == 0) {
+                    square + std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread * 0.999, (v * 2.0 - 1.0) * spread * 0.999)
+                } else {
+                    std::math::vec2<f64>::make((u * 2.0 - 1.0) * spread, (v * 2.0 - 1.0) * spread)
+                };
+                bool in_square = std::math::abs(point.x - square.x) < half_side && std::math::abs(point.y - square.y) < half_side;
+                if (!in_square) { continue; }
+                u32 over = water::clipmap::rings_over(l, camera, height, point, square, half_side);
+                run_time check (over == 1) else f"{over} rings over a point of the square (camera {camera_world} {height} m up, point {point})";
+                checked += 1;
+            }
         }
     }
     std::println(f"{checked} points of the square, one ring over each");
+
+    // the rings double where the camera is as high as the innermost ring is wide, and just before that the innermost
+    // ring is on the grid it gets then: nothing jumps
+    f32 doubles_at = water::clipmap::reach_of(l, 0) * 2.0;
+    run_time check (water::clipmap::placement_for(l, 0.5) == water::clipmap::placement{ .factor = 1.0, .inner_slide = 0.0 }) else "near the water the rings are as built";
+    run_time check (water::clipmap::placement_for(l, doubles_at * 0.999) == water::clipmap::placement{ .factor = 1.0, .inner_slide = 1.0 }) else "all the way before the rings double";
+    run_time check (water::clipmap::placement_for(l, doubles_at * 1.001) == water::clipmap::placement{ .factor = 2.0, .inner_slide = 0.0 }) else "doubled";
+    run_time check (water::clipmap::placement_for(l, -doubles_at * 4.5).factor == 8.0) else "under the water as over it";
 }
 
 
@@ -170,7 +182,7 @@ void material_values() {
     water::ocean o = water::ocean{ .size = 512.0 };
     water::sea s = water::sea_of(o);
     std::math::vec3<f64> center = std::math::vec3<f64>::make(1.0e6 + 10.5, -2.0, 4096.0 * 3.0 + 7.25);
-    std::darray<GLT::render::parameter_override> values = water::material_values(o, s, center, 64, 100.0,
+    std::darray<GLT::render::parameter_override> values = water::material_values(o, s, center, water::clipmap::layout_for(o.size, o.detail, o.resolution), 100.0,
         std::math::vec3::unit_y(), std::math::vec3::make(4.0, 3.8, 3.4));
     run_time check (values.length() == 12 + 8 + 22 + 16) else f"every parameter ({values.length()})";
     run_time check (values[0].name.as_str() == "area") else "area first";
@@ -204,7 +216,7 @@ void presets_and_look() {
 
     // a colour edited on the material comes back into the ocean; values the plugin wrote don't
     water::sea s = water::sea_of(o);
-    std::darray<GLT::render::parameter_override> written = water::material_values(o, s, std::math::vec3<f64>::zero(), 64, 1.0,
+    std::darray<GLT::render::parameter_override> written = water::material_values(o, s, std::math::vec3<f64>::zero(), water::clipmap::layout_for(o.size, o.detail, o.resolution), 1.0,
         std::math::vec3::unit_y(), std::math::vec3::make(4.0, 4.0, 4.0));
     mut std::darray<GLT::render::parameter_override> edited = written.clone();
     for (mut GLT::render::parameter_override& v : edited) {

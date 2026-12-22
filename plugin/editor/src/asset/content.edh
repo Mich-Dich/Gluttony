@@ -183,7 +183,7 @@ namespace GLT::editor {
         std::ui::vec2                               dropped_at = default;
         f64                                         dropped_clock = -1.0;
         // What the asset pickers (GLT::inspect::pick_asset) see of the browser: refresh_view each frame
-        GLT::inspect::content_view                  view = default;
+        std::ui::files::folder_view                  view = default;
         // The import dialog while shown, and the folder it opens in next
         std::option<std::windowing::file_dialog>    import_dialog = std::none;
         std::string                                 import_from = default;

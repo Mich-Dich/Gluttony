@@ -1,6 +1,7 @@
 
 import std;
 import render::scene;
+import util::plugin_use;
 
 
 
@@ -12,7 +13,7 @@ import render::scene;
 // editor's mesh window use the same code
 //
 //     match (ctx.services.mesh_processing) {
-//         std::some(p) => { std::shared_ptr<GLT::render::geometry_data> better = p->optimize(*data, GLT::render::mesh_optimize_options{})?; },
+//         std::some(p) => { std::shared_ptr<GLT::render::geometry_data> better = p.inner->optimize(*data, GLT::render::mesh_optimize_options{})?; },
 //         std::none => {},
 //     }
 
@@ -65,11 +66,13 @@ namespace GLT::render {
 
     // CLASS DECLARATION ===============================================================================================
 
-    // A processor handed to a worker thread (a long build in the background). Processors promise to be safe on any
-    // thread (GLT::render::mesh_processor), which an interface can't say for its types, so this says it for them
+    // A processor as the plugin hands it out: clones may be kept and handed to worker threads (a long build in the
+    // background). Processors promise to be safe on any thread (GLT::render::mesh_processor), which an interface can't
+    // say for its types, so this says it for them
     struct shared_processor : unsafe std::sendable, unsafe std::shareable {
 
         std::shared_ptr<GLT::render::mesh_processor> inner;
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;  // keeps the code of `inner` loaded; none: it isn't a plugin's
     }
 
     // INTERFACES ======================================================================================================

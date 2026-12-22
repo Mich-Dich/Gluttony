@@ -42,9 +42,7 @@ import engine::render::follow;
 import engine::inspect::registry;
 import engine::game::session_manager;
 import engine::game::session;
-import engine::edit::history;
-import engine::graph::look;
-import engine::settings::registry;
+import engine::game::clock;
 
 
 
@@ -174,13 +172,13 @@ namespace GLT::editor {
             GLT::inspect::register_managed_component<std::ecs::parent>(mut ctx.services.inspectors);
             GLT::inspect::register_managed_component<std::ecs::children>(mut ctx.services.inspectors);
             // Settings › Graphs: how every node graph looks (with the editor's code)
-            GLT::settings::add<GLT::graph::graph_look>(mut ctx.services.settings);
+            std::settings::add<std::graph::editor::look>(mut ctx.services.settings);
             poster = std::some(ctx.events.poster());
             // the primary session is the world the editor edits: nothing simulates in it, and the keyboard and mouse
             // reach it only while its camera flies
             match (ctx.sessions.find_mut(ctx.sessions.primary())) {
                 std::some(edited) => {
-                    edited.role = GLT::game::session_role::editor;
+                    edited.role = GLT::game::session_role::edited;
                     edited.name = std::string::from("Edited world");
                     edited.world.resource_mut<GLT::game::session_clock>().simulating = false;
                     edit_poster = std::some(edited.events.poster());
@@ -218,13 +216,24 @@ namespace GLT::editor {
             st.scene.show_icons = shown.icons;
             // the worlds: the game's (the engine opens it) and the editor's, opened instead once the edited session runs
             st.project_file = ctx.project.file.clone();
-            st.game_world = GLT::editor::project_value(st.project_file, "world");
-            st.editor_world = GLT::editor::project_value(st.project_file, "editor_world");
+            st.game_world = std::config::value_of(st.project_file, "world");
+            st.editor_world = std::config::value_of(st.project_file, "editor_world");
             editor_world_pending = !st.editor_world.is_empty() && st.editor_world != st.game_world;
             ws = GLT::editor::saved_or_fresh();
             pictures = GLT::editor::load_icons(ctx.plugin_folder / "editor" / "image");
             code = std::some(GLT::editor::watch_code(ctx.project.root, ctx.plugin_folder));
             project_plugins = GLT::editor::watch_project_plugins(ctx.project.root, ctx.plugin_folder);
+            // the project's own plugins that were built for another engine build may read the engine's types with another
+            // layout: the plugin manager leaves them out until the build made here asks for them (`built`)
+            std::filesystem::path built_plugins = ctx.project.root / "build" / "plugin";
+            if (std::filesystem::is_directory(built_plugins)) {
+                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(built_plugins)) {
+                    if (GLT::catalog::built_for_this_engine(entry.path))
+                        continue;
+                    std::log::info(f"plugin [{entry.name.as_str()}] was built for another engine build: it loads after the editor built it again");
+                    ctx.events.post(GLT::api::plugin_hold_requested{ .name = entry.name.clone() });
+                }
+            }
 
             hooks = GLT::editor::test_hooks{
                 .screenshot = std::env::variable("GLT_EDITOR_SCREENSHOT").value_or(std::string{}),
@@ -310,6 +319,7 @@ namespace GLT::editor {
             st.clock += cast<f64>(ctx.delta_time);
             GLT::editor::collect_trace(mut st);                 // what the engine and the plugins recorded last pass
             st.frame_ms = st.frame_ms * 0.9 + ctx.delta_time * 100.0;
+            GLT::editor::take_timings(mut st, *ctx.services.timings);
             drain_events(ctx.main_window);
             if (!ctx.windows.is_valid(ctx.main_window)) { return; }
             if (gpu.is_none() && !start_ui(mut ctx.windows, ctx.main_window)) { return; }
@@ -391,7 +401,7 @@ namespace GLT::editor {
             };
             // the edited world's undo history watches what the panels, the gizmo and the keys change this pass
             bool editing = viewed == GLT::editor::edited_session(st, ctx.sessions) && st.play.session.is_none();
-            if (editing) { GLT::edit::begin(mut world); }
+            if (editing) { std::ecs::edit::begin(mut world); }
             GLT::editor::update_overlay(mut st, mut world);
             GLT::editor::ensure_camera(mut st, mut world);
             GLT::editor::update_pick(mut st, mut world);
@@ -408,7 +418,7 @@ namespace GLT::editor {
                 bool own_editing = document_editing(k);
                 mut GLT::editor::edit_context c = std::take(mut st.documents[k].context);
                 GLT::editor::swap_context(mut st, mut c);
-                if (own_editing) { GLT::edit::begin(mut documents[k]); }
+                if (own_editing) { std::ecs::edit::begin(mut documents[k]); }
                 GLT::editor::update_overlay(mut st, mut documents[k]);
                 GLT::editor::update_pick(mut st, mut documents[k]);
                 GLT::editor::select_named(mut st, mut documents[k]);
@@ -527,6 +537,7 @@ namespace GLT::editor {
                     GLT::editor::icon_set icons = g.icons.clone();
                     {
                         std::trace::zone traced = std::trace::begin("editor ui");
+                        ctx.timing.enter("editor ui");
                         mut std::ui::immediate::frame f = g.ui.begin_frame(move in, size);
                         GLT::editor::top_bar(mut f, mut st, mut ws, mark, size.x, tab_row, mut ctx.windows, ctx.main_window);
                         GLT::editor::status_bar(mut f, mut st, size, world.count());
@@ -538,11 +549,15 @@ namespace GLT::editor {
                         GLT::editor::enum_window(mut f, mut st, size);
                         window_edges(mut f, mut ctx.windows, ctx.main_window, size);
                         f.finish();
+                        ctx.timing.leave();
                     }
                     {
                         std::trace::zone traced = std::trace::begin("editor present");
+                        // (the swapchain's image: the display may keep it waiting)
+                        ctx.timing.enter_wait("editor present (display)");
                         captured = GLT::editor::present(mut g, mut ctx.windows, ctx.main_window, st.tokens.base,
                             if (capture) { hooks.screenshot.as_str() } else { "" });
+                        ctx.timing.leave();
                     }
                 },
                 std::none => {},
@@ -571,7 +586,7 @@ namespace GLT::editor {
                     GLT::editor::swap_context(mut st, mut c);
                     world_requests(mut documents[k], own_editing);
                     prefab_requests(mut documents[k], mut ctx.services.assets, own_editing);
-                    if (own_editing) { GLT::edit::end(mut documents[k], st.clock, held, started); }
+                    if (own_editing) { std::ecs::edit::end(mut documents[k], st.clock, held, started); }
                     GLT::editor::swap_context(mut st, mut c);
                     st.documents[k].context = move c;
                 }
@@ -585,7 +600,7 @@ namespace GLT::editor {
                 // a step is done once the mouse is let go; the first pass (a test hook's world) isn't one
                 std::windowing::input_state& mouse = ctx.windows.input(ctx.main_window);
                 bool held = mouse.mouse_down(std::windowing::mouse_button::left) || mouse.mouse_down(std::windowing::mouse_button::right);
-                GLT::edit::end(mut world, st.clock, held, started);
+                std::ecs::edit::end(mut world, st.clock, held, started);
             }
             if (!started) {
                 first_frame();                                  // after a frame: the dockspaces' places are known
@@ -1795,14 +1810,14 @@ namespace GLT::editor {
                     return;
                 }
                 match (a) {
-                    GLT::editor::action::undo => match (GLT::edit::undo(mut world)) {
+                    GLT::editor::action::undo => match (std::ecs::edit::undo(mut world)) {
                         std::some(label) => {
                             follow_history(world);
                             GLT::editor::notify(mut st, std::format(f"Undo: {label.as_str()}").as_str(), false);
                         },
                         std::none => GLT::editor::notify(mut st, "Nothing to undo", false),
                     },
-                    GLT::editor::action::redo => match (GLT::edit::redo(mut world)) {
+                    GLT::editor::action::redo => match (std::ecs::edit::redo(mut world)) {
                         std::some(label) => {
                             follow_history(world);
                             GLT::editor::notify(mut st, std::format(f"Redo: {label.as_str()}").as_str(), false);
@@ -1820,14 +1835,14 @@ namespace GLT::editor {
                             GLT::editor::delete_entities(mut world, gone.as_span());
                             st.selected = std::ecs::entity::null();
                             st.outline.model.invalidate();
-                            GLT::edit::name(mut world, std::format(f"Cut {n} entities").as_str());
+                            std::ecs::edit::name(mut world, std::format(f"Cut {n} entities").as_str());
                             GLT::editor::notify(mut st, std::format(f"Cut {n} entities").as_str(), false);
                         }
                     },
                     GLT::editor::action::paste => {
                         std::darray<u8> data = st.clipboard.clone();
                         usize n = paste(mut world, data.as_span());
-                        if (n > 0) { GLT::edit::name(mut world, std::format(f"Paste {n} entities").as_str()); }
+                        if (n > 0) { std::ecs::edit::name(mut world, std::format(f"Paste {n} entities").as_str()); }
                     },
                     GLT::editor::action::duplicate => {
                         std::darray<u8> kept = std::take(mut st.clipboard);
@@ -1835,7 +1850,7 @@ namespace GLT::editor {
                         if (copy_selection(mut world) > 0) {
                             std::darray<u8> data = std::take(mut st.clipboard);
                             usize n = paste(mut world, data.as_span());
-                            if (n > 0) { GLT::edit::name(mut world, std::format(f"Duplicate {n} entities").as_str()); }
+                            if (n > 0) { std::ecs::edit::name(mut world, std::format(f"Duplicate {n} entities").as_str()); }
                         }
                         st.clipboard = move kept;
                         st.clipboard_count = kept_count;
@@ -2286,8 +2301,8 @@ namespace GLT::editor {
             match (v.session) {
                 std::some(id) => match (sessions.find(id)) {
                     std::some(s) => {
-                        if (!s.world.has_resource<GLT::edit::history>()) { return false; }
-                        GLT::edit::history& h = s.world.resource<GLT::edit::history>();
+                        if (!s.world.has_resource<std::ecs::edit::history>()) { return false; }
+                        std::ecs::edit::history& h = s.world.resource<std::ecs::edit::history>();
                         return h.done.length() != v.saved_steps || !h.pending.is_empty();
                     },
                     std::none => return false,
@@ -2516,7 +2531,7 @@ namespace GLT::editor {
                 match (r.task) {
                     GLT::editor::prefab_task::revert => {
                         GLT::prefab::revert(mut world, mut assets, r.entity, r.component);
-                        GLT::edit::name(mut world, "Revert to the prefab");
+                        std::ecs::edit::name(mut world, "Revert to the prefab");
                     },
                     GLT::editor::prefab_task::apply => match (GLT::prefab::apply(mut world, mut assets, r.entity, r.component)) {
                         std::ok(_) => GLT::editor::notify(mut st, "Applied to the prefab: every instance has it", false),
@@ -2525,7 +2540,7 @@ namespace GLT::editor {
                     GLT::editor::prefab_task::revert_all => match (GLT::prefab::instance_of(world, r.entity)) {
                         std::some(root) => {
                             GLT::prefab::revert_all(mut world, mut assets, root);
-                            GLT::edit::name(mut world, "Revert the instance");
+                            std::ecs::edit::name(mut world, "Revert the instance");
                         },
                         std::none => {},
                     },
@@ -2539,7 +2554,7 @@ namespace GLT::editor {
                     GLT::editor::prefab_task::unpack => match (GLT::prefab::instance_of(world, r.entity)) {
                         std::some(root) => {
                             GLT::prefab::unpack(mut world, root);
-                            GLT::edit::name(mut world, "Unpack the prefab");
+                            std::ecs::edit::name(mut world, "Unpack the prefab");
                             GLT::editor::notify(mut st, "Unpacked: plain entities, no longer linked to the prefab", false);
                         },
                         std::none => {},
@@ -2558,7 +2573,7 @@ namespace GLT::editor {
                         std::string path = GLT::editor::free_prefab_path(st, base.as_str());
                         match (GLT::prefab::create_from(mut world, mut assets, r.entity, path.as_str())) {
                             std::ok(_) => {
-                                GLT::edit::name(mut world, "Create a prefab");
+                                std::ecs::edit::name(mut world, "Create a prefab");
                                 GLT::editor::notify(mut st, std::format(f"Made the prefab {path.as_str()}: the entity is an instance of it").as_str(), false);
                             },
                             std::error(e) => GLT::editor::notify(mut st, std::format(f"No prefab made: {e.as_str()}").as_str(), true),
@@ -2599,7 +2614,7 @@ namespace GLT::editor {
                             st.outline.selection = std::darray<std::ecs::entity>{};
                             st.outline.selection.push(e);
                             st.outline.model.invalidate();
-                            GLT::edit::name(mut world, "Place a prefab");
+                            std::ecs::edit::name(mut world, "Place a prefab");
                         },
                         std::error(e) => GLT::editor::notify(mut st, e.as_str(), true),
                     }
@@ -2608,16 +2623,16 @@ namespace GLT::editor {
 
             // Save in prefab mode: the root's tree is the prefab, everything else at the top its helpers
             if (save && st.prefab.session.is_some()) {
+                if (!world.alive(st.prefab.root)) {
+                    GLT::editor::notify(mut st, "The prefab's root is gone: nothing saved", true);
+                    return;
+                }
                 match (st.prefab.asset) {
                     std::some(r) => {
                         mut GLT::prefab::prefab_asset value = match (assets.get(r)) {
                             std::some(a) => a.clone(),
                             std::none => GLT::prefab::prefab_asset{},
                         };
-                        if (!world.alive(st.prefab.root)) {
-                            GLT::editor::notify(mut st, "The prefab's root is gone: nothing saved", true);
-                            return;
-                        }
                         mut u32 next = value.next_part;
                         value.entities = GLT::prefab::pack(mut world, st.prefab.root, mut next);
                         value.next_part = next;
@@ -2634,9 +2649,9 @@ namespace GLT::editor {
                         }
                         match (assets.save(id)) {
                             std::ok(_) => {
-                                GLT::edit::finish(mut world);
-                                st.prefab.saved_steps = if (world.has_resource<GLT::edit::history>()) {
-                                    world.resource<GLT::edit::history>().done.length()
+                                std::ecs::edit::finish(mut world);
+                                st.prefab.saved_steps = if (world.has_resource<std::ecs::edit::history>()) {
+                                    world.resource<std::ecs::edit::history>().done.length()
                                 } else { 0 };
                                 st.prefab.close_waits = 0;
                                 GLT::editor::notify(mut st, std::format(f"Saved {st.prefab.path.as_str()}: its instances follow").as_str(), false);
@@ -2653,14 +2668,14 @@ namespace GLT::editor {
         // The selection after undo or redo: entities brought back under new handles followed, removed ones dropped
         void follow_history(std::ecs::world& world) mut {
 
-            if (!world.has_resource<GLT::edit::history>()) { return; }
-            GLT::edit::history& h = world.resource<GLT::edit::history>();
+            if (!world.has_resource<std::ecs::edit::history>()) { return; }
+            std::ecs::edit::history& h = world.resource<std::ecs::edit::history>();
             mut std::darray<std::ecs::entity> kept = default;
             for (std::ecs::entity e : st.outline.selection) {
-                std::ecs::entity now = GLT::edit::current(h, e);
+                std::ecs::entity now = std::ecs::edit::current(h, e);
                 if (world.alive(now) && !kept.contains(now)) { kept.push(now); }
             }
-            std::ecs::entity primary = GLT::edit::current(h, st.selected);
+            std::ecs::entity primary = std::ecs::edit::current(h, st.selected);
             st.selected = if (world.alive(primary)) { primary } else { std::ecs::entity::null() };
             st.outline.selection = move kept;
             st.outline.model.invalidate();

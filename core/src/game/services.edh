@@ -7,7 +7,6 @@ import inspect::registry;
 import input::runtime;
 import asset::templates;
 import asset::packs;
-import settings::registry;
 import script::script;
 import procmesh::recipe;
 import procmesh::component;
@@ -35,12 +34,14 @@ namespace GLT::game {
         GLT::inspect::registry                      inspectors;                 // how tools show components
         GLT::input::input_library                   input;                      // the input actions and mapping contexts sessions use
         GLT::asset::template_registry               templates;                  // the assets the Content browser makes
-        GLT::settings::settings_registry            settings;                   // what plugins show in the tools' settings windows
+        std::settings::registry            settings;                   // what plugins show in the tools' settings windows
         GLT::script::registry                       scripts;                    // the script classes of the loaded game code
         GLT::procmesh::generator_registry           generators;                 // the procedural mesh generators of the loaded game code
         GLT::procmesh::variant_cache                mesh_variants = default;    // the meshes recipes made for entities, shared by the sessions
         // statistics and optimization of meshes, while a plugin provides them (mesh_optimizer: none without it)
-        std::option<std::shared_ptr<GLT::render::mesh_processor>> mesh_processing = std::none;
+        std::option<GLT::render::shared_processor> mesh_processing = std::none;
+        // where each thread's (lane's) newest pass went, for the tools to show (std::timing)
+        std::shared_ptr<std::timing::board>         timings = std::timing::board::make();
 
         // The services of the project whose content folder is `content` (assets from it, input bindings from
         // content/config/input.cfg), with the engine's asset kinds, resident meshes and action structs registered

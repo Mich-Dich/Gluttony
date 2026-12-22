@@ -145,11 +145,12 @@ namespace forward_plus {
         std::math::vec4                                             water_scatter = default;    // rgb: the colour of deep water
         std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves, the sum of their heights
         std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
-        u64                                                         traced = 0;                 // the path tracer's lighting texels, one per pixel (path_tracer::lighting_request)
+        u64                                                         traced = 0;                 // the path tracer's lighting texels, traced_width x traced_height (path_tracer::lighting_request)
         u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
-        u32                                                         traced_width = 0;           // its pixels across
+        u32                                                         traced_width = 0;           // its texels across (the drawn width, or a share of it: traced_resolution)
         f32                                                         traced_reach = 0.0;         // with traced caustics: how far from the camera (x or z, m) they reach
-        std::padding<12>                                            end_pad = default;          // std430 rounds the block up to its vec4s: 16 bytes
+        u32                                                         traced_height = 0;          // its texels down
+        std::padding<8>                                             end_pad = default;          // std430 rounds the block up to its vec4s: 16 bytes
     }
 
 
@@ -680,6 +681,15 @@ namespace forward_plus {
         usize                                                       size = 4;
         u32                                                         usage = 0;
         vk::memory_usage                                            memory = vk::memory_usage::gpu_upload;
+    }
+
+
+    // A frame slot's timestamps around the path tracer's commands (a query pool of three: before them, where the rays
+    // begin, after them; 0: none made) and whether its last frame wrote them
+    struct ray_timer {
+
+        u64                                                         pool = 0;
+        bool                                                        pending = false;
     }
 
 

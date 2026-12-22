@@ -62,7 +62,7 @@ Everything is drawn relative to the camera (`GLT::world::view_space`, `core/src/
 
 ## Statistics
 
-**Resolution** (Game settings, Renderer, **Resolution**): the frame can be drawn smaller than the image it ends in. `resolution` is the share of the image's width and height the depth, the HDR target, the clusters, the ambient occlusion, bloom, metering and the path tracer's lighting are made at (the projection keeps the image's aspect); the tonemap pass scales the HDR target up into the image with its linear sampler. The debug lines are tested against a depth of the image's size then: `depth_upscale.frag` writes the frame's depth into it (the nearest texel, compare always) in a pass of its own. With `gpu_budget` (ms, 0: off) the resolution follows the GPU time of a recent frame (all of the graph's passes): over the budget it drops at once by as much as the budget's share asks for (the pixels go with the square of the side, at least to 70 %), under 70 % of it it climbs by 1/16; never under `lowest_resolution` or over `resolution`, in steps of 1/16 (so the graph's textures are made again only then), and after a change it waits eight frames for timings of the new size. So the same project draws every pixel on a fast GPU and fewer on a slow one.
+**Resolution** (Game settings, Renderer, **Resolution**): the frame can be drawn smaller than the image it ends in. `resolution` is the share of the image's width and height the depth, the HDR target, the clusters, the ambient occlusion, bloom, metering and the path tracer's lighting are made at (the projection keeps the image's aspect); the tonemap pass scales the HDR target up into the image with its linear sampler. The debug lines are tested against a depth of the image's size then: `depth_upscale.frag` writes the frame's depth into it (the nearest texel, compare always) in a pass of its own. With `gpu_budget` (ms, 0: off) the resolution follows the GPU time of a recent frame (all of the graph's passes and the path tracer's rays; not its scene structures, which take as long at every resolution): over the budget it drops at once by as much as the budget's share asks for (the pixels go with the square of the side, at least to 70 %), under 70 % of it it climbs by 1/16; never under `lowest_resolution` or over `resolution`, in steps of 1/16 (so the graph's textures are made again only then), and after a change it waits eight frames for timings of the new size. So the same project draws every pixel on a fast GPU and fewer on a slow one.
 
 Offscreen, each frame publishes on the target (`GLT::api::offscreen_target::publish_statistics`) what the culling counted in the newest finished frame (the counters of a frame slot are read when the slot is used again: records, commands drawn, triangles, clusters, hierarchy nodes tested, draws at a lower level), the GPU time of the graph's passes (`forward` and `forward blended` apart, so a trace shows what the water costs) and of its geometry (culling, depth prepass and forward pass): the editor's Scene and Mesh view show them, and the Mesh editor's rendering analysis samples them.
 
@@ -95,7 +95,9 @@ nothing of it is made while they are off, and without ray tracing they do nothin
   without the sun's disc, or that surface lit by its lights, its own light and the light around it), weighed by Schlick's
   Fresnel and fading out towards roughness 0.4. For glass and water (transmission in a material's path-traced branch)
   the reflection is traced too and, where it meets a surface (not the sky or other water), reaches the material through
-  the contract's `traced_reflection`: the water plugin's water shows the boat and the coast over its own sky colours.
+  the contract's `traced_reflection` and `traced_reflection_share` (the share of the reflections traced for the same
+  glass or water up to two texels around the fragment that met a surface, and their light): the water plugin's water
+  mixes the boat and the coast over its own sky colours by that share.
 
 How: the plugin imports the path tracer's modules (`path_tracer::tracer`, forward_plus/build.ed) and keeps one
 `path_tracer::tracer` attached to its device with `attach_hosted` while a setting asks for it. `extract` hands it the
@@ -125,7 +127,7 @@ The rest of `docs/roadmap/renderer.md`: volumetric light (lamps and the sun scat
 ## Game settings
 
 The renderer shows a **Renderer** section in the editor's Game settings window (`forward_plus::render_settings`,
-through `GLT::settings`; kept in the project's `content/config/settings.cfg`): the draw distance (a camera's far plane
+through `std::settings`; kept in the project's `content/config/settings.cfg`): the draw distance (a camera's far plane
 is cut to it), the detail (scales the error the levels of detail may show), shadows on or off, and for every camera:
 ambient occlusion on or off, its strength and radius (times the camera's) and its quality (4 × 3, 6 × 4 or 8 × 6
 samples), bloom on or off, its strength and spread (times the camera's) and how many levels its chain has (fewer

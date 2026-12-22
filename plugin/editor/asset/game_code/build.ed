@@ -19,6 +19,7 @@ namespace build {
             .modules = "src"
         });
         graph.import_modules(game, engine, "engine");
+        graph.link(game, graph.target_of(engine, "core"));     // the engine's code and state: its libcore.so
         std::build::target runtime = graph.target_of(engine, "script_runtime");
 
         // C scripts (c/**/*.c)

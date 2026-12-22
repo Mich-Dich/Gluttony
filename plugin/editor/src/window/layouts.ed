@@ -10,13 +10,11 @@ import panel::mesh;
 import panel::procmesh;
 import graph::editor;
 import panel::input_editor;
-import engine::edit::history;
 import panel::profiler;
 import panel::material_editor;
 import panel::viewport;
 import panel::world;
 import settings_page::page;
-import engine::settings::registry;
 
 
 
@@ -165,9 +163,9 @@ namespace GLT::editor {
     // The head of an open prefab's World panel: its file (and whether it changed since it was saved), Save and Close
     private void prefab_document_bar(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, std::ecs::world& world) {
 
-        bool dirty = world.has_resource<GLT::edit::history>()
-            && (world.resource<GLT::edit::history>().done.length() != st.prefab.saved_steps
-                || !world.resource<GLT::edit::history>().pending.is_empty());
+        bool dirty = world.has_resource<std::ecs::edit::history>()
+            && (world.resource<std::ecs::edit::history>().done.length() != st.prefab.saved_steps
+                || !world.resource<std::ecs::edit::history>().pending.is_empty());
         if (st.play.session.is_some() && GLT::editor::same_session(st.play.source, st.prefab.session)) { d.text(f"{st.prefab.path.as_str()} · playing"); }
         else if (dirty) { d.text(f"{st.prefab.path.as_str()} · changed"); }
         else { d.muted(f"{st.prefab.path.as_str()}"); }
@@ -631,12 +629,12 @@ namespace GLT::editor {
         }
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::editor_settings_name);
-            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, GLT::settings::window::editor); }
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, "editor"); }
             else { st.color_preview = std::none; }              // a colour's preview ends with the page
         }
         {
             mut std::ui::immediate::scope w = space.window(GLT::editor::game_settings_name);
-            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, GLT::settings::window::game); }
+            if (w.open()) { GLT::editor::settings_panel(mut w, mut st, mut services, "game"); }
         }
     }
 

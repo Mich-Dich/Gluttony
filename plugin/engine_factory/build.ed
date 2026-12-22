@@ -13,6 +13,7 @@ namespace build {
             .modules = "src"
         });
         graph.import_modules(factory, core, "engine");
+        graph.link(factory, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
         std::trace::add_options(mut graph, factory);            // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: the factories without a window

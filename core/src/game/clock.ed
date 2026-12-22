@@ -1,0 +1,15 @@
+
+import std;
+
+
+
+namespace GLT::game {
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct session_clock {
+
+        bool running() { return simulating && (!paused || step); }
+    }
+
+}

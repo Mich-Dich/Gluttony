@@ -1,8 +1,4 @@
 import std;
-import graph::expression;
-import graph::document;
-import graph::library;
-import graph::flow;
 import inspect::registry;
 import procmesh::recipe;
 import script::script;
@@ -26,8 +22,11 @@ import audio::sound;
 //
 // The nodes (script_library): the flow nodes every graph has (graph::flow: value, formula, variables, branch, sequence,
 // for, while; a variable node takes its variable's type), the events (on_start, on_update), and nodes that work on
-// entities: self (the entity running it), find_child (a child by name, deep), find_entity, spawn_prefab, get_position,
-// set_position, get_rotation, set_rotation and get_axes; the components of an entity, any type the Inspector shows
+// entities: self (the entity running it), find_child (a child by name, deep), find_child_with (a child that has a
+// component, deep), find_entity, spawn_prefab, get_axes, and the global place in the world whatever the parents are:
+// get_global_transform and set_global_transform (a transform value, split into location, rotation and scale) and
+// get/set_global_location, _rotation and _scale (a child set there stays on its parent: render::set_world_place). An
+// entity's own place on its parent is its Transform component (the Transform's Place); the components of an entity, any type the Inspector shows
 // (named by its Inspector label): get_component (whether it has it, and each field), set_component, add_component and
 // remove_component (each field a setting of its type, empty: left as it is; the parameters of what a component's
 // parameter values are for, a procedural mesh's recipe or a script graph, as further settings), with the fields from
@@ -73,7 +72,7 @@ namespace GLT::script {
     struct old_script_graph {
 
         std::string                                 graph = default;
-        std::darray<GLT::graph::setting>            values = default;
+        std::darray<std::graph::setting>            values = default;
     }
 
 
@@ -84,7 +83,7 @@ namespace GLT::script {
         usize                                       slot = 0;               // the entry's index in the scripts list
         std::string                                 graph = default;
         u64                                         stamp = 0;              // the file's (size and time) it started with
-        GLT::graph::flow_state                      flow = default;
+        std::graph::flow_state                      flow = default;
         std::string                                 problem = default;      // "": it runs
         bool                                        compiled = false;       // its game code's compiled graph runs it
         std::option<GLT::script::graph_code>        code = std::none;       // that code
@@ -94,7 +93,7 @@ namespace GLT::script {
     // A script graph file as last read: its document, or why it doesn't read, and the file's size and time
     struct graph_file {
 
-        GLT::graph::document                        doc = default;
+        std::graph::document                        doc = default;
         std::string                                 problem = default;
         u64                                         stamp = 0;
         u64                                         key = 0;                // of its text (graph_text_key): which compiled graph is it
@@ -108,7 +107,7 @@ namespace GLT::script {
 
         std::filesystem::path                       root = default;         // the content folder
         std::hash_map<std::string, GLT::script::graph_file> files = default;
-        GLT::graph::library                         library = default;
+        std::graph::library                         library = default;
         usize                                       library_types = 0;      // the component types its library knows
         // the runs, by entity: one per script graph it runs
         std::hash_map<std::ecs::entity, std::darray<GLT::script::script_graph_state>> runs = default;
@@ -185,13 +184,13 @@ namespace GLT::script {
     // FUNCTION DECLARATION ============================================================================================
 
     // The node kinds, types and rules of script graphs
-    GLT::graph::library script_library();
+    std::graph::library script_library();
 
     // Registers the components (the scripts with them)
     void register_script_graphs(mut std::ecs::world& world);
 
     // A scripts component that runs the script graph `graph` (content path), its parameters set to `values`
-    GLT::script::scripts running_graph(std::str graph, std::darray<GLT::graph::setting> values);
+    GLT::script::scripts running_graph(std::str graph, std::darray<std::graph::setting> values);
 
     // Runs the script graphs of `world`'s entities for a pass of `seconds` (see the top of this file), reading them from
     // the content folder `content` (the world's graph_files made on its first pass); while the game is paused the runs
@@ -219,19 +218,19 @@ namespace GLT::script {
     // ---- what compiled graphs' code calls (script::compile writes it) ----
     // Runs node `call` (its inputs and settings worked out) as a run of the graph would: a flow node, or one of the
     // script graphs' own; an error names the node
-    std::result<void, std::string> run_node(mut GLT::script::graph_frame& f, mut GLT::graph::node_call& call);
+    std::result<void, std::string> run_node(mut GLT::script::graph_frame& f, mut std::graph::node_call& call);
     // Counts a node run of the frame's run (an error past its limit: a loop that doesn't end)
     std::result<void, std::string> count_run(mut GLT::script::graph_frame& f);
     // What $name is: a variable of the run, else a parameter
-    std::result<GLT::graph::value, std::string> value_named(GLT::script::graph_frame& f, std::str name);
+    std::result<std::graph::value, std::string> value_named(GLT::script::graph_frame& f, std::str name);
     // Output `k` of what a step node gave when it last ran, and of a data node's outputs
-    std::result<GLT::graph::value, std::string> step_output(GLT::script::graph_frame& f, u64 node, usize k);
-    std::result<GLT::graph::value, std::string> output_of(std::darray<GLT::graph::value> outputs, usize k);
+    std::result<std::graph::value, std::string> step_output(GLT::script::graph_frame& f, u64 node, usize k);
+    std::result<std::graph::value, std::string> output_of(std::darray<std::graph::value> outputs, usize k);
     // A part of a vector by its letter ("y"), and `v` with its part `part` set to `p`
-    std::result<GLT::graph::value, std::string> part_of(GLT::graph::value v, std::str part);
-    GLT::graph::value with_part(GLT::graph::value v, std::str part, GLT::graph::value p);
+    std::result<std::graph::value, std::string> part_of(std::graph::value v, std::str part);
+    std::graph::value with_part(std::graph::value v, std::str part, std::graph::value p);
     // A setting's plain text as its value (a text when `is_text` or when it reads as nothing else)
-    GLT::graph::value plain(std::str text, bool is_text);
+    std::graph::value plain(std::str text, bool is_text);
 
     // An entity as a graph value's handle, and back (null for 0)
     u64 entity_handle(std::ecs::entity e);
@@ -242,7 +241,7 @@ namespace GLT::script {
     // settings): a graph's own (.gpgraph, .gterrain, .gscript), or the fields of the generator an Edax recipe (.gpmesh)
     // names, with the values the recipe sets as their defaults. Empty when the file can't be read or its generator
     // isn't loaded
-    std::darray<GLT::graph::parameter> recipe_parameters(std::filesystem::path& root, std::str recipe, GLT::procmesh::generator_registry& generators);
+    std::darray<std::graph::parameter> recipe_parameters(std::filesystem::path& root, std::str recipe, GLT::procmesh::generator_registry& generators);
 
     // The Content browser's "Script graph"
     void register_script_graph_templates(mut GLT::asset::template_registry& templates);
@@ -250,7 +249,7 @@ namespace GLT::script {
     // The script nodes with the component nodes knowing `inspectors`' component types: each one's fields as the pins
     // of get_component and the settings of set_component and add_component (script_library knows none: their pins are
     // only the entity's)
-    GLT::graph::library script_library_of(GLT::inspect::registry& inspectors);
+    std::graph::library script_library_of(GLT::inspect::registry& inspectors);
 
     // Gives the component nodes of `world`'s script graphs `inspectors`' component types (component_access); the
     // application calls it every pass before run_script_graphs

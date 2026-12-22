@@ -1,6 +1,7 @@
 
 import std;
 import game::session;
+import game::clock;
 import game::spectator;
 import input::runtime;
 import render::scene;
@@ -65,7 +66,7 @@ namespace GLT::game {
         world.register_component<GLT::game::spectator>();
         world.set_resource(GLT::world::world_map::make());             // empty until the world plugin opens a world
         world.set_resource(GLT::game::session_clock{
-            .simulating = role != GLT::game::session_role::editor && role != GLT::game::session_role::preview });
+            .simulating = role != GLT::game::session_role::edited && role != GLT::game::session_role::preview });
         mut GLT::input::players players = GLT::input::players::make();
         players.ensure(0);
         world.set_resource(move players);
@@ -75,7 +76,7 @@ namespace GLT::game {
     std::darray<std::ecs::moved_entity> copy_entities(mut std::ecs::world& from, mut std::ecs::world& to) {
 
         mut std::darray<std::ecs::entity> all = default;
-        from.each([mut &all](std::ecs::entity e) { all.push(e); });
+        from.each([mut &all](std::ecs::entity entity) { all.push(entity); });
         if (all.is_empty()) { return std::darray<std::ecs::moved_entity>{}; }
         mut std::archive::writer writer = std::archive::writer::make();
         from.save_entities(all.as_span(), mut writer);
@@ -83,8 +84,8 @@ namespace GLT::game {
         mut std::archive::reader reader = std::archive::reader::of(bytes.as_span());
         match (mut to.load_entities(mut reader)) {
             std::ok(report) => return std::take(mut report.entities),
-            std::error(e) => {
-                std::log::error(f"the session's entities couldn't be copied [{e}]");
+            std::error(entity) => {
+                std::log::error(f"the session's entities couldn't be copied [{entity}]");
                 return std::darray<std::ecs::moved_entity>{};
             },
         }
@@ -124,9 +125,9 @@ namespace GLT::game {
 
             // a free slot (its next generation), else a new one
             mut usize slot = slots.length();
-            for (usize i : 0..slots.length()) {
-                if (slots[i].is_none() && !is_listed(i)) {
-                    slot = i;
+            for (usize index : 0..slots.length()) {
+                if (slots[index].is_none() && !is_listed(index)) {
+                    slot = index;
                     break;
                 }
             }
@@ -173,11 +174,52 @@ namespace GLT::game {
         }
 
 
+        void begin_pass(f32 seconds, mut GLT::platform::window_system& windows, GLT::platform::window_handle main_window,
+            mut GLT::game::services& services) mut {
+
+            for (GLT::game::session_id id : this.ids()) {
+                bool has_input = match (this.focused()) {
+                    std::some(focused_session) => focused_session == id,
+                    std::none => false,
+                };
+                GLT::platform::window_handle from = this.input_window().value_or(main_window);
+                GLT::input::frame_input input = if (has_input && windows.is_valid(from)) { GLT::input::frame_input::of(windows.input(from)) }
+                    else { GLT::input::frame_input{} };
+                match (this.find_mut(id)) {
+                    std::some(s) => s.begin_pass(seconds, input, mut services),
+                    std::none => {},
+                }
+            }
+        }
+
+
+        void update(mut GLT::game::services& services, std::thread_pool& workers, f32 seconds, mut std::timing::lane_timer& timing) mut {
+
+            for (GLT::game::session_id id : this.ids()) {
+                match (this.find_mut(id)) {
+                    std::some(s) => s.update(mut services, workers, seconds, mut timing),
+                    std::none => {},
+                }
+            }
+        }
+
+
+        void end_pass() mut {
+
+            for (GLT::game::session_id id : this.ids()) {
+                match (this.find_mut(id)) {
+                    std::some(s) => s.end_pass(),
+                    std::none => {},
+                }
+            }
+        }
+
+
         std::option<GLT::game::session&> find(GLT::game::session_id id) {
 
-            usize i = cast<usize>(id.index);
-            if (i >= slots.length() || generations[i] != id.generation) { return std::none; }
-            match (slots[i]) {
+            usize index = cast<usize>(id.index);
+            if (index >= slots.length() || generations[index] != id.generation) { return std::none; }
+            match (slots[index]) {
                 std::some(s) => return std::some(*s),
                 std::none => return std::none,
             }
@@ -186,9 +228,9 @@ namespace GLT::game {
 
         std::option<mut GLT::game::session&> find_mut(GLT::game::session_id id) mut {
 
-            usize i = cast<usize>(id.index);
-            if (i >= slots.length() || generations[i] != id.generation) { return std::none; }
-            match (mut slots[i]) {
+            usize index = cast<usize>(id.index);
+            if (index >= slots.length() || generations[index] != id.generation) { return std::none; }
+            match (mut slots[index]) {
                 std::some(s) => return std::some(*s),
                 std::none => return std::none,
             }
@@ -249,10 +291,10 @@ namespace GLT::game {
         }
 
 
-        void put_back(std::unique_ptr<GLT::game::session> s) mut {
+        void put_back(std::unique_ptr<GLT::game::session> session) mut {
 
-            usize i = cast<usize>((*s).id.index);
-            slots[i] = std::some(move s);
+            usize index = cast<usize>((*session).id.index);
+            slots[index] = std::some(move session);
         }
 
 
@@ -260,7 +302,7 @@ namespace GLT::game {
 
             if (id == first || find(id).is_none()) { return; }
             slots[cast<usize>(id.index)] = std::none;
-            order.retain([id](GLT::game::session_id o) { return o != id; });
+            order.retain([id](GLT::game::session_id listed) { return listed != id; });
             if (drawn == id) { drawn = first; }
             match (input_to) {
                 std::some(f) => { if (f == id) { input_to = std::none; } },
@@ -278,10 +320,10 @@ namespace GLT::game {
         std::option<GLT::platform::window_handle>                           input_from = std::none;
 
 
-        // Whether slot `i` holds a live session (taken out for its hooks)
-        bool is_listed(usize i) {
+        // Whether slot `index` holds a live session (taken out for its hooks)
+        bool is_listed(usize index) {
 
-            for (GLT::game::session_id o : order) { if (cast<usize>(o.index) == i) { return true; } }
+            for (GLT::game::session_id listed : order) { if (cast<usize>(listed.index) == index) { return true; } }
             return false;
         }
     }

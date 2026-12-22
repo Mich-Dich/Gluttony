@@ -1,11 +1,9 @@
 import std;
 import script::script;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::nodes;
 import procmesh::graph;
 import procmesh::convert;
-import procmesh::ops;
 
 // Graph recipes written as Edax (procmesh::convert): the converter's text for a graph that uses every kind of node,
 // parameter and expression is the code below (between the markers, compiled with this test), and that code makes the
@@ -13,11 +11,11 @@ import procmesh::ops;
 
 
 // A code node: lifts the points of its group by `height`
-@GLT::procmesh::code{ .name = "lift", .over = GLT::procmesh::owner::point }
+@GLT::procmesh::code{ .name = "lift", .over = std::modeling::owner::point }
 struct lift {
     f32 height = 0.2;
 
-    void run(mut GLT::procmesh::geometry& g, u32 index, mut GLT::procmesh::context& ctx) mut {
+    void run(mut std::modeling::geometry& g, u32 index, mut GLT::procmesh::context& ctx) mut {
         g.positions[cast<usize>(index)].y += height;
     }
 }
@@ -26,21 +24,21 @@ struct lift {
 // A node of the test's own: `count` boards on top of its input's bounds
 @GLT::procmesh::node{ .name = "boards", .category = "Test" }
 struct boards {
-    @GLT::procmesh::input GLT::procmesh::geometry base = default;
+    @GLT::procmesh::input std::modeling::geometry base = default;
     u32 count = 3;
 
-    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+    std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
         std::math::aabb<f32> b = base.bounds();
-        mut std::darray<GLT::procmesh::geometry> parts = default;
+        mut std::darray<std::modeling::geometry> parts = default;
         parts.push(std::take(mut base));
         f32 width = (b.max.x - b.min.x) / cast::round<f32>(count);
         for (u32 i : 0..count) {
-            mut GLT::procmesh::geometry board = GLT::procmesh::box(std::math::vec3::make(width * 0.9, 0.05, b.max.z - b.min.z));
+            mut std::modeling::geometry board = std::modeling::box(std::math::vec3::make(width * 0.9, 0.05, b.max.z - b.min.z));
             f32 x = b.min.x + width * (cast::round<f32>(i) + 0.5);
-            GLT::procmesh::transform(mut board, std::math::mat4x3::translation(std::math::vec3::make(x, b.max.y + 0.025, 0.0)), "");
+            std::modeling::transform(mut board, std::math::mat4x3::translation(std::math::vec3::make(x, b.max.y + 0.025, 0.0)), "");
             parts.push(move board);
         }
-        return GLT::procmesh::merge(parts.as_span());
+        return std::modeling::merge(parts.as_span());
     }
 }
 
@@ -66,83 +64,83 @@ namespace game {
 
         std::string stone = std::string::from("test:stone");
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) {
 
-            mut GLT::procmesh::geometry blocks_results = GLT::procmesh::geometry{};
-            mut GLT::procmesh::geometry grow_current = GLT::procmesh::geometry{};
+            mut std::modeling::geometry blocks_results = std::modeling::geometry{};
+            mut std::modeling::geometry grow_current = std::modeling::geometry{};
             // ground: grid
             std::math::vec2<f32> ground_size = std::math::vec2::make(cast::round<f32>(cast<f64>(this.size)), cast::round<f32>(cast<f64>(this.size)));
             u32 ground_columns = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
             u32 ground_rows = cast::saturate<u32>(std::math::floor(cast::round<f64>(this.lots) + 0.5));
-            GLT::procmesh::geometry ground = GLT::procmesh::run_node(GLT::procmesh::grid_node{
+            std::modeling::geometry ground = GLT::procmesh::run_node(GLT::procmesh::grid_node{
                 .size = ground_size,
                 .columns = ground_columns,
                 .rows = ground_rows,
             }, mut ctx);
             // blocks: for_each
             std::string blocks_group = std::string::from("");
-            GLT::procmesh::geometry blocks_source = move ground;
-            std::darray<GLT::procmesh::geometry> blocks_pieces = GLT::procmesh::loop_pieces(blocks_source, GLT::procmesh::loop_over::primitives, blocks_group.as_str());
+            std::modeling::geometry blocks_source = move ground;
+            std::darray<std::modeling::geometry> blocks_pieces = GLT::procmesh::loop_pieces(blocks_source, GLT::procmesh::loop_over::primitives, blocks_group.as_str());
             f64 blocks_total = cast::round<f64>(blocks_pieces.length());
-            GLT::procmesh::geometry blocks_count_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_pieces.length()));
+            std::modeling::geometry blocks_count_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_pieces.length()));
             for (usize blocks_i : 0..blocks_pieces.length()) {
                 if (!ctx.check(1)) { break; }
                 f64 blocks_index = cast::round<f64>(blocks_i);
-                GLT::procmesh::geometry blocks_element = blocks_pieces[blocks_i].clone();
-                GLT::procmesh::geometry blocks_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_i));
+                std::modeling::geometry blocks_element = blocks_pieces[blocks_i].clone();
+                std::modeling::geometry blocks_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(blocks_i));
                 // raise: extrude
                 f32 raise_distance = cast::round<f32>((0.2f64 + ((GLT::procmesh::graph_mod(blocks_index, 3.0f64) * 0.25f64) * (if ((this.towers)) { 1.0f64 } else { 0.5f64 }))));
                 f32 raise_inset = cast::round<f32>((0.1f64).min(GLT::procmesh::graph_div(cast<f64>(this.size), 40.0f64)));
-                GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
+                std::modeling::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
                     .source = blocks_element.clone(),
                     .distance = raise_distance,
                     .inset = raise_inset,
                     .separate = true,
                 }, mut ctx);
                 // merge 34
-                mut std::darray<GLT::procmesh::geometry> merge_34_parts = default;
+                mut std::darray<std::modeling::geometry> merge_34_parts = default;
                 merge_34_parts.push(blocks_results.clone());
                 merge_34_parts.push(raise.clone());
-                GLT::procmesh::geometry merge_34 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
+                std::modeling::geometry merge_34 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
                     .parts = move merge_34_parts,
                 }, mut ctx);
                 // set blocks results: set_variable
                 blocks_results = merge_34.clone();
             }
             // trim: bevel
-            GLT::procmesh::geometry trim = GLT::procmesh::run_node(GLT::procmesh::bevel_node{
+            std::modeling::geometry trim = GLT::procmesh::run_node(GLT::procmesh::bevel_node{
                 .source = blocks_results.clone(),
                 .width = 0.02,
             }, mut ctx);
             // lift 10
             f32 lift_10_height = cast::round<f32>(cast<f64>(this.lift.y));
-            GLT::procmesh::geometry lift_10 = GLT::procmesh::run_code(lift{
+            std::modeling::geometry lift_10 = GLT::procmesh::run_code(lift{
                 .height = lift_10_height,
             }, "extrude_front", move trim, mut ctx);
             // one more: math
             f64 one_more_a = cast::round<f64>(this.lots);
             f64 one_more_b = 1.0;
-            GLT::procmesh::geometry one_more = GLT::procmesh::number_value((one_more_a + one_more_b));
+            std::modeling::geometry one_more = GLT::procmesh::number_value((one_more_a + one_more_b));
             // boards 11
-            GLT::procmesh::geometry boards_11_count_from = move one_more;
+            std::modeling::geometry boards_11_count_from = move one_more;
             u32 boards_11_count = cast::saturate<u32>(std::math::floor(GLT::procmesh::value_part(boards_11_count_from, 0) + 0.5));
-            GLT::procmesh::geometry boards_11 = GLT::procmesh::run_node(boards{
+            std::modeling::geometry boards_11 = GLT::procmesh::run_node(boards{
                 .base = move lift_10,
                 .count = boards_11_count,
             }, mut ctx);
             // measure 13
-            GLT::procmesh::geometry measure_13 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+            std::modeling::geometry measure_13 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
                 .source = move boards_11,
             }, mut ctx);
             // cap: box
             std::math::vec3<f32> cap_size = std::math::vec3::make(cast::round<f32>(GLT::procmesh::graph_div(cast<f64>(this.size), 4.0f64)), cast::round<f32>(0.1f64), cast::round<f32>(GLT::procmesh::graph_div(cast<f64>(this.size), 4.0f64)));
             std::math::vec3<f32> cap_center = std::math::vec3::make(cast::round<f32>((cast<f64>(this.lift.x) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.y) * 4.0f64)), cast::round<f32>((cast<f64>(this.lift.z) * 4.0f64)));
-            GLT::procmesh::geometry cap = GLT::procmesh::run_node(GLT::procmesh::box_node{
+            std::modeling::geometry cap = GLT::procmesh::run_node(GLT::procmesh::box_node{
                 .size = cap_size,
                 .center = cap_center,
             }, mut ctx);
             // measure 29
-            GLT::procmesh::geometry measure_29 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+            std::modeling::geometry measure_29 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
                 .source = move cap,
             }, mut ctx);
             // set grow current: set_variable
@@ -153,38 +151,38 @@ namespace game {
                 if (!ctx.check(1)) { break; }
                 f64 grow_index = cast::round<f64>(grow_i);
                 f64 grow_total = grow_index + 1.0;
-                GLT::procmesh::geometry grow_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(grow_i));
-                GLT::procmesh::geometry grow_source = grow_current.clone();
+                std::modeling::geometry grow_index_value = GLT::procmesh::integer_value(cast::saturate<i64>(grow_i));
+                std::modeling::geometry grow_source = grow_current.clone();
                 bool grow_condition = (GLT::procmesh::detail_number(grow_source, "size_y") < 1.2f64);
                 if (!grow_condition) { break; }
                 // transform 16
-                GLT::procmesh::geometry transform_16 = GLT::procmesh::run_node(GLT::procmesh::transform_node{
+                std::modeling::geometry transform_16 = GLT::procmesh::run_node(GLT::procmesh::transform_node{
                     .source = grow_current.clone(),
                     .translate = std::math::vec3::make(0.0, 0.1, 0.0),
                     .scale = std::math::vec3::make(1.05, 1.0, 1.05),
                 }, mut ctx);
                 // measure 17
-                GLT::procmesh::geometry measure_17 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
+                std::modeling::geometry measure_17 = GLT::procmesh::run_node(GLT::procmesh::measure_node{
                     .source = transform_16.clone(),
                 }, mut ctx);
                 // set grow current: set_variable
                 grow_current = measure_17.clone();
             }
             // merge 20
-            mut std::darray<GLT::procmesh::geometry> merge_20_parts = default;
+            mut std::darray<std::modeling::geometry> merge_20_parts = default;
             merge_20_parts.push(move measure_13);
             merge_20_parts.push(grow_current.clone());
-            GLT::procmesh::geometry merge_20 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
+            std::modeling::geometry merge_20 = GLT::procmesh::run_node(GLT::procmesh::merge_node{
                 .parts = move merge_20_parts,
             }, mut ctx);
             // material 21
             std::string material_21_name = this.stone.clone();
-            GLT::procmesh::geometry material_21 = GLT::procmesh::run_node(GLT::procmesh::material_node{
+            std::modeling::geometry material_21 = GLT::procmesh::run_node(GLT::procmesh::material_node{
                 .source = move merge_20,
                 .name = material_21_name.clone(),
             }, mut ctx);
             // normals 22
-            GLT::procmesh::geometry normals_22 = GLT::procmesh::run_node(GLT::procmesh::normals_node{
+            std::modeling::geometry normals_22 = GLT::procmesh::run_node(GLT::procmesh::normals_node{
                 .source = move material_21,
                 .cusp = 30.0,
             }, mut ctx);
@@ -194,7 +192,7 @@ namespace game {
                 return normals_22.clone();
             } else {
                 // lower: transform
-                GLT::procmesh::geometry lower = GLT::procmesh::run_node(GLT::procmesh::transform_node{
+                std::modeling::geometry lower = GLT::procmesh::run_node(GLT::procmesh::transform_node{
                     .source = normals_22.clone(),
                     .scale = std::math::vec3::make(1.0, 0.5, 1.0),
                 }, mut ctx);
@@ -218,7 +216,7 @@ bool same_list(std::darray<T>& a, std::darray<T>& b) {
 
 
 // Whether two geometries are the same to the byte: points, primitives, attributes and groups
-bool identical(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b) {
+bool identical(std::modeling::geometry& a, std::modeling::geometry& b) {
 
     if (a.positions.length() != b.positions.length() || !same_list(a.vertex_points, b.vertex_points) || !same_list(a.starts, b.starts)
         || !same_list(a.closed, b.closed) || a.attributes.length() != b.attributes.length() || a.groups.length() != b.groups.length()) { return false; }
@@ -229,8 +227,8 @@ bool identical(GLT::procmesh::geometry& a, GLT::procmesh::geometry& b) {
             || std::bit_cast<u32>(p.z) != std::bit_cast<u32>(q.z)) { return false; }
     }
     for (usize k : 0..a.attributes.length()) {
-        GLT::procmesh::attribute& x = a.attributes[k];
-        GLT::procmesh::attribute& y = b.attributes[k];
+        std::modeling::attribute& x = a.attributes[k];
+        std::modeling::attribute& y = b.attributes[k];
         if (x.name != y.name || x.numbers.length() != y.numbers.length() || !same_list(x.integers, y.integers) || !same_list(x.texts, y.texts)) { return false; }
         for (usize i : 0..x.numbers.length()) { if (std::bit_cast<u32>(x.numbers[i]) != std::bit_cast<u32>(y.numbers[i])) { return false; } }
     }
@@ -286,9 +284,9 @@ void compare(GLT::procmesh::generator_registry& registry, GLT::procmesh::graph_a
     std::darray<GLT::script::field_value> code_values = GLT::procmesh::values_of(code, written, mut problems);
     run_time check (problems.is_empty()) else f"the values read ({problems.length()})";
     mut GLT::procmesh::context a = GLT::procmesh::context::make(7);
-    GLT::procmesh::geometry from_graph = GLT::procmesh::run(graph, graph_values.as_span(), mut a).expect("the graph builds");
+    std::modeling::geometry from_graph = GLT::procmesh::run(graph, graph_values.as_span(), mut a).expect("the graph builds");
     mut GLT::procmesh::context b = GLT::procmesh::context::make(7);
-    GLT::procmesh::geometry from_code = GLT::procmesh::run(code, code_values.as_span(), mut b).expect("the code builds");
+    std::modeling::geometry from_code = GLT::procmesh::run(code, code_values.as_span(), mut b).expect("the code builds");
     run_time check (from_graph.primitive_count() > 50) else f"a castle ({from_graph.primitive_count()})";
     run_time check (identical(from_graph, from_code)) else f"the same bytes ({from_graph.primitive_count()} and {from_code.primitive_count()} primitives, {from_graph.point_count()} and {from_code.point_count()} points)";
     std::println(f"converted castle: {from_code.primitive_count()} primitives, the same as the graph's");

@@ -63,7 +63,7 @@ namespace assimp_factory {
 
         void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
 
-            mut std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> p = (*processing).lock();
+            mut std::mutex_guard<std::option<GLT::render::shared_processor>> p = (*processing).lock();
             *p = std::none;
         }
 
@@ -71,15 +71,15 @@ namespace assimp_factory {
         // the factory imports with the processor the services have now (mesh_optimizer may come and go)
         void on_update(mut GLT::api::update_context& ctx) mut override {
 
-            mut std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> p = (*processing).lock();
+            mut std::mutex_guard<std::option<GLT::render::shared_processor>> p = (*processing).lock();
             *p = match (ctx.services.mesh_processing) {
                 std::some(found) => std::some(found.clone()),
                 std::none => std::none,
             };
         }
 
-        std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>> processing =
-            std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>>::make(std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>::make(std::none));
+        std::shared_ptr<std::mutex<std::option<GLT::render::shared_processor>>> processing =
+            std::shared_ptr<std::mutex<std::option<GLT::render::shared_processor>>>::make(std::mutex<std::option<GLT::render::shared_processor>>::make(std::none));
     }
 
     // CLASS PUBLIC ====================================================================================================

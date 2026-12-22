@@ -212,19 +212,19 @@ namespace physics_plugin {
     // A key of a compound collider's pieces (they changed when it differs)
     private u64 parts_key(GLT::physics::collider_parts& parts) {
 
-        mut u64 key = 14695981039346656037;
+        mut u64 key = std::stable_hash::start;
         for (GLT::physics::collider_piece& piece : parts.pieces) {
-            key = (key ^ cast<u64>(cast<u8>(piece.kind))) *% 1099511628211;
+            key = std::stable_hash::step(key, cast<u64>(cast<u8>(piece.kind)));
             std::array<f32, 6> box = [piece.center.x, piece.center.y, piece.center.z, piece.half_extent.x, piece.half_extent.y, piece.half_extent.z];
             for (f32 v : box) {
-                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(v) })) *% 1099511628211;
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v) }));
             }
             for (std::math::vec3 p : piece.points) {
-                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.x) })) *% 1099511628211;
-                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.y) })) *% 1099511628211;
-                key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(p.z) })) *% 1099511628211;
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(p.x) }));
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(p.y) }));
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(p.z) }));
             }
-            for (u32 i : piece.indices) { key = (key ^ cast<u64>(i)) *% 1099511628211; }
+            for (u32 i : piece.indices) { key = std::stable_hash::step(key, cast<u64>(i)); }
         }
         return key | 1;
     }
@@ -232,10 +232,10 @@ namespace physics_plugin {
 
     private u64 heights_key(GLT::physics::height_field& h) {
 
-        mut u64 key = 14695981039346656037;
-        key = (key ^ cast<u64>(h.side)) *% 1099511628211;
-        key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(h.spacing) })) *% 1099511628211;
-        for (f32 v : h.heights) { key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(v) })) *% 1099511628211; }
+        mut u64 key = std::stable_hash::start;
+        key = std::stable_hash::step(key, cast<u64>(h.side));
+        key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(h.spacing) }));
+        for (f32 v : h.heights) { key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v) })); }
         return key | 1;
     }
 

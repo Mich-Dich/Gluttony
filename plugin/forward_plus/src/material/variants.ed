@@ -122,7 +122,7 @@ namespace forward_plus {
         mut forward_plus::draw_context& ctx,
         GLT::render::material_instance& m, u32 attributes) {
 
-        u64 id = (m.shader_key() ^ (cast<u64>(attributes) *% 0x9E3779B97F4A7C15)) *% 1099511628211;
+        u64 id = std::stable_hash::step(m.shader_key(), (cast<u64>(attributes) *% 0x9E3779B97F4A7C15));
         match (s.variant_of.get(id)) {
             std::some(state) => {
                 return match (state) {
@@ -369,8 +369,8 @@ namespace forward_plus {
         _ = forward_plus::append_block(g, mut s, mut ctx, m, mut block, mut uploaded)?;
         u32 side = size.clamp(16, 4096);
         mut u64 key = 1469598103934665603 ^ id;
-        for (u8 b : block) { key = (key ^ cast<u64>(b)) *% 1099511628211; }
-        key = (key ^ cast<u64>(side)) *% 1099511628211;
+        for (u8 b : block) { key = std::stable_hash::step(key, cast<u64>(b)); }
+        key = std::stable_hash::step(key, cast<u64>(side));
         s.background_active = true;
         if (key == s.background_key && !s.background_pending) { return std::ok(); }
         // a cube of that size (a new one when the size changes)
@@ -479,8 +479,7 @@ namespace forward_plus {
                 usize slot = if (cast<usize>(part.material_slot) < materials.length()) {
                     cast<usize>(part.material_slot) } else { 0 };
                 usize address = unsafe { cast::reinterpret<usize>(std::raw::address_of((*materials[slot]))) };
-                u64 memo = ((cast<u64>(address) *% 0x9E3779B97F4A7C15) ^ (cast<u64>(key) << 32) ^ (cast<u64>(attributes) << 1)
-                    ^ (if (lit) { 1 } else { 0 })) *% 1099511628211;
+                u64 memo = std::stable_hash::step((cast<u64>(address) *% 0x9E3779B97F4A7C15), (cast<u64>(key) << 32) ^ (cast<u64>(attributes) << 1) ^ (if (lit) { 1 } else { 0 }));
                 std::option<forward_plus::draw_item> item = match (made.get(memo)) {
                     std::some(found) => std::some(found),
                     std::none => {

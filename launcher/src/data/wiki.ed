@@ -111,8 +111,8 @@ namespace GLT::launcher {
     // A file name for the cached copy of `url`: its hash and its extension
     private std::string cache_name(std::str url) {
 
-        mut u64 h = 14695981039346656037;
-        for (usize i : 0..url.length()) { h = (h ^ cast<u64>(url.byte(i))) *% 1099511628211; }
+        mut u64 h = std::stable_hash::start;
+        for (usize i : 0..url.length()) { h = std::stable_hash::step(h, cast<u64>(url.byte(i))); }
         std::str path = match (url.find("?")) {
             std::some(i) => url.slice(0, i),
             std::none => url,

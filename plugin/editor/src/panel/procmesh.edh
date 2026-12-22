@@ -5,7 +5,6 @@ import engine::game::services;
 import engine::render::scene;
 import engine::render::mesh;
 import engine::render::material;
-import engine::procmesh::geometry;
 import engine::procmesh::recipe;
 import engine::procmesh::world;
 
@@ -96,11 +95,11 @@ namespace GLT::editor {
 
 
     // The edges of `g`'s primitives as lines (each once), lifted off the surface by `lift` along the points' normals
-    std::shared_ptr<GLT::render::geometry_data> procmesh_edges(GLT::procmesh::geometry& g, f32 lift);
+    std::shared_ptr<GLT::render::geometry_data> procmesh_edges(std::modeling::geometry& g, f32 lift);
 
 
     // The ends of every edge of `g` (two points per edge, each edge once), for debug lines
-    std::darray<std::math::vec3> edge_points(GLT::procmesh::geometry& g);
+    std::darray<std::math::vec3> edge_points(std::modeling::geometry& g);
 
 
     // Lines through `points` (pairs) in one colour, and the lines of a recipe's world queries coloured by kind (terrain
@@ -109,7 +108,7 @@ namespace GLT::editor {
 
 
     // The collider pieces of `g` as orange lines: a box's edges, a hull's edges, a mesh's triangles; none without pieces
-    std::option<std::shared_ptr<GLT::render::geometry_data>> collider_lines(GLT::procmesh::geometry& g);
+    std::option<std::shared_ptr<GLT::render::geometry_data>> collider_lines(std::modeling::geometry& g);
     std::shared_ptr<GLT::render::geometry_data> query_lines(std::span<GLT::procmesh::query_trace> traces);
 
 

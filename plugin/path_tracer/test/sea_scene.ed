@@ -8,7 +8,6 @@ import engine::render::material;
 import engine::render::shapes;
 import engine::render::water;
 import engine::game::services;
-import engine::settings::registry;
 
 
 

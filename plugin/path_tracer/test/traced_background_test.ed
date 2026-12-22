@@ -6,7 +6,6 @@ import engine::render::scene;
 import engine::render::material;
 import engine::render::shapes;
 import engine::game::services;
-import engine::settings::registry;
 
 
 

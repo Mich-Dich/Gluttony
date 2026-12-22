@@ -1,13 +1,15 @@
 import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
+import plugin_system::i_game_loop;
 
 
 
 // What plugins an engine has and which of them a project runs: read by the engine (before it activates anything) and by
 // the launcher (its plugin selection), so both see the same plugins and choose the same way.
 //
-// Some plugins fill a target: a part of the engine exactly one plugin provides (the renderer, the world, physics, audio). A
+// Some plugins fill a target: a part of the engine exactly one plugin provides (the renderer, the world, physics, audio, the
+// game loop). A
 // project runs one plugin per target, picked automatically when the project names none (if the engine has one). Every
 // other plugin is an extension (tools, factories, game code): a project runs any number of them, none to all. Whatever a
 // chosen plugin depends on runs too.
@@ -42,9 +44,11 @@ namespace GLT::catalog {
         std::darray<std::string>                    dependencies = default;
         std::filesystem::path                       path = default;
         std::string                                 target = default;           // "": an extension
-        bool                                        renderer = false;           // a GLT::api::renderer
+        bool                                        hot_reload = true;          // GLT::api::plugin_info::hot_reload
+        bool                                        renderer = false;           // a GLT::api::renderer_plugin
         i32                                         renderer_priority = 0;
         std::graphics::api_name                     renderer_graphics = std::graphics::api_name::vulkan;
+        bool                                        game_loop = false;          // a GLT::api::game_loop
     }
 
 
@@ -77,7 +81,7 @@ namespace GLT::catalog {
     // FUNCTION DECLARATION ============================================================================================
 
     // The targets the engine has, in the order a selection screen shows them
-    std::array<GLT::catalog::target, 4> targets();
+    std::array<GLT::catalog::target, 5> targets();
 
 
     // The plugin at `path`, or `none` when it is no plugin of this engine (the log says why)
@@ -116,14 +120,6 @@ namespace GLT::catalog {
     // out), else the automatic one; every extension named; then the dependencies of all of them. Names that aren't
     // there are left out, and so is a plugin whose dependency is missing or fills a target with another plugin
     GLT::catalog::selection resolve(std::span<GLT::catalog::plugin_entry> plugins, std::span<std::string> wanted);
-
-
-    // The value of `key = value` in the text of a project.edp; `none` when the key isn't there
-    std::option<std::string> project_value(std::str text, std::str key);
-
-
-    // A comma-separated list (a project.edp's `plugins`), trimmed, empty parts left out
-    std::darray<std::string> split_names(std::str text);
 
 
     // What the engine knows of the plugins a project ran: cache/plugin_features.cfg, written each time it activates one

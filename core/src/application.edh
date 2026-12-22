@@ -1,13 +1,12 @@
 
 import std;
-import util::dedicated_thread;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
 import platform::window_types;
 import platform::window_system;
-import render::render_system;
 import game::session_manager;
 import game::services;
+import render::render_system;
 
 
 
@@ -58,73 +57,119 @@ namespace GLT {
         bool                                    headless = false;
     }
 
-    // STATIC VARIABLES ================================================================================================
+}
 
-    // FUNCTION DECLARATION ============================================================================================
+// The engine while it runs: one per process. It starts and stops the engine's systems (the log, the worker pool, windows,
+// events, sessions, what they share, the render system, the plugins) and keeps them; the systems do their own work. The
+// program and every plugin that links the core call these functions by name.
+//
+// The game loop is a plugin (GLT::api::game_loop): `run` hands over to it, and it calls the systems for each pass.
+//
+// A plugin gets most of the state in its contexts (GLT::api::update_context and the others) as well. While a context is
+// alive it holds what it refers to, so inside a hook a plugin uses its context; code that runs on its own, a game loop,
+// calls these functions. The compiler checks that: what a caller holds while it calls a plugin, the plugin can't change
+namespace GLT::application {
 
-    // TEMPLATE DECLARATION ============================================================================================
+    // CONSTANTS ============================================================================================================
 
-    // CLASS DECLARATION ===============================================================================================
+    // MACROS ===============================================================================================================
 
-    // The engine while it runs: made once by main, which owns it, and destroyed when main returns. It owns the log,
-    // the worker pool and the dedicated threads, and drives the plugin manager's phases. Everything is torn down in
-    // the reverse order it was set up (field order), the log last, so even the shutdown is logged
-    class application {
+    // TYPES ================================================================================================================
 
-        // Reads the command line, starts the log, the worker pool and the dedicated threads, and finds the plugins.
-        // The error is what main returns: `--help` / `--version` (success), a wrong command line or a project folder
-        // that isn't there (failure)
-        static std::result<GLT::application, std::exit_code> make(GLT::options opts);
+    // STATIC VARIABLES =====================================================================================================
 
+    // FUNCTION DECLARATION =================================================================================================
 
-        ~application();
-
-
-        // The loop: runs until request_quit() (or the `--frames` limit), then the run phases end
-        void run() mut;
-
-
-        // Ends the loop after the current pass. Plugins ask for it with a GLT::api::quit_requested event
-        void request_quit() mut;
+    // Starts the engine: the log, the plugins the project names, the worker pool, the dedicated threads, the main window
+    // and the renderer. The error is what main returns: a wrong command line or a project that isn't there. Main thread
+    std::result<void, std::exit_code> start(GLT::options opts);
 
 
-        // Passes of the loop per second (60 by default), held by a std::time::loop_repeat_limiter
-        void set_target_fps(f32 fps) mut;
+    // Runs the project's game loop, the active plugin that is a GLT::api::game_loop, until it returns. Without one
+    // nothing runs
+    void run();
 
 
-        // Makes the renderer plugin `name` the active one ("" for none), drawing into the main window or (`offscreen`)
-        // into the target's images. Plugins ask for it with a GLT::api::renderer_switch_requested event. False when it
-        // can't be loaded or attached (then none is active)
-        bool switch_renderer(std::str name, std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
+    // Ends what start() began, the last begun first: the renderer, the plugins, the windows, the log last
+    void stop();
 
-        // GETTERS -----------------------------------------------------------------------------------------------------
-        
-        // The pool for short parallel work: `pool.spawn(...)`, `for_chunks(...)`. One thread per core
-        std::thread_pool& get_workers();
 
-        // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
-        std::channel_sender<GLT::job> get_main_thread();
+    // FOR THE GAME LOOP -----------------------------------------------------------------------------------------------
+    // On the main thread
 
-        GLT::api::project_info& get_project();
+    // Ends the loop: plugins hear of it (GLT::api::application_closing) and get two more passes to finish in. Plugins
+    // ask for it with a GLT::api::quit_requested event; closing the main window and `--frames` do too
+    void request_quit();
 
-        mut std::event::router& get_events() mut;           // Application's event router
 
-        // every session (each with its world: what plugins add and the renderer draws), and what they share
-        mut GLT::game::session_manager& get_sessions() mut;
+    // False when the loop is to return: quit was asked for and the passes that let plugins finish have run
+    bool keeps_running();
 
-        mut GLT::game::services& get_services() mut;
 
-        std::str get_renderer();                            // the active renderer plugin, "" for none
+    // The loop says a pass is over: the seconds it took and the seconds since the loop started. Counted (frame),
+    // and what the next pass's contexts say
+    void finish_pass(f32 delta_seconds, f64 total_seconds);
 
-        f32 get_delta_time();                               // seconds the last pass took
 
-        f64 get_total_time();                               // seconds since run() started
+    // Carries out the requests addressed to the engine that the last delivery of its router brought: quit by the
+    // application, renderer switches and views by the render system, plugin reloads by the plugin manager
+    void handle_requests();
 
-        u64 get_frame();                                    // passes since run() started
 
-        mut GLT::platform::window_system& get_windows() mut;    // every window of the engine (main thread only)
+    // Runs the work other threads posted for the main thread (main_thread), without waiting for more
+    void run_main_thread_jobs();
 
-        GLT::platform::window_handle get_main_window();     // invalid when headless; closing it ends the loop
-    }
+
+    // What plugins get when they become active or inactive and for sessions starting and ending
+    GLT::api::lifecycle_context lifecycle_context();
+
+
+    // What plugins get for a pass (the last pass's seconds, the passes so far). `timing` is the main thread's lane: the
+    // plugin manager adds a part per plugin, and the caller takes it back out of the context afterwards
+    GLT::api::update_context update_context(std::timing::lane_timer timing);
+
+    // THE ENGINE'S STATE ----------------------------------------------------------------------------------------------
+
+    // What the sessions share: assets, materials, settings, input, scripts, timings
+    mut GLT::game::services& services();
+
+    // Every session (each with its world: what plugins add and the renderer draws)
+    mut GLT::game::session_manager& sessions();
+
+    // The engine's event router; each session has its own
+    mut std::event::router& events();
+
+    // Every window of the engine (main thread only)
+    mut GLT::platform::window_system& windows();
+
+    // Invalid when headless; closing it ends the loop
+    GLT::platform::window_handle main_window();
+
+    GLT::api::project_info& project();
+
+    // The pool for short parallel work: `spawn(...)`, `for_chunks(...)`. One thread per core
+    std::thread_pool& workers();
+
+    // An end of the main thread's queue: work posted here runs on the main thread, between two passes of the loop
+    std::channel_sender<std::thread::job> main_thread();
+
+    // The active renderer plugin and the render thread
+    mut GLT::render_system& renderer();
+
+    // The active renderer plugin, "" for none
+    std::string active_renderer();
+
+    // Seconds the last pass took, as the game loop said (finish_pass)
+    f32 delta_time();
+
+    // Seconds since the game loop started
+    f64 total_time();
+
+    // Passes since the game loop started
+    u64 frame();
+
+    // TEMPLATE DECLARATION =================================================================================================
+
+    // CLASS DECLARATION ====================================================================================================
 
 }

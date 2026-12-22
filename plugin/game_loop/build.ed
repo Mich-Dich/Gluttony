@@ -1,0 +1,24 @@
+
+import std;
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& graph) {
+
+        // the engine's modules (its plugin API, the game loop's interface, the settings, the timing lanes) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = "../../core" });
+        std::build::target game_loop = graph.add_plugin(std::build::edax_target{
+            .name = "game_loop",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        // the loop is entered once a pass: optimized in debug builds too, so what it measures is the steps and not itself
+        graph.optimize_files(game_loop, "src/**/*.ed", std::build::optimization::speed);
+        graph.import_modules(game_loop, core, "engine");
+        graph.link(game_loop, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        std::trace::add_options(mut graph, game_loop);          // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)
+        graph.output_dir("../../build/engine/{mode}/plugin");
+    }
+}

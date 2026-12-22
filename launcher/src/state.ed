@@ -242,7 +242,7 @@ namespace GLT::launcher {
 
     void finish_edit(mut GLT::launcher::state& st) {
 
-        st.draft.tags = GLT::launcher::split_list(st.draft_tags.as_str(), ',');
+        st.draft.tags = std::config::list(st.draft_tags.as_str(), ',');
         // the plugins picked automatically for the targets are written down, so the project keeps them
         match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
             std::some(e) => {

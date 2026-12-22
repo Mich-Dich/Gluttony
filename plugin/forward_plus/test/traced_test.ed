@@ -7,7 +7,6 @@ import engine::render::scene;
 import engine::render::material;
 import engine::render::shapes;
 import engine::game::services;
-import engine::settings::registry;
 import engine::render::water;
 
 
@@ -18,7 +17,8 @@ import engine::render::water;
 // the image is the first again. A pool (water for the path tracer) shows what was traced for it through its material's
 // traced_reflection only with traced reflections, and only where its reflection meets a surface (the wall behind the
 // ball), not the sky. Sand under wavy water (elsewhere) keeps forward_plus's own caustics with traced shadows but the
-// traced caustics off, and with them on is lit by the waves' (far brighter and darker patches). Without ray tracing
+// traced caustics off, and with them on is lit by the waves' (far brighter and darker patches). Traced at half the
+// resolution (a quarter of the rays) the image stays close to the one with a ray for every pixel. Without ray tracing
 // on the machine's GPU it reports itself skipped (exit 77). GLT_FORWARD_TRACED_PNG=<prefix> saves the images
 
 namespace vk = std::graphics::vulkan;
@@ -117,7 +117,7 @@ f32 spread_of(std::image::rgba8& image) {
 }
 
 // `count` frames of the renderer with `settings`, the last image read back (and saved as <prefix>.<name>.png)
-std::image::rgba8 frames_with(vk::device<GLT::platform::vulkan>& gpu, mut forward_plus::forward_plus_plugin& renderer,
+std::image::rgba8 frames_with(vk::device<GLT::platform::vulkan>& gpu, mut forward_plus::scene_renderer& renderer,
     mut std::ecs::world& world, mut GLT::game::services& services, std::shared_ptr<GLT::api::offscreen_target>& target,
     mut u64& frame, forward_plus::render_settings settings, u32 count, std::str name) {
 
@@ -165,7 +165,7 @@ std::exit_code main() {
     std::filesystem::path content = std::filesystem::path::from("/tmp/forward_traced_test_content");
     _ = std::filesystem::create_directories(content);
     mut GLT::game::services services = GLT::game::services::make(move content);
-    GLT::settings::add<forward_plus::render_settings>(mut services.settings);
+    std::settings::add<forward_plus::render_settings>(mut services.settings);
     mut std::ecs::world world = std::ecs::world::make();
     GLT::render::register_components(mut world);
     // a white floor (made a mirror for the reflections), a red ball floating over it, the sun from above
@@ -197,7 +197,7 @@ std::exit_code main() {
 
     std::shared_ptr<GLT::api::offscreen_target> target = GLT::api::offscreen_target::make(gpu.clone(),
         std::windowing::size{ .width = width, .height = height });
-    mut forward_plus::forward_plus_plugin renderer = forward_plus::forward_plus_plugin{};
+    mut forward_plus::scene_renderer renderer = forward_plus::scene_renderer{};
     GLT::api::attach_context actx = GLT::api::attach_context{
         .window = std::windowing::native_handle{},
         .framebuffer = std::windowing::size{ .width = width, .height = height },
@@ -224,6 +224,34 @@ std::exit_code main() {
         forward_plus::render_settings{ .shadows = false, .traced_shadows = true }, 3, "metal");
     std::image::rgba8 mirrored = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
         forward_plus::render_settings{ .shadows = false, .traced_shadows = true, .traced_reflections = true }, 3, "reflections");
+    // the same with a quarter of the rays, spread over the pixels (the images above: a ray for every pixel)
+    std::image::rgba8 every = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
+        forward_plus::render_settings{ .shadows = false, .traced_shadows = true, .traced_reflections = true, .traced_resolution = 0.5 }, 3, "reflections_half");
+    mut f32 apart = 0.0;
+    for (u32 y : 0..height) {
+        for (u32 x : 0..width) {
+            std::math::vec3 q = rgb(mirrored, x, y);
+            std::math::vec3 e = rgb(every, x, y);
+            apart += (q.x - e.x).abs() + (q.y - e.y).abs() + (q.z - e.z).abs();
+        }
+    }
+    apart = apart / cast::round<f32>(width * height * 3);
+    std::println(f"a quarter of the rays against all of them: {apart} of 255 apart per channel");
+    run_time check (apart < 4.0) else "traced at half the resolution, the image stays close to the one with a ray per pixel";
+    // and the mirror keeps the ball's reflection (softer at its edge: no holes between the texels)
+    mut u32 red_whole = 0;
+    mut u32 red_quarter = 0;
+    for (u32 y : 0..height) {
+        for (u32 x : 0..width) {
+            std::math::vec3 q = rgb(mirrored, x, y);
+            std::math::vec3 e = rgb(every, x, y);
+            std::math::vec3 m = rgb(metal, x, y);
+            if (q.x - q.y > m.x - m.y + 40.0) { red_whole += 1; }
+            if (e.x - e.y > m.x - m.y + 40.0) { red_quarter += 1; }
+        }
+    }
+    std::println(f"pixels redder with the reflection: {red_whole} with every ray, {red_quarter} with a quarter of them");
+    run_time check (red_quarter * 10 > red_whole * 7) else "the reflection keeps its pixels at half the resolution";
     mut u32 darker = 0;
     mut u32 redder = 0;
     mut u32 green_before = 0;

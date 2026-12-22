@@ -5,6 +5,7 @@ import platform::window_system;
 import game::session;
 import game::session_manager;
 import game::services;
+import util::plugin_use;
 
 
 
@@ -53,9 +54,12 @@ namespace GLT::api {
         bool                                        ticks = false;          // whether on_update is called every frame
 
         std::span<std::str>                         dependencies;           // must be active before this one
-        // the part of the engine it fills (GLT::catalog::targets: "renderer", "world", "physics", "audio"; a project runs one
-        // plugin per target), "" for an extension (a project runs any number)
+        // the part of the engine it fills (GLT::catalog::targets: "renderer", "world", "physics", "audio", "game_loop"; a
+        // project runs one plugin per target), "" for an extension (a project runs any number)
         std::str                                    target = "";
+        // whether a new build may replace it while the engine runs. False for a plugin whose code is always in use (a game
+        // loop) or that others keep objects of (a renderer): a new build is used after the next start
+        bool                                        hot_reload = true;
     }
 
 
@@ -116,9 +120,20 @@ namespace GLT::api {
 
     // Asks the application to replace the active plugin `name` with the build now at its path (hot reload): it is
     // deactivated (its scripts keep their state, its components become stored data) and activated again from the new
-    // file, between two passes. Claimed by the application
+    // file, between two passes. A plugin that isn't known (built for the first time, or held back) is looked for in the
+    // project's build/plugin and added. Claimed by the plugin manager
     @std::event::request
     struct plugin_reload_requested {
+
+        std::string                                 name = default;
+    }
+
+    // Asks the plugin manager to leave the plugin `name` out for now: while it isn't active, the coming phases don't
+    // load it. A plugin_reload_requested for it loads it later. For a plugin that builds `name` itself and found its
+    // file out of date; posted while it is activated, it reaches every plugin activated after it. Claimed by the plugin
+    // manager
+    @std::event::request
+    struct plugin_hold_requested {
 
         std::string                                 name = default;
     }
@@ -142,6 +157,8 @@ namespace GLT::api {
         mut GLT::game::services&                    services;                   // assets, inspectors, action structs
         GLT::platform::window_handle                main_window = default;      // invalid when headless
         std::filesystem::path                       plugin_folder = default;    // its run-time files are next to it
+        // on_activate only: what the plugin hands out for others to keep (an object in `services`) holds a clone of it
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;
     }
 
 
@@ -158,6 +175,8 @@ namespace GLT::api {
         std::thread_pool&                           workers;
         GLT::platform::window_handle                main_window = default;    // invalid when headless
         mut GLT::platform::window_system&           windows;                  // draw into one, read its input
+        // the main thread's pass being measured: a plugin can split its own time into parts (enter, leave)
+        std::timing::lane_timer                     timing = default;
     }
 
     // What a plugin gets for one session: when it starts (or when the plugin becomes active while it runs), every pass

@@ -1,8 +1,6 @@
 
 import std;
-import engine::procmesh::geometry;
 import engine::procmesh::recipe;
-import engine::procmesh::ops;
 import field;
 
 
@@ -60,7 +58,7 @@ namespace terrain {
         @GLT::procmesh::parameter{ .tooltip = "How much of the relief shows on the island as hills (0 to 1)" }
         f32                                         island_hills = 0.5;
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut;
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -71,6 +69,6 @@ namespace terrain {
     terrain::field field_of(terrain::ground_node& node);
 
     // The ground of `f` as procedural geometry: a point per sample, a quad per cell, normals from the faces
-    GLT::procmesh::geometry ground_of(terrain::field& f);
+    std::modeling::geometry ground_of(terrain::field& f);
 
 }

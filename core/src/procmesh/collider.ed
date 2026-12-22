@@ -1,7 +1,5 @@
 import std;
 import physics::body;
-import procmesh::geometry;
-import procmesh::ops;
 
 // hot code: optimized in every build, debug included
 @std::optimize{ .level = std::build::optimization::speed };
@@ -161,8 +159,8 @@ namespace GLT::procmesh {
 
 
     // A plate under the face `face` (3D points), `thickness` behind it, as a closed prism of polygons in `out`
-    private void add_plate(mut GLT::procmesh::geometry& out, std::span<std::math::vec3> face, std::math::vec3 normal, f32 thickness, i32 id,
-        u32 group, GLT::procmesh::handle shape, GLT::procmesh::handle cells, GLT::procmesh::handle owner) {
+    private void add_plate(mut std::modeling::geometry& out, std::span<std::math::vec3> face, std::math::vec3 normal, f32 thickness, i32 id,
+        u32 group, std::modeling::handle shape, std::modeling::handle cells, std::modeling::handle owner) {
 
         usize n = face.length();
         std::math::vec3 back = normal * (-thickness);
@@ -189,13 +187,13 @@ namespace GLT::procmesh {
     }
 
 
-    void mark_collider(mut GLT::procmesh::geometry& g, GLT::physics::piece_kind kind, f32 cell, f32 thickness) {
+    void mark_collider(mut std::modeling::geometry& g, GLT::physics::piece_kind kind, f32 cell, f32 thickness) {
 
         mut std::darray<bool> polygons = default;
         for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3); }
         g.keep_primitives(polygons.as_span());
         // each part its own id, from where it is (so parts of different marks differ)
-        (std::darray<u32> part, u32 parts) = GLT::procmesh::parts_of(g);
+        (std::darray<u32> part, u32 parts) = std::modeling::parts_of(g);
         mut std::darray<std::math::aabb<f32>> boxes = default;
         for (u32 k : 0..parts) { boxes.push(std::math::aabb<f32>::empty()); }
         for (u32 p : 0..g.primitive_count()) {
@@ -203,20 +201,20 @@ namespace GLT::procmesh {
         }
         mut std::darray<i32> ids = default;
         for (u32 k : 0..parts) {
-            mut u64 key = 14695981039346656037;
+            mut u64 key = std::stable_hash::start;
             std::math::aabb<f32> b = boxes[cast<usize>(k)];
             std::array<f32, 6> sides = [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z];
-            for (f32 v : sides) { key = (key ^ cast<u64>(unsafe { cast::reinterpret<u32>(v) })) *% 1099511628211; }
-            key = (key ^ cast<u64>(k)) *% 1099511628211;
-            key = (key ^ cast<u64>(g.primitive_count())) *% 1099511628211;
+            for (f32 v : sides) { key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v) })); }
+            key = std::stable_hash::step(key, cast<u64>(k));
+            key = std::stable_hash::step(key, cast<u64>(g.primitive_count()));
             ids.push(cast::truncate<i32>(cast::truncate<u32>(key >> 33)));
         }
         // the polygons, cut along the grid, as a geometry of their own: positions and the marks
-        mut GLT::procmesh::geometry out = default;
-        u32 group = out.add_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
-        GLT::procmesh::handle shape = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name, 0);
-        GLT::procmesh::handle cells = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name, 0);
-        GLT::procmesh::handle owner = out.add_integer_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name, 0);
+        mut std::modeling::geometry out = default;
+        u32 group = out.add_group(std::modeling::owner::primitive, std::modeling::collider_group);
+        std::modeling::handle shape = out.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_shape_name, 0);
+        std::modeling::handle cells = out.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_cell_name, 0);
+        std::modeling::handle owner = out.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_part_name, 0);
         if (thickness != 0.0) {
             // a plate per polygon: its convex pieces pushed behind it
             for (u32 p : 0..g.primitive_count()) {
@@ -237,10 +235,10 @@ namespace GLT::procmesh {
                 for (usize k : 0..pieces.length()) {
                     mut std::darray<std::math::vec3> face = default;
                     for (u32 i : pieces[k]) { face.push(corners[cast<usize>(i)]); }
-                    mut u64 key = 14695981039346656037;
-                    key = (key ^ cast<u64>(cast::truncate<u32>(ids[cast<usize>(part[cast<usize>(p)])]))) *% 1099511628211;
-                    key = (key ^ cast<u64>(p)) *% 1099511628211;
-                    key = (key ^ cast<u64>(k)) *% 1099511628211;
+                    mut u64 key = std::stable_hash::start;
+                    key = std::stable_hash::step(key, cast<u64>(cast::truncate<u32>(ids[cast<usize>(part[cast<usize>(p)])])));
+                    key = std::stable_hash::step(key, cast<u64>(p));
+                    key = std::stable_hash::step(key, cast<u64>(k));
                     GLT::procmesh::add_plate(mut out, face.as_span(), normal, thickness, cast::truncate<i32>(cast::truncate<u32>(key >> 33)),
                         group, shape, cells, owner);
                 }
@@ -301,33 +299,24 @@ namespace GLT::procmesh {
         // the pieces' polygons joined again where they meet (each part stays connected)
         if (out.point_count() > 0) {
             std::math::aabb<f32> all = out.bounds();
-            GLT::procmesh::fuse(mut out, (std::math::length(all.max - all.min) * 1.0e-6).max(1.0e-7));
+            std::modeling::fuse(mut out, (std::math::length(all.max - all.min) * 1.0e-6).max(1.0e-7));
         }
         g = move out;
     }
 
 
-    bool is_collider(GLT::procmesh::geometry& g, u32 p) {
-
-        return match (g.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group)) {
-            std::some(group) => g.in_group(group, p),
-            std::none => false,
-        };
-    }
-
-
-    std::darray<GLT::physics::collider_piece> colliders_of(GLT::procmesh::geometry& g) {
+    std::darray<GLT::physics::collider_piece> colliders_of(std::modeling::geometry& g) {
 
         mut std::darray<GLT::physics::collider_piece> out = default;
-        std::option<u32> group = g.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+        std::option<u32> group = g.find_group(std::modeling::owner::primitive, std::modeling::collider_group);
         if (group.is_none()) { return out; }
         u32 marked = group.expect("found");
-        GLT::procmesh::handle shape = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_shape_name);
-        GLT::procmesh::handle cells = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_cell_name);
-        GLT::procmesh::handle owner = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::collider_part_name);
+        std::modeling::handle shape = g.find(std::modeling::owner::primitive, std::modeling::collider_shape_name);
+        std::modeling::handle cells = g.find(std::modeling::owner::primitive, std::modeling::collider_cell_name);
+        std::modeling::handle owner = g.find(std::modeling::owner::primitive, std::modeling::collider_part_name);
         // the part each polygon was marked as, and its connected part now (a mirrored or copied part keeps its id but is a
         // piece of its own)
-        (std::darray<u32> part, u32 part_count) = GLT::procmesh::parts_of(g);
+        (std::darray<u32> part, u32 part_count) = std::modeling::parts_of(g);
         // a piece per part, shape and cell, in the order their first polygons come
         mut std::hash_map<u64, usize> piece_of = default;
         mut std::darray<std::darray<u32>> polygons_of = default;
@@ -337,11 +326,11 @@ namespace GLT::procmesh {
             i32 kind = if (shape.valid()) { g.get_i32(shape, p) } else { 1 };
             i32 at = if (cells.valid()) { g.get_i32(cells, p) } else { 0 };
             u32 whose = if (owner.valid()) { cast::truncate<u32>(g.get_i32(owner, p)) } else { 0 };
-            mut u64 key = 14695981039346656037;
-            key = (key ^ cast<u64>(whose)) *% 1099511628211;
-            key = (key ^ cast<u64>(part[cast<usize>(p)])) *% 1099511628211;
-            key = (key ^ cast<u64>(cast::truncate<u32>(at))) *% 1099511628211;
-            key = (key ^ cast<u64>(cast::truncate<u32>(kind) & 3)) *% 1099511628211;
+            mut u64 key = std::stable_hash::start;
+            key = std::stable_hash::step(key, cast<u64>(whose));
+            key = std::stable_hash::step(key, cast<u64>(part[cast<usize>(p)]));
+            key = std::stable_hash::step(key, cast<u64>(cast::truncate<u32>(at)));
+            key = std::stable_hash::step(key, cast<u64>(cast::truncate<u32>(kind) & 3));
             usize index = match (piece_of.get(key)) {
                 std::some(i) => i,
                 std::none => {
@@ -399,10 +388,10 @@ namespace GLT::procmesh {
     }
 
 
-    GLT::procmesh::geometry without_colliders(GLT::procmesh::geometry& g) {
+    std::modeling::geometry without_colliders(std::modeling::geometry& g) {
 
-        mut GLT::procmesh::geometry out = g.clone();
-        std::option<u32> group = out.find_group(GLT::procmesh::owner::primitive, GLT::procmesh::collider_group);
+        mut std::modeling::geometry out = g.clone();
+        std::option<u32> group = out.find_group(std::modeling::owner::primitive, std::modeling::collider_group);
         if (group.is_none()) { return out; }
         u32 marked = group.expect("found");
         mut std::darray<bool> keep = default;
@@ -412,11 +401,11 @@ namespace GLT::procmesh {
     }
 
 
-    GLT::physics::collider_parts collider_parts_of(GLT::procmesh::geometry& g, GLT::physics::piece_kind kind) {
+    GLT::physics::collider_parts collider_parts_of(std::modeling::geometry& g, GLT::physics::piece_kind kind) {
 
         std::darray<GLT::physics::collider_piece> marked = GLT::procmesh::colliders_of(g);
         if (!marked.is_empty()) { return GLT::physics::collider_parts{ .pieces = move marked }; }
-        mut GLT::procmesh::geometry all = g.clone();
+        mut std::modeling::geometry all = g.clone();
         GLT::procmesh::mark_collider(mut all, kind, 0.0, 0.0);
         return GLT::physics::collider_parts{ .pieces = GLT::procmesh::colliders_of(all) };
     }

@@ -9,21 +9,24 @@ import game::session;
 
 
 
-// What the engine asks of a renderer plugin. A renderer is a plugin like any other (it implements GLT::api::module
-// through GLT::api::renderer) and exports, beside `info`, what it is:
+// What the engine asks of a renderer plugin: a plugin like any other (GLT::api::renderer_plugin extends
+// GLT::api::module) that makes renderers and exports, beside `info`, what they are:
 //
 //     @std::plugin_export
 //     compile_time GLT::api::renderer_info renderer = GLT::api::renderer_info{ .graphics = std::graphics::api_name::vulkan, .technique = "raster" };
 //
 //     @std::plugin_entry
-//     class my_renderer : GLT::api::renderer { ... }
+//     class my_plugin : GLT::api::renderer_plugin {
+//         std::unique_ptr<GLT::api::renderer> make_renderer() mut override { return std::unique_ptr<my_renderer>::make(my_renderer{}); }
+//     }
 //
-// One renderer is active at a time; the engine loads it itself (not through the plugin phases). Every pass:
+// One renderer plugin is active at a time; the render system acquires it from the plugin manager and releases it. It can't
+// be hot reloaded (`.hot_reload = false`): the renderers it made are its code. Every pass:
 //   1. main thread, after the plugins' updates, while the render thread is idle: `extract` reads what the next frame
 //      draws out of the shown session's world (the renderer's own copies: matrices, which geometries changed, ...);
 //   2. render thread: `render` draws it and presents, while the main thread goes on with the next pass.
 // The renderer object moves between the two threads, so it is never used by both at once. Switching renderers
-// (GLT::api::renderer_switch_requested) detaches and unloads the old one and attaches the new one, whose first
+// (GLT::api::renderer_switch_requested) detaches the old one, releases its plugin and attaches the new one, whose first
 // extract sees every entity again: core keeps the truth, a renderer only GPU copies
 //
 // Offscreen (an editor): the host makes a GLT::api::offscreen_target on its own Vulkan device and asks for the renderer
@@ -35,8 +38,8 @@ import game::session;
 // When the renderer is detached (by anyone's switch), the render system closes the target (is_closed) before the
 // renderer frees its images: the host drops what it made of them and may ask again
 //
-// More views (an editor's other players): GLT::api::view_requested makes another object of the active renderer's
-// plugin, attached offscreen to a target of its own and drawing another session's world; the render thread draws the
+// More views (an editor's other players): GLT::api::view_requested has the active renderer's plugin make
+// another renderer, attached offscreen to a target of its own and drawing another session's world; the render thread draws the
 // views after the active renderer. They go with it
 
 namespace GLT::api {
@@ -83,6 +86,7 @@ namespace GLT::api {
         u32                                         samples = 0;            // paths per pixel the image is the average of (accumulating renderers)
         f32                                         gpu_ms = 0.0;           // the frame's passes on the GPU
         f32                                         geometry_ms = 0.0;      // the passes that draw the geometry (culling, prepass and forward pass; or the traces)
+        f32                                         resolution = 1.0;       // the share of the image's width and height it was drawn at (a GPU budget lowers it)
         std::option<f32>                            exposure_ev = std::none;    // the exposure the image was finished with, in stops (EV)
         std::option<f32>                            scene_ev = std::none;       // the scene's metered brightness (log2 of its average luminance)
     }
@@ -130,7 +134,7 @@ namespace GLT::api {
     }
 
 
-    // One more view of the active renderer: another object of its plugin (with GPU copies of its own) drawing the world
+    // One more view of the active renderer: another renderer of its plugin (with GPU copies of its own) drawing the world
     // of `session` into `target`, offscreen, every pass. `id` names the view (the host's choice, unique). Without an
     // active renderer, or when it can't attach, the target is closed. Views go with the active renderer (switched or
     // gone): their targets are closed. Claimed by the application
@@ -161,7 +165,7 @@ namespace GLT::api {
 
     // CONTEXTS ========================================================================================================
 
-    // What a renderer gets once, on the main thread, after on_activate: the window to draw into, or (offscreen) the
+    // What a renderer gets once, on the main thread, after it is made: the window to draw into, or (offscreen) the
     // host's device and the target to publish its images to
     view struct attach_context {
 
@@ -189,6 +193,11 @@ namespace GLT::api {
     view struct render_context {
 
         u64                                         frame = 0;
+        // the render thread's pass being measured: a renderer splits its time into parts (enter, enter_wait for its
+        // waits on the GPU and the display, leave)
+        std::timing::lane_timer                     timing = default;
+        // where a renderer publishes its GPU passes as a lane of their own (none: nowhere)
+        std::option<std::shared_ptr<std::timing::board>> board = std::none;
     }
 
     // CLASSES =========================================================================================================
@@ -288,9 +297,21 @@ namespace GLT::api {
 
     // INTERFACES ======================================================================================================
 
-    interface renderer : GLT::api::module {
+    // What a renderer plugin's entry class implements. The plugin is active while something draws with it; what draws are
+    // the objects it makes
+    interface renderer_plugin : GLT::api::module {
 
-        // Main thread, after on_activate: makes what drawing into `ctx.window` needs (device, swapchain). An error
+        // A renderer for one image: the window's, or an offscreen target's (each view has its own, with GPU copies of its
+        // own). It is destroyed before the plugin is released
+        std::unique_ptr<GLT::api::renderer> make_renderer() mut;
+    }
+
+
+    // Draws a session's world into a window or an offscreen target. Used by one thread at a time: the main thread makes it
+    // and lets it extract, the render thread renders with it
+    interface renderer : std::sendable {
+
+        // Main thread, once: makes what drawing into `ctx.window` needs (device, swapchain). An error
         // leaves the engine without a renderer
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut;
 
@@ -303,7 +324,7 @@ namespace GLT::api {
         void render(mut GLT::api::render_context& ctx) mut;
 
 
-        // Main thread, before on_deactivate: waits for the GPU and frees what attach made
+        // Main thread, before it is destroyed: waits for the GPU and frees what attach made
         void detach() mut;
     }
 

@@ -144,7 +144,9 @@ What a material's code can use, the same in every renderer:
 - `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
 - `traced_reflection(i, light)`: for glass and water (transmission over 0 in the path tracer's branch), the surface
   forward_plus traced in this fragment's mirror reflection when its ray traced reflections are on (the boat, the coast:
-  lit); false where it meets the sky or other water, or otherwise. The water uses it over its own sky colours.
+  lit); false where it meets the sky or other water, or otherwise. `traced_reflection_share(i, light)` is the same
+  weighed over the reflections traced around the fragment (0 to 1): the water mixes `light` over its own sky colours
+  by it, so what is reflected has soft edges and doesn't flicker on ripples.
 
 Unlit surfaces show base colour plus emissive. Translucent ones blend by opacity (drawn after the opaque ones, back to
 front), additive ones add their light times opacity, masked ones leave holes where opacity is under the cutoff.

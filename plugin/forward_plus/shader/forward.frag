@@ -327,7 +327,8 @@ void main() {
     vec3 traced_sun;
     vec3 traced_reflection;
     bool traced_reflects;
-    bool traced = traced_at(f, ivec2(gl_FragCoord.xy), length(v_world - f.camera_position.xyz), traced_sun, traced_reflection,
+    float traced_distance = length(v_world - f.camera_position.xyz);
+    bool traced = traced_at(f, gl_FragCoord.xy, traced_distance, fwidth(traced_distance), traced_sun, traced_reflection,
         traced_reflects);
     if (traced && traced_reflects && (f.traced_flags & TRACED_REFLECTIONS) != 0u && roughness < 0.4) {
         float n_dot_v = clamp(dot(n, v), 0.0, 1.0);
@@ -344,7 +345,7 @@ void main() {
                 vec2 off = abs(v_world.xz - f.camera_position.xz);
                 float own = (f.traced_flags & TRACED_CAUSTICS) == 0u ? 1.0
                     : smoothstep(f.traced_reach * 0.84, f.traced_reach, max(off.x, off.y));
-                float focused = water_caustics(world_at.xz, f.time) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.04);
+                float focused = water_caustics(world_at.xz, f.time, under) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.1);
                 arriving *= 1.0 + 2.5 * focused * own;
             }
             if (dot(arriving, arriving) > 0.0) {
@@ -357,7 +358,7 @@ void main() {
             vec3 arriving = l.color_intensity.rgb * lit;
             if (under > 0.0) {
                 float down = under / max(to_sun.y, 0.2);
-                float focused = water_caustics(world_at.xz, f.time) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.04);
+                float focused = water_caustics(world_at.xz, f.time, under) * f.water_level.w * smoothstep(0.0, 0.8, under) * exp(-under * 0.1);
                 arriving *= exp(-f.water_absorption.rgb * down) * (1.0 + 2.5 * focused);
             }
             color += shade(n, v, to_sun, arriving, base, metallic, roughness, f0);

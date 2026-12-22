@@ -67,10 +67,15 @@ and are written again every time: change the graph, not them.
 
 The events: **On start** (once), **On update** (every pass, its seconds), **On physics step** (before every fixed step
 of the physics, its seconds: forces pushed there act all through the step) and **On input action** (below). Besides the
-flow nodes (a variable node is typed: its variable's name and type), the nodes work on entities (Self, Find child, Find
-entity: the first of the world with a name, Spawn prefab: an instance of a prefab where a marker entity is or at a
-position, Get position, Set position, Get rotation, Set rotation: degrees around x, y and z in the world, Get axes: an
-entity's own x, y and z in the world), on any component the Inspector shows (Get component: whether the entity has it
+flow nodes (a variable node is typed: its variable's name and type), the nodes work on entities (Self, Find child: a child by
+name, deep, Find child with: the first child that has a component, deep, Find entity: the first of the world with a
+name, Spawn prefab: an instance of a prefab where a marker entity is or at a position, Get axes: an entity's own x, y and
+z in the world) and on where an entity is in the world whatever its parents are: Get and Set global transform (a
+transform value: split it into location, rotation and scale, on the output and on the setting alike), Get and Set global
+location, rotation (degrees around x, y and z) and scale. A child set somewhere in the world stays there on its parent:
+its local place is set, so it moves on with the parent. An entity's own place on its parent is its Transform component
+(Set component Transform, a transform value as well); Ignore parent leaves the parent's location, rotation or scale out
+of a child's place. The nodes work on any component the Inspector shows (Get component: whether the entity has it
 and each field; Set component, Add component, Remove component: each field a setting of its type, as the Inspector shows
 it, left as it is when nothing is given; a component that holds parameter values, a Procedural mesh or a Script graph,
 takes the parameters of its recipe or graph as further settings), meshes (Get procedural mesh: an entity's recipe,
@@ -81,8 +86,9 @@ the step; elsewhere they read them as the last pass left them and a force pushes
 
 A camera boom (the Camera boom component) is an offset with a lag: its transform is the pivot and where the arm points,
 its children hang from the end of the arm (`length` along its +z), so a camera under it with a zero transform looks back
-at the pivot. A script swings it with Set rotation and changes its arm with Set component (see Storm Keeper's
-player.gscript); selected in the editor it shows its arm and a cross at each end.
+at the pivot. A script finds it with Find child with (Camera boom), swings it with Set global rotation and changes its
+arm with Set component (see Storm Keeper's player.gscript); selected in the editor it shows its arm and a cross at each
+end.
 
 ## Input
 

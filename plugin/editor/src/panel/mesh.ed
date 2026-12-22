@@ -138,7 +138,7 @@ namespace GLT::editor {
         m.statistics = std::none;
         match (services.mesh_processing) {
             std::some(p) => {
-                match ((*p).analyze(g)) {
+                match ((*p.inner).analyze(g)) {
                     std::ok(found) => {
                         m.statistics = std::some(found);
                         m.statistics_note = std::string{};
@@ -191,7 +191,7 @@ namespace GLT::editor {
             std::none => return,
         };
         std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> made = match (services.mesh_processing) {
-            std::some(p) => (*p).optimize(*current.data, st.mesh.options),
+            std::some(p) => (*p.inner).optimize(*current.data, st.mesh.options),
             std::none => std::error(std::string::from("the mesh_optimizer plugin isn't active")),
         };
         std::shared_ptr<GLT::render::geometry_data> better = match (move made) {
@@ -494,7 +494,7 @@ namespace GLT::editor {
             GLT::editor::notify(mut st, "A build of this mesh is running", true);
             return;
         }
-        std::shared_ptr<GLT::render::mesh_processor> processor = match (services.mesh_processing) {
+        GLT::render::shared_processor shared = match (services.mesh_processing) {
             std::some(p) => p.clone(),
             std::none => {
                 GLT::editor::notify(mut st, "Building needs the mesh_optimizer plugin", true);
@@ -505,7 +505,6 @@ namespace GLT::editor {
             std::some(a) => a.data.clone(),
             std::none => return,
         };
-        GLT::render::shared_processor shared = GLT::render::shared_processor{ .inner = move processor };
         GLT::render::lod_settings lod = st.mesh.open[at].lod.clone();
         GLT::render::cluster_settings clustering = st.mesh.open[at].clustering;
         std::channel<GLT::editor::mesh_job_result> channel = std::channel<GLT::editor::mesh_job_result>::unbounded();
@@ -1602,7 +1601,7 @@ namespace GLT::editor {
 
     void restore_detail(mut GLT::editor::state& st, mut std::asset::registry& assets, std::str target, GLT::render::mesh_detail authored) {
 
-        std::shared_ptr<GLT::render::mesh_processor> p = match (st.mesh.processor) {
+        GLT::render::shared_processor p = match (st.mesh.processor) {
             std::some(found) => found.clone(),
             std::none => {
                 GLT::editor::notify(mut st, "Imported again without its levels and clusters: rebuilding them needs the mesh_optimizer plugin", true);
@@ -1622,13 +1621,13 @@ namespace GLT::editor {
         bool had_levels = authored.has_lods();
         bool had_clusters = authored.has_clusters();
         if (had_levels) {
-            match ((*p).build_lods(*data, authored.lod.clone())) {
+            match ((*p.inner).build_lods(*data, authored.lod.clone())) {
                 std::ok(made) => { data = made.clone(); },
                 std::error(why) => GLT::editor::notify(mut st, std::format(f"Levels not rebuilt: {why.as_str()}").as_str(), true),
             }
         }
         if (had_clusters) {
-            match ((*p).build_clusters(*data, authored.clustering)) {
+            match ((*p.inner).build_clusters(*data, authored.clustering)) {
                 std::ok(made) => { data = made.clone(); },
                 std::error(why) => GLT::editor::notify(mut st, std::format(f"Clusters not rebuilt: {why.as_str()}").as_str(), true),
             }

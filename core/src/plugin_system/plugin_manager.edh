@@ -2,6 +2,7 @@
 import std;
 import plugin_system::i_plugin;
 import plugin_system::catalog;
+import util::plugin_use;
 import game::session;
 
 
@@ -28,12 +29,14 @@ namespace GLT::plugin_manager {
         bool                        ticks = false;
         std::darray<std::string>    dependencies = default;
         std::filesystem::path       path = default;
-        bool                        renderer = false;                                       // a GLT::api::renderer: the render system loads it
+        bool                        hot_reload = true;                                      // GLT::api::plugin_info::hot_reload
+        bool                        renderer = false;                                       // a GLT::api::renderer_plugin: active while the render system draws with it
         i32                         renderer_priority = 0;                                  // its GLT::api::renderer_info's
         std::graphics::api_name     renderer_graphics = std::graphics::api_name::vulkan;    // the API it renders with
 
         u32                         users = 0;                                              // acquired by (the activating phase counts)
         bool                        held_by_phase = false;
+        bool                        running = false;                                        // its object is lent out (lend): its code runs
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -53,12 +56,14 @@ namespace GLT::plugin_manager {
 
 
     // One user less; the last one deactivates the plugin and unloads it (after delivering the events still queued),
-    // then releases its dependencies
+    // then releases its dependencies. Its library stays loaded while something it handed out lives (GLT::plugin_use).
+    // Refused, with an error in the log, while the plugin's own code runs (it would be unloaded under it)
     void release(std::str name, mut GLT::api::lifecycle_context& ctx);
 
 
-    // Activates the plugins whose `load_phase` is `new_phase`, in dependency order `final_cleanup` deactivates every
-    // plugin, dependents first
+    // Activates the plugins whose `load_phase` is `new_phase`, in dependency order. A plugin that one activated before it
+    // asked to hold back (GLT::api::plugin_hold_requested) is left out and forgotten until a reload of it is requested.
+    // `final_cleanup` deactivates every plugin, dependents first
     void enter_phase(GLT::api::phase new_phase, mut GLT::api::lifecycle_context& ctx);
 
 
@@ -68,6 +73,12 @@ namespace GLT::plugin_manager {
     // Starts session `id` (made by the session manager, not started): every active plugin's on_session_start, in
     // dependency order, then GLT::game::session_started on the engine's router
     void start_session(GLT::game::session_id id, mut GLT::api::lifecycle_context& ctx);
+
+    // Ends the sessions that were asked to end and starts the new ones (end_session, start_session)
+    void change_sessions(mut GLT::api::lifecycle_context& ctx);
+
+    // update_session for every started session
+    void update_sessions(mut GLT::api::update_context& ctx);
 
     // Calls `on_session_update` of every active plugin that ticks for session `id`, in dependency order
     void update_session(GLT::game::session_id id, mut GLT::api::update_context& ctx);
@@ -81,8 +92,19 @@ namespace GLT::plugin_manager {
     // would (its scripts keep their state, the worlds keep its components as stored data, the services forget its
     // code) and activated again from the new file, with the same users. Active plugins that depend on it are reloaded
     // with it (dependents last in, first out). An error when the new build can't be opened: then the plugin stays
-    // inactive until the next reload succeeds, and its users are kept for it
+    // inactive until the next reload succeeds, and its users are kept for it. Refused (plugin_error::incompatible) when
+    // one of these plugins says it can't be (GLT::api::plugin_info::hot_reload) or its code is running
     std::result<void, std::plugin_error> reload_plugin(std::str name, mut GLT::api::lifecycle_context& ctx);
+
+
+    // Claims the requests addressed to the plugin manager on the engine's router (GLT::api::plugin_reload_requested,
+    // GLT::api::plugin_hold_requested): nobody else gets them. Once, before the first delivery; final_cleanup lets go of
+    // them
+    void claim_requests(mut std::event::router& events);
+
+    // Carries out the reloads that the last delivery asked for (reload_plugin). A plugin that isn't known is looked for
+    // in the project's build/plugin (its game code, built for the first time since the start or held back) and added
+    void handle_requests(mut GLT::api::lifecycle_context& ctx);
 
 
     // A plugin found after the start (a project's game code built for the first time): known from now on and
@@ -98,8 +120,31 @@ namespace GLT::plugin_manager {
 
     bool is_active(std::str name);
 
+    // The names of the active plugins, in dependency order
+    std::darray<std::string> active_plugins();
+
+    // The object of the active plugin `name`, lent out: none when it isn't active or its code runs already. The manager
+    // calls every hook through this, so while a plugin's code runs, nothing of the manager is held: the plugin may use
+    // the manager itself
+    std::option<GLT::plugin_manager::lent_plugin> lend(std::str name);
+
     // TEMPLATE DECLARATION ============================================================================================
 
+    // The first active plugin (in dependency order) whose object implements the interface I, lent out: the game loop, the
+    // physics, whatever a project's plugins offer. `cast::dynamic<mut I&>(mut lent.object())` is the interface
+    template<type I>
+    std::option<GLT::plugin_manager::lent_plugin> get();
+
     // CLASS DECLARATION ===============================================================================================
+
+    // An active plugin's object while its code runs. It goes back to the manager when this is destroyed
+    class lent_plugin {
+
+        mut GLT::api::module& object() mut;
+
+        std::str name();
+
+        ~lent_plugin();
+    }
 
 }

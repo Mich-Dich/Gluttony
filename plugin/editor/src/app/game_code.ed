@@ -28,7 +28,7 @@ namespace GLT::editor {
 
         mut u64 h = match (std::filesystem::info(folder / "build.ed")) {
             std::ok(i) => std::hash(i.modified.unix_nanoseconds()),
-            std::error(_) => 0xcbf29ce484222325,
+            std::error(_) => std::stable_hash::start,
         };
         std::array<std::str, 4> parts = ["src", "c", "cpp", "shader"];
         for (std::str part : parts) {

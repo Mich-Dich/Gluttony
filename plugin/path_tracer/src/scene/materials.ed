@@ -405,8 +405,8 @@ namespace path_tracer {
         _ = path_tracer::append_block(g, mut s, mut ctx, m, mut block, mut uploaded)?;
         u32 side = size.clamp(16, 4096);
         mut u64 key = 1469598103934665603 ^ id;
-        for (u8 b : block) { key = (key ^ cast<u64>(b)) *% 1099511628211; }
-        key = (key ^ cast<u64>(side)) *% 1099511628211;
+        for (u8 b : block) { key = std::stable_hash::step(key, cast<u64>(b)); }
+        key = std::stable_hash::step(key, cast<u64>(side));
         s.background_active = true;
         if (key == s.background_key && !s.background_pending) { return std::ok(); }
         // a cube of that size (a new one when the size changes)

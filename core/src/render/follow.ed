@@ -102,6 +102,43 @@ namespace GLT::render {
     }
 
 
+    // The parent's place `parent` without the parts `e`'s ignore_parent leaves out
+    private std::math::mat4x3 taken_from(std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 parent) {
+
+        GLT::render::ignore_parent left = match (world.find<GLT::render::ignore_parent>(e)) {
+            std::some(i) => i,
+            std::none => return parent,
+        };
+        if (!left.location && !left.rotation && !left.scale) { return parent; }
+        std::math::vec3 size = std::math::vec3::make(std::math::length(parent.c0), std::math::length(parent.c1), std::math::length(parent.c2));
+        std::math::vec3 at = if (left.location) { std::math::vec3::zero() } else { parent.c3 };
+        std::math::quat turn = if (left.rotation) { std::math::quat::identity() } else { GLT::render::rotation_of(parent) };
+        std::math::vec3 scaled = if (left.scale) { std::math::vec3::one() } else { size };
+        return std::math::mat4x3::trs(at, turn, scaled);
+    }
+
+
+    // What `e`'s local is on, as its parent is now: the parent's place (the end of a boom's arm) less what
+    // ignore_parent leaves out, held as a boom holds its arm for a boom
+    private std::math::mat4x3 holder_of(mut std::ecs::world& world, std::ecs::entity e) {
+
+        std::math::mat4x3 from = match (world.parent_of(e)) {
+            std::some(p) => {
+                if (!world.alive(p) || !world.has<GLT::render::transform>(p)) { std::math::mat4x3::identity() }
+                // (a boom's arm where it is drawn, lag and all)
+                else if (world.has<GLT::render::camera_boom>(p)) { GLT::render::boom_end(world, p) }
+                else { GLT::render::world_place(mut world, p) }
+            },
+            std::none => std::math::mat4x3::identity(),
+        };
+        std::math::mat4x3 taken = GLT::render::taken_from(world, e, from);
+        return match (world.find<GLT::render::camera_boom>(e)) {
+            std::some(b) => GLT::render::boom_holder(b, taken),
+            std::none => taken,
+        };
+    }
+
+
     // Where a boom's parent holds it from: the parent's place, with keep_level only its heading (no pitch, roll or scale)
     private std::math::mat4x3 boom_holder(GLT::render::camera_boom& b, std::math::mat4x3 parent) {
 
@@ -169,6 +206,23 @@ namespace GLT::render {
         else { world.add(e, s); }
     }
 
+
+    // Puts the top of `e`'s tree (its ancestor without a parent) into `tops` once (`listed` holds the ones there), when
+    // that top has children: update_hierarchy's trees to place
+    private void list_top(std::ecs::world& world, std::ecs::entity e, mut std::darray<std::ecs::entity>& tops,
+        mut std::hash_map<u32, bool>& listed) {
+
+        if (!world.alive(e)) { return; }
+        mut std::ecs::entity top = e;
+        while (world.parent_of(top) is std::some(p)) {
+            if (!world.alive(p)) { break; }
+            top = p;
+        }
+        if (listed.contains(top.index) || !world.has<std::ecs::children>(top)) { return; }
+        listed.insert(top.index, true);
+        tops.push(top);
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -177,26 +231,50 @@ namespace GLT::render {
 
         world.register_component<GLT::render::follow_state>();
         world.register_component<GLT::render::camera_boom>();
+        world.register_component<GLT::render::ignore_parent>();
         world.register_component<GLT::render::camera_boom_state>();
     }
 
 
     void update_hierarchy(mut std::ecs::world& world, f32 seconds, bool snap) {
 
+        // the last pass's tick; 0 (everything counts as changed) on a world's first pass and when its ticks started
+        // again below it (a copy of a world, a loaded one)
+        u32 now = world.tick();
+        mut u32 since = if (world.has_resource<GLT::render::hierarchy_pass>()) { world.resource<GLT::render::hierarchy_pass>().tick } else { 0 };
+        if (since >= now) { since = 0; }
+
         // the entities without a parent whose transform changed since the last pass: their local is their world
-        u32 since = if (world.has_resource<GLT::render::hierarchy_pass>()) { world.resource<GLT::render::hierarchy_pass>().tick } else { 0 };
         mut std::darray<std::ecs::entity> changed = default;
         std::ecs::filter moved = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
         world.each(moved, [mut &changed](std::ecs::entity e, GLT::render::transform& t) { changed.push(e); });
         for (std::ecs::entity e : changed) {
             if (world.parent_of(e).is_none()) { GLT::render::place_child(mut world, e, std::math::mat4x3::identity()); }
         }
-        // the trees, every pass, parents before their children: a child stays on its parent as the parent moves
+
+        // the trees that may have to be placed again, parents before their children (a child stays on its parent as
+        // the parent moves): those with an entity that changed in any way since the last pass (a transform written, a
+        // parent given or taken, what it ignores of its parent), those with a child seen for the first time and those
+        // with a boom (its arm moves with time). A tree where nothing changed is where the last pass left it
         mut std::darray<std::ecs::entity> tops = default;
-        world.each([mut &tops](std::ecs::entity e, std::ecs::children& c) { tops.push(e); });
-        tops.retain([&world](std::ecs::entity e) { return world.parent_of(e).is_none(); });
+        std::darray<std::ecs::entity> touched = world.changed_entities(since);
+        if (touched.length() * 4 >= world.count()) {
+            // (much of the world changed: every tree, which costs less than finding each changed entity's)
+            world.each([mut &tops](std::ecs::entity e, std::ecs::children& c) { tops.push(e); });
+            tops.retain([&world](std::ecs::entity e) { return world.parent_of(e).is_none(); });
+        } else {
+            mut std::hash_map<u32, bool> listed = default;
+            for (std::ecs::entity e : touched) { GLT::render::list_top(world, e, mut tops, mut listed); }
+            mut std::darray<std::ecs::entity> others = default;
+            std::ecs::filter unseen = std::ecs::filter::make().without<GLT::render::follow_state>();
+            world.each(unseen, [mut &others](std::ecs::entity e, std::ecs::parent& p, GLT::render::transform& t) { others.push(e); });
+            world.each([mut &others](std::ecs::entity e, GLT::render::camera_boom& b) { others.push(e); });
+            for (std::ecs::entity e : others) { GLT::render::list_top(world, e, mut tops, mut listed); }
+        }
+
+        mut std::darray<std::ecs::entity> order = default;
         for (std::ecs::entity top : tops) {
-            mut std::darray<std::ecs::entity> order = default;
+            order.clear();
             world.each_descendant(top, [mut &order](std::ecs::entity e) { order.push(e); });
             for (std::ecs::entity e : order) {
                 std::ecs::entity parent = match (world.parent_of(e)) {
@@ -209,12 +287,12 @@ namespace GLT::render {
                     // a boom's children hang from the end of its arm
                     else if (world.has<GLT::render::camera_boom>(parent)) { GLT::render::boom_end(world, parent) }
                     else { world.get<GLT::render::transform>(parent).world };
-                if (world.has<GLT::render::camera_boom>(e)) { GLT::render::place_boom(mut world, e, from, seconds, snap); }
-                else { GLT::render::place_child(mut world, e, from); }
+                std::math::mat4x3 taken = GLT::render::taken_from(world, e, from);
+                if (world.has<GLT::render::camera_boom>(e)) { GLT::render::place_boom(mut world, e, taken, seconds, snap); }
+                else { GLT::render::place_child(mut world, e, taken); }
             }
         }
         // (one tick back: what changes later in this tick is looked at again next pass)
-        u32 now = world.tick();
         world.set_resource(GLT::render::hierarchy_pass{ .tick = if (now > 0) { now - 1 } else { 0 } });
     }
 
@@ -256,6 +334,35 @@ namespace GLT::render {
             },
             std::none => {},
         }
+    }
+
+
+    std::math::mat4x3 world_place(mut std::ecs::world& world, std::ecs::entity e) {
+
+        if (!world.alive(e) || !world.has<GLT::render::transform>(e)) { return std::math::mat4x3::identity(); }
+        GLT::render::transform t = world.get<GLT::render::transform>(e);
+        if (GLT::render::world_counts(world, e, t)) { return t.world; }
+        return GLT::render::holder_of(mut world, e) * t.local;
+    }
+
+
+    void set_world_place(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 place) {
+
+        if (!world.alive(e) || !world.has<GLT::render::transform>(e)) { return; }
+        std::math::mat4x3 local = std::math::inverse(GLT::render::holder_of(mut world, e)) * place;
+        GLT::render::transform t = world.get<GLT::render::transform>(e);
+        if (!(t.local == local) || !(t.world == place)) {
+            mut GLT::render::transform& w = world.get_mut<GLT::render::transform>(e);
+            w.local = local;
+            w.world = place;
+        }
+        // the local counts, not the world (it was written as update_hierarchy would have): update_hierarchy keeps it on
+        // the parent as the parent moves on this pass
+        std::math::mat4x3 was_local = match (world.find<GLT::render::follow_state>(e)) {
+            std::some(s) => s.local,
+            std::none => t.local,
+        };
+        GLT::render::remember(mut world, e, place, was_local);
     }
 
 

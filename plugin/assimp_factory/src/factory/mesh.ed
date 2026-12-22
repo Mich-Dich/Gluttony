@@ -466,13 +466,13 @@ namespace assimp_factory {
     // The detail `settings` ask for, made with `processor`: optimized, levels of detail built, the mode chosen (and its
     // clusters built). Without a processor the mesh stays as it is (told once in the log)
     private GLT::render::mesh_asset with_detail(GLT::render::mesh_asset mesh, assimp_factory::mesh_settings settings,
-        std::option<std::shared_ptr<GLT::render::mesh_processor>> processor, mut std::asset::writer& out) {
+        std::option<GLT::render::shared_processor> processor, mut std::asset::writer& out) {
 
         bool wanted = settings.optimize || settings.lods > 0 || settings.detail_mode != 0;
         usize triangles = (*mesh.data).get_indices().length() / 3;
         bool clusters = settings.detail_mode == 2 || (settings.detail_mode == 0 && triangles >= assimp_factory::clusters_from);
         if (!wanted && !clusters) { return mesh; }
-        std::shared_ptr<GLT::render::mesh_processor> p = match (processor) {
+        GLT::render::shared_processor p = match (processor) {
             std::some(found) => found.clone(),
             std::none => {
                 std::log::warn("assimp_factory: the detail options need the mesh_optimizer plugin; the mesh is imported without them");
@@ -482,7 +482,7 @@ namespace assimp_factory {
         mut std::shared_ptr<GLT::render::geometry_data> data = mesh.data.clone();
         if (settings.optimize) {
             out.report(0.4, "Optimizing for the GPU");
-            match ((*p).optimize(*data, GLT::render::mesh_optimize_options{})) {
+            match ((*p.inner).optimize(*data, GLT::render::mesh_optimize_options{})) {
                 std::ok(better) => { data = better.clone(); },
                 std::error(why) => std::log::warn(f"assimp_factory: not optimized: {why.as_str()}"),
             }
@@ -493,7 +493,7 @@ namespace assimp_factory {
                 .level_count = cast::truncate<u32>(settings.lods + 1).min(GLT::render::max_lods),
                 .pixel_error = settings.pixel_error
             };
-            match ((*p).build_lods(*data, lod.clone())) {
+            match ((*p.inner).build_lods(*data, lod.clone())) {
                 std::ok(made) => { data = made.clone(); },
                 std::error(why) => std::log::warn(f"assimp_factory: no levels of detail: {why.as_str()}"),
             }
@@ -501,7 +501,7 @@ namespace assimp_factory {
         if (clusters) {
             out.report(if (settings.lods > 0) { 0.7 } else { 0.5 }, "Building clusters");
             GLT::render::cluster_settings c = GLT::render::cluster_settings{ .pixel_error = settings.pixel_error };
-            match ((*p).build_clusters(*data, c)) {
+            match ((*p.inner).build_clusters(*data, c)) {
                 std::ok(made) => { data = made.clone(); },
                 std::error(why) => std::log::warn(f"assimp_factory: no clusters: {why.as_str()}"),
             }
@@ -923,8 +923,8 @@ namespace assimp_factory {
                 std::error(why) => return std::error(std::asset::failure::of(std::asset::error::handler,
                     std::format(f"{source.as_str()}: {why.as_str()}").as_str())),
             };
-            std::option<std::shared_ptr<GLT::render::mesh_processor>> processor = {
-                std::mutex_guard<std::option<std::shared_ptr<GLT::render::mesh_processor>>> found = (*processing).lock();
+            std::option<GLT::render::shared_processor> processor = {
+                std::mutex_guard<std::option<GLT::render::shared_processor>> found = (*processing).lock();
                 (*found).clone()
             };
             GLT::render::mesh_asset detailed = if (mesh.skin.is_some()) { move mesh } else { assimp_factory::with_detail(move mesh, settings, move processor, mut out) };

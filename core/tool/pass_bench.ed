@@ -1,0 +1,133 @@
+import std;
+import input::runtime;
+import game::session;
+import game::session_manager;
+import game::services;
+import game::spectator;
+import render::scene;
+import render::follow;
+import render::particles;
+import render::mesh;
+import world::naming;
+import animation::animator;
+import animation::graph;
+import animation::ik;
+import procmesh::component;
+import prefab::prefab;
+import script::script;
+import script::graph;
+
+
+
+// What a pass costs when nothing happens: a world of entities that stand still (a quarter of them roots with three
+// children each, all named and placed) goes through what a session runs each pass (GLT::game::session::update), one timer
+// per step. `pass_bench [entities] [passes]`, defaults 4000 and 200. It prints the mean milliseconds per pass of each
+// step; an editor pays them every frame, whether or not anything moved
+
+// The milliseconds since `from`
+f64 ms_since(std::time::instant from) {
+
+    return cast::round<f64>(std::time::instant::now().since(from).nanos) / 1000000.0;
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    usize entities = if (args.length() > 1) { args[1].parse<usize>().value_or(4000) } else { 4000 };
+    usize passes = if (args.length() > 2) { args[2].parse<usize>().value_or(200) } else { 200 };
+
+    mut GLT::game::services services = GLT::game::services::make(std::filesystem::path::from("/nonexistent/content"));
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 1, .name = "worker" });
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    mut std::event::router events = std::event::router::make();
+
+    mut std::ecs::entity root = default;
+    for (usize i : 0..entities) {
+        f32 x = cast::round<f32>(i % 100);
+        f32 z = cast::round<f32>(i / 100);
+        std::ecs::entity e = world.spawn(
+            GLT::world::name{ .text = std::format(f"entity {i}") },
+            GLT::render::transform{ .local = std::math::mat4x3::translation(std::math::vec3::make(x, 0.0, z)),
+                .world = std::math::mat4x3::translation(std::math::vec3::make(x, 0.0, z)) });
+        if (i % 4 == 0) { root = e; } else { world.set_parent(e, root); }
+    }
+    world.spawn(GLT::world::name{ .text = std::string::from("Camera") }, GLT::render::transform{}, GLT::render::camera{});
+
+    std::array<std::str, 9> names = ["input and spectators", "animation", "scripts", "prefabs", "procedural meshes",
+        "hierarchy", "ik, poses and particles", "sync meshes", "undo history (begin + end)"];
+    mut std::array<f64, 9> spent = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    mut f64 world_update = 0.0;
+    f32 seconds = 1.0 / 60.0;
+
+    // the first passes settle everything (first-pass work is not what is measured)
+    for (usize p : 0..(passes + 5)) {
+        bool counted = p >= 5;
+        mut std::time::instant t = std::time::instant::now();
+
+        std::ecs::edit::begin(mut world);
+        f64 history_begin = ms_since(t);
+
+        t = std::time::instant::now();
+        world.resource_mut<GLT::input::players>().feed(0, GLT::input::frame_input{});
+        events.deliver();
+        GLT::game::possess_default(mut world, 0);
+        services.input.evaluate(mut world, seconds);
+        GLT::game::move_spectators(mut world, seconds);
+        if (counted) { spent[0] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), pool, 0.0, false);
+        GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), pool, 0.0, false);
+        if (counted) { spent[1] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::script::run(mut world, mut events, mut services.scripts, 0.0, 0.0, false);
+        GLT::script::share_components(mut world, services.inspectors);
+        GLT::script::run_script_graphs(mut world, services.assets.root().clone(), services.scripts, 0.0, false);
+        GLT::script::post_graph_sounds(mut world, mut events);
+        if (counted) { spent[2] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::prefab::update_instances(mut world, mut services.assets, services.asset_changes.as_span());
+        if (counted) { spent[3] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::procmesh::update_procedural_meshes(mut world, mut services.generators, mut services.assets,
+            services.mesh_processing.clone(), mut services.mesh_variants, 1, seconds, false);
+        if (counted) { spent[4] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::render::update_hierarchy(mut world, 0.0, true);
+        if (counted) { spent[5] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::animation::solve_ik(mut world, pool, 0.0);
+        GLT::animation::finish_poses(mut world, mut services.assets, services.asset_changes.as_span(), pool);
+        GLT::render::update_particles(mut world, 0.0, seconds, false);
+        if (counted) { spent[6] += ms_since(t); }
+
+        t = std::time::instant::now();
+        GLT::render::sync_meshes(mut world, mut services.assets, p == 0, services.asset_changes.as_span());
+        if (counted) { spent[7] += ms_since(t); }
+
+        t = std::time::instant::now();
+        std::ecs::edit::end(mut world, 0.0, false, true);
+        if (counted) { spent[8] += history_begin + ms_since(t); }
+
+        t = std::time::instant::now();
+        world.resource_mut<GLT::input::players>().clear_input();
+        world.update();
+        if (counted) { world_update += ms_since(t); }
+    }
+
+    std::println(f"{entities} entities standing still, {passes} passes: mean ms per pass");
+    mut f64 total = world_update;
+    for (usize i : 0..names.length()) {
+        std::println(f"  {spent[i] / cast::round<f64>(passes):8.4} {names[i]}");
+        total += spent[i];
+    }
+    std::println(f"  {world_update / cast::round<f64>(passes):8.4} world update");
+    std::println(f"  {total / cast::round<f64>(passes):8.4} all of them");
+    return 0;
+}

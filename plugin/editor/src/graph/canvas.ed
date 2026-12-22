@@ -135,7 +135,7 @@ namespace GLT::editor {
     // A setting's text as its field shows it: a quoted text without its quotes
     private std::string graph_shown_text(std::str text) {
 
-        if (GLT::editor::graph_is_quoted(text)) { return GLT::graph::unquoted(text); }
+        if (GLT::editor::graph_is_quoted(text)) { return std::text::unquoted(text); }
         return std::string::from(text);
     }
 
@@ -146,7 +146,7 @@ namespace GLT::editor {
 
         std::str trimmed = typed.trim();
         if (trimmed.is_empty()) { return std::string{}; }
-        if (value_type == "string" && !trimmed.contains("$") && !GLT::editor::graph_is_quoted(trimmed)) { return GLT::graph::quoted(trimmed); }
+        if (value_type == "string" && !trimmed.contains("$") && !GLT::editor::graph_is_quoted(trimmed)) { return std::text::quoted(trimmed); }
         return std::string::from(trimmed);
     }
 
@@ -241,6 +241,40 @@ namespace GLT::editor {
             out.push_str(")");
             return std::some(move out);
         }
+        // a transform: its location, rotation and scale, a number to drag per part of each
+        if (value_type == GLT::graph::transform_type && !typed_out) {
+            mut GLT::graph::value read = match (GLT::graph::read_plain(now)) {
+                std::some(v) => move v,
+                std::none => GLT::graph::transform_value(std::math::mat4x3::identity()),
+            };
+            std::array<std::static_str, 3> named = ["location", "rotation", "scale"];
+            std::array<std::static_str, 3> marks = ["Loc", "Rot", "Scale"];
+            std::array<std::static_str, 3> axis = ["x", "y", "z"];
+            // a line per part: its name, then x, y and z
+            mut std::ui::immediate::scope lines = row.width(std::ui::fill(1.0)).grid(4);
+            mut bool edited = false;
+            for (usize g : 0..3) {
+                std::array<f64, 3> zero = [0.0, 0.0, 0.0];
+                mut GLT::graph::value part = match (GLT::graph::part_of_value(read, named[g])) {
+                    std::some(v) => move v,
+                    std::none => GLT::graph::value::vector(zero.as_span()),
+                };
+                lines.muted(f"{marks[g]}");
+                for (usize i : 0..3) {
+                    mut std::ui::immediate::scope one = lines.id(g * 3 + i);
+                    mut f32 number = cast::round<f32>(part.numbers[i]);
+                    if (one.drag("", mut number, if (g == 1) { 0.5 } else { speed })) {
+                        part.numbers[i] = cast<f64>(number);
+                        if (part.width < 3) { part.width = 3; }
+                        edited = true;
+                    }
+                    one.tooltip(std::format(f"{named[g]} {axis[i]}").as_str());
+                }
+                read = GLT::graph::with_part_value(move read, named[g], move part);
+            }
+            if (!edited) { return std::none; }
+            return std::some(read.to_text());
+        }
         if (!spec.choices.is_empty() && !typed_out) {
             std::string shown = GLT::editor::graph_shown_text(now);
             mut usize chosen = spec.choices.length();
@@ -261,7 +295,7 @@ namespace GLT::editor {
             row.width(std::ui::fill(1.0)).combo("", mut chosen, items.as_span());
             if (chosen == before || chosen >= spec.choices.length()) { return std::none; }
             if (GLT::editor::graph_integer_type(value_type)) { return std::some(std::format(f"{chosen}")); }
-            if (value_type == "string") { return std::some(GLT::graph::quoted(spec.choices[chosen].as_str())); }
+            if (value_type == "string") { return std::some(std::text::quoted(spec.choices[chosen].as_str())); }
             return std::some(spec.choices[chosen].clone());
         }
         if (value_type == "bool" && !GLT::graph::is_expression(now)) {
@@ -883,7 +917,7 @@ namespace GLT::editor {
                         std::some(k) => if (k.setting_named("variable").is_some()) { "variable" } else { "name" },
                         std::none => "name",
                     };
-                    doc.set_setting(made, naming, GLT::graph::quoted(entry.variable.as_str()).as_str());
+                    doc.set_setting(made, naming, std::text::quoted(entry.variable.as_str()).as_str());
                 }
                 match ((dropped, lib.find(entry.kind.as_str()))) {
                     (std::some(drop), std::some(kind)) => {

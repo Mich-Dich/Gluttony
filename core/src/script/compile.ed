@@ -1,8 +1,4 @@
 import std;
-import graph::expression;
-import graph::document;
-import graph::library;
-import graph::flow;
 import script::graph;
 
 
@@ -21,8 +17,8 @@ namespace GLT::script {
     // the data nodes that have one, why it can't go on, how many nodes it wrote (a guard against a graph too big)
     private view struct graph_writer {
 
-        GLT::graph::document&                       doc;
-        GLT::graph::library&                        lib;
+        std::graph::document&                       doc;
+        std::graph::library&                        lib;
         std::string                                 type_name = default;    // the struct's (its functions are its members)
         std::darray<std::string>                    functions = default;
         std::darray<std::string>                    declarations = default;
@@ -72,19 +68,19 @@ namespace GLT::script {
     private std::option<std::string> number_literal(f64 x) {
 
         if (x != x || x > 1.0e300 || x < -1.0e300) { return std::none; }
-        std::string text = GLT::graph::number_text(x);
+        std::string text = std::graph::number_text(x);
         if (text.as_str().contains(".") || text.as_str().contains("e")) { return std::some(text.clone()); }
         return std::some(std::format(f"{text.as_str()}.0"));
     }
 
 
     // The code of constant `v`
-    private std::string constant_code(GLT::graph::value& v) {
+    private std::string constant_code(std::graph::value& v) {
 
         bool plain_number = !v.is_text() && !v.is_container() && v.handle == 0 && v.width == 1;
         if (plain_number) {
             match (GLT::script::number_literal(v.numbers[0])) {
-                std::some(n) => return std::format(f"GLT::graph::value::number({n.as_str()})"),
+                std::some(n) => return std::format(f"std::graph::value::number({n.as_str()})"),
                 std::none => {},
             }
         }
@@ -93,57 +89,57 @@ namespace GLT::script {
 
 
     // The name of an expression part's kind in code
-    private std::static_str kind_text(GLT::graph::expression_kind k) {
+    private std::static_str kind_text(std::graph::expression_kind k) {
 
         return match (k) {
-            GLT::graph::expression_kind::constant => "constant",
-            GLT::graph::expression_kind::parameter => "parameter",
-            GLT::graph::expression_kind::detail => "detail",
-            GLT::graph::expression_kind::either => "either",
-            GLT::graph::expression_kind::both => "both",
-            GLT::graph::expression_kind::compared => "compared",
-            GLT::graph::expression_kind::arithmetic => "arithmetic",
-            GLT::graph::expression_kind::negated => "negated",
-            GLT::graph::expression_kind::opposite => "opposite",
-            GLT::graph::expression_kind::indexed => "indexed",
-            GLT::graph::expression_kind::component => "component",
-            GLT::graph::expression_kind::vector => "vector",
-            GLT::graph::expression_kind::list => "list",
-            GLT::graph::expression_kind::map => "map",
-            GLT::graph::expression_kind::called => "called",
+            std::graph::expression_kind::constant => "constant",
+            std::graph::expression_kind::parameter => "parameter",
+            std::graph::expression_kind::detail => "detail",
+            std::graph::expression_kind::either => "either",
+            std::graph::expression_kind::both => "both",
+            std::graph::expression_kind::compared => "compared",
+            std::graph::expression_kind::arithmetic => "arithmetic",
+            std::graph::expression_kind::negated => "negated",
+            std::graph::expression_kind::opposite => "opposite",
+            std::graph::expression_kind::indexed => "indexed",
+            std::graph::expression_kind::component => "component",
+            std::graph::expression_kind::vector => "vector",
+            std::graph::expression_kind::list => "list",
+            std::graph::expression_kind::map => "map",
+            std::graph::expression_kind::called => "called",
         };
     }
 
 
     // The code of part `i` of expression `e`; $names of `inputs` (a pin's name and its local) are the node's inputs,
     // the others the run's variables and parameters
-    private std::string part_code(mut GLT::script::graph_writer& w, GLT::graph::expression& e, u32 i, std::span<(std::string, std::string)> inputs) {
+    private std::string part_code(mut GLT::script::graph_writer& w, std::graph::expression& e, u32 i, std::span<(std::string, std::string)> inputs) {
 
-        GLT::graph::expression_part& p = e.parts[cast<usize>(i)];
-        if (p.kind == GLT::graph::expression_kind::constant) { return GLT::script::constant_code(p.value); }
-        if (p.kind == GLT::graph::expression_kind::parameter) {
+        std::graph::expression_part& p = e.parts[cast<usize>(i)];
+        if (p.kind == std::graph::expression_kind::constant) { return GLT::script::constant_code(p.value); }
+        if (p.kind == std::graph::expression_kind::parameter) {
             for ((std::string, std::string)& input : inputs) {
                 if (input.0 == p.name) { return std::format(f"{input.1.as_str()}.clone()"); }
             }
             return std::format(f"GLT::script::value_named(f, {GLT::script::edax_text(p.name.as_str()).as_str()})?");
         }
-        if (p.kind == GLT::graph::expression_kind::detail) {
+        if (p.kind == std::graph::expression_kind::detail) {
             if (w.problem.is_empty()) { w.problem = std::format(f"@{p.name.as_str()}: script graphs have no detail attributes"); }
-            return std::string::from("GLT::graph::value::number(0.0)");
+            return std::string::from("std::graph::value::number(0.0)");
         }
         mut std::string args = default;
         for (usize a : 0..p.args.length()) {
             if (a > 0) { args.push_str(", "); }
             args.push_str(GLT::script::part_code(mut w, e, p.args[a], inputs).as_str());
         }
-        std::string list = if (p.args.is_empty()) { std::string::from("std::darray<GLT::graph::value>{}") }
-            else { std::format(f"std::darray<GLT::graph::value>::from([{args.as_str()}])") };
-        return std::format(f"GLT::graph::apply_part(GLT::graph::expression_kind::{GLT::script::kind_text(p.kind)}, {p.op}, {GLT::script::edax_text(p.name.as_str()).as_str()}, {list.as_str()}.as_span())?");
+        std::string list = if (p.args.is_empty()) { std::string::from("std::darray<std::graph::value>{}") }
+            else { std::format(f"std::darray<std::graph::value>::from([{args.as_str()}])") };
+        return std::format(f"std::graph::apply_part(std::graph::expression_kind::{GLT::script::kind_text(p.kind)}, {p.op}, {GLT::script::edax_text(p.name.as_str()).as_str()}, {list.as_str()}.as_span())?");
     }
 
 
     // The code of what link `l` brings
-    private std::string link_code(mut GLT::script::graph_writer& w, GLT::graph::link& l) {
+    private std::string link_code(mut GLT::script::graph_writer& w, std::graph::link& l) {
 
         std::string whole = GLT::script::output_code(mut w, l.from, cast<usize>(l.output));
         if (l.part.is_empty()) { return whole; }
@@ -154,19 +150,19 @@ namespace GLT::script {
     // The code of output `k` of node `id`
     private std::string output_code(mut GLT::script::graph_writer& w, u64 id, usize k) {
 
-        GLT::graph::node_kind kind = match (w.lib.kind_of(w.doc, id)) {
+        std::graph::node_kind kind = match (w.lib.kind_of(w.doc, id)) {
             std::some(found) => move found,
             std::none => {
                 if (w.problem.is_empty()) { w.problem = std::format(f"node {id}: there is no such node, or no such kind"); }
-                return std::string::from("GLT::graph::value::number(0.0)");
+                return std::string::from("std::graph::value::number(0.0)");
             },
         };
         if (kind.dot) {
             // a reroute: what comes into it
-            std::darray<GLT::graph::link> into = w.doc.links_into(id, 0);
+            std::darray<std::graph::link> into = w.doc.links_into(id, 0);
             if (into.is_empty()) {
                 if (w.problem.is_empty()) { w.problem = std::format(f"node {id}: nothing links into this reroute"); }
-                return std::string::from("GLT::graph::value::number(0.0)");
+                return std::string::from("std::graph::value::number(0.0)");
             }
             return GLT::script::link_code(mut w, into[0]);
         }
@@ -177,15 +173,15 @@ namespace GLT::script {
 
 
     // The statements that make `call` for node `id`: its inputs as locals, its settings worked out (at `indent`)
-    private std::string call_code(mut GLT::script::graph_writer& w, u64 id, GLT::graph::node_kind& kind, usize indent, std::str tag) {
+    private std::string call_code(mut GLT::script::graph_writer& w, u64 id, std::graph::node_kind& kind, usize indent, std::str tag) {
 
         std::string at = GLT::script::pad(indent);
         std::string call = std::format(f"call_{tag}");
-        GLT::graph::node n = w.doc.find(id).expect("there").clone();
-        mut std::string out = std::format(f"{at.as_str()}mut GLT::graph::node_call {call.as_str()} = GLT::graph::node_call{{ .node = {id}, .kind = std::string::from({GLT::script::edax_text(n.kind.as_str()).as_str()}) }};\n");
+        std::graph::node n = w.doc.find(id).expect("there").clone();
+        mut std::string out = std::format(f"{at.as_str()}mut std::graph::node_call {call.as_str()} = std::graph::node_call{{ .node = {id}, .kind = std::string::from({GLT::script::edax_text(n.kind.as_str()).as_str()}) }};\n");
         mut std::darray<(std::string, std::string)> inputs = default;
         for (usize i : 0..kind.inputs.length()) {
-            std::darray<GLT::graph::link> into = w.doc.links_into(id, cast::truncate<u32>(i));
+            std::darray<std::graph::link> into = w.doc.links_into(id, cast::truncate<u32>(i));
             mut std::string code = default;
             if (kind.inputs[i].many) {
                 mut std::string items = default;
@@ -193,24 +189,24 @@ namespace GLT::script {
                     if (k > 0) { items.push_str(", "); }
                     items.push_str(GLT::script::link_code(mut w, into[k]).as_str());
                 }
-                code = if (into.is_empty()) { std::string::from("GLT::graph::value::list(std::darray<GLT::graph::value>{})") }
-                    else { std::format(f"GLT::graph::value::list(std::darray<GLT::graph::value>::from([{items.as_str()}]))") };
+                code = if (into.is_empty()) { std::string::from("std::graph::value::list(std::darray<std::graph::value>{})") }
+                    else { std::format(f"std::graph::value::list(std::darray<std::graph::value>::from([{items.as_str()}]))") };
             } else if (into.is_empty()) {
-                code = std::string::from("GLT::graph::value::number(0.0)");
+                code = std::string::from("std::graph::value::number(0.0)");
             } else {
                 code = GLT::script::link_code(mut w, into[0]);
             }
             std::string local = std::format(f"in_{tag}_{i}");
-            out.push_str(std::format(f"{at.as_str()}GLT::graph::value {local.as_str()} = {code.as_str()};\n").as_str());
+            out.push_str(std::format(f"{at.as_str()}std::graph::value {local.as_str()} = {code.as_str()};\n").as_str());
             out.push_str(std::format(f"{at.as_str()}{call.as_str()}.inputs.push({local.as_str()}.clone());\n{at.as_str()}{call.as_str()}.linked.push({if (into.is_empty()) { "false" } else { "true" }});\n").as_str());
             inputs.push((kind.inputs[i].name.clone(), move local));
         }
         // the settings: the kind's (written or their defaults) and, for a kind open to any, the others written or linked
         mut std::darray<std::string> names = default;
-        for (GLT::graph::setting_spec& s : kind.settings) { names.push(s.name.clone()); }
+        for (std::graph::setting_spec& s : kind.settings) { names.push(s.name.clone()); }
         if (kind.open_settings) {
-            for (GLT::graph::setting& s : n.settings) { if (!names.contains(s.name)) { names.push(s.name.clone()); } }
-            for (GLT::graph::link& l : w.doc.links) {
+            for (std::graph::setting& s : n.settings) { if (!names.contains(s.name)) { names.push(s.name.clone()); } }
+            for (std::graph::link& l : w.doc.links) {
                 if (l.to == id && !l.setting.is_empty() && !l.setting.as_str().contains(".") && !names.contains(l.setting)) { names.push(l.setting.clone()); }
             }
         }
@@ -223,21 +219,21 @@ namespace GLT::script {
                         std::some(spec) => spec.text.clone(),
                         std::none => std::string{},
                     };
-                    for (GLT::graph::setting& s : n.settings) { if (s.name == name) { text = s.text.clone(); } }
+                    for (std::graph::setting& s : n.settings) { if (s.name == name) { text = s.text.clone(); } }
                     bool is_text = match (kind.setting_named(name.as_str())) {
                         std::some(spec) => spec.value_type.as_str() == "string",
                         std::none => false,
                     };
-                    if (GLT::graph::is_expression(text.as_str())) {
-                        GLT::graph::expression e = GLT::graph::read_expression(text.as_str());
+                    if (std::graph::is_expression(text.as_str())) {
+                        std::graph::expression e = std::graph::read_expression(text.as_str());
                         if (!e.error.is_empty()) {
                             if (w.problem.is_empty()) { w.problem = std::format(f"node {id}: {name.as_str()} = {text.as_str()}: {e.error.as_str()}"); }
-                            code = std::string::from("GLT::graph::value::number(0.0)");
+                            code = std::string::from("std::graph::value::number(0.0)");
                         } else {
                             code = GLT::script::part_code(mut w, e, e.root, inputs.as_span());
                         }
                     } else {
-                        match (GLT::graph::read_plain(text.as_str())) {
+                        match (std::graph::read_plain(text.as_str())) {
                             std::some(v) => {
                                 code = if (is_text && !v.is_text()) { std::format(f"GLT::script::plain({GLT::script::edax_text(text.as_str()).as_str()}, true)") }
                                     else { GLT::script::constant_code(v) };
@@ -247,12 +243,13 @@ namespace GLT::script {
                     }
                 },
             }
-            // values linked into its parts ("size.x")
-            std::darray<GLT::graph::link> all = w.doc.links.clone();
-            for (GLT::graph::link& l : all) {
-                if (l.to != id || l.setting.length() != name.length() + 2 || !l.setting.as_str().starts_with(name.as_str())) { continue; }
+            // values linked into its parts ("size.x", "place.location")
+            std::darray<std::graph::link> all = w.doc.links.clone();
+            for (std::graph::link& l : all) {
+                if (l.to != id || l.setting.length() < name.length() + 2 || !l.setting.as_str().starts_with(name.as_str())) { continue; }
                 if (l.setting.as_str().byte(name.length()) != 46) { continue; }
                 std::str part = l.setting.as_str().slice(name.length() + 1, l.setting.length());
+                if (part.contains(".")) { continue; }
                 code = std::format(f"GLT::script::with_part({code.as_str()}, {GLT::script::edax_text(part).as_str()}, {GLT::script::link_code(mut w, l).as_str()})");
             }
             std::string quoted = GLT::script::edax_text(name.as_str());
@@ -264,16 +261,16 @@ namespace GLT::script {
 
 
     // A function for data node `id` (once): its call worked out and run, its outputs
-    private void data_function(mut GLT::script::graph_writer& w, u64 id, GLT::graph::node_kind& kind) {
+    private void data_function(mut GLT::script::graph_writer& w, u64 id, std::graph::node_kind& kind) {
 
         if (w.made.contains(id)) { return; }
         w.made.push(id);
-        mut std::string body = std::format(f"        static std::result<std::darray<GLT::graph::value>, std::string> data_{id}(mut GLT::script::graph_frame& f) {{\n\n");
+        mut std::string body = std::format(f"        static std::result<std::darray<std::graph::value>, std::string> data_{id}(mut GLT::script::graph_frame& f) {{\n\n");
         body.push_str("            GLT::script::count_run(mut f)?;\n");
         body.push_str(GLT::script::call_code(mut w, id, kind, 12, "node").as_str());
         body.push_str("            GLT::script::run_node(mut f, mut call_node)?;\n            return std::ok(call_node.outputs.clone());\n        }\n");
         w.functions.push(move body);
-        w.declarations.push(std::format(f"        static std::result<std::darray<GLT::graph::value>, std::string> data_{id}(mut GLT::script::graph_frame& f);\n"));
+        w.declarations.push(std::format(f"        static std::result<std::darray<std::graph::value>, std::string> data_{id}(mut GLT::script::graph_frame& f);\n"));
     }
 
 
@@ -289,7 +286,7 @@ namespace GLT::script {
                 if (w.problem.is_empty()) { w.problem = std::string::from("the graph is too big to write (more than 20000 nodes on its lines)"); }
                 return out;
             }
-            GLT::graph::node_kind kind = match (w.lib.kind_of(w.doc, id)) {
+            std::graph::node_kind kind = match (w.lib.kind_of(w.doc, id)) {
                 std::some(found) => move found,
                 std::none => {
                     if (w.problem.is_empty()) { w.problem = std::format(f"node {id}: there is no such node, or no such kind"); }
@@ -320,7 +317,7 @@ namespace GLT::script {
                     out.push_str(GLT::script::call_code(mut w, id, kind, indent + 12, tag.as_str()).as_str());
                     out.push_str(std::format(f"{inner.as_str()}        if (!call_{tag.as_str()}.inputs[0].truth()) {{ break; }}\n{inner.as_str()}    }}\n").as_str());
                 }
-                out.push_str(std::format(f"{inner.as_str()}    f.state.outputs.insert({id}, std::darray<GLT::graph::value>::from([GLT::graph::value::number(cast::round<f64>({index.as_str()}))]));\n").as_str());
+                out.push_str(std::format(f"{inner.as_str()}    f.state.outputs.insert({id}, std::darray<std::graph::value>::from([std::graph::value::number(cast::round<f64>({index.as_str()}))]));\n").as_str());
                 out.push_str(GLT::script::line_code(mut w, w.doc.step_from(id, 0), indent + 8).as_str());
                 out.push_str(std::format(f"{inner.as_str()}    {index.as_str()} += 1;\n{inner.as_str()}    if (f.state.runs > f.state.limit) {{ break; }}\n{inner.as_str()}}}\n{at.as_str()}}}\n").as_str());
                 next = w.doc.step_from(id, 1);
@@ -403,7 +400,7 @@ namespace GLT::script {
     }
 
 
-    std::result<GLT::script::graph_source, std::string> graph_to_edax(GLT::graph::document& doc, GLT::graph::library& lib, std::str path, std::str text) {
+    std::result<GLT::script::graph_source, std::string> graph_to_edax(std::graph::document& doc, std::graph::library& lib, std::str path, std::str text) {
 
         std::string name = GLT::script::graph_code_name(path);
         u64 key = GLT::script::graph_text_key(text);
@@ -411,19 +408,19 @@ namespace GLT::script {
         mut std::string run = std::string::from("        std::result<void, std::string> run(mut GLT::script::graph_frame& f, u32 event) {\n\n");
         std::array<std::static_str, 2> events = ["on_start", "on_update"];
         for (usize e : 0..2) {
-            std::darray<u64> entries = GLT::graph::entries_of(doc, events[e]);
+            std::darray<u64> entries = std::graph::entries_of(doc, events[e]);
             if (entries.is_empty()) { continue; }
             run.push_str(std::format(f"            if (event == {e}) {{\n").as_str());
             for (u64 entry : entries) {
                 run.push_str(std::format(f"                // {events[e]} {entry}\n                f.state.runs = 0;\n").as_str());
-                std::str given = if (e == 1) { "std::darray<GLT::graph::value>::from([GLT::graph::value::number(cast<f64>(f.seconds))])" } else { "std::darray<GLT::graph::value>{}" };
+                std::str given = if (e == 1) { "std::darray<std::graph::value>::from([std::graph::value::number(cast<f64>(f.seconds))])" } else { "std::darray<std::graph::value>{}" };
                 run.push_str(std::format(f"                f.state.outputs.insert({entry}, {given});\n").as_str());
                 run.push_str(GLT::script::line_code(mut w, doc.step_from(entry, 0), 16).as_str());
             }
             run.push_str("            }\n");
         }
         // its physics step lines: an event of their own, the step's seconds given
-        std::darray<u64> stepping = GLT::graph::entries_of(doc, "on_physics_step");
+        std::darray<u64> stepping = std::graph::entries_of(doc, "on_physics_step");
         if (!stepping.is_empty()) {
             run.push_str(std::format(f"            if (event == {GLT::script::physics_event}) {{\n").as_str());
             for (u64 entry : stepping) {
@@ -435,7 +432,7 @@ namespace GLT::script {
         }
         // an input action's ways on: an event each (input_event), the action's value, elapsed and triggered seconds given
         std::array<std::static_str, 5> ways = ["triggered", "started", "ongoing", "canceled", "completed"];
-        for (u64 entry : GLT::graph::entries_of(doc, "on_input_action")) {
+        for (u64 entry : std::graph::entries_of(doc, "on_input_action")) {
             for (u32 out : 0..5) {
                 std::option<u64> first = doc.step_from(entry, out);
                 if (first.is_none()) { continue; }
@@ -450,7 +447,7 @@ namespace GLT::script {
         if (!w.problem.is_empty()) { return std::error(w.problem.clone()); }
 
         std::string about = std::format(f"{GLT::script::written_mark} {path}: what it does as Edax, run by the game in place of\n// the graph while its file is the text this was written from. Changes here are lost: change the graph\n");
-        std::string imports = std::string::from("import std;\nimport engine::script::script;\nimport engine::script::graph;\nimport engine::graph::expression;\nimport engine::graph::flow;\n");
+        std::string imports = std::string::from("import std;\nimport engine::script::script;\nimport engine::script::graph;\n");
         mut std::string header = std::format(f"{about.as_str()}{imports.as_str()}\n\n\nnamespace game::graphs {{\n\n");
         header.push_str(std::format(f"    @GLT::script::compiled_graph{{ .path = {GLT::script::edax_text(path).as_str()}, .key = 0x{key:016x} }}\n    struct {name.as_str()} {{\n\n").as_str());
         header.push_str("        // Runs the lines of its on_start nodes (event 0), its on_update nodes (event 1), its on_physics_step nodes\n");
@@ -474,7 +471,7 @@ namespace GLT::script {
 
     usize write_graph_code(std::filesystem::path content, std::filesystem::path src, mut std::darray<std::string>& problems) {
 
-        GLT::graph::library lib = GLT::script::script_library();
+        std::graph::library lib = GLT::script::script_library();
         std::filesystem::path folder = src.clone() / "graph";
         mut usize changed = 0;
         mut std::darray<std::string> kept = default;
@@ -486,7 +483,7 @@ namespace GLT::script {
                     continue;
                 },
             };
-            GLT::graph::document doc = match (GLT::graph::read_document(text.as_str())) {
+            std::graph::document doc = match (std::graph::read_document(text.as_str())) {
                 std::ok(d) => move d,
                 std::error(p) => {
                     problems.push(std::format(f"{path.as_str()}: line {p.line}: {p.message.as_str()}"));

@@ -104,19 +104,12 @@ namespace world_plugin {
         usize                                       authored = 0;    // written as region blocks
     }
 
-    // What is wrong with a world file, and where
-    struct file_problem {
-
-        u32                                         line = 0;
-        std::string                                 message = default;
-    }
-
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
 
     // Reads a world file into `map` (cleared first; regions placed) and returns the rest of what it says
-    std::result<world_plugin::world_document, world_plugin::file_problem> read_world(std::str text, mut GLT::world::world_map& map);
+    std::result<world_plugin::world_document, std::text::problem> read_world(std::str text, mut GLT::world::world_map& map);
 
     // A world file for `map` and `doc`: the authored regions as blocks, each grid as its block
     std::string write_world(GLT::world::world_map& map, world_plugin::world_document& doc);

@@ -9,7 +9,6 @@ import engine::render::shapes;
 import engine::render::particles;
 import engine::render::water;
 import engine::game::services;
-import engine::settings::registry;
 
 
 
@@ -484,7 +483,7 @@ std::exit_code main() {
     // at every pixel: the checks of noise compare the paths themselves)
     // one frame of a new history, with and without the filter: the shaded floor's neighbouring pixels (lit by the sky
     // and bounces: noisy) differ less with it
-    GLT::settings::add<path_tracer::trace_settings>(mut services.settings);
+    std::settings::add<path_tracer::trace_settings>(mut services.settings);
     std::array<bool, 2> filtering = [true, false];
     mut std::darray<f32> spreads = default;
     for (bool on : filtering) {

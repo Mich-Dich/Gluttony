@@ -1,29 +1,22 @@
 
 import std;
+import game::spectator;
+import input::runtime;
+import render::scene;
+import render::follow;
+import render::mesh;
+import render::particles;
+import animation::animator;
+import animation::graph;
+import animation::ik;
+import procmesh::component;
+import prefab::prefab;
+import script::script;
+import script::graph;
 
 
-
-// FORWARD DECLARATIONS ================================================================================================
 
 namespace GLT::game {
-
-    // CONSTANTS =======================================================================================================
-
-    // MACROS ==========================================================================================================
-
-    // TYPES ===========================================================================================================
-
-    // STATIC VARIABLES ================================================================================================
-
-    // INTERNAL TEMPLATE DECLARATION ===================================================================================
-
-    // INTERNAL FUNCTION DECLARATION ===================================================================================
-
-    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
-
-    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
-
-    // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
@@ -37,15 +30,82 @@ namespace GLT::game {
     }
 
 
-    struct session_clock {
+    class session {
 
-        bool running() { return simulating && (!paused || step); }
+        void begin_pass(f32 seconds, GLT::input::frame_input input, mut GLT::game::services& services) mut {
+
+            if (!started) { return; }
+            {
+                mut GLT::game::session_clock& clock = world.resource_mut<GLT::game::session_clock>();
+                clock.real_delta = seconds;
+                clock.delta = if (clock.running()) { seconds * clock.scale } else { 0.0 };
+                if (clock.running()) {
+                    clock.elapsed += cast<f64>(clock.delta);
+                    clock.passes += 1;
+                }
+            }
+            world.resource_mut<GLT::input::players>().feed(0, input);
+            events.deliver();
+            if (spectate_by_default) { GLT::game::possess_default(mut world, 0); }
+            services.input.evaluate(mut world, seconds);
+            // spectators fly also while the session doesn't simulate (an editor's camera)
+            GLT::game::move_spectators(mut world, seconds);
+        }
+
+
+        void update(mut GLT::game::services& services, std::thread_pool& workers, f32 seconds, mut std::timing::lane_timer& timing) mut {
+
+            if (!started) { return; }
+            // the game's scripts, after the plugins' pass (physics stepped, contacts posted)
+            GLT::game::session_clock clock = world.resource<GLT::game::session_clock>();
+            // the animators' clips into the poses, so the scripts see this pass's pose and can change it
+            timing.enter("animation");
+            GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), workers,
+                clock.delta, clock.running());
+            GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), workers,
+                clock.delta, clock.running());
+            timing.leave();
+            timing.enter("scripts");
+            GLT::script::run(mut world, mut events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
+            // the script graphs of entities, after the code scripts
+            GLT::script::share_components(mut world, services.inspectors);
+            GLT::script::run_script_graphs(mut world, services.assets.root().clone(), services.scripts, clock.delta, clock.running());
+            GLT::script::post_graph_sounds(mut world, mut events);
+            timing.leave();
+            // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
+            // children that follow their parents placed, booms too
+            timing.enter("prefabs and procedural meshes");
+            GLT::prefab::update_instances(mut world, mut services.assets, services.asset_changes.as_span());
+            // entities with a procedural mesh: their variants built, the finished ones shown (before the hierarchy
+            // places the children hanging at their sockets)
+            GLT::procmesh::update_procedural_meshes(mut world, mut services.generators, mut services.assets,
+                services.mesh_processing.clone(), mut services.mesh_variants,
+                (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
+            timing.leave();
+            timing.enter("hierarchy, poses and particles");
+            GLT::render::update_hierarchy(mut world, clock.delta, !clock.running());
+            // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
+            GLT::animation::solve_ik(mut world, workers, if (clock.running()) { clock.delta } else { 0.0 });
+            GLT::animation::finish_poses(mut world, mut services.assets, services.asset_changes.as_span(), workers);
+            // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
+            GLT::render::update_particles(mut world, clock.delta, seconds, clock.running());
+            timing.leave();
+            std::trace::zone traced = std::trace::begin("sync meshes");
+            timing.enter("sync meshes");
+            // entities that name a mesh get its geometry (all of them in the session's first pass, those of a
+            // reloaded mesh again)
+            GLT::render::sync_meshes(mut world, mut services.assets, passes == 0, services.asset_changes.as_span());
+            timing.leave();
+            passes += 1;
+        }
+
+
+        void end_pass() mut {
+
+            if (world.has_resource<GLT::input::players>()) { world.resource_mut<GLT::input::players>().clear_input(); }
+            if (world.has_resource<GLT::game::session_clock>()) { world.resource_mut<GLT::game::session_clock>().step = false; }
+            world.update();
+        }
     }
-
-    // CLASS PUBLIC ====================================================================================================
-
-    // CLASS PROTECTED =================================================================================================
-
-    // CLASS PRIVATE ===================================================================================================
 
 }

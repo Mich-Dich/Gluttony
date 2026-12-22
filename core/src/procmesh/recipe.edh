@@ -1,6 +1,5 @@
 import std;
 import script::script;
-import procmesh::geometry;
 import procmesh::world;
 import asset::templates;
 
@@ -18,7 +17,7 @@ import asset::templates;
 //         f32 size = 1.0;
 //         bool lid = true;
 //
-//         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);
+//         std::modeling::geometry build(mut GLT::procmesh::context& ctx);
 //     }
 //
 // `GLT::procmesh::register_all(mut ctx.services.generators)` in the game plugin's on_activate registers every generator
@@ -39,20 +38,20 @@ import asset::templates;
 //
 //     @GLT::procmesh::node{ .name = "planks", .category = "Boat" }
 //     struct planks {
-//         @GLT::procmesh::input GLT::procmesh::geometry deck = default;
+//         @GLT::procmesh::input std::modeling::geometry deck = default;
 //         f32 width = 0.15;
 //
-//         GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx);
+//         std::modeling::geometry build(mut GLT::procmesh::context& ctx);
 //     }
 //
 // A struct with @GLT::procmesh::code is a code node: its `run` is called for every point (or primitive) of its input in
 // its group, in order, and changes the geometry there (Houdini's wrangle, in Edax):
 //
-//     @GLT::procmesh::code{ .name = "lift", .over = GLT::procmesh::owner::point }
+//     @GLT::procmesh::code{ .name = "lift", .over = std::modeling::owner::point }
 //     struct lift {
 //         f32 height = 0.2;
 //
-//         void run(mut GLT::procmesh::geometry& g, u32 index, mut GLT::procmesh::context& ctx);
+//         void run(mut std::modeling::geometry& g, u32 index, mut GLT::procmesh::context& ctx);
 //     }
 
 namespace GLT::procmesh {
@@ -127,7 +126,7 @@ namespace GLT::procmesh {
         std::static_str                             name = "";
         std::static_str                             category = "Code";
         std::static_str                             description = "";
-        GLT::procmesh::owner                        over = GLT::procmesh::owner::point;
+        std::modeling::owner                        over = std::modeling::owner::point;
     }
 
 
@@ -282,7 +281,7 @@ namespace GLT::procmesh {
         // the values of a struct made with its defaults
         std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;
         // a struct with its defaults, `values` (by name) set on it, built with the context
-        std::fn_ptr<GLT::procmesh::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>)> build;
+        std::fn_ptr<std::modeling::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>)> build;
         // a graph's: it builds in place of `build`
         std::option<std::shared_ptr<GLT::procmesh::recipe_program>> program = std::none;
     }
@@ -292,13 +291,13 @@ namespace GLT::procmesh {
     interface recipe_program {
 
         // Makes the geometry with `values` (by name; the others keep their defaults) in `ctx`
-        GLT::procmesh::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx);
+        std::modeling::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx);
 
         // The values it starts from: its parameters' defaults
         std::darray<GLT::script::field_value> defaults();
 
         // As build, with `inputs` for what comes in (a graph's top-level `input` nodes, by index); others leave them out
-        GLT::procmesh::geometry build_from(std::span<GLT::script::field_value> values, std::span<GLT::procmesh::geometry> inputs,
+        std::modeling::geometry build_from(std::span<GLT::script::field_value> values, std::span<std::modeling::geometry> inputs,
             mut GLT::procmesh::context& ctx);
     }
 
@@ -338,7 +337,7 @@ namespace GLT::procmesh {
         std::fn_ptr<std::darray<GLT::script::field_value>()> defaults;
         // the result with `values` (by name) set on a struct with its defaults, the inputs moved in (a
         // std::darray<std::darray<geometry>>: per input, the geometries linked to it in order) and the context
-        std::fn_ptr<GLT::procmesh::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> build;
+        std::fn_ptr<std::modeling::geometry(std::span<GLT::script::field_value>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> build;
     }
 
 
@@ -359,14 +358,6 @@ namespace GLT::procmesh {
         std::string                                 generator = default;    // the generator's name (an Edax recipe)
         u64                                         seed = 1;
         std::darray<GLT::procmesh::recipe_value>    values = default;       // the parameters set (the others keep their defaults)
-    }
-
-
-    // Where a recipe asset went wrong
-    struct recipe_problem {
-
-        u32                                         line = 0;
-        std::string                                 message = default;
     }
 
 
@@ -424,7 +415,7 @@ namespace GLT::procmesh {
 
     // Makes the geometry of `table` with `values` (by name; the others keep their defaults) in `ctx`. Fails when the
     // recipe failed or was stopped (ctx says how) or what it made is out of step
-    std::result<GLT::procmesh::geometry, std::string> run(GLT::procmesh::generator_table& table, std::span<GLT::script::field_value> values,
+    std::result<std::modeling::geometry, std::string> run(GLT::procmesh::generator_table& table, std::span<GLT::script::field_value> values,
         mut GLT::procmesh::context& ctx);
 
     // The values of `asset` for the parameters of `table`, each read as its parameter's kind (those it doesn't name keep
@@ -447,7 +438,7 @@ namespace GLT::procmesh {
     //         lid = false;
     //         color = (0.8, 0.5, 0.2);
     //     }
-    std::result<GLT::procmesh::recipe_asset, GLT::procmesh::recipe_problem> parse_recipe(std::str text);
+    std::result<GLT::procmesh::recipe_asset, std::text::problem> parse_recipe(std::str text);
     std::string write_recipe(GLT::procmesh::recipe_asset& asset);
 
     // Registers the Content browser's "Procedural mesh (Edax)": a .gpmesh asset and, in the project's game code, the
@@ -475,11 +466,11 @@ namespace GLT::procmesh {
 
     // The result of the node struct `made` (its inputs and settings set): what a graph written as Edax calls per node
     template<type T>
-    GLT::procmesh::geometry run_node(T made, mut GLT::procmesh::context& ctx);
+    std::modeling::geometry run_node(T made, mut GLT::procmesh::context& ctx);
 
     // The code node `made` run for every element of `g` its annotation's `over` names in `group` ("": all)
     template<type T>
-    GLT::procmesh::geometry run_code(T made, std::str group, GLT::procmesh::geometry g, mut GLT::procmesh::context& ctx);
+    std::modeling::geometry run_code(T made, std::str group, std::modeling::geometry g, mut GLT::procmesh::context& ctx);
 
     // Registers every @generator, @node and @code struct of the code that calls it (a game plugin's on_activate; a
     // template so that it sees the caller's modules)

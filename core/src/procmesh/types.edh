@@ -1,8 +1,6 @@
 import std;
 import script::script;
-import graph::expression;
 import procmesh::recipe;
-import procmesh::curves;
 
 
 
@@ -14,12 +12,12 @@ import procmesh::curves;
 // tree_map<K, T>). It is written as in Edax without the namespaces: "f32", "vec3<f32>", "darray<vec3<f32>>",
 // "hash_map<string, u32>", "array<u8, 4>", "darray<spline_point>".
 //
-// A spline_point (curves' GLT::procmesh::spline_point: a point of a Bezier spline with its handles) is a value written as
+// A spline_point (curves' std::modeling::spline_point: a point of a Bezier spline with its handles) is a value written as
 // a map of its fields: {"point": (0, 0, 0), "handle_in": (0, 0, 0), "handle_out": (0, 0, 0), "collinear": true,
 // "equal_magnitude": false}; the fields not written keep those (handles of no length flow naturally), and a vector alone
 // is a point with them.
 //
-// A value of a type is a GLT::graph::value made to fit it (fit): whole numbers rounded and kept in their type's range,
+// A value of a type is a std::graph::value made to fit it (fit): whole numbers rounded and kept in their type's range,
 // a bool 0 or 1, a vector of its width, every item of a container of the item's type, an array of its size.
 //
 // Each type has a colour of its own for its pins, its links and the lists types are chosen from; a link goes from an
@@ -52,7 +50,7 @@ namespace GLT::procmesh {
         t_curve,                                    // open polylines
         t_points,                                   // points without primitives
         t_field,                                    // a distance field
-        t_spline_point,                             // GLT::procmesh::spline_point (a struct: not in a vector)
+        t_spline_point,                             // std::modeling::spline_point (a struct: not in a vector)
     }
 
 
@@ -149,13 +147,13 @@ namespace GLT::procmesh {
     bool links_into(GLT::procmesh::data_type& from, GLT::procmesh::data_type& to);
 
     // The value a type starts from: 0, false, "", zeros, an empty container (an array: `size` zeros)
-    GLT::graph::value zero_of(GLT::procmesh::data_type& t);
+    std::graph::value zero_of(GLT::procmesh::data_type& t);
     // `v` as a value of type `t`, or why it isn't one ("a text where a u8 goes")
-    std::result<GLT::graph::value, std::string> fit(GLT::procmesh::data_type& t, GLT::graph::value& v);
+    std::result<std::graph::value, std::string> fit(GLT::procmesh::data_type& t, std::graph::value& v);
     // A plain text read as a value of type `t` ("": its zero), and a value of type `t` as its plain text (a bool written
     // true or false)
-    std::result<GLT::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text);
-    std::string typed_text(GLT::procmesh::data_type& t, GLT::graph::value& v);
+    std::result<std::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text);
+    std::string typed_text(GLT::procmesh::data_type& t, std::graph::value& v);
 
     // The parts a value of type `t` splits into (a pin per part in the editor): a vector's x, y, z (and w), a spline
     // point's fields (point, handle_in, handle_out, collinear, equal_magnitude); none for anything else. Part `i`'s type
@@ -169,12 +167,12 @@ namespace GLT::procmesh {
 
     // A spline point as a value of the type spline_point (a map of its fields), and such a value as a spline point (fields
     // it hasn't got keep their defaults)
-    GLT::graph::value spline_point_value(GLT::procmesh::spline_point& p);
-    GLT::procmesh::spline_point spline_point_of(GLT::graph::value& v);
+    std::graph::value spline_point_value(std::modeling::spline_point& p);
+    std::modeling::spline_point spline_point_of(std::graph::value& v);
 
     // A value of type `t` as a field's value called `name` (field_of_type's kind) and a field's value back
-    GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, GLT::graph::value& v);
-    std::option<GLT::graph::value> value_of_field(GLT::script::field_value& v);
+    GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, std::graph::value& v);
+    std::option<std::graph::value> value_of_field(GLT::script::field_value& v);
 
     // TEMPLATE DECLARATION ============================================================================================
 

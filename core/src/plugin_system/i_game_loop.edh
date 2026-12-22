@@ -1,0 +1,56 @@
+
+import std;
+import plugin_system::i_plugin;
+
+
+
+// The game loop is a plugin like any other. It owns the pass: which of the engine's systems it calls, in what order and
+// how often, and the time (how long a pass took, what limits the passes a second, the main thread's timing lane). A game
+// loop plugin fills the target "game_loop" (a project runs one), is active from the phase pre_application_run on and
+// implements GLT::api::game_loop. It links the core and calls the engine by name (GLT::application, the plugin manager,
+// the sessions, the render system):
+//
+//     @std::plugin_export
+//     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{ .name = "my_loop", .target = "game_loop",
+//         .load_phase = GLT::api::phase::pre_application_run, .dependencies = [], .hot_reload = false };
+//
+//     @std::plugin_entry
+//     class my_loop : GLT::api::game_loop {
+//
+//         void run() mut override {
+//
+//             while (GLT::application::keeps_running()) {
+//                 GLT::application::windows().poll_events();
+//                 GLT::application::events().deliver();
+//                 GLT::application::handle_requests();
+//                 // ... the plugins, the sessions, the renderer: plugin/game_loop/src/plugin.ed is the engine's own loop
+//                 GLT::application::finish_pass(seconds, total_seconds);
+//             }
+//         }
+//     }
+
+namespace GLT::api {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // INTERFACES ======================================================================================================
+
+    // What a game loop plugin's entry class implements
+    interface game_loop : GLT::api::module {
+
+        // The loop: main thread, blocking. Called once, by GLT::application::run. Runs passes while
+        // GLT::application::keeps_running() and says each one with GLT::application::finish_pass, then returns
+        void run() mut;
+    }
+
+}

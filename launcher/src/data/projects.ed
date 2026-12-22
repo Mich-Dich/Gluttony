@@ -80,7 +80,7 @@ namespace GLT::launcher {
 
         std::filesystem::path folder = std::filesystem::path::from(root);
         std::string fallback_name = std::string::from(folder.file_name());
-        GLT::launcher::key_values file = match (GLT::launcher::key_values::load(folder / GLT::launcher::project_file)) {
+        std::config::file file = match (std::config::file::load(folder / GLT::launcher::project_file)) {
             std::some(kv) => move kv,
             std::none => {
                 std::log::warn(f"project [{root}] has no [{GLT::launcher::project_file}]");
@@ -98,11 +98,11 @@ namespace GLT::launcher {
             .description = file.get("description", ""),
             .version = version_of(file.get("version", "0.1.0").as_str()),
             .category = file.get("category", "game"),
-            .tags = GLT::launcher::split_list(file.get("tags", "").as_str(), ','),
+            .tags = std::config::list(file.get("tags", "").as_str(), ','),
             .engine = std::filesystem::path::from(file.get("engine", "").as_str()).to_absolute(),
             .args = file.get("args", ""),
             .thumbnail = file.get("thumbnail", ""),
-            .plugins = GLT::launcher::split_list(file.get("plugins", "").as_str(), ','),
+            .plugins = std::config::list(file.get("plugins", "").as_str(), ','),
             .world = file.get("world", ""),
             .last_opened = last_opened,
         };
@@ -136,7 +136,9 @@ namespace GLT::launcher {
                 }
             }
         }
-        mut GLT::launcher::key_values file = default;
+        // what the file holds besides (the editor's lines, comments) stays
+        std::filesystem::path at = std::filesystem::path::from(p.root.as_str()) / GLT::launcher::project_file;
+        mut std::config::file file = std::config::file::load(at).value_or(std::config::file{});
         file.set("name", p.name.as_str());
         file.set("description", p.description.as_str());
         file.set("version", std::format(f"{p.version}").as_str());
@@ -151,7 +153,7 @@ namespace GLT::launcher {
         file.set("plugins", std::join(p.plugins.as_span(), ", ").as_str());
         file.set("world", p.world.as_str());
         std::log::debug(f"saving project [{p.name}] to [{p.root}]");
-        return file.save(std::filesystem::path::from(p.root.as_str()) / GLT::launcher::project_file);
+        return file.save(at);
     }
 
 

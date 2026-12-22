@@ -26,6 +26,13 @@ namespace GLT::editor {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // The value of `key` in editor.cfg; empty when the file or the line isn't there
+    private std::string config_value(std::str key) {
+
+        return std::config::value_of(GLT::editor::config_dir() / "editor.cfg", key);
+    }
+
+
     // Writes `text` to `name` in the config folder, making the folder first
     private std::result<void, std::io_error> write_config(std::str name, std::str text) {
 
@@ -37,57 +44,9 @@ namespace GLT::editor {
     }
 
 
-    // The value of `key = value` in editor.cfg, trimmed; empty when the file or the line isn't there
-    private std::string config_value(std::str key) {
-
-        std::string text = std::filesystem::read_text(GLT::editor::config_dir() / "editor.cfg").value_or(std::string{});
-        for (std::str raw : text.as_str().split('\n')) {
-            std::str line = raw.trim();
-            std::darray<std::str> sides = line.split('=');
-            if (sides.length() == 2 && sides[0].trim() == key) { return std::string::from(sides[1].trim()); }
-        }
-        return std::string{};
-    }
-
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
-
-    std::string project_value(std::filesystem::path& file, std::str key) {
-
-        std::string text = std::filesystem::read_text(file).value_or(std::string{});
-        for (std::str raw : text.as_str().split('\n')) {
-            std::str line = raw.trim();
-            if (!line.starts_with(key)) { continue; }
-            std::str rest = line.slice(key.length(), line.length()).trim();
-            if (rest.starts_with("=")) { return std::string::from(rest.slice(1, rest.length()).trim()); }
-        }
-        return std::string{};
-    }
-
-
-    std::result<void, std::io_error> set_project_value(std::filesystem::path& file, std::str key, std::str value) {
-
-        std::string text = std::filesystem::read_text(file).value_or(std::string{});
-        mut std::string out = default;
-        mut bool found = false;
-        for (std::str raw : text.as_str().split('\n')) {
-            std::str line = raw.trim();
-            bool this_key = line.starts_with(key) && line.slice(key.length(), line.length()).trim().starts_with("=");
-            if (this_key && !found) {
-                out.push_str(std::format(f"{key} = {value}\n").as_str());
-                found = true;
-            } else if (!(raw.is_empty() && out.is_empty())) {
-                out.push_str(raw);
-                out.push_str("\n");
-            }
-        }
-        // split leaves one empty piece after the last newline
-        while (out.as_str().ends_with("\n\n")) { out = std::string::from(out.as_str().slice(0, out.length() - 1)); }
-        if (!found) { out.push_str(std::format(f"{key} = {value}\n").as_str()); }
-        return std::filesystem::write_text(file, out.as_str());
-    }
-
 
     std::filesystem::absolute_path config_dir() { return std::filesystem::user_config_dir("gluttony"); }
 

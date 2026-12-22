@@ -1,8 +1,6 @@
 import std;
 import script::script;
-import graph::expression;
 import procmesh::recipe;
-import procmesh::curves;
 
 
 
@@ -74,16 +72,16 @@ namespace GLT::procmesh {
 
     // `v` made a spline point: a map of its fields (each made its field's type; the others keep their defaults), or a vector
     // alone as its point
-    private std::result<GLT::graph::value, std::string> fit_spline_point(GLT::graph::value& v) {
+    private std::result<std::graph::value, std::string> fit_spline_point(std::graph::value& v) {
 
-        mut GLT::procmesh::spline_point p = GLT::procmesh::spline_point{};
-        if (v.holds == GLT::graph::value_holds::map) {
+        mut std::modeling::spline_point p = std::modeling::spline_point{};
+        if (v.holds == std::graph::value_holds::map) {
             for (usize i : 0..v.items.length().min(v.keys.length())) {
                 std::str name = v.keys[i].text.as_str();
-                GLT::graph::value& item = v.items[i];
+                std::graph::value& item = v.items[i];
                 bool place = name == "point" || name == "handle_in" || name == "handle_out" || name == "in" || name == "out";
                 if (place) {
-                    GLT::graph::value at = match (GLT::procmesh::fit_one(GLT::procmesh::scalar_type::t_f32, GLT::procmesh::vector_shape::vec3, item)) {
+                    std::graph::value at = match (GLT::procmesh::fit_one(GLT::procmesh::scalar_type::t_f32, GLT::procmesh::vector_shape::vec3, item)) {
                         std::ok(x) => x.clone(),
                         std::error(why) => return std::error(std::format(f"{name} of a spline point: {why.as_str()}")),
                     };
@@ -107,8 +105,8 @@ namespace GLT::procmesh {
 
 
     // One value (not a container) made a value of `shape` of `element`
-    private std::result<GLT::graph::value, std::string> fit_one(GLT::procmesh::scalar_type element, GLT::procmesh::vector_shape shape,
-        GLT::graph::value& v) {
+    private std::result<std::graph::value, std::string> fit_one(GLT::procmesh::scalar_type element, GLT::procmesh::vector_shape shape,
+        std::graph::value& v) {
 
         GLT::procmesh::data_type wanted = GLT::procmesh::data_type::vector(shape, element);
         if (element == GLT::procmesh::scalar_type::t_spline_point) {
@@ -121,15 +119,15 @@ namespace GLT::procmesh {
             if (shape != GLT::procmesh::vector_shape::single) { return std::error(std::string::from("a vector of texts")); }
             if (v.is_text()) { return std::ok(v.clone()); }
             // a number or a vector where a text goes: written out
-            std::string written = if (v.width == 1) { GLT::graph::number_text(v.numbers[0]) } else { v.to_text() };
-            return std::ok(GLT::graph::value::of_text(written.as_str()));
+            std::string written = if (v.width == 1) { std::graph::number_text(v.numbers[0]) } else { v.to_text() };
+            return std::ok(std::graph::value::of_text(written.as_str()));
         }
         if (v.is_text()) { return std::error(std::format(f"a text where a {GLT::procmesh::type_name(wanted).as_str()} goes")); }
         u32 width = GLT::procmesh::width_of(shape);
         if (v.width != 1 && v.width != width) {
             return std::error(std::format(f"{v.width} numbers where a {GLT::procmesh::type_name(wanted).as_str()} goes"));
         }
-        mut GLT::graph::value out = GLT::graph::value{ .width = width };
+        mut std::graph::value out = std::graph::value{ .width = width };
         for (u32 i : 0..width) {
             out.numbers[cast<usize>(i)] = GLT::procmesh::number_as(element, v.numbers[cast<usize>(if (v.width == 1) { 0 } else { i })]);
         }
@@ -138,7 +136,7 @@ namespace GLT::procmesh {
 
 
     // `name` without the namespaces Edax writes ("std::darray<std::math::vec3<f32>>" as "darray<vec3<f32>>",
-    // "GLT::procmesh::spline_point" as "spline_point") and spaces
+    // "std::modeling::spline_point" as "spline_point") and spaces
     private std::string bare_type(std::str name) {
 
         mut std::string out = default;
@@ -150,6 +148,10 @@ namespace GLT::procmesh {
             }
             if (name.slice(i, name.length()).starts_with("std::math::")) {
                 i += 11;
+                continue;
+            }
+            if (name.slice(i, name.length()).starts_with("std::modeling::")) {
+                i += 15;
                 continue;
             }
             if (name.slice(i, name.length()).starts_with("std::")) {
@@ -340,8 +342,8 @@ namespace GLT::procmesh {
 
         std::string element = GLT::procmesh::scalar_name(t.element);
         std::string one = if (t.element == GLT::procmesh::scalar_type::t_string) { std::string::from("std::string") }
-            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { std::string::from("GLT::procmesh::spline_point") }
-            else if (GLT::procmesh::is_geometry_scalar(t.element)) { std::string::from("GLT::procmesh::geometry") } else { element.clone() };
+            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { std::string::from("std::modeling::spline_point") }
+            else if (GLT::procmesh::is_geometry_scalar(t.element)) { std::string::from("std::modeling::geometry") } else { element.clone() };
         std::string item = if (t.shape == GLT::procmesh::vector_shape::single) { one.clone() }
             else { std::format(f"std::math::{std::meta::name_of(t.shape)}<{one.as_str()}>") };
         std::string key = if (t.key == GLT::procmesh::scalar_type::t_string) { std::string::from("std::string") }
@@ -477,31 +479,31 @@ namespace GLT::procmesh {
     }
 
 
-    GLT::graph::value zero_of(GLT::procmesh::data_type& t) {
+    std::graph::value zero_of(GLT::procmesh::data_type& t) {
 
-        GLT::graph::value one = if (t.element == GLT::procmesh::scalar_type::t_string) { GLT::graph::value::of_text("") }
-            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { GLT::procmesh::spline_point_value(GLT::procmesh::spline_point{}) }
-            else { GLT::graph::value{ .width = GLT::procmesh::width_of(t.shape) } };
+        std::graph::value one = if (t.element == GLT::procmesh::scalar_type::t_string) { std::graph::value::of_text("") }
+            else if (t.element == GLT::procmesh::scalar_type::t_spline_point) { GLT::procmesh::spline_point_value(std::modeling::spline_point{}) }
+            else { std::graph::value{ .width = GLT::procmesh::width_of(t.shape) } };
         if (t.container == GLT::procmesh::container_kind::none) { return one; }
-        if (t.is_map()) { return GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{}); }
-        mut std::darray<GLT::graph::value> items = default;
+        if (t.is_map()) { return std::graph::value::map(std::darray<std::graph::value>{}, std::darray<std::graph::value>{}); }
+        mut std::darray<std::graph::value> items = default;
         if (t.container == GLT::procmesh::container_kind::array) { for (u32 i : 0..t.size) { items.push(one.clone()); } }
-        return GLT::graph::value::list(move items);
+        return std::graph::value::list(move items);
     }
 
 
-    std::result<GLT::graph::value, std::string> fit(GLT::procmesh::data_type& t, GLT::graph::value& v) {
+    std::result<std::graph::value, std::string> fit(GLT::procmesh::data_type& t, std::graph::value& v) {
 
         if (t.container == GLT::procmesh::container_kind::none) { return GLT::procmesh::fit_one(t.element, t.shape, v); }
         std::string name = GLT::procmesh::type_name(t);
         if (t.is_map()) {
-            if (v.holds != GLT::graph::value_holds::map) {
+            if (v.holds != std::graph::value_holds::map) {
                 return std::error(std::format(f"{v.to_text().as_str()} where a {name.as_str()} goes (a map is written with braces, key: value)"));
             }
-            mut GLT::graph::value out = GLT::graph::value::map(std::darray<GLT::graph::value>{}, std::darray<GLT::graph::value>{});
+            mut std::graph::value out = std::graph::value::map(std::darray<std::graph::value>{}, std::darray<std::graph::value>{});
             for (usize i : 0..v.items.length()) {
-                GLT::graph::value key = GLT::procmesh::fit_one(t.key, GLT::procmesh::vector_shape::single, v.keys[i])?;
-                GLT::graph::value item = GLT::procmesh::fit_one(t.element, t.shape, v.items[i])?;
+                std::graph::value key = GLT::procmesh::fit_one(t.key, GLT::procmesh::vector_shape::single, v.keys[i])?;
+                std::graph::value item = GLT::procmesh::fit_one(t.element, t.shape, v.items[i])?;
                 // keys that became the same (1.2 and 1.4 as u8): the last one stays; a tree_map keeps its keys in order
                 match (out.key_index(key)) {
                     std::some(at) => { out.items[at] = move item; },
@@ -510,7 +512,7 @@ namespace GLT::procmesh {
                         if (t.container == GLT::procmesh::container_kind::tree_map) {
                             at = 0;
                             while (at < out.keys.length()) {
-                                GLT::graph::value& k = out.keys[at];
+                                std::graph::value& k = out.keys[at];
                                 bool before = if (k.is_text()) { k.text.as_str() < key.text.as_str() } else { k.numbers[0] < key.numbers[0] };
                                 if (!before) { break; }
                                 at += 1;
@@ -523,34 +525,34 @@ namespace GLT::procmesh {
             }
             return std::ok(move out);
         }
-        if (v.holds != GLT::graph::value_holds::list) {
+        if (v.holds != std::graph::value_holds::list) {
             return std::error(std::format(f"{v.to_text().as_str()} where a {name.as_str()} goes (a list is written [a, b])"));
         }
-        mut std::darray<GLT::graph::value> items = default;
-        for (GLT::graph::value& item : v.items) { items.push(GLT::procmesh::fit_one(t.element, t.shape, item)?); }
+        mut std::darray<std::graph::value> items = default;
+        for (std::graph::value& item : v.items) { items.push(GLT::procmesh::fit_one(t.element, t.shape, item)?); }
         if (t.container == GLT::procmesh::container_kind::array) {
             // an array has its size: what is missing is zero, what is too many is left out
-            GLT::graph::value zero = GLT::procmesh::zero_of(t.item());
+            std::graph::value zero = GLT::procmesh::zero_of(t.item());
             while (items.length() < cast<usize>(t.size)) { items.push(zero.clone()); }
             while (items.length() > cast<usize>(t.size)) { items.pop(); }
         }
-        return std::ok(GLT::graph::value::list(move items));
+        return std::ok(std::graph::value::list(move items));
     }
 
 
-    std::result<GLT::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text) {
+    std::result<std::graph::value, std::string> read_typed(GLT::procmesh::data_type& t, std::str text) {
 
         if (text.trim().is_empty()) { return std::ok(GLT::procmesh::zero_of(t)); }
-        return match (GLT::graph::read_plain(text)) {
+        return match (std::graph::read_plain(text)) {
             std::some(v) => GLT::procmesh::fit(t, v),
             // a text typed without its quotes
-            std::none => if (t == GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string)) { std::ok(GLT::graph::value::of_text(text.trim())) }
+            std::none => if (t == GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_string)) { std::ok(std::graph::value::of_text(text.trim())) }
                 else { std::error(std::format(f"{text.trim()} doesn't read as a {GLT::procmesh::type_name(t).as_str()}")) },
         };
     }
 
 
-    std::string typed_text(GLT::procmesh::data_type& t, GLT::graph::value& v) {
+    std::string typed_text(GLT::procmesh::data_type& t, std::graph::value& v) {
 
         if (t == GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_bool)) { return std::string::from(if (v.truth()) { "true" } else { "false" }); }
         return v.to_text();
@@ -600,40 +602,40 @@ namespace GLT::procmesh {
     }
 
 
-    GLT::graph::value spline_point_value(GLT::procmesh::spline_point& p) {
+    std::graph::value spline_point_value(std::modeling::spline_point& p) {
 
         std::array<std::static_str, 5> names = ["point", "handle_in", "handle_out", "collinear", "equal_magnitude"];
-        mut std::darray<GLT::graph::value> keys = default;
-        for (std::static_str n : names) { keys.push(GLT::graph::value::of_text(n)); }
-        mut std::darray<GLT::graph::value> items = default;
+        mut std::darray<std::graph::value> keys = default;
+        for (std::static_str n : names) { keys.push(std::graph::value::of_text(n)); }
+        mut std::darray<std::graph::value> items = default;
         std::array<std::math::vec3, 3> places = [p.point, p.handle_in, p.handle_out];
         for (std::math::vec3 x : places) {
             std::array<f64, 3> parts = [GLT::procmesh::short_f64(x.x), GLT::procmesh::short_f64(x.y), GLT::procmesh::short_f64(x.z)];
-            items.push(GLT::graph::value::vector(parts.as_span()));
+            items.push(std::graph::value::vector(parts.as_span()));
         }
-        items.push(GLT::graph::value::number(if (p.collinear) { 1.0 } else { 0.0 }));
-        items.push(GLT::graph::value::number(if (p.equal_magnitude) { 1.0 } else { 0.0 }));
-        return GLT::graph::value::map(move keys, move items);
+        items.push(std::graph::value::number(if (p.collinear) { 1.0 } else { 0.0 }));
+        items.push(std::graph::value::number(if (p.equal_magnitude) { 1.0 } else { 0.0 }));
+        return std::graph::value::map(move keys, move items);
     }
 
 
-    GLT::procmesh::spline_point spline_point_of(GLT::graph::value& v) {
+    std::modeling::spline_point spline_point_of(std::graph::value& v) {
 
-        GLT::graph::value fitted = match (GLT::procmesh::fit_spline_point(v)) {
+        std::graph::value fitted = match (GLT::procmesh::fit_spline_point(v)) {
             std::ok(x) => x.clone(),
-            std::error(_) => return GLT::procmesh::spline_point{},
+            std::error(_) => return std::modeling::spline_point{},
         };
         mut std::array<std::math::vec3, 3> read = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, 0.0)];
         for (usize i : 0..3) {
-            GLT::graph::value& x = fitted.items[i];
+            std::graph::value& x = fitted.items[i];
             read[i] = std::math::vec3::make(cast::round<f32>(x.numbers[0]), cast::round<f32>(x.numbers[1]), cast::round<f32>(x.numbers[2]));
         }
-        return GLT::procmesh::spline_point{ .point = read[0], .handle_in = read[1], .handle_out = read[2], .collinear = fitted.items[3].truth(),
+        return std::modeling::spline_point{ .point = read[0], .handle_in = read[1], .handle_out = read[2], .collinear = fitted.items[3].truth(),
             .equal_magnitude = fitted.items[4].truth() };
     }
 
 
-    GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, GLT::graph::value& v) {
+    GLT::script::field_value field_of_value(std::str name, GLT::procmesh::data_type& t, std::graph::value& v) {
 
         GLT::script::field_kind kind = GLT::procmesh::field_of_type(t);
         if (kind == GLT::script::field_kind::number) { return GLT::script::encode<f64>(name, v.numbers[0]); }
@@ -655,33 +657,33 @@ namespace GLT::procmesh {
     }
 
 
-    std::option<GLT::graph::value> value_of_field(GLT::script::field_value& v) {
+    std::option<std::graph::value> value_of_field(GLT::script::field_value& v) {
 
         if (v.kind == GLT::script::field_kind::number) {
             mut f64 x = 0.0;
             GLT::script::decode<f64>(v, mut x);
-            return std::some(GLT::graph::value::number(x));
+            return std::some(std::graph::value::number(x));
         }
         if (v.kind == GLT::script::field_kind::integer) {
             mut i64 x = 0;
             GLT::script::decode<i64>(v, mut x);
-            return std::some(GLT::graph::value::number(cast::round<f64>(x)));
+            return std::some(std::graph::value::number(cast::round<f64>(x)));
         }
         if (v.kind == GLT::script::field_kind::boolean) {
             mut bool x = false;
             GLT::script::decode<bool>(v, mut x);
-            return std::some(GLT::graph::value::number(if (x) { 1.0 } else { 0.0 }));
+            return std::some(std::graph::value::number(if (x) { 1.0 } else { 0.0 }));
         }
         if (v.kind == GLT::script::field_kind::text || v.kind == GLT::script::field_kind::other) {
             // a container is kept as its plain text
             GLT::script::field_value as_text = GLT::script::field_value{ .name = v.name.clone(), .kind = GLT::script::field_kind::text, .data = v.data.clone() };
             mut std::string x = default;
             GLT::script::decode<std::string>(as_text, mut x);
-            if (v.kind == GLT::script::field_kind::text) { return std::some(GLT::graph::value::of_text(x.as_str())); }
-            return GLT::graph::read_plain(x.as_str());
+            if (v.kind == GLT::script::field_kind::text) { return std::some(std::graph::value::of_text(x.as_str())); }
+            return std::graph::read_plain(x.as_str());
         }
         return match (GLT::procmesh::text_of(v)) {
-            std::some(t) => GLT::graph::read_plain(t.as_str()),
+            std::some(t) => std::graph::read_plain(t.as_str()),
             std::none => std::none,
         };
     }

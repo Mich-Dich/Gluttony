@@ -72,7 +72,7 @@ namespace GLT::game {
                 .inspectors = GLT::inspect::registry::make(),
                 .input = GLT::input::input_library::make(),
                 .templates = GLT::asset::template_registry::make(),
-                .settings = GLT::settings::settings_registry::make(),
+                .settings = std::settings::registry::make(),
                 .scripts = GLT::script::registry::make(),
                 .generators = GLT::procmesh::generator_registry::make(),
             };
@@ -145,6 +145,7 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::input::possessed>(mut out.inspectors);
             GLT::inspect::register_component<GLT::game::spectator>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::camera_boom>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::render::ignore_parent>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::particle_emitter>(mut out.inspectors);
             GLT::inspect::register_component<GLT::animation::skeleton>(mut out.inspectors);
             GLT::inspect::register_component<GLT::animation::animator>(mut out.inspectors);

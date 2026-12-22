@@ -21,6 +21,11 @@ bool traced_reflection(surface_input i, out vec3 light) {
     return false;
 }
 
+float traced_reflection_share(surface_input i, out vec3 light) {
+    light = vec3(0.0);
+    return 0.0;
+}
+
 vec4 sample_texture(texture_slot t, vec2 uv) {
     vec2 size = texture_size(t);
     return sample_texture_level(t, uv, max(pt_footprint + 0.5 * log2(max(size.x * size.y, 1.0)), 0.0));

@@ -1,7 +1,5 @@
 import std;
 import script::script;
-import graph::document;
-import graph::library;
 import procmesh::recipe;
 import procmesh::types;
 import procmesh::graph;
@@ -35,18 +33,18 @@ namespace GLT::procmesh {
 
     // The node kind of a node table: its step pins and outputs (procmesh::graph's shape_of), its geometry inputs, its
     // settings with their types and defaults; with a shape of its own (one node's, as the editor works it out)
-    GLT::graph::node_kind kind_of_table(GLT::procmesh::node_table& table);
-    GLT::graph::node_kind kind_of_shape(GLT::procmesh::node_table& table, GLT::procmesh::node_shape& shape);
+    std::graph::node_kind kind_of_table(GLT::procmesh::node_table& table);
+    std::graph::node_kind kind_of_shape(GLT::procmesh::node_table& table, GLT::procmesh::node_shape& shape);
 
     // The same with the node tables `tables` (an editor's, as the registry had them)
-    GLT::graph::library graph_library_from(std::span<GLT::procmesh::node_table> tables, std::str extension);
+    std::graph::library graph_library_from(std::span<GLT::procmesh::node_table> tables, std::str extension);
 
     // Procedural mesh graphs (.gpgraph, and .gterrain with `extension`) as the general system has them, with the nodes
     // `generators` has now
-    GLT::graph::library graph_library(GLT::procmesh::generator_registry& generators, std::str extension);
+    std::graph::library graph_library(GLT::procmesh::generator_registry& generators, std::str extension);
 
     // Node `n` of `doc` with the pins its settings give it (the library's shape)
-    GLT::graph::node_kind shape_node(GLT::graph::document& doc, GLT::graph::node& n, GLT::graph::node_kind kind);
+    std::graph::node_kind shape_node(std::graph::document& doc, std::graph::node& n, std::graph::node_kind kind);
 
     // TEMPLATE DECLARATION ============================================================================================
 

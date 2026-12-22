@@ -1,6 +1,7 @@
 import std;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
+import plugin_system::i_game_loop;
 
 
 
@@ -10,7 +11,7 @@ namespace GLT::catalog {
 
     // CONSTANTS =======================================================================================================
 
-    private compile_time std::array<GLT::catalog::target, 4> known_targets = [
+    private compile_time std::array<GLT::catalog::target, 5> known_targets = [
         GLT::catalog::target{
             .name = "renderer",
             .display_name = "Renderer",
@@ -31,6 +32,11 @@ namespace GLT::catalog {
             .display_name = "Audio",
             .description = "Plays the sounds of the sessions and the tools"
         },
+        GLT::catalog::target{
+            .name = "game_loop",
+            .display_name = "Game loop",
+            .description = "Runs the passes: the order of their steps and how often they run"
+        },
     ];
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
@@ -43,16 +49,17 @@ namespace GLT::catalog {
     }
 
 
-    // The target `p` fills: its own word, or "renderer" for a renderer that names none
+    // The target `p` fills: its own word, or what it is (a renderer, a game loop) when it names none
     private std::str target_of(GLT::catalog::plugin_entry& p) {
 
         if (p.target.is_empty() && p.renderer) { return "renderer"; }
+        if (p.target.is_empty() && p.game_loop) { return "game_loop"; }
         return p.target.as_str();
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::array<GLT::catalog::target, 4> targets() {
+    std::array<GLT::catalog::target, 5> targets() {
 
         return GLT::catalog::known_targets;
     }
@@ -89,7 +96,9 @@ namespace GLT::catalog {
             .ticks = info.ticks,
             .path = path.clone(),
             .target = std::string::from(info.target),
-            .renderer = library.provides<GLT::api::renderer>(),
+            .hot_reload = info.hot_reload,
+            .renderer = library.provides<GLT::api::renderer_plugin>(),
+            .game_loop = library.provides<GLT::api::game_loop>(),
         };
         if (plugin.renderer) {
             match (library.value<GLT::api::renderer_info>("renderer")) {
@@ -103,6 +112,7 @@ namespace GLT::catalog {
             }
             if (plugin.target.is_empty()) { plugin.target = std::string::from("renderer"); }
         }
+        if (plugin.game_loop && plugin.target.is_empty()) { plugin.target = std::string::from("game_loop"); }
         for (std::str dependency : info.dependencies) { plugin.dependencies.push(std::string::from(dependency)); }
         std::log::trace(f"[{path.as_str()}] is plugin [{plugin.name.as_str()}] (target [{plugin.target.as_str()}]) with [{plugin.dependencies.length()}] dependencies");
         return std::some(move plugin);
@@ -173,7 +183,7 @@ namespace GLT::catalog {
         }
 
         // one plugin per target: the first named, else the automatic one
-        std::array<GLT::catalog::target, 4> all = GLT::catalog::targets();
+        std::array<GLT::catalog::target, 5> all = GLT::catalog::targets();
         for (GLT::catalog::target& t : all) {
             mut std::option<usize> chosen = std::none;
             for (std::string& name : wanted) {
@@ -265,19 +275,6 @@ namespace GLT::catalog {
             }
         }
         return out;
-    }
-
-
-    std::option<std::string> project_value(std::str text, std::str key) {
-
-        for (std::str raw : text.split('\n')) {
-            std::str line = raw.trim();
-            if (!line.starts_with(key)) { continue; }
-            std::str rest = line.slice(key.length(), line.length()).trim();
-            if (!rest.starts_with("=")) { continue; }
-            return std::some(std::string::from(rest.slice(1, rest.length()).trim()));
-        }
-        return std::none;
     }
 
 
@@ -394,18 +391,6 @@ namespace GLT::catalog {
     }
 
 
-    std::darray<std::string> split_names(std::str text) {
-
-        mut std::darray<std::string> out = default;
-        for (std::str part : text.split(',')) {
-            std::str name = part.trim();
-            if (!name.is_empty()) { out.push(std::string::from(name)); }
-        }
-        return out;
-    }
-
-
-
     // Mixes a file's size and last change into the stamp `h` (FNV-1a over both numbers); a missing file leaves it
     private u64 stamp_file(u64 h, std::filesystem::path& file) {
 
@@ -425,9 +410,10 @@ namespace GLT::catalog {
     std::string engine_stamp() {
 
         std::filesystem::absolute_path dir = std::filesystem::executable_dir();
-        mut u64 h = 0xcbf29ce484222325;
+        mut u64 h = std::stable_hash::start;
         h = stamp_file(h, dir / "engine");
         h = stamp_file(h, dir / "engine.exe");
+        h = stamp_file(h, dir / "libcore.so");
         mut std::darray<std::string> names = default;
         match (std::filesystem::list(dir / "plugin")) {
             std::ok(entries) => { for (std::filesystem::entry& e : entries) { if (e.kind == std::filesystem::kind::file) { names.push(e.name.clone()); } } },

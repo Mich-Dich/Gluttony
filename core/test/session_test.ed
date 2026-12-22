@@ -2,7 +2,11 @@ import std;
 import input::definition;
 import input::runtime;
 import game::session;
+import game::clock;
 import game::session_manager;
+import game::services;
+import platform::window_types;
+import platform::window_system;
 import game::spectator;
 import render::scene;
 
@@ -115,6 +119,31 @@ i32 main() {
     GLT::game::session_id preview = sessions.create("Preview", GLT::game::session_role::preview, std::none);
     run_time check (!sessions.find(preview).expect("made").world.resource<GLT::game::session_clock>().simulating)
         else "a preview doesn't simulate";
+
+    // a pass of every session, as a game loop runs it: the clock of a started session that simulates goes on and its
+    // pass is counted; a session that isn't started and one that doesn't simulate stand still
+    {
+        mut std::event::router router = std::event::router::make();
+        mut GLT::platform::window_system windows = GLT::platform::window_system::make(mut router, false);
+        std::filesystem::path content = std::filesystem::path::from("/tmp/session_test_content");
+        _ = std::filesystem::create_directories(content);
+        mut GLT::game::services services = GLT::game::services::make(move content);
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 1, .name = "worker" });
+        mut std::timing::lane_timer timing = std::timing::lane_timer::make("Main");
+        GLT::game::session_id game = sessions.create("Pass", GLT::game::session_role::standalone, std::none);
+        sessions.find_mut(game).expect("made").started = true;
+        for (u32 pass : 0..3) {
+            sessions.begin_pass(0.5, mut windows, GLT::platform::window_handle{}, mut services);
+            sessions.update(mut services, pool, 0.5, mut timing);
+            sessions.end_pass();
+        }
+        run_time check (sessions.find(game).expect("made").passes == 3) else "a started session counts its passes";
+        run_time check (sessions.find(game).expect("made").world.resource<GLT::game::session_clock>().elapsed == 1.5)
+            else "its clock runs with the passes";
+        run_time check (sessions.find(preview).expect("made").passes == 0) else "a session that isn't started has no pass";
+        run_time check (sessions.find(preview).expect("made").world.resource<GLT::game::session_clock>().elapsed == 0.0)
+            else "and its clock stands still";
+    }
 
     std::println("sessions and input: all checks passed");
     return 0;

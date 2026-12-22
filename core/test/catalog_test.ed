@@ -57,14 +57,15 @@ i32 main() {
     // nothing named: one per target, automatically (the renderer by priority, else the first)
     std::darray<std::string> nothing = default;
     GLT::catalog::selection empty = GLT::catalog::resolve(found.as_span(), nothing.as_span());
-    run_time check (empty.picked.length() == 4) else "a pick per target";
+    run_time check (empty.picked.length() == 5) else "a pick per target";
     run_time check (empty.picked[3].as_str() == "") else "no audio plugin: none picked there";
+    run_time check (empty.picked[4].as_str() == "") else "no game loop plugin: none picked there";
     run_time check (empty.picked[0].as_str() == "forward") else "the renderer with the highest priority";
     run_time check (empty.picked[1].as_str() == "world" && empty.picked[2].as_str() == "jolt") else "the first of the others";
     run_time check (empty.plugins.length() == 3) else "no extensions";
 
     // named: the named target plugin wins, a second one of a target is left out, dependencies come along
-    std::darray<std::string> named = GLT::catalog::split_names(" tracer, editor ,bullet, forward,, nowhere ");
+    std::darray<std::string> named = std::config::list(" tracer, editor ,bullet, forward,, nowhere ", ',');
     run_time check (named.length() == 5) else "split and trimmed";
     GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
     run_time check (chosen.picked[0].as_str() == "tracer") else "the renderer named first";
@@ -83,9 +84,9 @@ i32 main() {
 
     // project.edp
     std::str text = "name = Beacon\nplugins = editor, world\n  world =  world/main.world \nnamed = no\n";
-    run_time check (GLT::catalog::project_value(text, "name").expect("there").as_str() == "Beacon") else "name";
-    run_time check (GLT::catalog::project_value(text, "world").expect("there").as_str() == "world/main.world") else "trimmed";
-    run_time check (GLT::catalog::project_value(text, "thumbnail").is_none()) else "absent";
+    run_time check (std::config::value_in(text, "name").expect("there").as_str() == "Beacon") else "name";
+    run_time check (std::config::value_in(text, "world").expect("there").as_str() == "world/main.world") else "trimmed";
+    run_time check (std::config::value_in(text, "thumbnail").is_none()) else "absent";
 
     // what plugins bring, recorded, and the content that uses it: a region file with a value of its component, a file
     // of its extension

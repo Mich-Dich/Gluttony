@@ -18,10 +18,6 @@ import ui::search;
 import app::outline_edit;
 import engine::script::script;
 import engine::script::graph;
-import engine::graph::document;
-import engine::graph::expression;
-import engine::graph::library;
-import graph::canvas;
 import graph::editor;
 
 
@@ -52,23 +48,23 @@ namespace GLT::editor {
         mut GLT::game::services& services, GLT::inspect::component_entry& en, std::ecs::entity e) {
 
         // the path its parameters come from: the field `parameters_of`
-        std::darray<GLT::graph::setting_spec> fields = (en.fields)();
-        std::darray<GLT::graph::value> values = (en.read)(std::any_mut::of(mut world), e).value_or(std::darray<GLT::graph::value>{});
+        std::darray<std::graph::setting_spec> fields = (en.fields)();
+        std::darray<std::graph::value> values = (en.read)(std::any_mut::of(mut world), e).value_or(std::darray<std::graph::value>{});
         mut std::string path = default;
         for (usize i : 0..fields.length().min(values.length())) {
             if (fields[i].name.as_str() == en.parameters_of) { path = values[i].text.clone(); }
         }
-        std::darray<GLT::graph::setting> before = (en.parameter_texts)(std::any_mut::of(mut world), e);
-        mut std::darray<GLT::graph::setting> written = before.clone();
+        std::darray<std::graph::setting> before = (en.parameter_texts)(std::any_mut::of(mut world), e);
+        mut std::darray<std::graph::setting> written = before.clone();
         if (!GLT::editor::parameter_list(mut w, mut st, mut world, mut services, path.as_str(), mut written)) { return false; }
         // what changed: the ones set or set otherwise, then the ones taken back to the graph's own
-        for (GLT::graph::setting& now : written) {
-            if (!before.any([&now](GLT::graph::setting& b) { return b.name == now.name && b.text == now.text; })) {
+        for (std::graph::setting& now : written) {
+            if (!before.any([&now](std::graph::setting& b) { return b.name == now.name && b.text == now.text; })) {
                 (en.put_parameter)(std::any_mut::of(mut world), e, now.name.as_str(), now.text.as_str());
             }
         }
-        for (GLT::graph::setting& b : before) {
-            if (!written.any([&b](GLT::graph::setting& now) { return now.name == b.name; })) {
+        for (std::graph::setting& b : before) {
+            if (!written.any([&b](std::graph::setting& now) { return now.name == b.name; })) {
                 (en.put_parameter)(std::any_mut::of(mut world), e, b.name.as_str(), "");
             }
         }
@@ -80,48 +76,48 @@ namespace GLT::editor {
     // number bar between its bounds, a combo of its choices, a checkbox), the default when `written` doesn't set it;
     // an edit is set in `written`, a value taken back to the default is taken out. True when one changed
     private bool parameter_list(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ecs::world& world,
-        mut GLT::game::services& services, std::str path, mut std::darray<GLT::graph::setting>& written) {
+        mut GLT::game::services& services, std::str path, mut std::darray<std::graph::setting>& written) {
 
-        std::darray<GLT::graph::parameter> declared = GLT::editor::asset_parameters(mut st, mut services, path);
+        std::darray<std::graph::parameter> declared = GLT::editor::asset_parameters(mut st, mut services, path);
         if (declared.is_empty()) { return false; }
         if (st.graphs.value_library.is_none()) { st.graphs.value_library = std::some(GLT::script::script_library()); }
-        GLT::graph::library lib = st.graphs.value_library.clone().expect("made");
-        mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
-            world.resource<GLT::inspect::content_view>().clone() } else { GLT::inspect::content_view{} };
+        std::graph::library lib = st.graphs.value_library.clone().expect("made");
+        mut std::ui::files::folder_view view = if (world.has_resource<std::ui::files::folder_view>()) {
+            world.resource<std::ui::files::folder_view>().clone() } else { std::ui::files::folder_view{} };
         f32 k = st.tokens.density;
         f32 name_width = (120.0 * k).round();
         mut bool changed = false;
         std::ui::styled::gap(mut w, (4.0 * k).round());
         w.muted(f"Parameters of {path}");
         for (usize i : 0..declared.length()) {
-            GLT::graph::parameter& p = declared[i];
+            std::graph::parameter& p = declared[i];
             mut std::darray<std::string> choices = default;
             for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
-            GLT::graph::setting_spec spec = GLT::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
+            std::graph::setting_spec spec = std::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
                 .tooltip = p.tooltip.clone(), .choices = move choices, .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
             mut std::string now = default;
-            for (GLT::graph::setting& s : written) { if (s.name == p.name) { now = s.text.clone(); } }
+            for (std::graph::setting& s : written) { if (s.name == p.name) { now = s.text.clone(); } }
             mut std::ui::immediate::scope one = w.id(i);
             mut std::ui::immediate::scope row = one.row();
             row.width(std::ui::px(name_width)).text(f"{GLT::inspect::label_of(p.name.as_str()).as_str()}");
             row.tooltip(if (p.tooltip.is_empty()) { std::format(f"{p.name.as_str()}: {p.value_type.as_str()}") }
                 else { std::format(f"{p.tooltip.as_str()} ({p.name.as_str()}: {p.value_type.as_str()})") }.as_str());
             if (!now.is_empty() && row.icon_button(std::ui::icon::undo, "Back to the graph's own value")) {
-                written.retain([&p](GLT::graph::setting& s) { return s.name != p.name; });
+                written.retain([&p](std::graph::setting& s) { return s.name != p.name; });
                 changed = true;
                 continue;
             }
             mut bool expression = false;
-            match (GLT::editor::graph_value_field(mut row, lib, spec, now.as_str(), mut view, mut expression, false)) {
+            match (std::graph::editor::value_field(mut row, lib, spec, now.as_str(), mut view, mut expression, false)) {
                 std::some(text) => {
-                    written.retain([&p](GLT::graph::setting& s) { return s.name != p.name; });
-                    written.push(GLT::graph::setting{ .name = p.name.clone(), .text = move text });
+                    written.retain([&p](std::graph::setting& s) { return s.name != p.name; });
+                    written.push(std::graph::setting{ .name = p.name.clone(), .text = move text });
                     changed = true;
                 },
                 std::none => {},
             }
         }
-        if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
+        if (world.has_resource<std::ui::files::folder_view>()) { world.set_resource(move view); }
         return changed;
     }
 
@@ -146,7 +142,7 @@ namespace GLT::editor {
     // The mesh section: which mesh asset the entity shows, chosen among the engine's resident meshes and the
     // content's .gmesh files
     private void mesh_section(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
-        std::asset::registry& assets, std::ecs::entity e, mut GLT::inspect::content_view& view) {
+        std::asset::registry& assets, std::ecs::entity e, mut std::ui::files::folder_view& view) {
 
         std::string shown = match (world.find<GLT::render::mesh>(e)) {
             std::some(m) => std::string::from(m.asset.path()),
@@ -156,11 +152,11 @@ namespace GLT::editor {
         mut std::darray<std::asset::entry> choices = default;
         for (std::asset::entry& r : assets.residents()) { if (r.kind == mesh_kind) { choices.push(r.clone()); } }
         for (std::asset::entry& c : assets.catalog()) { if (c.kind == mesh_kind) { choices.push(c.clone()); } }
-        mut std::darray<GLT::inspect::asset_choice> offered = default;
-        for (std::asset::entry& c : choices) { offered.push(GLT::inspect::asset_choice{ .value = c.path.clone() }); }
+        mut std::darray<std::ui::files::choice> offered = default;
+        for (std::asset::entry& c : choices) { offered.push(std::ui::files::choice{ .value = c.path.clone() }); }
         mut std::string picked = shown.clone();
         mut std::ui::immediate::scope field = w.width(std::ui::px(w.available_width().max(120.0)));
-        if (GLT::inspect::pick_asset(mut field, "", mut picked, offered.as_span(), "", mut view, "gmesh").changed) {
+        if (std::ui::files::pick(mut field, "", mut picked, offered.as_span(), "", mut view, "gmesh").changed) {
             for (std::asset::entry& chosen : choices) {
                 if (chosen.path.as_str() == picked.as_str()) {
                     world.get_mut<GLT::render::mesh>(e).asset = std::asset::ref<GLT::render::mesh_asset>::to(chosen.id, chosen.path.as_str());
@@ -173,7 +169,7 @@ namespace GLT::editor {
     // The environment's background (sky = material): a list of the background materials and instances the library
     // knows (the engine's, the asset packs', the project's); one that isn't there (any more) is shown as it is named
     private void background_field(mut std::ui::immediate::scope& w, mut std::ecs::world& world,
-        mut GLT::render::material_library& library, std::ecs::entity e, mut GLT::inspect::content_view& view) {
+        mut GLT::render::material_library& library, std::ecs::entity e, mut std::ui::files::folder_view& view) {
 
         if (!world.has<GLT::render::environment>(e)) { return; }
         if (world.get<GLT::render::environment>(e).sky != GLT::render::sky_kind::material) { return; }
@@ -184,10 +180,10 @@ namespace GLT::editor {
             if (!(*m).broken() && (*m).settings().domain == GLT::render::material_domain::background) { names.push(entry.name.clone()); }
         }
         bool known = names.any([&shown](std::string& n) { return n.as_str() == shown.as_str(); });
-        mut std::darray<GLT::inspect::asset_choice> offered = default;
-        for (std::string& n : names) { offered.push(GLT::inspect::asset_choice{ .value = n.clone() }); }
+        mut std::darray<std::ui::files::choice> offered = default;
+        for (std::string& n : names) { offered.push(std::ui::files::choice{ .value = n.clone() }); }
         mut std::string picked = shown.clone();
-        if (GLT::inspect::pick_asset(mut w, "Background", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
+        if (std::ui::files::pick(mut w, "Background", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
             world.get_mut<GLT::render::environment>(e).background = move picked;
             GLT::editor::region_changed(mut world, e);
         }
@@ -392,7 +388,7 @@ namespace GLT::editor {
                         changed = true;
                     }
                 }
-                mut std::darray<GLT::graph::setting> parameters = edited.list[i].parameters.clone();
+                mut std::darray<std::graph::setting> parameters = edited.list[i].parameters.clone();
                 {
                     mut std::ui::immediate::scope rows = one.id(cast<u64>(2));
                     if (GLT::editor::parameter_list(mut rows, mut st, mut world, mut services, edited.list[i].name.as_str(), mut parameters)) {
@@ -455,10 +451,10 @@ namespace GLT::editor {
             offered.push(c.clone());
         }
         for (std::shared_ptr<GLT::script::class_table>& c : offered) { labels.push((*c).name.clone()); }
-        mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
-            world.resource<GLT::inspect::content_view>().clone() } else { GLT::inspect::content_view{} };
-        mut std::darray<std::string> graphs = GLT::inspect::content_files(mut view, "gscript");
-        if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
+        mut std::ui::files::folder_view view = if (world.has_resource<std::ui::files::folder_view>()) {
+            world.resource<std::ui::files::folder_view>().clone() } else { std::ui::files::folder_view{} };
+        mut std::darray<std::string> graphs = std::ui::files::list(mut view, "gscript");
+        if (world.has_resource<std::ui::files::folder_view>()) { world.set_resource(move view); }
         graphs.retain([&edited](std::string& g) { return !edited.list.any([&g](GLT::script::attached& a) { return a.name == g; }); });
         for (std::string& g : graphs) { labels.push(std::format(f"{g.as_str()} (graph)")); }
         if (offered.is_empty() && graphs.is_empty()) {
@@ -989,7 +985,7 @@ namespace GLT::editor {
                 if (is_material) {
                     GLT::editor::material_section(mut section, mut st, mut world, mut services.materials, e);
                 } else if (type_name == std::type_name<GLT::render::mesh>()) {
-                    mut GLT::inspect::content_view view = world.resource<GLT::inspect::content_view>().clone();
+                    mut std::ui::files::folder_view view = world.resource<std::ui::files::folder_view>().clone();
                     GLT::editor::mesh_section(mut section, mut world, services.assets, e, mut view);
                     world.set_resource(move view);
                 } else if (type_name == std::type_name<GLT::script::scripts>()) {
@@ -1000,7 +996,7 @@ namespace GLT::editor {
                         std::some(en) => {
                             mut std::ui::immediate::scope fat = section.with_widgets(GLT::editor::inspector_widgets(section));
                             if (type_name == std::type_name<GLT::render::environment>()) {
-                                mut GLT::inspect::content_view view = world.resource<GLT::inspect::content_view>().clone();
+                                mut std::ui::files::folder_view view = world.resource<std::ui::files::folder_view>().clone();
                                 GLT::editor::background_field(mut fat, mut world, mut services.materials, e, mut view);
                                 world.set_resource(move view);
                             }
@@ -1035,7 +1031,7 @@ namespace GLT::editor {
             std::ui::styled::gap(mut section, (6.0 * k).round());
         }
 
-        if (world.has_resource<GLT::inspect::content_view>()) { st.content.view = world.resource<GLT::inspect::content_view>().clone(); }
+        if (world.has_resource<std::ui::files::folder_view>()) { st.content.view = world.resource<std::ui::files::folder_view>().clone(); }
 
         // after drawing: the section is gone from the next frame on
         match (remove_type) {

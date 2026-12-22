@@ -1,9 +1,7 @@
 import std;
 import script::script;
-import graph::expression;
 import procmesh::recipe;
 import procmesh::types;
-import procmesh::curves;
 
 // The types of a graph's values (procmesh::types) and lists and maps in expressions (graph::expression): names read and
 // written, values made to fit their type, what links into what, and what the functions on containers give
@@ -12,9 +10,9 @@ import procmesh::curves;
 // What `text` gives with $l a list of 1, 2, 3 and $m a map of "a" to 1
 std::string worked_out(std::str text) {
 
-    return match (GLT::graph::evaluate(text, [](std::str name, bool detail) -> std::option<GLT::graph::value> {
-        if (name == "l") { return GLT::graph::read_plain("[1, 2, 3]"); }
-        if (name == "m") { return GLT::graph::read_plain("{\"a\": 1}"); }
+    return match (std::graph::evaluate(text, [](std::str name, bool detail) -> std::option<std::graph::value> {
+        if (name == "l") { return std::graph::read_plain("[1, 2, 3]"); }
+        if (name == "m") { return std::graph::read_plain("{\"a\": 1}"); }
         return std::none;
     })) {
         std::ok(v) => v.to_text(),
@@ -66,11 +64,11 @@ void fitting() {
     run_time check (GLT::procmesh::read_typed(named("u8"), "\"oak\"").is_error()) else "a text is no number";
     run_time check (GLT::procmesh::read_typed(named("darray<f32>"), "3").is_error()) else "a number is no list";
     GLT::procmesh::data_type ordered = named("tree_map<i32, string>");
-    GLT::graph::value m = GLT::procmesh::read_typed(ordered, "{5: \"five\", 1: \"one\", 3: 3}").expect("fits");
+    std::graph::value m = GLT::procmesh::read_typed(ordered, "{5: \"five\", 1: \"one\", 3: 3}").expect("fits");
     run_time check (m.to_text().as_str() == "{1: \"one\", 3: \"3\", 5: \"five\"}") else f"a tree_map's keys in order: {m.to_text().as_str()}";
     GLT::script::field_value kept = GLT::procmesh::field_of_value("m", ordered, m);
     run_time check (kept.kind == GLT::script::field_kind::other && GLT::procmesh::value_of_field(kept).expect("back").same_as(m)) else "a map through a field";
-    GLT::graph::value v = GLT::procmesh::read_typed(named("vec3<f32>"), "(1, 2, 3)").expect("fits");
+    std::graph::value v = GLT::procmesh::read_typed(named("vec3<f32>"), "(1, 2, 3)").expect("fits");
     GLT::script::field_value as_field = GLT::procmesh::field_of_value("v", named("vec3<f32>"), v);
     run_time check (as_field.kind == GLT::script::field_kind::vec3 && GLT::procmesh::value_of_field(as_field).expect("back").same_as(v)) else "a vector through a field";
     run_time check (GLT::procmesh::zero_of(named("array<vec2<f32>, 2>")).to_text().as_str() == "[(0, 0), (0, 0)]") else "an array starts with its zeros";
@@ -114,11 +112,11 @@ void spline_points() {
     GLT::procmesh::data_type one = named("spline_point");
     GLT::procmesh::data_type many = named("darray<spline_point>");
     run_time check (GLT::procmesh::type_name(many).as_str() == "darray<spline_point>") else "a list of spline points reads back";
-    run_time check (GLT::procmesh::type_name(named("std::darray<GLT::procmesh::spline_point>")).as_str() == "darray<spline_point>") else "Edax's spelling reads";
-    run_time check (GLT::procmesh::edax_type(many).as_str() == "std::darray<GLT::procmesh::spline_point>") else "as Edax";
+    run_time check (GLT::procmesh::type_name(named("std::darray<std::modeling::spline_point>")).as_str() == "darray<spline_point>") else "Edax's spelling reads";
+    run_time check (GLT::procmesh::edax_type(many).as_str() == "std::darray<std::modeling::spline_point>") else "as Edax";
     run_time check (GLT::procmesh::type_named("vec3<spline_point>").is_none()) else "no vector of spline points";
     run_time check (!GLT::procmesh::links_into(one, named("vec3<f32>")) && GLT::procmesh::links_into(many, named("array<spline_point, 3>"))) else "spline points link only into spline points";
-    GLT::procmesh::spline_point alone = GLT::procmesh::spline_point_of(GLT::procmesh::read_typed(one, "(1, 2, 3)").expect("a point alone"));
+    std::modeling::spline_point alone = GLT::procmesh::spline_point_of(GLT::procmesh::read_typed(one, "(1, 2, 3)").expect("a point alone"));
     run_time check (alone.point.y == 2.0 && std::math::length(alone.handle_out) < 1.0e-6 && alone.collinear && !alone.equal_magnitude)
         else "a vector alone is a point with the default handles (not set: they flow)";
     std::string written = GLT::procmesh::read_typed(one, "{\"point\": (0, 1, 0), \"collinear\": false}").expect("fits").to_text();

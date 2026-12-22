@@ -10,7 +10,6 @@ import engine::render::shapes;
 import engine::render::water;
 import engine::render::particles;
 import engine::world::space;
-import engine::settings::registry;
 import frame::state;
 
 
@@ -31,6 +30,7 @@ namespace forward_plus {
         .load_phase = GLT::api::phase::on_demand,
         .dependencies = [],
         .target = "renderer",
+        .hot_reload = false,
     };
 
     @std::plugin_export
@@ -46,8 +46,8 @@ namespace forward_plus {
     // TYPES ===========================================================================================================
 
     // What the game settings window shows of the renderer: limits that trade looks for speed
-    @GLT::settings::page{ .title = "Renderer", .note = "How far and how richly Forward+ draws (every camera)",
-        .window = GLT::settings::window::game }
+    @std::settings::page{ .title = "Renderer", .note = "How far and how richly Forward+ draws (every camera)",
+        .window = "game" }
     struct render_settings {
 
         @std::ui::unit{ .text = "m" }
@@ -110,6 +110,10 @@ namespace forward_plus {
         @std::ui::group{ .name = "Ray tracing" }
         @std::ui::tooltip{ .text = "With traced shadows: the sun's light under water focused by the waves (where rays from the sun through the water land)" }
         bool                                        traced_caustics = true;
+        @std::ui::group{ .name = "Ray tracing" }
+        @std::ui::range{ .min = 0.25, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of the drawn width and height the rays are traced at: 1 traces every pixel (sharpest); less traces fewer rays and each pixel takes the traced light of the same surface around it, so shadow edges and reflections get softer and thin reflections (waves far away) less exact" }
+        f32                                         traced_resolution = 1.0;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -143,17 +147,9 @@ namespace forward_plus {
     // device
     // addresses. GLT_VALIDATION=1 turns on the validation layer (own device), GLT_FORWARD_VIEW=<n> picks a view in a
     // window.
-    @std::plugin_entry
-    class forward_plus_plugin : GLT::api::renderer {
+    class scene_renderer : GLT::api::renderer {
 
-        static forward_plus_plugin make();
-
-        // GLT::api::plugin's: the settings page registered, said goodbye
-        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override;
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override;
-        void on_update(mut GLT::api::update_context& ctx) mut override;
-
-        // GLT::api::renderer's: the device and what draws with it (offscreen: on the host's device)
+        // The device and what draws with it (offscreen: on the host's device)
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut override;
 
         // Main thread: what the next frame draws, copied out of the world
@@ -165,7 +161,21 @@ namespace forward_plus {
         // Waits for the GPU and frees what attach made
         void detach() mut override;
 
-        ~forward_plus_plugin();
+        ~scene_renderer();
+    }
+
+
+    // The plugin: its settings page, and a scene_renderer for the window and for every view
+    @std::plugin_entry
+    class forward_plus_plugin : GLT::api::renderer_plugin {
+
+        static forward_plus_plugin make();
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override;
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override;
+        void on_update(mut GLT::api::update_context& ctx) mut override;
+
+        std::unique_ptr<GLT::api::renderer> make_renderer() mut override;
     }
 
 }

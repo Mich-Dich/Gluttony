@@ -27,6 +27,10 @@ namespace GLT::editor {
     // bottom
     void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons, bool main);
 
+    // The newest pass of every lane (thread, GPU) from `board` into st.scene.lanes, and each lane's new passes into its
+    // history (the statistics overlay's). Once per pass
+    void take_timings(mut GLT::editor::state& st, std::timing::board& board);
+
 
     // The view of another player's session (st.play.others[index]): the renderer's image of it at the window's size,
     // and its name. A click gives it the keyboard and mouse (Escape takes them back). Only the main window shows it

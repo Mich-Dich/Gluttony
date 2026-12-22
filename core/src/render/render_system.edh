@@ -5,6 +5,8 @@ import plugin_system::i_renderer;
 import game::session;
 import game::session_manager;
 import game::services;
+import platform::window_types;
+import platform::window_system;
 
 
 
@@ -33,11 +35,25 @@ namespace GLT {
     // thread runs the next pass. The renderer object moves to the render thread and back, so only one thread has it
     class render_system {
 
-        // Starts the render thread; no renderer yet
-        static GLT::render_system make();
+        // Starts the render thread; no renderer yet. Claims the requests addressed to the render system on the
+        // engine's router `events` (renderer switches and views): nobody else gets them
+        static GLT::render_system make(mut std::event::router& events);
 
 
-        // Makes the renderer plugin `name` (a plugin discovery found whose entry class is a GLT::api::renderer) the
+        // Carries out what the last delivery asked of the render system: GLT::api::renderer_switch_requested
+        // (switch_to), then views released, moved to another session and added. Returns how many switches were
+        // asked for
+        u32 handle_requests(mut GLT::api::lifecycle_context& ctx, mut GLT::platform::window_system& windows) mut;
+
+
+        // Makes the renderer plugin `name` the active one ("" for none): it draws into the main window
+        // (ctx.main_window) or, with `offscreen`, into the target's images (use). False without a main window, or when
+        // it can't be activated or attached (then none is active)
+        bool switch_to(std::str name, mut GLT::api::lifecycle_context& ctx, mut GLT::platform::window_system& windows,
+            std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;
+
+
+        // Makes the renderer plugin `name` (a GLT::api::renderer_plugin, acquired from the plugin manager) the
         // active one and attaches it to `window`, or to `offscreen`'s device and images; "" leaves the engine without a
         // renderer. The one active before is detached and unloaded first (also when the same renderer is asked for with
         // another target). False when the new one can't be loaded or attached (then none is active)
@@ -49,23 +65,24 @@ namespace GLT {
         // One pass: waits for the last frame, extracts the next from the world of session `session` (another session
         // than last time is extracted as new), and every view's from its session's, and starts rendering them. Nothing
         // without a renderer. `framebuffer` is the main window's; an offscreen renderer gets the size its host asks for
-        // instead
+        // instead. The wait and the extraction are parts of `timing` (the main thread's pass); the render thread
+        // publishes its own passes (lane "Render") on services.timings
         void frame(mut GLT::game::session_manager& sessions, GLT::game::session_id session,
-            mut GLT::game::services& services, u64 pass, f32 delta_time, std::windowing::size framebuffer) mut;
+            mut GLT::game::services& services, u64 pass, f32 delta_time, std::windowing::size framebuffer,
+            mut std::timing::lane_timer& timing) mut;
 
         // VIEWS -------------------------------------------------------------------------------------------------------
 
-        // One more view of the active renderer: another object of its plugin (with GPU copies of its own) attached to
+        // One more view of the active renderer: another renderer its plugin makes (with GPU copies of its own) attached to
         // `target` (offscreen), drawing the world of `session` every pass. False (the target closed) without an active
         // renderer or when it can't attach. Views go when the active renderer is detached
-        bool add_view(u64 id, GLT::game::session_id session, std::shared_ptr<GLT::api::offscreen_target> target,
-            mut GLT::api::lifecycle_context& ctx) mut;
+        bool add_view(u64 id, GLT::game::session_id session, std::shared_ptr<GLT::api::offscreen_target> target) mut;
 
         // The view `id` draws session `session` from the next pass on (extracted as new)
         void set_view_session(u64 id, GLT::game::session_id session) mut;
 
         // Detaches the view `id` and closes its target
-        void remove_view(u64 id, mut GLT::api::lifecycle_context& ctx) mut;
+        void remove_view(u64 id) mut;
 
         std::darray<u64> view_ids();
 

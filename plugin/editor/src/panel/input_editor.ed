@@ -328,10 +328,10 @@ namespace GLT::editor {
 
 
     // The content's input actions as a picker offers them
-    private std::darray<GLT::inspect::asset_choice> action_choices(GLT::editor::input_document& doc) {
+    private std::darray<std::ui::files::choice> action_choices(GLT::editor::input_document& doc) {
 
-        mut std::darray<GLT::inspect::asset_choice> out = default;
-        for (std::string& f : doc.action_files) { out.push(GLT::inspect::asset_choice{ .value = f.clone() }); }
+        mut std::darray<std::ui::files::choice> out = default;
+        for (std::string& f : doc.action_files) { out.push(std::ui::files::choice{ .value = f.clone() }); }
         return out;
     }
 
@@ -387,7 +387,7 @@ namespace GLT::editor {
     // The modifiers or triggers `steps` as cards: each its kind, what it does and its settings; then a list adding one.
     // Whether anything changed
     private bool steps_cards(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::darray<GLT::input::input_step>& steps,
-        bool trigger, u64 salt, std::span<GLT::inspect::asset_choice> offered) {
+        bool trigger, u64 salt, std::span<std::ui::files::choice> offered) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
@@ -449,7 +449,7 @@ namespace GLT::editor {
                     }
                 } else if (param.value_type == "action") {
                     mut std::string picked = now.clone();
-                    if (GLT::inspect::pick_asset(mut field, "", mut picked, offered, "", mut st.content.view, GLT::input::action_extension).changed) {
+                    if (std::ui::files::pick(mut field, "", mut picked, offered, "", mut st.content.view, GLT::input::action_extension).changed) {
                         steps[i].set(param.name, picked.as_str());
                         changed = true;
                     }
@@ -822,8 +822,8 @@ namespace GLT::editor {
                 std::ui::rect{ .x = c.x + 18.0 + label_w, .y = c.y + (64.0 * k).round(), .width = (c.width - 36.0 - label_w).min(460.0 * k),
                     .height = (48.0 * k).round() }, 0.0);
             mut std::string picked = std::string{};
-            std::darray<GLT::inspect::asset_choice> offered = GLT::editor::action_choices(doc);
-            if (GLT::inspect::pick_asset(mut pick, "", mut picked, offered.as_span(), "Pick an action…", mut st.content.view,
+            std::darray<std::ui::files::choice> offered = GLT::editor::action_choices(doc);
+            if (std::ui::files::pick(mut pick, "", mut picked, offered.as_span(), "Pick an action…", mut st.content.view,
                 GLT::input::action_extension).changed && !picked.is_empty() && !groups.contains(picked)) {
                 doc.keyless.push(move picked);
                 added = true;
@@ -977,8 +977,8 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope field = w.region(std::hash_combine(doc.names.id, std::hash("input key action")), at[n], 0.0);
             mut std::string action = doc.context.mappings[i].action.clone();
-            std::darray<GLT::inspect::asset_choice> offered = GLT::editor::action_choices(doc);
-            if (GLT::inspect::pick_asset(mut field, "", mut action, offered.as_span(), "No action", mut st.content.view, GLT::input::action_extension).changed) {
+            std::darray<std::ui::files::choice> offered = GLT::editor::action_choices(doc);
+            if (std::ui::files::pick(mut field, "", mut action, offered.as_span(), "No action", mut st.content.view, GLT::input::action_extension).changed) {
                 doc.context.mappings[i].action = move action;
                 doc.read_at = -100.0;
                 changed = true;
@@ -1025,7 +1025,7 @@ namespace GLT::editor {
             }
         }
 
-        std::darray<GLT::inspect::asset_choice> choices = GLT::editor::action_choices(doc);
+        std::darray<std::ui::files::choice> choices = GLT::editor::action_choices(doc);
         GLT::editor::section_title(mut w, t, "Triggers", "When the action fires for this key. None: every frame while it is down");
         if (GLT::editor::steps_cards(mut w, mut st, mut doc.context.mappings[i].triggers, true, std::hash_combine(doc.names.id, 0x7121), choices.as_span())) { changed = true; }
         GLT::editor::section_title(mut w, t, "Modifiers",
@@ -1088,7 +1088,7 @@ namespace GLT::editor {
                 doc.action.consume = on == 1;
             }
         }
-        std::darray<GLT::inspect::asset_choice> choices = GLT::editor::action_choices(doc);
+        std::darray<std::ui::files::choice> choices = GLT::editor::action_choices(doc);
         GLT::editor::section_title(mut w, t, "Triggers", "When it fires, after its keys' own triggers. None: while its value isn't 0");
         if (GLT::editor::steps_cards(mut w, mut st, mut doc.action.triggers, true, std::hash_combine(doc.names.id, 0x7121), choices.as_span())) {}
         GLT::editor::section_title(mut w, t, "Modifiers", "What shapes its value after its keys' own modifiers, in order");

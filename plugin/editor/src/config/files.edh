@@ -90,13 +90,6 @@ namespace GLT::editor {
     std::result<void, std::io_error> save_procmesh_layout(bool graph, std::str text);
 
 
-    // The value of `key = value` in the project file `file` (project.edp); "" when it isn't there
-    std::string project_value(std::filesystem::path& file, std::str key);
-
-
-    // Sets `key = value` in the project file `file`: its line changed, else added at the end
-    std::result<void, std::io_error> set_project_value(std::filesystem::path& file, std::str key, std::str value);
-
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================

@@ -1,0 +1,45 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A session's clock: what its systems, the plugins and the scripts take their time from. A module of its own, so that
+// what only needs the time (the script graphs) doesn't need the session
+
+namespace GLT::game {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A session's time (a resource of its world). `delta` is what simulation uses: the pass's seconds times `scale`, 0
+    // while paused (but for a single step) or not simulating
+    @std::ecs::resource
+    struct session_clock {
+
+        f32                                         delta = 0.0;
+        f32                                         real_delta = 0.0;       // the pass's seconds, unscaled
+        f64                                         elapsed = 0.0;          // simulated seconds since the start
+        f32                                         scale = 1.0;
+        bool                                        simulating = true;      // false: an editor's world
+        bool                                        paused = false;
+        bool                                        step = false;           // paused: the next pass runs anyway
+        u64                                         passes = 0;             // simulated passes
+
+        // Whether game code runs this pass: simulating, and not paused (or stepping)
+        bool running();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

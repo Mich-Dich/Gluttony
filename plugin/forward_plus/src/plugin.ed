@@ -12,7 +12,6 @@ import engine::render::water;
 import engine::render::particles;
 import engine::world::space;
 import engine::animation::animator;
-import engine::settings::registry;
 import frame::state;
 import frame::passes;
 import frame::shadows;
@@ -172,7 +171,7 @@ namespace forward_plus {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
-    class forward_plus_plugin : GLT::api::renderer {
+    class forward_plus_plugin {
 
         static forward_plus_plugin make() { return forward_plus_plugin{}; }
 
@@ -180,18 +179,24 @@ namespace forward_plus {
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
             std::log::info(f"forward+: activated in project [{ctx.project.name.as_str()}]");
-            GLT::settings::add<forward_plus::render_settings>(mut ctx.services.settings);
+            std::settings::add<forward_plus::render_settings>(mut ctx.services.settings);
         }
 
 
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
-
-            std::log::info(f"forward+: deactivated after {frames_drawn} frames");
-        }
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { std::log::info("forward+: deactivated"); }
 
 
         void on_update(mut GLT::api::update_context& ctx) mut override { }
 
+
+        std::unique_ptr<GLT::api::renderer> make_renderer() mut override {
+
+            return std::unique_ptr<forward_plus::scene_renderer>::make(forward_plus::scene_renderer{});
+        }
+    }
+
+
+    class scene_renderer {
 
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut override {
 
@@ -804,6 +809,9 @@ namespace forward_plus {
 
         void render(mut GLT::api::render_context& ctx) mut override {
 
+            // the render thread's pass, for the frame's waits; the board for the GPU lane
+            timing = std::take(mut ctx.timing);
+            board = ctx.board.clone();
             match (draw_frame()) {
                 std::ok(drawn) => { if (drawn) { frames_drawn += 1; } },
                 std::error(e) => {
@@ -811,6 +819,7 @@ namespace forward_plus {
                     failed = true;
                 },
             }
+            ctx.timing = std::take(mut timing);
         }
 
 
@@ -822,6 +831,10 @@ namespace forward_plus {
                     std::log::warn(f"forward+: {g.validation_messages()} validation messages");
                 }
             }
+            if (gpu is std::some(g)) {
+                for (forward_plus::ray_timer& t : ray_timers) { g.retire(vk::retired_kind::query_pool, t.pool, vk::allocation{}); }
+            }
+            ray_timers = std::darray<forward_plus::ray_timer>{};
             // what was made from the device goes before it (a host's device stays: this is only a handle to it)
             graph = std::none;
             state = std::none;
@@ -865,9 +878,12 @@ namespace forward_plus {
         }
 
 
-        ~forward_plus_plugin() { detach(); }
+        ~scene_renderer() { detach(); }
 
         // Field order: what is made from the device is destroyed before it
+        // the render thread's pass while render runs (its waits are parts of it), and where the GPU lane goes
+        std::timing::lane_timer                                 timing = default;
+        std::option<std::shared_ptr<std::timing::board>>        board = std::none;
         std::option<vk::device<GLT::platform::vulkan>>          gpu = std::none;
         std::option<vk::swapchain<GLT::platform::vulkan>>       swapchain = std::none;          // drawing into the window
         std::option<vk::frames<GLT::platform::vulkan>>          frames = std::none;             // drawing offscreen
@@ -964,6 +980,11 @@ namespace forward_plus {
         std::option<path_tracer::tracer>                        rays = std::none;
         bool                                                    rays_failed = false;
         bool                                                    rays_drawn = false;             // this frame's texels were recorded
+        u32                                                     traced_width = 0;               // the texels traced this frame (a share of the drawn size)
+        u32                                                     traced_height = 0;
+        std::darray<forward_plus::ray_timer>                    ray_timers = default;           // per frame slot: the rays' GPU timestamps
+        f64                                                     rays_gpu_ms = 0.0;              // what the tracer's commands of a recent frame took on the GPU
+        f64                                                     ray_scene_gpu_ms = 0.0;         // of that: its scene's structures, before its rays
         std::darray<std::ecs::entity>                           warned = default;               // geometries it can't draw, told once
 
 
@@ -1130,11 +1151,38 @@ namespace forward_plus {
             // what a frame a few frames ago drew: the resolution follows its GPU time, the host's views show it
             mut f64 gpu_ms = 0.0;
             mut f64 geometry_ms = 0.0;
-            for (rg::pass_timing& timing : frame_graph.timings()) {
-                gpu_ms += timing.milliseconds;
-                if (timing.name == "instance culling" || timing.name == "cluster culling" || timing.name == "depth prepass" || timing.name == "forward") { geometry_ms += timing.milliseconds; }
+            for (rg::pass_timing& measured : frame_graph.timings()) {
+                gpu_ms += measured.milliseconds;
+                if (measured.name == "instance culling" || measured.name == "cluster culling" || measured.name == "depth prepass" || measured.name == "forward") { geometry_ms += measured.milliseconds; }
             }
-            follow_budget(gpu_ms);
+            // (the path tracer's rays are in the frame's commands before the graph's passes: timed apart)
+            gpu_ms += rays_gpu_ms;
+            // (the tracer's scene structures take the same time at every resolution: drawing smaller can't win it back)
+            follow_budget(gpu_ms - ray_scene_gpu_ms);
+            // the GPU's passes as a lane of their own (the GPU works beside the threads)
+            match (board) {
+                std::some(b) => {
+                    mut std::timing::lane gpu_lane = std::timing::lane{ .name = std::string::from("GPU"), .ms = cast::round<f32>(gpu_ms),
+                        .passes = frames_drawn };
+                    if (rays_gpu_ms > 0.0) {
+                        // the tracer's scene (moved meshes refitted, new ones built, the instances) and its rays apart
+                        gpu_lane.parts.push(std::timing::part{ .name = std::string::from("traced: scene structures"), .ms = cast::round<f32>(ray_scene_gpu_ms) });
+                        gpu_lane.parts.push(std::timing::part{ .name = std::string::from("traced: rays"), .ms = cast::round<f32>(rays_gpu_ms - ray_scene_gpu_ms) });
+                    }
+                    for (rg::pass_timing& timing_of : frame_graph.timings()) {
+                        mut bool added = false;
+                        for (mut std::timing::part& p : gpu_lane.parts) {
+                            if (p.name.as_str() == timing_of.name) {
+                                p.ms += cast::round<f32>(timing_of.milliseconds);
+                                added = true;
+                            }
+                        }
+                        if (!added) { gpu_lane.parts.push(std::timing::part{ .name = std::string::from(timing_of.name), .ms = cast::round<f32>(timing_of.milliseconds) }); }
+                    }
+                    (*b).publish(move gpu_lane);
+                },
+                std::none => {},
+            }
             match (target) {
                 std::some(t) => {
                     // the exposure a recent frame finished with (exposure_data after its bins)
@@ -1150,6 +1198,7 @@ namespace forward_plus {
                         .occluded = counted.occluded,
                         .gpu_ms = cast::round<f32>(gpu_ms),
                         .geometry_ms = cast::round<f32>(geometry_ms),
+                        .resolution = resolution_now,
                         .exposure_ev = if (metered[0] > 0.0) { std::some(std::math::log2(metered[0])) } else { std::none },
                         .scene_ev = if (metered[0] > 0.0) { std::some(metered[1]) } else { std::none }
                     });
@@ -1170,7 +1219,9 @@ namespace forward_plus {
                 std::some(c) => move c,
                 std::none => return std::ok(false),
             };
+            timing.enter_wait("wait for the display (a swapchain image)");
             std::option<vk::frame> next = chain.begin_frame(width, height);
+            timing.leave();
             mut std::result<bool, std::string> result = std::ok(false);
             match (next) {
                 std::some(f) => {
@@ -1182,7 +1233,10 @@ namespace forward_plus {
                         std::error(e) => std::error(move e),
                     };
                     if (result.is_ok()) {
-                        match (chain.end_frame(f)) {
+                        timing.enter_wait("present");
+                        std::result<void, std::string> presented = chain.end_frame(f);
+                        timing.leave();
+                        match (move presented) {
                             std::ok(_) => {},
                             std::error(e) => { result = std::error(move e); },
                         }
@@ -1234,7 +1288,10 @@ namespace forward_plus {
                 std::some(fr) => move fr,
                 std::none => return std::ok(false),
             };
+            // (until the slot's last frame finished on the GPU: the frame before this one may still be drawn there)
+            timing.enter_wait("wait for the GPU (busy with earlier frames)");
             vk::frame f = in_flight.begin();
+            timing.leave();
             mut forward_plus::output_image out = match (std::take(mut output)) {
                 std::some(o) => move o,
                 std::none => {
@@ -1369,10 +1426,31 @@ namespace forward_plus {
         void record_rays(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s, vk::frame f) mut {
 
             rays_drawn = false;
-            if (rays.is_none()) { return; }
             usize at = cast<usize>(s.slot);
-            u32 width = drawn_width;
-            u32 height = drawn_height;
+            // what the rays of this slot's last frame took on the GPU (it has finished: the slot is written again)
+            rays_gpu_ms = 0.0;
+            ray_scene_gpu_ms = 0.0;
+            while (ray_timers.length() <= at) { ray_timers.push(forward_plus::ray_timer{}); }
+            if (ray_timers[at].pending) {
+                ray_timers[at].pending = false;
+                // before the tracer's commands, where its structures are done and its rays begin, after them
+                mut std::array<u64, 3> stamps = [0, 0, 0];
+                i32 read = unsafe {
+                    g.vk().vkGetQueryPoolResults(g.handle(), ray_timers[at].pool, 0, 3, 24,
+                        cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut stamps[0])), 8, vk::VK_QUERY_RESULT_64_BIT)
+                };
+                if (read == vk::VK_SUCCESS && stamps[2] >= stamps[0]) {
+                    f64 period = cast<f64>(g.info().timestamp_period) / 1000000.0;
+                    rays_gpu_ms = cast::round<f64>(stamps[2] - stamps[0]) * period;
+                    if (stamps[1] >= stamps[0] && stamps[1] <= stamps[2]) { ray_scene_gpu_ms = cast::round<f64>(stamps[1] - stamps[0]) * period; }
+                }
+            }
+            if (rays.is_none()) { return; }
+            // a share of the drawn size: the shaders spread a texel's light over the pixels of its surface
+            u32 width = forward_plus::scaled_side(drawn_width, settings.traced_resolution.clamp(0.25, 1.0));
+            u32 height = forward_plus::scaled_side(drawn_height, settings.traced_resolution.clamp(0.25, 1.0));
+            traced_width = width;
+            traced_height = height;
             u64 bytes = cast<u64>(width) * cast<u64>(height) * path_tracer::lighting_texel_bytes * 2;
             if (s.slots[at].traced.is_none() || s.slots[at].traced_bytes < bytes) {
                 match (vk::buffer<GLT::platform::vulkan>::make(g, vk::buffer_desc{
@@ -1403,10 +1481,33 @@ namespace forward_plus {
                 },
                 std::none => return,
             };
+            // the tracer's GPU time: a timestamp before and after its commands, and one it writes between its scene's
+            // structures and its rays
+            if (ray_timers[at].pool == 0 && g.info().timestamps) {
+                vk::VkQueryPoolCreateInfo pool_info = vk::VkQueryPoolCreateInfo{ .queryType = vk::VK_QUERY_TYPE_TIMESTAMP, .queryCount = 3 };
+                mut u64 pool = 0;
+                if (unsafe { g.vk().vkCreateQueryPool(g.handle(), std::raw::address_of(pool_info), nullptr, std::raw::address_of(mut pool)) } == vk::VK_SUCCESS) {
+                    ray_timers[at].pool = pool;
+                }
+            }
+            u64 timer = ray_timers[at].pool;
+            if (timer != 0) {
+                unsafe {
+                    g.vk().vkCmdResetQueryPool(f.commands, timer, 0, 3);
+                    g.vk().vkCmdWriteTimestamp2(f.commands, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timer, 0);
+                }
+            }
+            mut path_tracer::lighting_request timed = request;
+            timed.timer = timer;
+            timed.timer_query = 1;
             std::result<void, std::string> recorded = match (mut rays) {
-                std::some(r) => r.record_lighting(f, request),
+                std::some(r) => r.record_lighting(f, timed),
                 std::none => std::ok(),
             };
+            if (timer != 0) {
+                unsafe { g.vk().vkCmdWriteTimestamp2(f.commands, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timer, 2); }
+                ray_timers[at].pending = true;
+            }
             match (recorded) {
                 std::ok(_) => { rays_drawn = true; },
                 std::error(e) => {
@@ -1576,7 +1677,8 @@ namespace forward_plus {
                 match (s.slots[at].traced) {
                     std::some(b) => {
                         s.globals.traced = b.address();
-                        s.globals.traced_width = width;
+                        s.globals.traced_width = traced_width;
+                        s.globals.traced_height = traced_height;
                         s.globals.traced_flags = (if (settings.traced_shadows) { path_tracer::lighting_shadows } else { 0 })
                             | (if (settings.traced_reflections) { path_tracer::lighting_reflections } else { 0 })
                             | (if (settings.traced_caustics) { forward_plus::traced_caustics_flag } else { 0 });

@@ -1,6 +1,5 @@
 import std;
 import physics::body;
-import procmesh::geometry;
 
 
 
@@ -17,12 +16,8 @@ namespace GLT::procmesh {
 
     // CONSTANTS =======================================================================================================
 
-    // The primitive group of collider polygons and their integer attributes: the piece's shape (GLT::physics::piece_kind),
-    // the cell of the grid it was put in (0 for whole parts) and the part it was marked as
-    compile_time std::static_str collider_group = "collider";
-    compile_time std::static_str collider_shape_name = "collider_shape";
-    compile_time std::static_str collider_cell_name = "collider_cell";
-    compile_time std::static_str collider_part_name = "collider_part";
+    // The group and attributes of collider polygons are the modelling kernel's (std::modeling::collider_group,
+    // collider_shape_name, collider_cell_name, collider_part_name); the shape is a GLT::physics::piece_kind
 
     // MACROS ==========================================================================================================
 
@@ -40,20 +35,17 @@ namespace GLT::procmesh {
     // `thickness` != 0 every polygon is a plate of its own instead (a convex hull, `kind` and `cell` aside): the polygon
     // cut into convex pieces, each pushed that far behind the face (< 0: the way it faces), so holes, doors and
     // openings in floors, walls and decks stay open. Only the positions are kept
-    void mark_collider(mut GLT::procmesh::geometry& g, GLT::physics::piece_kind kind, f32 cell, f32 thickness);
-
-    // Whether primitive `p` of `g` is a collider polygon
-    bool is_collider(GLT::procmesh::geometry& g, u32 p);
+    void mark_collider(mut std::modeling::geometry& g, GLT::physics::piece_kind kind, f32 cell, f32 thickness);
 
     // The collider pieces of `g`, in its space
-    std::darray<GLT::physics::collider_piece> colliders_of(GLT::procmesh::geometry& g);
+    std::darray<GLT::physics::collider_piece> colliders_of(std::modeling::geometry& g);
 
     // `g` without its collider polygons (what is drawn)
-    GLT::procmesh::geometry without_colliders(GLT::procmesh::geometry& g);
+    std::modeling::geometry without_colliders(std::modeling::geometry& g);
 
     // The pieces of `g`'s collider polygons as a component; with none marked, every polygon of `g` as `kind` pieces
     // (one per connected part): code spawns a collider from any geometry with it
-    GLT::physics::collider_parts collider_parts_of(GLT::procmesh::geometry& g, GLT::physics::piece_kind kind);
+    GLT::physics::collider_parts collider_parts_of(std::modeling::geometry& g, GLT::physics::piece_kind kind);
 
     // TEMPLATE DECLARATION ============================================================================================
 

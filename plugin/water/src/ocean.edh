@@ -2,6 +2,7 @@
 import std;
 import engine::render::material;
 import engine::render::water;
+import clipmap;
 
 
 
@@ -134,11 +135,11 @@ namespace water {
         @std::ui::group{ .name = "Area" }
         @std::ui::unit{ .text = "m" }
         @std::ui::step{ .value = 0.01 }
-        @std::ui::tooltip{ .text = "The smallest cells, at the camera (rounded to a power of 2); each ring outwards has cells twice as big" }
+        @std::ui::tooltip{ .text = "The smallest cells, at a camera near the water (rounded to a power of 2); each ring outwards has cells twice as big, and all of them grow with the camera's height" }
         f32                                         detail = 0.25;
         @std::ui::group{ .name = "Area" }
-        @std::ui::tooltip{ .text = "Cells across a ring (a multiple of 4, 16 to 256): more is finer further out and costs more" }
-        u32                                         resolution = 64;
+        @std::ui::tooltip{ .text = "How far out the mesh shows the waves: cells across a ring (a multiple of 4, 16 to 256). A wave starts to rise a sixteenth of this many of its lengths from the camera (128: a 10 m wave from 80 m). Twice as far costs four times the triangles" }
+        u32                                         resolution = 128;
         @std::ui::group{ .name = "Waves" }
         @std::ui::unit{ .text = "m/s" }
         @std::ui::tooltip{ .text = "The wind making the waves, 10 m above the water" }
@@ -284,10 +285,10 @@ namespace water {
     f32 phase_at(water::wave& w, f64 seconds);
 
     // The water material's values for `o` with waves `s` after `seconds`: the square centred on `center` (world
-    // space) with its level at center.y, rings of `cells` cells, lit by a sun towards `to_sun` (its light: colour
-    // times intensity)
+    // space) with its level at center.y, drawn with the mesh of `rings`, lit by a sun towards `to_sun` (its light:
+    // colour times intensity)
     std::darray<GLT::render::parameter_override> material_values(water::ocean& o, water::sea& s, std::math::vec3<f64> center,
-        u32 cells, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight);
+        water::clipmap::layout rings, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight);
 
     // `o` as the renderers see it (GLT::render::water_volume), its waves where they are after `seconds`
     GLT::render::water_volume volume_of(water::ocean& o, water::sea& s, std::math::vec3<f64> center, f64 seconds);

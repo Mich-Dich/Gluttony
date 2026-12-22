@@ -2,6 +2,7 @@
 import std;
 import engine::render::material;
 import engine::render::water;
+import clipmap;
 
 
 
@@ -44,35 +45,50 @@ namespace water {
 
 
     // `count` waves in fixed bands of length from `longest` down to `shortest` meters (the same bands for every wind, so
-    // the wind changes how high each band's wave is, never how long), spread around the wind (wider for the shorter
-    // ones), with the spectrum's heights
+    // the wind changes how high each band's waves are, never how long), with the spectrum's heights. A band has two
+    // waves: its main one runs nearly with the wind, a lower one crosses it from the other side (the shorter the band,
+    // the further both turn and the more even they are). Crests of one length that all run one way are ruled lines,
+    // which no sea has; crossed by a second train they are the short crests of a wind sea
     private std::darray<water::wave> waves_between(mut water::random& rng, u32 count, f64 longest, f64 shortest, f64 speed,
         f64 fetch, f64 depth, f64 wind) {
 
         mut std::darray<water::wave> out = default;
+        u32 bands = (count + 1) / 2;
         f64 k_low = std::math::tau_f64 / longest;
-        f64 ratio = std::math::pow(longest / shortest, 1.0 / cast::round<f64>(count));
+        f64 ratio = std::math::pow(longest / shortest, 1.0 / cast::round<f64>(bands));
         f64 per_tile = water::tile / std::math::tau_f64;
-        for (u32 i : 0..count) {
-            f64 from = k_low * std::math::pow(ratio, cast::round<f64>(i));
+        for (u32 band : 0..bands) {
+            f64 from = k_low * std::math::pow(ratio, cast::round<f64>(band));
             f64 to = from * ratio;
-            f64 k = from + (to - from) * (0.3 + 0.4 * rng.next());
-            f64 omega_from = water::frequency(from, depth);
-            f64 omega_to = water::frequency(to, depth);
-            f64 omega = water::frequency(k, depth);
-            f64 amplitude = std::math::sqrt(2.0 * water::spectrum(omega, speed, fetch) * (omega_to - omega_from));
-            // longer waves follow the wind closely, short ones go every way
-            f64 spread = (0.45 * std::math::pow(k * 30.0 / std::math::tau_f64, 0.25)).clamp(0.25, 1.3);
-            f64 heading = wind + rng.normal() * spread;
-            mut std::math::vec2 n = std::math::vec2::make(
-                cast::round<f32>(std::math::round(k * std::math::cos(std::math::rad_f64(heading)) * per_tile)),
-                cast::round<f32>(std::math::round(k * std::math::sin(std::math::rad_f64(heading)) * per_tile)));
-            if (n.x == 0.0 && n.y == 0.0) { n.x = 1.0; }
-            // the wave number moved onto the tile's grid turns a little faster or slower
-            mut water::wave made = water::wave{ .n = n, .amplitude = cast::round<f32>(amplitude) };
-            made.omega = cast::round<f32>(water::frequency(water::wave_number(made), depth));
-            made.start = cast::round<f32>(rng.next() * std::math::tau_f64);
-            out.push(made);
+            // the band's share of the spectrum, added up in eight steps (the spectrum is peaked: one place in a band
+            // this wide says little about all of it)
+            mut f64 energy = 0.0;
+            for (u32 step : 0..8) {
+                f64 low = water::frequency(from * std::math::pow(ratio, cast::round<f64>(step) / 8.0), depth);
+                f64 high = water::frequency(from * std::math::pow(ratio, cast::round<f64>(step + 1) / 8.0), depth);
+                energy += water::spectrum((low + high) * 0.5, speed, fetch) * (high - low);
+            }
+            u32 in_band = if (band * 2 + 1 < count) { 2 } else { 1 };
+            for (u32 side : 0..in_band) {
+                f64 k = from + (to - from) * (0.1 + 0.8 * rng.next());
+                // the crossing wave's share of the band: a quarter for the long bands, nearly half for the short ones
+                f64 crossing = (0.25 + 0.04 * std::math::log2((k * 30.0 / std::math::tau_f64).max(1.0))).min(0.48);
+                f64 share = if (in_band == 1) { 1.0 } else if (side == 0) { 1.0 - crossing } else { crossing };
+                f64 amplitude = std::math::sqrt(2.0 * energy * share);
+                // longer waves follow the wind closely, short ones go every way
+                f64 spread = (0.45 * std::math::pow(k * 30.0 / std::math::tau_f64, 0.25)).clamp(0.25, 1.3);
+                f64 turned = if (side == 0) { 0.1 + 0.35 * std::math::abs(rng.normal()) } else { 0.6 + 0.7 * std::math::abs(rng.normal()) } * spread;
+                f64 heading = wind + if ((band + side) % 2 == 0) { turned } else { -turned };
+                mut std::math::vec2 n = std::math::vec2::make(
+                    cast::round<f32>(std::math::round(k * std::math::cos(std::math::rad_f64(heading)) * per_tile)),
+                    cast::round<f32>(std::math::round(k * std::math::sin(std::math::rad_f64(heading)) * per_tile)));
+                if (n.x == 0.0 && n.y == 0.0) { n.x = 1.0; }
+                // the wave number moved onto the tile's grid turns a little faster or slower
+                mut water::wave made = water::wave{ .n = n, .amplitude = cast::round<f32>(amplitude) };
+                made.omega = cast::round<f32>(water::frequency(water::wave_number(made), depth));
+                made.start = cast::round<f32>(rng.next() * std::math::tau_f64);
+                out.push(made);
+            }
         }
         return out;
     }
@@ -437,7 +453,7 @@ namespace water {
 
 
     std::darray<GLT::render::parameter_override> material_values(water::ocean& o, water::sea& s, std::math::vec3<f64> center,
-        u32 cells, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight) {
+        water::clipmap::layout rings, f64 seconds, std::math::vec3 to_sun, std::math::vec3 sunlight) {
 
         mut std::darray<GLT::render::parameter_override> out = default;
         std::math::vec3<f64> in_tiles = std::math::vec3<f64>::make(std::math::floor(center.x / water::tile),
@@ -449,8 +465,9 @@ namespace water {
         std::array<(std::static_str, std::math::vec4), 12> vectors = [
             ("area", std::math::vec4::make(cast::round<f32>(inside.x), cast::round<f32>(inside.z), o.size.max(1.0) * 0.5,
                 cast::round<f32>(inside.y))),
-            ("area_tile", std::math::vec4::make(cast::round<f32>(in_tiles.x), cast::round<f32>(in_tiles.z), cast::round<f32>(in_tiles.y), 0.0)),
-            ("shape", std::math::vec4::make(cast::round<f32>(cells), s.heights.max(0.001), s.chop, o.foam_start)),
+            ("area_tile", std::math::vec4::make(cast::round<f32>(in_tiles.x), cast::round<f32>(in_tiles.z), cast::round<f32>(in_tiles.y),
+                water::clipmap::reach_of(rings, 0))),
+            ("shape", std::math::vec4::make(cast::round<f32>(rings.cells), s.heights.max(0.001), s.chop, o.foam_start)),
             ("sun", std::math::vec4::make(to_sun.x, to_sun.y, to_sun.z, strength)),
             ("sun_color", std::math::vec4::make(sun_rgb.x, sun_rgb.y, sun_rgb.z, 1.0)),
             ("water_color", std::math::vec4::make(o.water_color.x, o.water_color.y, o.water_color.z, 1.0)),

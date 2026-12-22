@@ -21,6 +21,9 @@ namespace GLT::graph {
 
     // The type a pin has when it takes anything (its node works out what it got)
     compile_time std::static_str any_type = "any";
+    // A place (an entity's transform): a map of "location", "rotation" (degrees around x, y and z, in
+    // std::math::quat::from_euler's order) and "scale", each a vec3<f32>; split into those three
+    compile_time std::static_str transform_type = "transform";
 
     // MACROS ==========================================================================================================
 
@@ -207,6 +210,19 @@ namespace GLT::graph {
     // hasn't got, links from or into pins that aren't there or don't fit, steps from step outputs that aren't there or
     // into nodes without a step input, steps in a graph without a step line
     std::darray<GLT::graph::finding> check(GLT::graph::document& doc, GLT::graph::library& lib);
+
+    // `m` as a transform value (transform_type)
+    GLT::graph::value transform_value(std::math::mat4x3 m);
+
+    // The place a transform value is; a part it hasn't got stays as it is in `kept` (a vector given: its location)
+    std::math::mat4x3 transform_from(GLT::graph::value& v, std::math::mat4x3 kept);
+
+    // Part `part` of `whole`: a vector's x, y, z or w, a map's value of that name (a transform's location); none when
+    // it hasn't got it
+    std::option<GLT::graph::value> part_of_value(GLT::graph::value& whole, std::str part);
+
+    // `whole` with part `part` (as part_of_value names them) set to `p`; a map gets the part when it hasn't got it
+    GLT::graph::value with_part_value(GLT::graph::value whole, std::str part, GLT::graph::value p);
 
     // The number types every library has (bool, u8 … u64, i8 … i64, f32, f64), and string and "any"
     void add_value_types(mut GLT::graph::library& lib);

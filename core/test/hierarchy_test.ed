@@ -1,0 +1,94 @@
+import std;
+import render::scene;
+import render::follow;
+
+
+
+// The hierarchy pass without a window: children follow their parents, and a pass where nothing changed places nothing
+// (update_hierarchy only looks at the trees with a change, a first sight or a boom). `edaxc test` in core runs it
+
+// How many transforms count as changed since tick `since`
+usize changed_since(mut std::ecs::world& world, u32 since) {
+
+    mut usize count = 0;
+    std::ecs::filter moved = std::ecs::filter::make().changed<GLT::render::transform>().since(since);
+    world.each(moved, [mut &count](std::ecs::entity e, GLT::render::transform& t) { count += 1; });
+    return count;
+}
+
+
+// One pass: the hierarchy, then the world's update
+void pass(mut std::ecs::world& world) {
+
+    GLT::render::update_hierarchy(mut world, 1.0 / 60.0, false);
+    world.update();
+}
+
+
+i32 main() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_follow(mut world);
+    std::math::mat4x3 at_two = std::math::mat4x3::translation(std::math::vec3::make(2.0, 0.0, 0.0));
+    std::math::mat4x3 one_up = std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.0, 0.0));
+    std::ecs::entity boat = world.spawn(GLT::render::transform{ .local = at_two, .world = at_two });
+    std::ecs::entity mast = world.spawn(GLT::render::transform{ .local = one_up });
+    std::ecs::entity flag = world.spawn(GLT::render::transform{ .local = one_up });
+    world.set_parent(mast, boat);
+    world.set_parent(flag, mast);
+    // (another tree that never changes)
+    std::ecs::entity pier = world.spawn(GLT::render::transform{});
+    std::ecs::entity lamp = world.spawn(GLT::render::transform{ .local = one_up });
+    world.set_parent(lamp, pier);
+
+    pass(mut world);
+    run_time check (world.get<GLT::render::transform>(mast).world.c3.x == 2.0 && world.get<GLT::render::transform>(mast).world.c3.y == 1.0)
+        else "a child seen for the first time sits on its parent";
+    run_time check (world.get<GLT::render::transform>(flag).world.c3.y == 2.0) else "and its child on it";
+    run_time check (world.get<GLT::render::transform>(lamp).world.c3.y == 1.0) else "the other tree too";
+
+    // passes where nothing happens: nothing is written
+    pass(mut world);
+    pass(mut world);
+    u32 quiet = world.tick();
+    pass(mut world);
+    pass(mut world);
+    run_time check (changed_since(mut world, quiet - 1) == 0) else "a pass without changes writes no transform";
+
+    // the parent moves: its tree follows in the same pass, the other tree is left alone
+    u32 before = world.tick();
+    world.get_mut<GLT::render::transform>(boat).world.c3.x = 7.0;
+    pass(mut world);
+    run_time check (world.get<GLT::render::transform>(boat).local.c3.x == 7.0) else "a top's local is its world";
+    run_time check (world.get<GLT::render::transform>(mast).world.c3.x == 7.0 && world.get<GLT::render::transform>(flag).world.c3.x == 7.0)
+        else "the children followed";
+    run_time check (changed_since(mut world, before - 1) == 3) else "only the moved tree was written";
+
+    // a child's local written: it and what hangs on it move
+    world.get_mut<GLT::render::transform>(mast).local.c3.y = 3.0;
+    pass(mut world);
+    run_time check (world.get<GLT::render::transform>(mast).world.c3.y == 3.0 && world.get<GLT::render::transform>(flag).world.c3.y == 4.0)
+        else "a child's new local places it and its children";
+
+    // a parent given without touching the transform (a loaded world, a prefab): the child is placed
+    world.set_parent(lamp, flag);
+    pass(mut world);
+    run_time check (world.get<GLT::render::transform>(lamp).world.c3.x == 7.0 && world.get<GLT::render::transform>(lamp).world.c3.y == 5.0)
+        else "a new parent places the child";
+
+    // a boom's tree is placed every pass (its arm lags behind)
+    std::ecs::entity boom = world.spawn(GLT::render::transform{}, GLT::render::camera_boom{ .length = 4.0 });
+    std::ecs::entity eye = world.spawn(GLT::render::transform{}, GLT::render::camera{});
+    world.set_parent(boom, boat);
+    world.set_parent(eye, boom);
+    pass(mut world);
+    world.get_mut<GLT::render::transform>(boat).world.c3.x = 30.0;
+    pass(mut world);
+    f32 first = world.get<GLT::render::transform>(eye).world.c3.x;
+    for (usize i : 0..240) { pass(mut world); }
+    f32 last = world.get<GLT::render::transform>(eye).world.c3.x;
+    run_time check (first < last && last > 29.0) else f"the boom's arm catches up over the passes ({first} to {last})";
+
+    std::println("hierarchy: all checks passed");
+    return 0;
+}

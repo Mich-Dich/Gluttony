@@ -428,7 +428,7 @@ namespace water {
                 std::math::vec3 local = ctx.world.get<GLT::render::transform>(e).world.c3;
                 std::math::vec3<f64> center = GLT::world::frame_of(ctx.world, e).to_world(local).at;
                 f64 waves_at = seconds * cast<f64>(o.speed);
-                mut std::darray<GLT::render::parameter_override> values = water::material_values(o, d.sea, center, wanted.cells, waves_at,
+                mut std::darray<GLT::render::parameter_override> values = water::material_values(o, d.sea, center, wanted, waves_at,
                     to_sun, sunlight);
                 match (drawn_wake) {
                     std::some(boat) => {

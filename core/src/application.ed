@@ -1,33 +1,24 @@
 
 import std;
 import util::logging;
-import util::dedicated_thread;
 import plugin_system::i_plugin;
 import plugin_system::plugin_manager;
 import plugin_system::catalog;
 import platform::window_types;
 import platform::window_system;
 import plugin_system::i_renderer;
+import plugin_system::i_game_loop;
 import render::render_system;
 import render::scene;
-import render::follow;
-import script::graph;
-import render::particles;
-import animation::animator;
-import animation::graph;
-import animation::ik;
 import procmesh::component;
-import prefab::prefab;
 import render::material;
 import render::mesh;
 import world::space;
 import world::naming;
 import inspect::registry;
-import input::runtime;
 import game::session;
 import game::session_manager;
 import game::services;
-import game::spectator;
 import script::script;
 import script::c_api;
 
@@ -35,712 +26,471 @@ import script::c_api;
 
 // FORWARD DECLARATIONS ================================================================================================
 
-namespace GLT {
+namespace GLT::application {
 
-    // CONSTANTS =======================================================================================================
+    // CONSTANTS ============================================================================================================
 
-    // How many dedicated threads make() starts (io); the pool is sized around them
+    // How many dedicated threads start() starts (io); the pool is sized around them
     private compile_time usize                          dedicated_threads = 1;    // none defined yet
 
-    // MACROS ==========================================================================================================
+    // MACROS ===============================================================================================================
 
-    // TYPES ===========================================================================================================
+    // TYPES ================================================================================================================
 
-    // STATIC VARIABLES ================================================================================================
+    // Everything the engine keeps while it runs. What only exists between start() and stop() is an option, reached
+    // through the functions of the header; stop() lets go of it in the reverse order start() made it
+    private struct engine_state {
 
-    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+        std::option<std::log::session>                          log = std::none;            // goes last: even the shutdown is logged
+        GLT::options                                            settings = default;
+        GLT::api::project_info                                  info = default;
+        std::event::router                                      router = std::event::router::make();
+        std::option<std::event::inbox<GLT::api::quit_requested>> quits = std::none;         // the requests to quit, claimed in start()
+        std::channel<std::thread::job>                                  inbox = std::channel<std::thread::job>::unbounded();
+        std::option<std::thread_pool>                           pool = std::none;
+        GLT::game::session_manager                              sessions = GLT::game::session_manager::make();
+        std::option<GLT::game::services>                        services = std::none;
+        std::option<GLT::platform::window_system>               windows = std::none;
+        GLT::platform::window_handle                            main_window = default;
+        std::option<GLT::render_system>                         renders = std::none;        // goes first: its thread draws into the window
+        // what the game loop said of its last pass (finish_pass): the seconds it took, the seconds since the loop
+        // started and the passes so far
+        f32                                                     delta = 0.0;
+        f64                                                     total = 0.0;
+        u64                                                     passes = 0;
+        bool                                                    quit = false;
+        bool                                                    closing = false;            // application_closing posted: quit soon
+        u32                                                     closing_passes = 0;
+    }
 
-    // INTERNAL FUNCTION DECLARATION ===================================================================================
+    // STATIC VARIABLES =====================================================================================================
 
-    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+    private singleton GLT::application::engine_state            state;
 
-    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+    // INTERNAL TEMPLATE DECLARATION ========================================================================================
 
-    // TEMPLATE IMPLEMENTATION =========================================================================================
+    // INTERNAL FUNCTION DECLARATION ========================================================================================
 
-    // FUNCTION IMPLEMENTATION =========================================================================================
+    // INTERNAL TEMPLATE IMPLEMENTATION =====================================================================================
 
-    // CLASS IMPLEMENTATION ============================================================================================
+    // INTERNAL FUNCTION IMPLEMENTATION =====================================================================================
 
-    class application {
+    // Lets go of what start() made, the last made first; the log last
+    private void tear_down() {
 
-        static std::result<GLT::application, std::exit_code> make(GLT::options opts) {
+        state.renders = std::none;
+        state.main_window = default;
+        state.windows = std::none;
+        state.services = std::none;
+        state.sessions = GLT::game::session_manager::make();
+        state.pool = std::none;
+        state.quits = std::none;
+        state.router = std::event::router::make();
+        state.log = std::none;
+    }
 
-            // the project: the absolute path to its project.edp, its folder around it
-            std::filesystem::absolute_path file = match (opts.project) {
-                std::some(given) => match (given.to_absolute()) {
-                    std::some(absolute) => move absolute,
-                    std::none => {
-                        _ = std::stderr().write(std::format(f"the project [{given.as_str()}] must be given as an absolute path to its project.edp\n").as_str());
-                        return std::error(std::exit_code::failure);
-                    },
-                },
+
+    // The renderer plugin with the highest priority (GLT::api::renderer_info), the first found of equals; "" when
+    // there is none
+    private std::string preferred_renderer() {
+
+        mut std::string best = std::string{};
+        mut i32 best_priority = 0;
+        for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+            if (!plugin.renderer) { continue; }
+            if (best.is_empty() || plugin.renderer_priority > best_priority) {
+                best = plugin.name.clone();
+                best_priority = plugin.renderer_priority;
+            }
+        }
+        return best;
+    }
+
+
+    // The `name` of the project.edp whose text is `description`, else the name of its folder
+    private std::string project_name(std::str description, std::filesystem::path& file) {
+
+        std::string named = std::config::value_in(description, "name").value_or(std::string{});
+        if (!named.is_empty()) { return named; }
+        return std::string::from(file.parent().file_name());
+    }
+
+
+    // The world file the project starts with: project.edp's `world`, relative to `content`; empty when it names none
+    private std::filesystem::path start_world(std::str description, std::filesystem::path content) {
+
+        std::string named = std::config::value_in(description, "world").value_or(std::string{});
+        if (named.is_empty()) { return std::filesystem::path{}; }
+        return content / named.as_str();
+    }
+
+
+    // The renderer `--renderer` names ("" for "none"), else the preferred one
+    private std::string project_renderer(std::option<std::string>& chosen) {
+
+        return match (chosen) {
+            std::some(given) => if (given.as_str() == "none") { std::string{} } else { given.clone() },
+            std::none => GLT::application::preferred_renderer(),
+        };
+    }
+
+
+    // The graphics API of the renderer plugin `name`; none when there is no such renderer
+    private std::option<std::graphics::api_name> project_graphics(std::str name) {
+
+        for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+            if (plugin.renderer && plugin.name.as_str() == name) { return std::some(plugin.renderer_graphics); }
+        }
+        return std::none;
+    }
+
+
+    std::result<void, std::exit_code> start(GLT::options opts) {
+
+        // the project: the absolute path to its project.edp, its folder around it. What is wrong with it goes straight
+        // to the console: the log starts further down (its file is in the project's folder), and std::log keeps
+        // what is logged before that until then, so on these returns nothing of it would ever be written
+        std::filesystem::absolute_path file = match (opts.project) {
+            std::some(given) => match (given.to_absolute()) {
+                std::some(absolute) => move absolute,
                 std::none => {
-                    _ = std::stderr().write("no project: start the engine with the absolute path to a project's project.edp"
-                        "(engine /home/me/my_game/project.edp), or from the launcher\n");
+                    _ = std::stderr().write(std::format(f"the project [{given.as_str()}] must be given as an absolute path to its project.edp\n").as_str());
+                    return std::error(std::exit_code::failure);
+                },
+            },
+            std::none => {
+                _ = std::stderr().write("no project: start the engine with the absolute path to a project's project.edp "
+                    "(engine /home/me/my_game/project.edp), or from the launcher\n");
+                return std::error(std::exit_code::failure);
+            },
+        };
+        if (std::filesystem::is_directory(file)) {
+            std::filesystem::path inside = file / "project.edp";
+            _ = std::stderr().write(std::format(f"[{file.as_str()}] is a folder: give the project.edp in it ([{inside.as_str()}])\n").as_str());
+            return std::error(std::exit_code::failure);
+        }
+        if (!file.as_str().ends_with(".edp") || !std::filesystem::exists(file)) {
+            _ = std::stderr().write(std::format(f"[{file.as_str()}] is not a project.edp that exists\n").as_str());
+            return std::error(std::exit_code::failure);
+        }
+        std::filesystem::absolute_path project = cast<std::filesystem::absolute_path>(file.parent());
+
+        // the plugins: those the project names (project.edp's `plugins`), one per target (picked automatically when
+        // it names none) and what they depend on; the engine leaves the others alone
+        std::string description = std::filesystem::read_text(file).value_or(std::string{});
+        mut std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
+        mut std::darray<std::string> named = std::config::list(
+            std::config::value_in(description.as_str(), "plugins").value_or(std::string{}).as_str(), ',');
+
+        // the project's own plugins (its game code, built from <project>/code into <project>/build/plugin): always
+        // run, and in place of an engine plugin of the same name
+        std::filesystem::path own = project / "build" / "plugin";
+        if (std::filesystem::is_directory(own)) {
+            for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(own)) {
+                match (GLT::catalog::find(found.as_span(), entry.name.as_str())) {
+                    std::some(at) => {
+                        std::log::info(f"plugins: the project's [{entry.name.as_str()}] replaces the engine's");
+                        found.remove(at);
+                    },
+                    std::none => {},
+                }
+                bool listed = named.any([&entry](std::string& listed_name) { return listed_name.as_str() == entry.name.as_str(); });
+                if (!listed)
+                    named.push(entry.name.clone());
+                found.push(entry.clone());
+            }
+        }
+        // a renderer named on the command line is the project's renderer this run (named first: it wins its target)
+        match (opts.renderer) {
+            std::some(renderer_name) => {
+                if (!renderer_name.is_empty() && renderer_name.as_str() != "none")
+                    named.insert(0, renderer_name.clone());
+            },
+            std::none => {},
+        }
+        mut GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
+        for (std::string& note : chosen.notes)
+            std::log::info(f"plugins: {note.as_str()}");
+        GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());
+
+        // the requests addressed to the engine are claimed before the first plugin can post one: quit by the
+        // application, reloads by the plugin manager, renderer switches and views by the render system
+        state.quits = std::some(state.router.claim<GLT::api::quit_requested>(std::event::inbox_options{})
+            .expect("the application claims quit_requested first"));
+        GLT::plugin_manager::claim_requests(mut state.router);
+        state.renders = std::some(GLT::render_system::make(mut state.router));
+
+        // what the sessions share; the primary session is there already, its world ready for the plugins
+        state.info = GLT::api::project_info{
+            .name = GLT::application::project_name(description.as_str(), file),
+            .root = project.clone(),
+            .file = file.clone(),
+            .content = project / "content",
+            .cache = project / "cache",
+            .world = GLT::application::start_world(description.as_str(), project / "content"),
+            .renderer = GLT::application::project_renderer(opts.renderer),
+            .graphics = GLT::application::project_graphics(GLT::application::project_renderer(opts.renderer).as_str()),
+        };
+
+        state.services = std::some(GLT::game::services::make(state.info.content.clone()));
+        GLT::plugin_manager::enter_phase(GLT::api::phase::earliest_possible, mut GLT::application::lifecycle_context());
+
+        mut std::log::session log = match (GLT::util::init_default_logger(project.clone(),
+            std::filesystem::path::relative("log"), opts.log_level)) {
+            std::ok(started) => move started,
+            std::error(code) => return std::error(code),
+        };
+
+        // the log as events, for consoles
+        log.add(GLT::util::event_sink::make(state.router.poster()), std::log::sink_options{});
+
+        state.log = std::some(move log);
+
+        // main and the dedicated threads have a core each; the pool gets the rest (at least one)
+        usize cores = std::thread::available_parallelism();
+        usize taken = 1 + dedicated_threads;
+        usize worker_count = if (cores > taken + 1) { cores - taken } else { 1 };
+        state.pool = std::some(std::thread_pool::make(std::thread_pool::options{
+            .threads = worker_count,
+            .name = "worker"
+        }));
+        std::log::debug(f"[{cores}] cores: [{worker_count}] workers, [{dedicated_threads}] dedicated threads and main");
+
+        // the main window comes before the plugins, so a renderer finds it when it is activated
+        state.windows = std::some(GLT::platform::window_system::make(mut state.router, !opts.headless));
+        if (!opts.headless) {
+            state.main_window = match (GLT::application::windows().open(GLT::platform::window_attributes{
+                .title = state.info.name.clone(),
+                .close_on_request = false,
+            }, 0)) {
+                std::ok(handle) => handle,
+                std::error(reason) => {
+                    std::log::error(f"the main window couldn't be opened [{reason}]");
+                    GLT::application::tear_down();
                     return std::error(std::exit_code::failure);
                 },
             };
-            if (std::filesystem::is_directory(file)) {
-                std::filesystem::path inside = file / "project.edp";
-                _ = std::stderr().write(std::format(f"[{file.as_str()}] is a folder: give the project.edp in it ([{inside.as_str()}])\n").as_str());
-                return std::error(std::exit_code::failure);
-            }
-            if (!file.as_str().ends_with(".edp") || !std::filesystem::exists(file)) {
-                _ = std::stderr().write(std::format(f"[{file.as_str()}] is not a project.edp that exists\n").as_str());
-                return std::error(std::exit_code::failure);
-            }
-            std::filesystem::absolute_path project = cast<std::filesystem::absolute_path>(file.parent());
+        }
 
-            // the plugins: those the project names (project.edp's `plugins`), one per target (picked automatically when
-            // it names none) and what they depend on; the engine leaves the others alone
-            std::string description = std::filesystem::read_text(file).value_or(std::string{});
-            mut std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
-            mut std::darray<std::string> named = GLT::catalog::split_names(
-                GLT::catalog::project_value(description.as_str(), "plugins").value_or(std::string{}).as_str());
+        state.settings = move opts;
 
-            // the project's own plugins (its game code, built from <project>/code into <project>/build/plugin): always
-            // run, and in place of an engine plugin of the same name
-            std::filesystem::path own = project / "build" / "plugin";
-            if (std::filesystem::is_directory(own)) {
-                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(own)) {
-                    match (GLT::catalog::find(found.as_span(), entry.name.as_str())) {
-                        std::some(at) => {
-                            std::log::info(f"plugins: the project's [{entry.name.as_str()}] replaces the engine's");
-                            found.remove(at);
-                        },
-                        std::none => {},
-                    }
-                    bool listed = named.any([&entry](std::string& n) { return n.as_str() == entry.name.as_str(); });
-                    if (!listed) { named.push(entry.name.clone()); }
-                    found.push(entry.clone());
-                }
-            }
-            // a renderer named on the command line is the project's renderer this run (named first: it wins its target)
-            match (opts.renderer) {
-                std::some(r) => { if (!r.is_empty() && r.as_str() != "none") { named.insert(0, r.clone()); } },
-                std::none => {},
-            }
-            mut GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
-            for (std::string& note : chosen.notes) { std::log::info(f"plugins: {note.as_str()}"); }
-            // a project plugin built for another engine build may read the engine's types with another layout: with
-            // the editor it waits for the editor's build of it (then it is added), without it runs with a warning
-            bool editing = chosen.plugins.any([](std::string& n) { return n.as_str() == "editor"; });
-            if (std::filesystem::is_directory(own)) {
-                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(own)) {
-                    if (GLT::catalog::built_for_this_engine(entry.path)) { continue; }
-                    if (!editing) {
-                        std::log::warn(f"plugin [{entry.name.as_str()}] was built for another engine build: build it again (edaxc build) if it misbehaves");
-                        continue;
-                    }
-                    mut usize at = usize::max;
-                    for (usize k : 0..chosen.plugins.length()) { if (chosen.plugins[k].as_str() == entry.name.as_str()) { at = k; } }
-                    if (at != usize::max) {
-                        std::log::info(f"plugin [{entry.name.as_str()}] was built for another engine build: it loads after the editor built it again");
-                        chosen.plugins.remove(at);
-                    }
-                }
-            }
-            GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());
-
-            // the application claims the requests addressed to it; plugins post them
-            mut std::event::router events = std::event::router::make();
-            std::event::inbox<GLT::api::quit_requested> quits =
-                events.claim<GLT::api::quit_requested>(std::event::inbox_options{})
-                .expect("the application claims quit_requested first");
-
-            std::event::inbox<GLT::api::renderer_switch_requested> switches =
-                events.claim<GLT::api::renderer_switch_requested>(std::event::inbox_options{})
-                .expect("the application claims renderer_switch_requested first");
-
-            std::event::inbox<GLT::api::view_requested> view_adds =
-                events.claim<GLT::api::view_requested>(std::event::inbox_options{})
-                .expect("the application claims view_requested first");
-
-            std::event::inbox<GLT::api::view_session_changed> view_moves =
-                events.claim<GLT::api::view_session_changed>(std::event::inbox_options{})
-                .expect("the application claims view_session_changed first");
-
-            std::event::inbox<GLT::api::view_released> view_ends =
-                events.claim<GLT::api::view_released>(std::event::inbox_options{})
-                .expect("the application claims view_released first");
-
-            std::event::inbox<GLT::api::plugin_reload_requested> reloads =
-                events.claim<GLT::api::plugin_reload_requested>(std::event::inbox_options{})
-                .expect("the application claims plugin_reload_requested first");
-
-            // the sessions (the primary one now, its world ready for the plugins) and what they share
-            mut GLT::game::session_manager sessions = GLT::game::session_manager::make();
-            GLT::api::project_info info = GLT::api::project_info{
-                .name = GLT::application::project_name(description.as_str(), file),
-                .root = project.clone(),
-                .file = file.clone(),
-                .content = project / "content",
-                .cache = project / "cache",
-                .world = GLT::application::start_world(description.as_str(), project / "content"),
-                .renderer = GLT::application::project_renderer(opts.renderer),
-                .graphics = GLT::application::project_graphics(GLT::application::project_renderer(opts.renderer).as_str()),
-            };
-
-            mut GLT::game::services services = GLT::game::services::make(info.content.clone());
-            GLT::application::enter_phase_with(GLT::api::phase::earliest_possible, info, mut events, mut sessions,
-                mut services, GLT::platform::window_handle{});
-
-            mut std::log::session log = match (GLT::util::init_default_logger(project.clone(),
-                std::filesystem::path::relative("log"), opts.log_level)) {
-                std::ok(started) => move started,
-                std::error(code) => return std::error(code),
-            };
-
-            // the log as events, for consoles
-            log.add(GLT::util::event_sink::make(events.poster()), std::log::sink_options{});
-
-            // main and the dedicated threads have a core each; the pool gets the rest (at least one)
-            usize cores = std::thread::available_parallelism();
-            usize taken = 1 + dedicated_threads;
-            usize worker_count = if (cores > taken + 1) { cores - taken } else { 1 };
-            std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{
-                .threads = worker_count,
-                .name = "worker"
-            });
-            std::log::debug(f"[{cores}] cores: [{worker_count}] workers, [{dedicated_threads}] dedicated threads and main");
-
-            // the main window comes before the plugins, so a renderer finds it when it is activated
-            mut GLT::platform::window_system windows = GLT::platform::window_system::make(mut events, !opts.headless);
-            mut GLT::platform::window_handle main_window = default;
-            if (!opts.headless) {
-                main_window = match (windows.open(GLT::platform::window_attributes{
-                    .title = info.name.clone(),
-                    .close_on_request = false,
-                }, 0)) {
-                    std::ok(handle) => handle,
-                    std::error(e) => {
-                        std::log::error(f"the main window couldn't be opened [{e}]");
-                        return std::error(std::exit_code::failure);
-                    },
+        // the renderer: what a plugin asked for while the engine started (a tool that draws the window itself asks
+        // for none), else the one on the command line, else the renderer plugin with the highest priority
+        state.router.deliver();
+        {
+            mut GLT::api::lifecycle_context context = GLT::application::lifecycle_context();
+            u32 asked = GLT::application::renderer().handle_requests(mut context, mut GLT::application::windows());
+            if (asked == 0 && !state.settings.headless) {
+                std::string wanted = match (state.settings.renderer) {
+                    std::some(name) => if (name.as_str() == "none") { std::string{} } else { name.clone() },
+                    std::none => GLT::application::preferred_renderer(),
                 };
+                if (!wanted.is_empty())
+                    GLT::application::renderer().switch_to(wanted.as_str(), mut context, mut GLT::application::windows(), std::none);
             }
-
-            mut GLT::application app = GLT::application{
-                .log = move log,
-                .settings = move opts,
-                .info = move info,
-                .router = move events,
-                .quits = move quits,
-                .switches = move switches,
-                .view_adds = move view_adds,
-                .view_moves = move view_moves,
-                .view_ends = move view_ends,
-                .reloads = move reloads,
-                .pool = move pool,
-                .sessions = move sessions,
-                .services = move services,
-                .windows = move windows,
-                .main_window = main_window,
-                .renders = GLT::render_system::make(),
-            };
-
-            // the renderer: one a plugin asked for while the engine started (a tool that draws the window itself), else
-            // the one on the command line, else the renderer plugin with the highest priority; none without a window
-            app.router.deliver();
-            mut std::option<std::string> requested = std::none;
-            while (app.switches.next() is std::some(request)) { requested = std::some(request.name.clone()); }
-            if (!app.settings.headless) {
-                std::string wanted = match (requested) {
-                    std::some(name) => {
-                        if (name.is_empty()) { std::log::info("no window renderer: a plugin draws the window (the editor)"); }
-                        else { std::log::info(f"renderer [{name.as_str()}] asked for by a plugin while the engine started"); }
-                        name.clone()
-                    },
-                    std::none => match (app.settings.renderer) {
-                        std::some(name) => if (name.as_str() == "none") { std::string{} } else { name.clone() },
-                        std::none => GLT::application::preferred_renderer(),
-                    },
-                };
-                if (!wanted.is_empty()) { app.switch_renderer(wanted.as_str(), std::none); }
-            }
-
-            app.enter_plugin_phase(GLT::api::phase::application_init);
-
-            mut u64 active = 0;
-            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
-                if (plugin.users > 0) { active += 1; }
-            }
-
-            // delivered at the start of the first pass
-            app.router.post(GLT::api::application_ready{ .plugins = active });
-            std::log::trace("application made");
-            return std::ok(move app);
         }
 
+        GLT::plugin_manager::enter_phase(GLT::api::phase::application_init, mut GLT::application::lifecycle_context());
 
-        ~application() {
-
-            std::log::trace("application shutting down");
-            // procedural mesh builds still running end first: their code (the game's) goes with the plugins
-            GLT::procmesh::finish_variant_builds(mut services.mesh_variants);
-            {   // the renderer goes before the plugins whose scene it draws, and before the window
-                mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
-                    .project = info,
-                    .events = router,
-                    .sessions = sessions,
-                    .services = services,
-                    .main_window = main_window
-                };
-                renders.shutdown(mut ctx);
-            }
-            enter_plugin_phase(GLT::api::phase::application_shutdown);
-
-            inbox.close();
-            pump_main_thread();                                         // work posted while the plugins shut down
-            std::log::info("application shut down");
-            enter_plugin_phase(GLT::api::phase::final_cleanup);
+        mut u64 active = 0;
+        for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
+            if (plugin.users > 0)
+                active += 1;
         }
 
-
-        void run() mut {
-
-            enter_plugin_phase(GLT::api::phase::pre_application_run);
-            fps_limiter = std::time::loop_repeat_limiter::every(fps_limiter.interval());    // the first pass starts now
-            std::log::trace("loop started");
-
-            while (!quit) {
-
-                {
-                    std::trace::zone traced = std::trace::begin("events");
-                    windows.poll_events();                         // window events and requests, posted for this pass
-                    if (!settings.headless && windows.should_close(main_window)) { request_quit(); }
-                    router.deliver();                          // everything posted since the last pass
-                    handle_requests();
-                    pump_main_thread();
-                    services.update_assets();                      // reloads assets changed on disk
-                }
-                {
-                    std::trace::zone traced = std::trace::begin("sessions starting and ending");
-                    end_and_start_sessions();
-                }
-                {
-                    std::trace::zone traced = std::trace::begin("update plugins");
-                    mut GLT::api::update_context ctx = GLT::api::update_context{
-                        .delta_time = get_delta_time(),
-                        .frame = passes,
-                        .project = info,
-                        .events = router,
-                        .sessions = sessions,
-                        .services = services,
-                        .workers = pool,
-                        .main_window = main_window,
-                        .windows = windows,
-                    };
-                    GLT::plugin_manager::update_plugins(mut ctx);
-                }
-                {
-                    std::trace::zone traced = std::trace::begin("update sessions");
-                    for (GLT::game::session_id id : sessions.ids()) { update_session(id); }
-                }
-
-                // the render thread draws this pass while the next one runs; the world's changes are seen once
-                if (!settings.headless) {
-                    std::trace::zone traced = std::trace::begin("hand to renderer");
-                    GLT::game::session_id shown = sessions.shown();
-                    renders.frame(mut sessions, shown, mut services, passes, get_delta_time(), windows.framebuffer_size(main_window));
-                }
-                {
-                    std::trace::zone traced = std::trace::begin("world update");
-                    for (GLT::game::session_id id : sessions.ids()) {
-                        match (sessions.find_mut(id)) {
-                            std::some(s) => {
-                                if (s.world.has_resource<GLT::input::players>()) {
-                                    s.world.resource_mut<GLT::input::players>().clear_input();
-                                }
-                                if (s.world.has_resource<GLT::game::session_clock>()) {
-                                    s.world.resource_mut<GLT::game::session_clock>().step = false;
-                                }
-                                s.world.update();
-                            },
-                            std::none => {},
-                        }
-                    }
-                }
-
-                passes += 1;
-                if (settings.frames != 0 && passes >= settings.frames) { request_quit(); }
-                // the passes that let plugins finish (application_closing), then the end
-                if (closing) {
-                    closing_passes += 1;
-                    if (closing_passes > 2) { quit = true; }
-                }
-
-                {
-                    std::trace::zone traced = std::trace::begin("wait for next pass");
-                    fps_limiter.limit();
-                }
-                std::trace::frame();
-            }
-
-            pump_main_thread();                                    // what was posted during the last pass
-            std::log::trace(f"loop ended after [{passes}] passes, [{fps_limiter.total()}]");
-            enter_plugin_phase(GLT::api::phase::post_application_run);
-        }
-
-
-        void request_quit() mut {
-
-            if (closing) { return; }
-            std::log::debug(f"quit requested in pass [{passes}]");
-            closing = true;
-            closing_passes = 0;
-            _ = router.poster().post(GLT::api::application_closing{ .reason = std::string::from("quit") });
-        }
-
-
-        void set_target_fps(f32 fps) mut {
-
-            std::log::validate(fps > 0.0, f"set_target_fps: [{fps}] passes per second is not possible") else { return; }
-            fps_limiter.set_rate(cast<f64>(fps));
-            std::log::trace(f"target: [{fps}] passes per second");
-        }
-
-
-        bool switch_renderer(std::str name, std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
-
-            if (settings.headless) {
-                std::log::warn(f"no renderer without a window: [{name}] isn't used");
-                return false;
-            }
-            std::windowing::native_handle native = match (windows.native(main_window)) {
-                std::some(handle) => handle,
-                std::none => {
-                    std::log::error(f"the main window is closed: the renderer [{name}] has nothing to draw into");
-                    return false;
-                },
-            };
-            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
-                .project = info,
-                .events = router,
-                .sessions = sessions,
-                .services = services,
-                .main_window = main_window
-            };
-            return renders.use(name, mut ctx, native, windows.framebuffer_size(main_window), move offscreen);
-        }
-
-
-        std::thread_pool& get_workers() { return pool; }
-
-
-        std::channel_sender<GLT::job> get_main_thread() { return inbox.sender(); }
-
-
-        GLT::api::project_info& get_project() { return info; }
-
-
-        mut std::event::router& get_events() mut { return router; }
-
-
-        mut GLT::game::session_manager& get_sessions() mut { return sessions; }
-
-
-        mut GLT::game::services& get_services() mut { return services; }
-
-
-        std::str get_renderer() { return renders.get_active(); }
-
-
-        f32 get_delta_time() { return cast::round<f32>(fps_limiter.delta().as_seconds_f64()); }
-
-
-        f64 get_total_time() { return fps_limiter.total().as_seconds_f64(); }
-
-
-        u64 get_frame() { return passes; }
-
-
-        mut GLT::platform::window_system& get_windows() mut { return windows; }
-
-
-        GLT::platform::window_handle get_main_window() { return main_window; }
-
-
-        std::log::session                                   log;                // declared first: destroyed last
-        GLT::options                                        settings = default;
-        GLT::api::project_info                              info = default;
-        std::event::router                                  router = std::event::router::make();
-        std::event::inbox<GLT::api::quit_requested>         quits;              // claimed in make(): requests are ours
-        std::event::inbox<GLT::api::renderer_switch_requested>  switches;
-        std::event::inbox<GLT::api::view_requested>         view_adds;
-        std::event::inbox<GLT::api::view_session_changed>   view_moves;
-        std::event::inbox<GLT::api::view_released>          view_ends;
-        std::event::inbox<GLT::api::plugin_reload_requested> reloads;
-        std::channel<GLT::job>                              inbox = std::channel<GLT::job>::unbounded();
-        std::thread_pool                                    pool;
-        GLT::game::session_manager                          sessions;           // destroyed after the plugins that use them
-        GLT::game::services                                 services;
-        GLT::platform::window_system                        windows;            // closed before the pool and the router
-        GLT::platform::window_handle                        main_window = default;
-        GLT::render_system                                  renders;            // destroyed first: its thread draws into the window
-        std::time::loop_repeat_limiter                      fps_limiter = std::time::loop_repeat_limiter::per_second(60.0);
-        u64                                                 passes = 0;
-        bool                                                quit = false;
-        bool                                                closing = false;    // application_closing posted: quit soon
-        u32                                                 closing_passes = 0;
-
-
-        // Enters a phase of the plugin manager: plugins are activated and deactivated with the project and the router
-        void enter_plugin_phase(GLT::api::phase phase) mut {
-
-            GLT::application::enter_phase_with(phase, info, mut router, mut sessions, mut services, main_window);
-        }
-
-
-        // Enters a phase with the parts of the application that exist already (make() calls the early phases before the
-        // application is put together)
-        static void enter_phase_with(GLT::api::phase phase, GLT::api::project_info& project,
-            mut std::event::router& events, mut GLT::game::session_manager& sessions,
-            mut GLT::game::services& services, GLT::platform::window_handle window) {
-
-            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
-                .project = project,
-                .events = events,
-                .sessions = sessions,
-                .services = services,
-                .main_window = window
-            };
-            GLT::plugin_manager::enter_phase(phase, mut ctx);
-        }
-
-
-        // The renderer plugin with the highest priority (GLT::api::renderer_info), the first found of equals; "" when
-        // there is none
-        static std::string preferred_renderer() {
-
-            mut std::string best = std::string{};
-            mut i32 best_priority = 0;
-            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
-                if (!plugin.renderer) { continue; }
-                if (best.is_empty() || plugin.renderer_priority > best_priority) {
-                    best = plugin.name.clone();
-                    best_priority = plugin.renderer_priority;
-                }
-            }
-            return best;
-        }
-
-
-        // The `name` of the project.edp whose text is `description`, else the name of its folder
-        static std::string project_name(std::str description, std::filesystem::path& file) {
-
-            std::string named = GLT::catalog::project_value(description, "name").value_or(std::string{});
-            if (!named.is_empty()) { return named; }
-            return std::string::from(file.parent().file_name());
-        }
-
-
-        // The world file the project starts with: project.edp's `world`, relative to `content`; empty when it names none
-        static std::filesystem::path start_world(std::str description, std::filesystem::path content) {
-
-            std::string named = GLT::catalog::project_value(description, "world").value_or(std::string{});
-            if (named.is_empty()) { return std::filesystem::path{}; }
-            return content / named.as_str();
-        }
-
-
-        // The renderer `--renderer` names ("" for "none"), else the preferred one
-        static std::string project_renderer(std::option<std::string>& chosen) {
-
-            return match (chosen) {
-                std::some(given) => if (given.as_str() == "none") { std::string{} } else { given.clone() },
-                std::none => GLT::application::preferred_renderer(),
-            };
-        }
-
-
-        // The graphics API of the renderer plugin `name`; none when there is no such renderer
-        static std::option<std::graphics::api_name> project_graphics(std::str name) {
-
-            for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
-                if (plugin.renderer && plugin.name.as_str() == name) { return std::some(plugin.renderer_graphics); }
-            }
-            return std::none;
-        }
-
-
-        // The requests addressed to the application that the last delivery brought
-        void handle_requests() mut {
-
-            while (quits.next() is std::some(request)) {
-                std::log::info(f"quit requested [{request.reason.as_str()}]");
-                request_quit();
-            }
-            while (switches.next() is std::some(request)) {
-                std::string name = request.name.clone();
-                std::log::info(f"renderer switch requested [{name.as_str()}]");
-                switch_renderer(name.as_str(), request.offscreen.clone());
-            }
-            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
-                .project = info,
-                .events = router,
-                .sessions = sessions,
-                .services = services,
-                .main_window = main_window
-            };
-            // hot reloads (a renderer is switched, not reloaded: its device and swapchain would go with it)
-            while (reloads.next() is std::some(request)) {
-                std::string name = request.name.clone();
-                mut bool drawing = false;
-                for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
-                    if (plugin.name.as_str() == name.as_str() && plugin.renderer) { drawing = true; }
-                }
-                if (drawing) {
-                    std::log::warn(f"plugin [{name.as_str()}] is a renderer: switch renderers instead of reloading it");
-                    continue;
-                }
-                std::log::info(f"plugin reload requested [{name.as_str()}]");
-                mut bool known = false;
-                for (GLT::plugin_manager::known_plugin& plugin : GLT::plugin_manager::plugins()) {
-                    if (plugin.name.as_str() == name.as_str()) { known = true; }
-                }
-                if (known) {
-                    _ = GLT::plugin_manager::reload_plugin(name.as_str(), mut ctx);
-                    continue;
-                }
-                // built for the first time since the start: the project's own plugins are looked at again
-                mut bool added = false;
-                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(info.root / "build" / "plugin")) {
-                    if (entry.name.as_str() == name.as_str()) { added = GLT::plugin_manager::add_plugin(entry, mut ctx); }
-                }
-                if (!added) { std::log::error(f"plugin [{name.as_str()}] can't be loaded: it isn't in the project's build/plugin"); }
-            }
-            if (settings.headless) { return; }
-            while (view_ends.next() is std::some(request)) { renders.remove_view(request.id, mut ctx); }
-            while (view_moves.next() is std::some(request)) { renders.set_view_session(request.id, request.session); }
-            while (view_adds.next() is std::some(request)) {
-                match (request.target) {
-                    std::some(t) => { renders.add_view(request.id, request.session, t.clone(), mut ctx); },
+        // delivered at the start of the first pass
+        state.router.post(GLT::api::application_ready{ .plugins = active });
+        std::log::trace("application made");
+        return std::ok();
+    }
+
+
+    void run() {
+
+        GLT::plugin_manager::enter_phase(GLT::api::phase::pre_application_run, mut GLT::application::lifecycle_context());
+        match (GLT::plugin_manager::get<GLT::api::game_loop>()) {
+            std::some(found) => {
+                mut GLT::plugin_manager::lent_plugin lent = move found;
+                std::log::info(f"game loop [{lent.name()}] runs the passes");
+                match (cast::dynamic<mut GLT::api::game_loop&>(mut lent.object())) {
+                    std::some(game_loop) => game_loop.run(),
                     std::none => {},
                 }
-            }
+            },
+            std::none => std::log::error("no game loop: nothing runs. The engine's plugin folder needs a plugin of the target 'game_loop' (plugin/game_loop builds one)"),
         }
+        GLT::application::run_main_thread_jobs();                  // what was posted during the last pass
+        std::log::trace(f"loop ended after [{state.passes}] passes, [{state.total}] seconds");
+        GLT::plugin_manager::enter_phase(GLT::api::phase::post_application_run, mut GLT::application::lifecycle_context());
+    }
 
 
-        // Ends the sessions asked to end and starts the new ones (their plugins' hooks)
-        void end_and_start_sessions() mut {
+    void stop() {
 
-            mut GLT::api::lifecycle_context ctx = GLT::api::lifecycle_context{
-                .project = info,
-                .events = router,
-                .sessions = sessions,
-                .services = services,
-                .main_window = main_window
-            };
-            for (GLT::game::session_id id : ctx.sessions.waiting_to_end()) {
-                GLT::plugin_manager::end_session(id, mut ctx);
-            }
-            for (GLT::game::session_id id : ctx.sessions.waiting_to_start()) {
-                GLT::plugin_manager::start_session(id, mut ctx);
-            }
+        std::log::trace("application shutting down");
+        // procedural mesh builds still running end first: their code (the game's) goes with the plugins
+        GLT::procmesh::finish_variant_builds(mut GLT::application::services().mesh_variants);
+        // the renderer goes before the plugins whose scene it draws, and before the window
+        GLT::application::renderer().shutdown(mut GLT::application::lifecycle_context());
+        GLT::plugin_manager::enter_phase(GLT::api::phase::application_shutdown, mut GLT::application::lifecycle_context());
+
+        state.inbox.close();
+        GLT::application::run_main_thread_jobs();                   // work posted while the plugins shut down
+        std::log::info("application shut down");
+        GLT::plugin_manager::enter_phase(GLT::api::phase::final_cleanup, mut GLT::application::lifecycle_context());
+        GLT::application::tear_down();
+    }
+
+
+    void handle_requests() {
+
+        if (!state.settings.headless && GLT::application::windows().should_close(state.main_window)) { request_quit(); }
+        match (mut state.quits) {
+            std::some(requests) => {
+                while (requests.next() is std::some(request)) {
+                    std::log::info(f"quit requested [{request.reason.as_str()}]");
+                    request_quit();
+                }
+            },
+            std::none => {},
         }
+        GLT::application::renderer().handle_requests(mut GLT::application::lifecycle_context(), mut GLT::application::windows());
+        GLT::plugin_manager::handle_requests(mut GLT::application::lifecycle_context());
+    }
 
 
-        // One pass of session `id`: its clock, the main window's input when it has the focus, its router, its players'
-        // actions, its spectators, its plugins' on_session_update and the geometries of its meshes
-        void update_session(GLT::game::session_id id) mut {
+    void run_main_thread_jobs() {
 
-            f32 seconds = get_delta_time();
-            bool has_input = match (sessions.focused()) {
-                std::some(f) => f == id && !settings.headless,
-                std::none => false,
-            };
-            GLT::platform::window_handle from = sessions.input_window().value_or(main_window);
-            bool usable = windows.is_valid(from);
-            GLT::input::frame_input input = if (has_input && usable) { GLT::input::frame_input::of(windows.input(from)) }
-                else { GLT::input::frame_input{} };
-            match (sessions.find_mut(id)) {
-                std::some(s) => {
-                    if (!s.started) { return; }
-                    {
-                        mut GLT::game::session_clock& clock = s.world.resource_mut<GLT::game::session_clock>();
-                        clock.real_delta = seconds;
-                        clock.delta = if (clock.running()) { seconds * clock.scale } else { 0.0 };
-                        if (clock.running()) {
-                            clock.elapsed += cast<f64>(clock.delta);
-                            clock.passes += 1;
-                        }
-                    }
-                    s.world.resource_mut<GLT::input::players>().feed(0, input);
-                    s.events.deliver();
-                    if (s.spectate_by_default) { GLT::game::possess_default(mut s.world, 0); }
-                    services.input.evaluate(mut s.world, seconds);
-                    // spectators fly also while the session doesn't simulate (an editor's camera)
-                    GLT::game::move_spectators(mut s.world, seconds);
-                },
-                std::none => return,
-            }
-            {
-                mut GLT::api::update_context ctx = GLT::api::update_context{
-                    .delta_time = seconds,
-                    .frame = passes,
-                    .project = info,
-                    .events = router,
-                    .sessions = sessions,
-                    .services = services,
-                    .workers = pool,
-                    .main_window = main_window,
-                    .windows = windows,
-                };
-                GLT::plugin_manager::update_session(id, mut ctx);
-            }
-            match (sessions.find_mut(id)) {
-                std::some(s) => {
-                    // the game's scripts, after the plugins' pass (physics stepped, contacts posted)
-                    GLT::game::session_clock clock = s.world.resource<GLT::game::session_clock>();
-                    // the animators' clips into the poses, so the scripts see this pass's pose and can change it
-                    GLT::animation::sample_animations(mut s.world, mut services.assets, services.asset_changes.as_span(), pool,
-                        clock.delta, clock.running());
-                    GLT::animation::play_graphs(mut s.world, mut services.assets, services.asset_changes.as_span(), pool,
-                        clock.delta, clock.running());
-                    GLT::script::run(mut s.world, mut s.events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
-                    // the script graphs of entities, after the code scripts
-                    GLT::script::share_components(mut s.world, services.inspectors);
-                    GLT::script::run_script_graphs(mut s.world, services.assets.root().clone(), services.scripts, clock.delta, clock.running());
-                    GLT::script::post_graph_sounds(mut s.world, mut s.events);
-                    // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
-                    // children that follow their parents placed, booms too
-                    GLT::prefab::update_instances(mut s.world, mut services.assets, services.asset_changes.as_span());
-                    // entities with a procedural mesh: their variants built, the finished ones shown (before the hierarchy
-                    // places the children hanging at their sockets)
-                    GLT::procmesh::update_procedural_meshes(mut s.world, mut services.generators, mut services.assets,
-                        services.mesh_processing.clone(), mut services.mesh_variants,
-                        (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
-                    GLT::render::update_hierarchy(mut s.world, clock.delta, !clock.running());
-                    // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
-                    GLT::animation::solve_ik(mut s.world, pool, if (clock.running()) { clock.delta } else { 0.0 });
-                    GLT::animation::finish_poses(mut s.world, mut services.assets, services.asset_changes.as_span(), pool);
-                    // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
-                    GLT::render::update_particles(mut s.world, clock.delta, seconds, clock.running());
-                    std::trace::zone traced = std::trace::begin("sync meshes");
-                    // entities that name a mesh get its geometry (all of them in the session's first pass, those of a
-                    // reloaded mesh again)
-                    GLT::render::sync_meshes(mut s.world, mut services.assets, s.passes == 0, services.asset_changes.as_span());
-                    s.passes += 1;
-                },
-                std::none => {},
-            }
-        }
+        std::channel_receiver<std::thread::job> input = state.inbox.receiver();
+        while (input.try_receive() is std::ok(work))
+            work();
+    }
 
 
-        // Runs what other threads posted to the main thread, without waiting for more
-        void pump_main_thread() mut {
+    void finish_pass(f32 delta_seconds, f64 total_seconds) {
 
-            std::channel_receiver<GLT::job> input = inbox.receiver();
-            while (input.try_receive() is std::ok(work)) { work(); }
+        state.delta = delta_seconds;
+        state.total = total_seconds;
+        state.passes += 1;
+        if (state.settings.frames != 0 && state.passes >= state.settings.frames) { request_quit(); }
+        // the passes that let plugins finish (application_closing), then the end
+        if (state.closing) {
+            state.closing_passes += 1;
+            if (state.closing_passes > 2) { state.quit = true; }
         }
     }
 
-    // CLASS PUBLIC ====================================================================================================
 
-    // CLASS PROTECTED =================================================================================================
+    bool keeps_running() { return !state.quit; }
 
-    // CLASS PRIVATE ===================================================================================================
+
+    void request_quit() {
+
+        if (state.closing) { return; }
+        std::log::debug(f"quit requested in pass [{state.passes}]");
+        state.closing = true;
+        state.closing_passes = 0;
+        _ = state.router.poster().post(GLT::api::application_closing{ .reason = std::string::from("quit") });
+    }
+
+
+    GLT::api::lifecycle_context lifecycle_context() {
+
+        return GLT::api::lifecycle_context{
+            .project = state.info,
+            .events = state.router,
+            .sessions = state.sessions,
+            .services = GLT::application::services(),
+            .main_window = state.main_window
+        };
+    }
+
+
+    GLT::api::update_context update_context(std::timing::lane_timer timing) {
+
+        return GLT::api::update_context{
+            .delta_time = state.delta,
+            .frame = state.passes,
+            .project = state.info,
+            .events = state.router,
+            .sessions = state.sessions,
+            .services = GLT::application::services(),
+            .workers = GLT::application::workers(),
+            .main_window = state.main_window,
+            .windows = GLT::application::windows(),
+            .timing = move timing,
+        };
+    }
+
+
+    mut GLT::render_system& renderer() {
+
+        match (mut state.renders) {
+            std::some(render_system) => return render_system,
+            std::none => std::panic("the engine isn't started"),
+        }
+    }
+
+
+    mut GLT::game::services& services() {
+
+        match (mut state.services) {
+            std::some(services) => return services,
+            std::none => std::panic("the engine isn't started"),
+        }
+    }
+
+
+    mut GLT::platform::window_system& windows() {
+
+        match (mut state.windows) {
+            std::some(window_system) => return window_system,
+            std::none => std::panic("the engine isn't started"),
+        }
+    }
+
+
+    std::thread_pool& workers() {
+
+        match (state.pool) {
+            std::some(pool) => return pool,
+            std::none => std::panic("the engine isn't started"),
+        }
+    }
+
+
+    GLT::api::project_info& project() { return state.info; }
+
+
+    mut std::event::router& events() { return state.router; }
+
+
+    mut GLT::game::session_manager& sessions() { return state.sessions; }
+
+
+    GLT::platform::window_handle main_window() { return state.main_window; }
+
+
+    std::channel_sender<std::thread::job> main_thread() { return state.inbox.sender(); }
+
+
+    std::string active_renderer() { return std::string::from(GLT::application::renderer().get_active()); }
+
+
+    f32 delta_time() { return state.delta; }
+
+
+    f64 total_time() { return state.total; }
+
+
+    u64 frame() { return state.passes; }
+
+    // CLASS IMPLEMENTATION =================================================================================================
+
+    // CLASS PUBLIC =========================================================================================================
+
+    // CLASS PROTECTED ======================================================================================================
+
+    // CLASS PRIVATE ========================================================================================================
 
 }

@@ -148,14 +148,6 @@ namespace GLT::graph {
     }
 
 
-    // Where a file couldn't be read: its line (from 1) and why
-    struct problem {
-
-        u32                                         line = 0;
-        std::string                                 message = default;
-    }
-
-
     // A whole graph
     struct document {
 
@@ -227,24 +219,12 @@ namespace GLT::graph {
     // FUNCTION DECLARATION ============================================================================================
 
     // Reads a graph file (any kind: its blocks are kept by name), or says the line that doesn't read
-    std::result<GLT::graph::document, GLT::graph::problem> read_document(std::str text);
+    std::result<GLT::graph::document, std::text::problem> read_document(std::str text);
 
     // The file of `doc`: the header, its blocks, parameters, variables, nodes, steps, links and comments, in that order
     // (read_document reads it back the same)
     std::string write_document(GLT::graph::document& doc);
 
-    // ---- helpers for the file's texts (kinds reading their own blocks use them too) ----
-
-    // `text` without a // comment at its end (outside quotes)
-    std::str uncommented(std::str text);
-    // A text in quotes, with \", \\ and \n, and read back (a text without quotes as it is)
-    std::string quoted(std::str text);
-    std::string unquoted(std::str text);
-    // A colour as #RRGGBBAA, and read back (#RRGGBB too)
-    std::string color_text(std::math::color c);
-    std::option<std::math::color> read_color(std::str text);
-    // The words of a line: a parenthesis and a quoted text are one word each
-    std::darray<std::string> words_of(std::str line);
 
     // TEMPLATE DECLARATION ============================================================================================
 

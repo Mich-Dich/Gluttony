@@ -172,13 +172,6 @@ namespace GLT::input {
     }
 
 
-    // Where an input file went wrong
-    struct input_problem {
-
-        u32                                         line = 0;
-        std::string                                 message = default;
-    }
-
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -208,12 +201,12 @@ namespace GLT::input {
     std::darray<GLT::input::source> all_sources();
 
     // An input action file read, and written
-    std::result<GLT::input::input_action, GLT::input::input_problem> parse_action(std::str text);
+    std::result<GLT::input::input_action, std::text::problem> parse_action(std::str text);
 
     std::string write_action(GLT::input::input_action& action);
 
     // A mapping context file read, and written
-    std::result<GLT::input::mapping_context, GLT::input::input_problem> parse_mapping(std::str text);
+    std::result<GLT::input::mapping_context, std::text::problem> parse_mapping(std::str text);
 
     std::string write_mapping(GLT::input::mapping_context& context);
 

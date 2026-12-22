@@ -13,6 +13,7 @@ namespace build {
             .modules = "src"
         });
         graph.import_modules(editor, core, "engine");
+        graph.link(editor, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
         std::trace::add_options(mut graph, editor);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // its pictures (asset/image) go next to editor.so, as `editor/image`, where it reads them

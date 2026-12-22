@@ -20,7 +20,7 @@ The square is centred on the entity, at its height (the water level); the entity
 | Group | Fields |
 |---|---|
 | | `preset`: a ready-made sea (below); picking one sets the waves and the look |
-| Area | `size` (the square's side), `detail` (the cells at the camera, rounded to a power of 2), `resolution` (cells across a ring) |
+| Area | `size` (the square's side), `detail` (the cells at a camera near the water, rounded to a power of 2), `resolution` (how far out the mesh shows the waves: cells across a ring, 128 by default; a wave starts to rise a sixteenth of this many of its lengths from the camera, so 128 shows a 10 m wave from 80 m, 256 from 160 m, for four times the triangles) |
 | Waves | `wind_speed`, `wind_direction`, `fetch` (how far the wind blew over water), `depth` (shallow water slows long waves), `choppiness` (how sharp the crests are), `swell_height` / `swell_length` / `swell_direction` (long rolling waves from far away), `breaking` (how many of the wave groups break, 0: none) and `breaker_height` (how high the breaking waves stand, crest to trough; they are about nine times as long), `speed` (time), `seed` |
 | Look | `water_color` (deep water), `absorption` (light taken per meter, per channel: red first, so shallow water is turquoise), `glow_color` / `glow` (light through crests with the sun behind them), `sky_horizon` / `sky_zenith` (what it reflects), `roughness`, `foam` (how much), `foam_start` (how steep a crest gets before it foams), `foam_size` (the patches' and streaks' size), `caustics` |
 
@@ -51,7 +51,7 @@ water level, the normal and the water's velocity at a world point. `water::sea_o
 ## How it works
 
 **The mesh** (`src/clipmap`): rings of cells around the camera, each ring's cells twice as big as the ring inside it
-(a geometry clipmap, 10 rings of 64 × 64 cells for a 2 km square: 0.25 m cells at the camera, 128 m at the edge). It
+(a geometry clipmap, 9 rings of 128 × 128 cells for a 2 km square: 0.25 m cells at the camera, 64 m at the edge). It
 is made once and never moved; every vertex carries its ring and its corner of its cell, and the material's `vertex()`:
 
 1. puts each ring on its own grid at the camera (snapped to twice its cell size, so nothing swims),
@@ -60,17 +60,29 @@ is made once and never moved; every vertex carries its ring and its corner of it
    (no cracks, no popping),
 4. moves the vertex with the waves, leaving out waves shorter than about four cells there (the normals show them).
 
+The rings grow with the camera's height over the water: all of them by the same power of 2, from the height that is
+half the innermost ring's side (16 m with the defaults), so a camera 80 m up has 1 m cells under it instead of 0.25 m
+ones it can't tell apart, and the triangles it would have spent there are not drawn. Before the rings double, the
+innermost ring's vertices slide onto the grid of twice its cells, so nothing jumps when they do; which waves the mesh
+shows goes by the distance to the camera, its height counted in (`placement_for` in `src/clipmap`, `ring_placement()`
+in the material).
+
 The camera's place comes from the GPU (the contract's `camera_world`), so the detail follows every camera that looks at
 the water: the editor's, the game's, several views at once, with nothing to do on the CPU per frame. One draw call;
-about 160,000 vertices for a 2 km square, a quarter of them collapsed.
+about 590,000 vertices for a 2 km square (160,000 with `resolution` 64), a quarter of them collapsed.
 
 Hardware tessellation would also put detail near the camera, but the renderer has no tessellation stage, its cost
 grows with the screen and its patches still need crack fixing; the rings are cheaper, work with the engine's
 materials as they are, and leave the GPU's tessellator alone.
 
 **The waves** (`src/ocean`): up to 22 Gerstner waves move the surface (3 of the swell, 6 of the breakers, 13 of the
-wind in fixed bands from 200 m down to 1.2 m; 16 of the wind without a swell), 16 ripples (1.2 m down to 5 cm) only
-the normals show. The bands are the same for every wind: a wind sea spectrum (JONSWAP: the
+wind in seven fixed bands from 200 m down to 1.2 m; 16 of the wind in eight bands without a swell), 16 ripples (eight
+bands from 1.2 m down to 5 cm) only the normals show. A band has two waves: its main one runs nearly with the wind, a
+lower one crosses it from the other side (a quarter of the band's energy in the long bands, nearly half in the short
+ones). Crests of one length that all run one way are ruled lines, which no sea has; crossed by a second train they
+are the short crests of a wind sea. The waves under 5 m and the ripples are also read on a sheet that is gently bent
+and creeps (`bend_of()` in the material), so their crests bend, crowd and part instead of making a lattice;
+`water::sample` leaves that out (those waves are a few centimeters high). The bands are the same for every wind: a wind sea spectrum (JONSWAP: the
 wind's speed and fetch) only decides how high each band's wave is, so more wind makes the long waves grow out of the
 calm, it never stretches the whole pattern. They spread around the wind (the short ones more) and are slowed by the
 depth (w² = g k tanh(k d)). Every wave's
@@ -89,8 +101,8 @@ left of it stays behind on the water for a few seconds. A group is split into lo
 `breaking` of them break, picked by the seed), and one side of a lobe goes a little earlier, so the break runs along
 the crest. The three waves are plain waves of the sea, so their height is in `water_height` like any other; the lean
 is counted in too (a boat rides the leaning crest), the lip itself is only drawn. It needs cells a twelfth of the
-wave's length or smaller: about 16 m out for 1.4 m breakers with the default mesh, twice as far with `resolution`
-128.
+wave's length or smaller: about 32 m out for 1.4 m breakers with the default mesh, twice as far with `resolution`
+256.
 
 **The wake** (`src/wake`, `wake()` in the material): the plugin keeps where each boat's bow has been for the last ten
 seconds (a place every second) and the water its propeller threw back (a patch every third of a second, drifting back
@@ -101,10 +113,14 @@ from the patches the wash: ragged white water that heaves. Its height moves the 
 meters; its foam and its slopes are per pixel.
 
 **The surface** (`shader/water.material`): the normal per pixel from the waves and ripples (what is too small to see
-roughens the surface instead). From above: Fresnel reflection of a sky gradient and of the sun (its glitter sharpens
-and blurs with the roughness), crests that glow in `glow_color` where the sun is behind them, and foam where the crests are steep and high: the
+roughens the surface instead); the wind's gusts roughen the water in patches that drift with it, with calmer, glossier
+water between them. From above: reflection of a sky gradient and of the sun (its glitter sharpens
+and blurs with the roughness). How much the water mirrors is taken over the whole pixel: rough water seen low shows
+the faces of its waves, so it mirrors far less than a flat sheet would (Bruneton and Neyret's mean Fresnel), mirrors
+the sky from higher up, and a reflection that runs downwards meets the sea, not the sky. Then crests that glow in `glow_color` where the sun is behind them, and foam where the crests are steep and high: the
 crests' steepness at that pixel (so far crests foam too) eats into a pattern of streaks along the wind with holes in
-it, so foam breaks into patches instead of fading as a whole; detail smaller than a few pixels fades to its average. The foam's
+it, so foam breaks into patches instead of fading as a whole; detail smaller than a few pixels fades to its average.
+A patch has no outline: it thins out to a film of bubbles the water shows through, and thick foam is not one flat white. The foam's
 noise is only worked out where there is foam (most of the sea has none), and the breakers pick their carrier wave by
 comparing, not by an index known only at run time (an array indexed so goes to slow memory on Intel GPUs).
 The material writes its depth first (`depth_write`): only the nearest layer of the water is drawn, so a near crest
@@ -118,7 +134,8 @@ glows; what is behind it the renderer draws.
 **The water** (the renderer, from `GLT::render::water_volumes`): whatever is under the surface is coloured by how much
 water the light went through: on its way down from the sun and the sky (absorbed, red first) and on its way to the
 camera (absorbed, and the water's own colour where it is thick), so a sandbank 1.5 m down is turquoise and the floor
-12 m down is deep blue, and the waves' caustics play on it. Where the view goes down into the water and meets nothing,
+12 m down is deep blue, and the waves' caustics play on it: a fine sharp net just under the surface, wider and
+softer the deeper it is, gone by about 30 m (small ripples focus in shallow water, long waves far down). Where the view goes down into the water and meets nothing,
 it shows deep water. Under the surface (the camera's height against the waves at its place, on the CPU) the whole view
 is seen through water instead of the air's fog, and the sky through the surface above.
 
@@ -130,7 +147,8 @@ the surface starts its paths in the water (`GLT::render::water_volumes`). The su
 water come from the path tracer's caustics map (rays from the sun through this surface).
 
 **With forward_plus's traced reflections** (Game settings, Ray tracing): the surface seen from above reflects what the
-path tracer traced for it where that is a surface (`traced_reflection`: the boat, the coast, a buoy); the sky and
+path tracer traced for it where that is a surface (`traced_reflection_share`: the boat, the coast, a buoy, mixed in by
+the share of the reflections around a pixel that met them); the sky and
 the waves beyond stay `sky_horizon` and `sky_zenith`, and the sun's glint the material's own.
 
 **Not yet** (forward_plus): refraction (the renderer can't hand a material the scene behind it), reflections of the real sky and of

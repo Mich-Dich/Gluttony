@@ -1,9 +1,5 @@
 import std;
 import script::script;
-import graph::expression;
-import graph::runtime;
-import graph::document;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::types;
 import procmesh::nodes;
@@ -232,7 +228,7 @@ namespace GLT::procmesh {
 
         std::string                                 header = default;       // the comments before the first block, as they are
         u64                                         seed = 1;
-        u64                                         node_limit = GLT::graph::default_node_limit;
+        u64                                         node_limit = std::graph::default_node_limit;
         u64                                         display = 0;            // the node the editor shows
         std::string                                 material = default;     // the mesh's default material: what the editor draws the parts without a material of their own with (none: the plain look)
         std::darray<u64>                            ghosts = default;       // the nodes the editor draws faintly over it
@@ -332,7 +328,7 @@ namespace GLT::procmesh {
     // Results kept between runs of a graph (the editor keeps one per graph it shows)
     struct graph_cache {
 
-        GLT::graph::result_cache<GLT::procmesh::geometry> results = default;
+        std::graph::result_cache<std::modeling::geometry> results = default;
         u64                                         generation = 0;         // the registry's when the results were made
         // several runs keep their results together (the editor's tiles): whoever runs them calls results.begin() before
         // the first and results.sweep() after the last
@@ -372,15 +368,15 @@ namespace GLT::procmesh {
     // and gave (sorted by node)
     struct graph_result {
 
-        std::option<GLT::procmesh::geometry>        made = std::none;
+        std::option<std::modeling::geometry>        made = std::none;
         std::string                                 problem = default;      // why there is no geometry
         u64                                         failed_node = 0;        // the node it stopped at (0: none)
-        std::darray<GLT::graph::node_report>        reports = default;
+        std::darray<std::graph::node_report>        reports = default;
         std::darray<GLT::procmesh::node_trace>      traces = default;
         u64                                         node_runs = 0;
         f64                                         seconds = 0.0;
         // what the output variables held when the run ended, in their order (a value as a value node's geometry)
-        std::darray<GLT::procmesh::geometry>        results = default;
+        std::darray<std::modeling::geometry>        results = default;
     }
 
 
@@ -444,11 +440,11 @@ namespace GLT::procmesh {
         // has its links joined past them (without_reroutes)
         std::hash_map<u64, u64>                     rerouted = default;
 
-        GLT::procmesh::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx) override;
+        std::modeling::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx) override;
 
         std::darray<GLT::script::field_value> defaults() override;
 
-        GLT::procmesh::geometry build_from(std::span<GLT::script::field_value> values, std::span<GLT::procmesh::geometry> inputs,
+        std::modeling::geometry build_from(std::span<GLT::script::field_value> values, std::span<std::modeling::geometry> inputs,
             mut GLT::procmesh::context& ctx) override;
     }
 
@@ -500,26 +496,26 @@ namespace GLT::procmesh {
     std::string text_of_setting(std::str setting);
     // A value as a result that flows along a link: geometry holding it (its detail attribute "value", and its exact text
     // as "value_text": a list and a map are kept there only), and the value a result holds (none: it is geometry)
-    GLT::procmesh::geometry value_result(GLT::graph::value& v);
-    std::option<GLT::graph::value> value_in(GLT::procmesh::geometry& g);
+    std::modeling::geometry value_result(std::graph::value& v);
+    std::option<std::graph::value> value_in(std::modeling::geometry& g);
     // `v` made a value of `type` (procmesh::types' fit) as a result, or why it isn't one
-    std::result<GLT::procmesh::geometry, std::string> value_geometry(GLT::procmesh::data_type& wanted, GLT::graph::value& v);
+    std::result<std::modeling::geometry, std::string> value_geometry(GLT::procmesh::data_type& wanted, std::graph::value& v);
 
     // The operation operation node `n` does (its `operation` setting by name or number; add when it has none)
     GLT::procmesh::operation_kind operation_of(GLT::procmesh::graph_node& n);
 
     // Works out operation node `n`: a and b from what is linked to them (`linked`), else as written (worked out with
     // `vars`), else 0 (b of a multiply or a divide: 1)
-    std::result<GLT::graph::value, std::string> operation_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
-        std::hash_map<std::string, GLT::graph::value>& linked);
+    std::result<std::graph::value, std::string> operation_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, std::graph::value>& vars,
+        std::hash_map<std::string, std::graph::value>& linked);
 
     // The type of vector node `n` (its `type` setting: a vec2, vec3 or vec4 of a number; vec3<f32> when it isn't one)
     GLT::procmesh::data_type vector_type_of(GLT::procmesh::graph_node& n);
 
     // Works out vector node `n`: as many parts as its type has, from what is linked to them (`linked`), else as written
     // (worked out with `vars`), whole numbers rounded when its type's are
-    std::result<GLT::graph::value, std::string> vector_of(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
-        std::hash_map<std::string, GLT::graph::value>& linked);
+    std::result<std::graph::value, std::string> vector_of(GLT::procmesh::graph_node& n, std::hash_map<std::string, std::graph::value>& vars,
+        std::hash_map<std::string, std::graph::value>& linked);
 
     // How many steps sequence node `id` of `asset` shows: its `steps` setting (2 to sequence_most), and never fewer than
     // its last linked step
@@ -530,7 +526,7 @@ namespace GLT::procmesh {
 
     // An enum asset's text read (where it went wrong otherwise: no item, an item that isn't a word or comes twice) and
     // written
-    std::result<GLT::procmesh::enum_asset, GLT::procmesh::recipe_problem> parse_enum(std::str text);
+    std::result<GLT::procmesh::enum_asset, std::text::problem> parse_enum(std::str text);
     std::string enum_text(GLT::procmesh::enum_asset& asset);
 
     // What list node `n` does (its `operation` setting by name or number; push when it has none)
@@ -546,13 +542,13 @@ namespace GLT::procmesh {
     // Works out list node `n`: its list, index and item from what is linked to them (`linked`), else as written (worked
     // out with `vars`; an item not written: 0, or the zero of `holds`), made to fit what the list holds when that is
     // known (`holds`: list_holds); why not when the list isn't one, an item doesn't fit or an index is outside it
-    std::result<GLT::graph::value, std::string> list_value(GLT::procmesh::graph_node& n, std::option<GLT::procmesh::data_type> holds,
-        std::hash_map<std::string, GLT::graph::value>& vars, std::hash_map<std::string, GLT::graph::value>& linked);
+    std::result<std::graph::value, std::string> list_value(GLT::procmesh::graph_node& n, std::option<GLT::procmesh::data_type> holds,
+        std::hash_map<std::string, std::graph::value>& vars, std::hash_map<std::string, std::graph::value>& linked);
 
     // Works out math node `n`: its names from what is linked to them (`linked`, by name), else their settings (worked out
     // with `vars`), else 0 of their kind
-    std::result<GLT::graph::value, std::string> math_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, GLT::graph::value>& vars,
-        std::hash_map<std::string, GLT::graph::value>& linked);
+    std::result<std::graph::value, std::string> math_value(GLT::procmesh::graph_node& n, std::hash_map<std::string, std::graph::value>& vars,
+        std::hash_map<std::string, std::graph::value>& linked);
 
     // REROUTES: a reroute node is a point a link (or the white step line) passes through. A run joins the links again past
     // them: what links into a reroute goes straight to where it links on, a step into one to where it steps on
@@ -566,13 +562,13 @@ namespace GLT::procmesh {
 
     // Reads and writes .gpgraph files (the format above; an older file's spline points and handles read as spline points),
     // through the general graph file (graph::document): its blocks `procedural_graph` and `tiles` are this kind's
-    std::result<GLT::procmesh::graph_asset, GLT::procmesh::recipe_problem> parse_graph(std::str text);
+    std::result<GLT::procmesh::graph_asset, std::text::problem> parse_graph(std::str text);
     std::string write_graph(GLT::procmesh::graph_asset& asset);
 
     // A graph as the general graph file has it (types as their texts, a link's part by its name), and back (an error
     // names what this kind can't take: a block it hasn't got, a type that isn't one)
-    GLT::graph::document document_of(GLT::procmesh::graph_asset& asset);
-    std::result<GLT::procmesh::graph_asset, GLT::procmesh::recipe_problem> asset_of(GLT::graph::document& doc);
+    std::graph::document document_of(GLT::procmesh::graph_asset& asset);
+    std::result<GLT::procmesh::graph_asset, std::text::problem> asset_of(std::graph::document& doc);
 
     // A key of everything in `asset` that decides what it makes (its text without the editor's places and flags)
     u64 graph_key(GLT::procmesh::graph_asset& asset);
@@ -613,16 +609,16 @@ namespace GLT::procmesh {
     // What a graph written as Edax (procmesh::convert) calls to do what the runtime does: the pieces a for_each runs
     // over and their names (a group's, else ""), division and modulo as expressions do them (by 0: 0), a detail
     // attribute's first number (0 when there is none), whether it says a while goes on, and two texts joined
-    std::darray<GLT::procmesh::geometry> loop_pieces(GLT::procmesh::geometry& g, GLT::procmesh::loop_over over, std::str group);
-    std::darray<std::string> loop_piece_names(GLT::procmesh::geometry& g, GLT::procmesh::loop_over over, std::str group);
+    std::darray<std::modeling::geometry> loop_pieces(std::modeling::geometry& g, GLT::procmesh::loop_over over, std::str group);
+    std::darray<std::string> loop_piece_names(std::modeling::geometry& g, GLT::procmesh::loop_over over, std::str group);
     f64 graph_div(f64 a, f64 b);
     f64 graph_mod(f64 a, f64 b);
-    f64 detail_number(GLT::procmesh::geometry& g, std::str name);
+    f64 detail_number(std::modeling::geometry& g, std::str name);
     // A value node's result read back (procmesh::nodes makes them): part `i` of its value (a number is every part), and
     // its value as a text (a number written as expressions write it)
-    f64 value_part(GLT::procmesh::geometry& g, u32 i);
-    std::string value_text(GLT::procmesh::geometry& g);
-    bool detail_truth(GLT::procmesh::geometry& g, std::str name);
+    f64 value_part(std::modeling::geometry& g, u32 i);
+    std::string value_text(std::modeling::geometry& g);
+    bool detail_truth(std::modeling::geometry& g, std::str name);
     std::string text_join(std::string a, std::string b);
 
     // The values a generator table starts from: its struct's defaults, or a graph's parameters

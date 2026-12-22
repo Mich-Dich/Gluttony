@@ -4,7 +4,6 @@ import app::state;
 import engine::input::definition;
 import engine::input::runtime;
 import engine::game::services;
-import engine::settings::registry;
 import settings_page::rows;
 import ui::search;
 import ui::skin;
@@ -173,35 +172,35 @@ namespace GLT::editor {
     }
 
     // The icon of a plugin setting's row, by how it is edited
-    private std::ui::icon field_icon(GLT::settings::field_control c) {
+    private std::ui::icon field_icon(std::settings::field_control c) {
 
         return match (c) {
-            GLT::settings::field_control::toggle => std::ui::icon::checkmark,
-            GLT::settings::field_control::slider => std::ui::icon::scale,
-            GLT::settings::field_control::number => std::ui::icon::scale,
-            GLT::settings::field_control::choice => std::ui::icon::list,
-            GLT::settings::field_control::text => std::ui::icon::code,
-            GLT::settings::field_control::color => std::ui::icon::layers,
+            std::settings::field_control::toggle => std::ui::icon::checkmark,
+            std::settings::field_control::slider => std::ui::icon::scale,
+            std::settings::field_control::number => std::ui::icon::scale,
+            std::settings::field_control::choice => std::ui::icon::list,
+            std::settings::field_control::text => std::ui::icon::code,
+            std::settings::field_control::color => std::ui::icon::layers,
         };
     }
 
 
     // The control of field `f` of plugin entry `i` in `inner`, in the look of the editor's own rows
     private void field_control(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st,
-        mut GLT::settings::settings_registry& settings, usize i, usize f, u64 id) {
+        mut std::settings::registry& settings, usize i, usize f, u64 id) {
 
         std::ui::styled::tokens t = st.tokens;
-        GLT::settings::field_about about = settings.entries()[i].fields[f].clone();
+        std::settings::field_about about = settings.entries()[i].fields[f].clone();
         std::string now = settings.field_text(i, f);
         match (about.control) {
-            GLT::settings::field_control::toggle => {
+            std::settings::field_control::toggle => {
                 std::array<std::str, 2> labels = ["Off", "On"];
                 mut usize chosen = if (now.as_str() == "true") { 1 } else { 0 };
                 if (GLT::editor::segmented(mut inner, t, labels.as_span(), mut chosen, id)) {
                     settings.set_field_text(i, f, if (chosen == 1) { "true" } else { "false" });
                 }
             },
-            GLT::settings::field_control::choice => {
+            std::settings::field_control::choice => {
                 mut std::darray<std::string> shown = default;
                 mut usize chosen = 0;
                 for (usize k : 0..about.choices.length()) {
@@ -215,7 +214,7 @@ namespace GLT::editor {
                 else { inner.width(std::ui::px(360.0)).combo("", mut chosen, labels.as_span()); }
                 if (chosen != before) { settings.set_field_text(i, f, about.choices[chosen].as_str()); }
             },
-            GLT::settings::field_control::slider => {
+            std::settings::field_control::slider => {
                 // the number field the graphs use: dragged, or typed after a double click, kept in its range
                 mut f64 v = now.as_str().parse<f64>().value_or(0.0);
                 if (inner.width(std::ui::px(200.0)).number("", mut v, about.min, about.max)) {
@@ -223,28 +222,28 @@ namespace GLT::editor {
                     settings.set_field_text(i, f, text.as_str());
                 }
             },
-            GLT::settings::field_control::number => {
+            std::settings::field_control::number => {
                 mut f64 v = now.as_str().parse<f64>().value_or(0.0);
                 if (inner.width(std::ui::px(200.0)).drag("", mut v, if (about.whole) { 1.0 } else { 0.1 })) {
                     std::string text = if (about.whole) { std::format(f"{cast::saturate<i64>(v.round())}") } else { std::format(f"{v}") };
                     settings.set_field_text(i, f, text.as_str());
                 }
             },
-            GLT::settings::field_control::text => {
+            std::settings::field_control::text => {
                 mut std::string v = now.clone();
                 if (inner.width(std::ui::px(360.0)).input_text("", mut v)) { settings.set_field_text(i, f, v.as_str()); }
             },
-            GLT::settings::field_control::color => {
+            std::settings::field_control::color => {
                 mut std::ui::immediate::scope row = inner.row();
                 f32 side = (26.0 * t.density).round();
                 std::ui::rect swatch = row.allocate(std::ui::vec2{ .x = side * 1.6, .y = side });
-                mut std::ui::color c = GLT::settings::color_of_text(now.as_str()).value_or(std::ui::color::black());
+                mut std::ui::color c = std::math::color::from_text(now.as_str()).value_or(std::ui::color::black());
                 if (row.color_picker(std::format(f"plugin colour {id}").as_str(), swatch, mut c, true, false)) {
-                    settings.set_field_text(i, f, GLT::settings::color_text(c).as_str());
+                    settings.set_field_text(i, f, c.to_text().as_str());
                 }
                 mut std::string hex = now.clone();
                 if (row.width(std::ui::px((120.0 * t.density).round())).input_text("", mut hex)) {
-                    if (GLT::settings::color_of_text(hex.as_str()) is std::some(_)) { settings.set_field_text(i, f, hex.as_str()); }
+                    if (std::math::color::from_text(hex.as_str()) is std::some(_)) { settings.set_field_text(i, f, hex.as_str()); }
                 }
             },
         }
@@ -255,7 +254,7 @@ namespace GLT::editor {
     // with a row per field (an icon, the label, its group and tooltip, the control right). The rows that match the
     // search, or all when the section's title does
     private void plugin_section(mut std::ui::immediate::scope& w, mut GLT::editor::state& st,
-        mut GLT::settings::settings_registry& settings, usize i) {
+        mut std::settings::registry& settings, usize i) {
 
         std::ui::styled::tokens t = st.tokens;
         std::string title = settings.entries()[i].title.clone();
@@ -266,7 +265,7 @@ namespace GLT::editor {
             || note.as_str().to_lower().as_str().contains(query.as_str());
         mut std::darray<usize> shown = default;
         for (usize f : 0..settings.entries()[i].fields.length()) {
-            GLT::settings::field_about& about = settings.entries()[i].fields[f];
+            std::settings::field_about& about = settings.entries()[i].fields[f];
             if (whole_section || about.label.as_str().to_lower().as_str().contains(query.as_str())
                 || about.tooltip.as_str().to_lower().as_str().contains(query.as_str())) { shown.push(f); }
         }
@@ -304,7 +303,7 @@ namespace GLT::editor {
         mut f32 y = card_r.y;
         for (usize k : 0..shown.length()) {
             usize f = shown[k];
-            GLT::settings::field_about about = settings.entries()[i].fields[f].clone();
+            std::settings::field_about about = settings.entries()[i].fields[f].clone();
             u64 id = std::hash_combine(std::hash(title.as_str()), std::hash(about.name.as_str()));
             std::string line = if (about.group.is_empty()) { about.tooltip.clone() }
                 else if (about.tooltip.is_empty()) { about.group.clone() }
@@ -341,10 +340,10 @@ namespace GLT::editor {
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     void settings_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services,
-        GLT::settings::window which) {
+        std::str which) {
 
         // the game window keeps its own search and chip: swapped in for the frame
-        bool game = which == GLT::settings::window::game;
+        bool game = which == "game";
         if (game) {
             st.settings_search = std::replace(mut st.game_settings_search, std::take(mut st.settings_search));
             usize kept = st.settings_filter;
@@ -363,7 +362,7 @@ namespace GLT::editor {
 
     // The settings window `which` with the state of its search and chip in settings_search and settings_filter
     private void settings_window(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::game::services& services,
-        GLT::settings::window which) {
+        std::str which) {
 
         std::ui::styled::tokens t = st.tokens;
         // the colour fields follow the look when it changed elsewhere
@@ -378,7 +377,7 @@ namespace GLT::editor {
         st.settings_shown = 0;
 
         f32 width = w.available_width();
-        bool game = which == GLT::settings::window::game;
+        bool game = which == "game";
         // the sections: the editor's own, then the plugins' of this window (as negative numbers: -(index + 1))
         mut std::darray<i64> sections = default;
         mut std::darray<std::string> labels = default;

@@ -8,7 +8,6 @@ import engine::render::shapes;
 import engine::render::mesh;
 import engine::animation::animator;
 import engine::game::services;
-import engine::settings::registry;
 
 
 
@@ -192,7 +191,7 @@ u32 darker_right_of(std::image::rgba8& lit, std::image::rgba8& shadowed, u32 fro
 
 
 // `count` frames of the renderer with `settings`, the last image read back (and saved as <prefix>.<name>.png)
-std::image::rgba8 frames_with(vk::device<GLT::platform::vulkan>& gpu, mut forward_plus::forward_plus_plugin& renderer,
+std::image::rgba8 frames_with(vk::device<GLT::platform::vulkan>& gpu, mut forward_plus::scene_renderer& renderer,
     mut std::ecs::world& world, mut GLT::game::services& services, std::shared_ptr<GLT::api::offscreen_target>& target,
     mut u64& frame, forward_plus::render_settings settings, u32 count, std::str name) {
 
@@ -237,7 +236,7 @@ std::exit_code main() {
     std::filesystem::path content = std::filesystem::path::from("/tmp/forward_skinned_test_content");
     _ = std::filesystem::create_directories(content);
     mut GLT::game::services services = GLT::game::services::make(move content);
-    GLT::settings::add<forward_plus::render_settings>(mut services.settings);
+    std::settings::add<forward_plus::render_settings>(mut services.settings);
     mut std::ecs::world world = std::ecs::world::make();
     GLT::render::register_components(mut world);
     GLT::animation::register_components(mut world);
@@ -263,7 +262,7 @@ std::exit_code main() {
 
     std::shared_ptr<GLT::api::offscreen_target> target = GLT::api::offscreen_target::make(gpu.clone(),
         std::windowing::size{ .width = width, .height = height });
-    mut forward_plus::forward_plus_plugin renderer = forward_plus::forward_plus_plugin{};
+    mut forward_plus::scene_renderer renderer = forward_plus::scene_renderer{};
     GLT::api::attach_context actx = GLT::api::attach_context{
         .window = std::windowing::native_handle{},
         .framebuffer = std::windowing::size{ .width = width, .height = height },

@@ -36,6 +36,7 @@ namespace build {
         // through one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
         graph.optimize_files(plugin, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(plugin, core, "engine");
+        graph.link(plugin, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
         graph.link(plugin, api);
         std::trace::add_options(mut graph, plugin);             // -Dtracing=on|off, -Dtrace_allocations=on|off
 

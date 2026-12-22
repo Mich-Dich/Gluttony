@@ -50,6 +50,12 @@ namespace water::clipmap {
         bool operator==(water::clipmap::layout& other) = default;
     }
 
+    // How the rings sit for a camera at some height over the water (placement_for)
+    struct placement {
+        f32                                         factor = 1.0;           // on every ring's sizes, a power of 2
+        f32                                         inner_slide = 0.0;      // the innermost ring on the grid of twice its cells, 0 to 1
+        bool operator==(water::clipmap::placement& other) = default;
+    }
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
@@ -59,6 +65,11 @@ namespace water::clipmap {
     // outermost to reach twice the square's side from the camera
     water::clipmap::layout layout_for(f32 size, f32 detail, u32 resolution);
 
+    // How the rings sit for a camera `height` meters over (or under) the water. The rings grow with the height (all of
+    // them by the same power of 2, from the height that is half the innermost ring's side), so the cells under a high
+    // camera aren't smaller than it can see; before they double, the innermost ring's vertices slide onto the grid of
+    // twice its cells, so nothing jumps when they do. The material's ring_placement() is its twin
+    water::clipmap::placement placement_for(water::clipmap::layout l, f32 height);
     // The cell size of ring `level`
     f32 cell_of(water::clipmap::layout l, u32 level);
 
@@ -74,9 +85,10 @@ namespace water::clipmap {
     usize index_count(water::clipmap::layout l);
 
     // The rings that draw a cell over `point`, as the vertex shader decides (before the edges slide): the camera at
-    // `camera` in its tile, `point` and the square's center relative to the camera, `half_side` half the square's side.
-    // A surface without gaps or overlaps has exactly one ring over every point of the square
-    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, std::math::vec2<f64> point, std::math::vec2<f64> square,
-        f64 half_side);
+    // `camera` in its tile and `height` over the water, `point` and the square's center relative to the camera,
+    // `half_side` half the square's side. A surface without gaps or overlaps has exactly one ring over every point of
+    // the square
+    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, f32 height, std::math::vec2<f64> point,
+        std::math::vec2<f64> square, f64 half_side);
 
 }

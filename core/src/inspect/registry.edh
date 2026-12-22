@@ -2,9 +2,6 @@
 import std;
 import world::space;
 import inspect::marks;
-import graph::expression;
-import graph::document;
-import graph::library;
 
 
 
@@ -45,34 +42,6 @@ namespace GLT::inspect {
     }
 
 
-    // What the editor's Content browser gives the asset fields, as a resource of the world the Inspector shows (without
-    // it they are plain text fields): the content folder, the item dragged from the Content browser now and where the
-    // cursor is, the item let go this frame and where (a field under it takes it and clears it), and the text typed in
-    // the open field's search
-    @std::ecs::resource
-    struct content_view {
-
-        std::filesystem::path                       root = default;
-        std::string                                 dragged = default;      // content-relative ("": none)
-        std::ui::vec2                               cursor = default;
-        std::string                                 dropped = default;      // content-relative ("": none)
-        std::ui::vec2                               dropped_at = default;
-        bool                                        taken = false;          // a field took `dropped`
-        std::string                                 search = default;
-        std::darray<std::string>                    files = default;        // read when a field's list opens
-        u64                                         files_for = 0;          // the extensions they were read for (a hash)
-    }
-
-
-    // One asset a picker offers: what is stored when it is picked (a content-relative path, a library's name such as
-    // "engine:sky") and what is shown ("": the value)
-    struct asset_choice {
-
-        std::string                                 value = default;
-        std::string                                 label = default;
-    }
-
-
     // A component type the Inspector can show
     struct component_entry {
 
@@ -89,17 +58,17 @@ namespace GLT::inspect {
         std::option<std::fn_ptr<void(std::any_mut, std::ecs::entity)>> add = std::none;
         // takes C away from the entity
         std::fn_ptr<void(std::any_mut, std::ecs::entity)> remove;
-        // C's fields a graph reads and writes (GLT::graph::component_fields_of), and the field its parameter values are
+        // C's fields a graph reads and writes (std::graph::component_fields_of), and the field its parameter values are
         // for ("": none)
-        std::fn_ptr<std::darray<GLT::graph::setting_spec>()> fields;
+        std::fn_ptr<std::darray<std::graph::setting_spec>()> fields;
         std::static_str                             parameters_of = "";
         // the values of those fields of the entity's C, in order (none: the entity hasn't got C)
-        std::fn_ptr<std::option<std::darray<GLT::graph::value>>(std::any_mut, std::ecs::entity)> read;
+        std::fn_ptr<std::option<std::darray<std::graph::value>>(std::any_mut, std::ecs::entity)> read;
         // puts a value into a field (or a parameter value) of the entity's C, marked changed; the problem ("": none)
-        std::fn_ptr<std::string(std::any_mut, std::ecs::entity, std::str, GLT::graph::value&)> write;
+        std::fn_ptr<std::string(std::any_mut, std::ecs::entity, std::str, std::graph::value&)> write;
         // the entity's parameter values as written (empty: it hasn't got C, or C has none), and setting one by its text
         // ("": taken out, the default counts), marked changed
-        std::fn_ptr<std::darray<GLT::graph::setting>(std::any_mut, std::ecs::entity)> parameter_texts;
+        std::fn_ptr<std::darray<std::graph::setting>(std::any_mut, std::ecs::entity)> parameter_texts;
         std::fn_ptr<void(std::any_mut, std::ecs::entity, std::str, std::str)> put_parameter;
     }
 
@@ -127,30 +96,11 @@ namespace GLT::inspect {
     @std::ui::field_widget{ .for_type = GLT::world::region_id }
     std::ui::edit show_region(mut std::ui::immediate::scope& s, std::str label, mut GLT::world::region_id& value);
 
-    // THE ASSET PICKER, for every part of the engine and its tools that lets an asset be chosen: a field like a combo
-    // whose list opens with a search field on top (std::ui's search_combo). `choices` are the assets offered, `none`
-    // the empty choice listed first ("None", "(any text)"; "": there is none), and `value` what is chosen (one not
-    // among the choices, a missing file, is listed as it is). An asset dragged from the Content browser (`view`, kept
-    // by the tool: an empty one takes no drops) shows a frame while it is over the field and is taken when it is let
-    // go there and one of `extensions` (split by spaces: "gmesh", "gmat gminst") fits it; what is stored for a dropped
-    // file is the choice whose value or label is its path, else its path. `committed` and `changed` when it changed
-    std::ui::edit pick_asset(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<GLT::inspect::asset_choice> choices,
-        std::str none, mut GLT::inspect::content_view& view, std::str extensions);
-
-    // The content's files with one of `extensions` (content-relative, sorted), read again when asked for other
-    // extensions than last time (the view keeps them)
-    std::darray<std::string> content_files(mut GLT::inspect::content_view& view, std::str extensions);
-
-    // The content's files with one of `extensions` as choices of a picker
-    std::darray<GLT::inspect::asset_choice> file_choices(mut GLT::inspect::content_view& view, std::str extensions);
-
-    // An asset field (@asset): pick_asset over the content's files with one of `extensions`, "None" first, with the
-    // world's content_view (a plain text field without one). `path` is content-relative
+    // An asset field (@asset): std::ui::files::pick over the content's files with one of `extensions`, "None" first,
+    // with the world's std::ui::files::folder_view (the content folder and what the Content browser drags and drops; a
+    // plain text field without one). `path` is content-relative
     std::ui::edit asset_field(mut std::ui::immediate::scope& s, mut std::ecs::world& world, std::str label, mut std::string& path,
         std::str extensions);
-
-    // Whether the content path `path` ends with one of `extensions` (split by spaces)
-    bool fits_extensions(std::str path, std::str extensions);
 
     // TEMPLATE DECLARATION ============================================================================================
 

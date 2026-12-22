@@ -34,12 +34,13 @@ std::exit_code main(std::span<std::str> args) {
         std::error(e) => return e.report(),
     };
 
-    mut GLT::application app = match (GLT::application::make(move opts)) {
-        std::ok(made) => move made,
+    match (GLT::application::start(move opts)) {
+        std::ok(_) => {},
         std::error(code) => return code,
-    };
-    app.run();
-    return std::exit_code::success;   // app is destroyed here: plugins shut down, threads joined, the log flushed last
+    }
+    GLT::application::run();
+    GLT::application::stop();
+    return std::exit_code::success;
 }
 
 // CLASS IMPLEMENTATION ================================================================================================

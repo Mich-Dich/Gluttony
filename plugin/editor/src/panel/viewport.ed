@@ -774,70 +774,219 @@ namespace GLT::editor {
     }
 
 
-    // The statistics in the View's bottom left corner: the GPU's and the pass's milliseconds of the recent frames as a
-    // plot, their newest values, and what was drawn
+    // The colour of a part of a lane: by its name, so a part keeps its colour from pass to pass (a wait: grey)
+    private std::ui::color part_color(std::timing::part& p, std::ui::color on_glass) {
+
+        if (p.waiting) { return on_glass.with_alpha(0.22); }
+        std::array<u32, 10> palette = [0x5fa8d3, 0xe0a050, 0x7cc47c, 0xc97cc9, 0xd36f6f, 0x6fc9c0, 0xb5b55a, 0x8f8fe0, 0xe08fb0, 0x9ab0c0];
+        u64 h = std::hash(p.name.as_str());
+        return std::ui::color::hex(palette[cast::truncate<usize>(h % 10)]);
+    }
+
+
+    // `label`, then `value` as a number that always takes the same room (5.2 in the monospace face), at `x`: where the
+    // next text goes, so what follows a number stays in its place when the number changes
+    private f32 stat_text(mut std::ui::painter& p, f32 x, f32 y, std::str label, f32 value, std::ui::text_style words,
+        std::ui::text_style digits) {
+
+        mut f32 at = x;
+        if (!label.is_empty()) { at += p.text(std::ui::vec2{ .x = at, .y = y }, label, words) + (words.size * 0.35).round(); }
+        f32 room = p.measure("000.00", digits).x;
+        // (5.2; a number too long for its room goes without its decimals)
+        std::string number = if (value < 999.995) { std::format(f"{value:>5.2}") } else { std::format(f"{value:>6.0}") };
+        // (right aligned in its room: a number over 99.99 grows to the left of the next text, not into it)
+        p.text(std::ui::vec2{ .x = at + room - p.measure(number.as_str(), digits).x, .y = y }, number.as_str(), digits);
+        return at + room;
+    }
+
+
+    // The statistics in the View's bottom left corner: a lane per thread and the GPU (std::timing), each a bar of its
+    // newest pass on one scale, its parts one after the other (their own colours; the waits grey), with what it worked
+    // and waited and its biggest parts (numbers of a fixed width, smoothed over the recent passes); above them the
+    // recent passes as a plot (each lane's work, the whole pass), and below what was drawn
     private void statistics_overlay(mut std::ui::painter& p, GLT::editor::state& st, std::ui::rect r, f32 pad,
         std::ui::color glass, std::ui::color on_glass) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
-        f32 w = (300.0 * k).round().min(r.width - 2.0 * pad);
-        f32 h = (118.0 * k).round();
+        f32 line = (14.0 * k).round();
+        f32 lane_h = line * 2.0 + (6.0 * k).round();
+        f32 plot_h = (44.0 * k).round();
+        usize lanes = st.scene.lanes.length();
+        f32 w = (380.0 * k).round().min(r.width - 2.0 * pad);
+        f32 h = (8.0 * k).round() + line + (6.0 * k).round() + plot_h + (8.0 * k).round() + lane_h * cast::round<f32>(lanes) + line + (8.0 * k).round();
         std::ui::rect card = std::ui::rect{ .x = r.x + pad, .y = r.bottom() - pad - h, .width = w, .height = h };
         p.list.fill(card, glass, (6.0 * k).round());
         std::ui::text_style small = GLT::editor::ui_text((11.0 * k).round(), on_glass);
-        std::ui::rect plot = std::ui::rect{
-            .x = card.x + (8.0 * k).round(),
-            .y = card.y + (26.0 * k).round(),
-            .width = card.width - (16.0 * k).round(),
-            .height = card.height - (52.0 * k).round()
-        };
-        // the scale: the larger of the two, at least 4 ms, with a line at 16.7 ms (60 frames per second) when it fits
-        mut f32 top = 4.0;
-        for (f32 v : st.scene.gpu_history) { top = top.max(v); }
-        for (f32 v : st.scene.pass_history) { top = top.max(v); }
-        top = top * 1.15;
-        p.list.fill(std::ui::rect{ .x = plot.x, .y = plot.bottom(), .width = plot.width, .height = 1.0 }, on_glass.with_alpha(0.25), 0.0);
-        if (16.7 < top) {
-            f32 y = plot.bottom() - plot.height * (16.7 / top);
-            p.list.fill(std::ui::rect{ .x = plot.x, .y = y, .width = plot.width, .height = 1.0 }, t.warn.with_alpha(0.35), 0.0);
+        std::ui::text_style dim = GLT::editor::ui_text((10.5 * k).round(), on_glass.with_alpha(0.7));
+        f32 left = card.x + (8.0 * k).round();
+        f32 inner = card.width - (16.0 * k).round();
+        mut f32 y = card.y + (6.0 * k).round();
+        // the head: the main thread's pass (what a frame takes), passes per second and the image's size, each in its place
+        std::ui::text_style digits = GLT::editor::ui_mono((11.0 * k).round(), on_glass);
+        std::ui::text_style dim_digits = GLT::editor::ui_mono((10.5 * k).round(), on_glass.with_alpha(0.7));
+        mut f32 pass = st.frame_ms;
+        for (std::timing::lane& l : st.scene.lanes_read) { if (l.name.as_str() == "Main") { pass = l.ms; } }
+        mut f32 hx = GLT::editor::stat_text(mut p, left, y, "Pass", pass, GLT::editor::ui_strong((11.5 * k).round(), t.accent),
+            GLT::editor::ui_mono((11.5 * k).round(), t.accent)) + (4.0 * k).round();
+        hx += p.text(std::ui::vec2{ .x = hx, .y = y }, "ms", GLT::editor::ui_strong((11.5 * k).round(), t.accent)) + (14.0 * k).round();
+        std::string rate = std::format(f"{(1000.0 / pass.max(0.001)).min(9999.0):>4.0}");
+        hx += p.text(std::ui::vec2{ .x = hx, .y = y }, rate.as_str(), digits) + (5.0 * k).round();
+        mut std::string size_text = std::format(f"per second · {st.scene.width} × {st.scene.height}");
+        // (drawn smaller and scaled up: the renderer's resolution setting, or its GPU budget at work)
+        match (st.scene.statistics) {
+            std::some(drawn_at) => { if (drawn_at.resolution < 0.995) { size_text.push_str(std::format(f" · drawn at {drawn_at.resolution * 100.0:.0} %").as_str()); } },
+            std::none => {},
         }
-        for (u32 series : 0..2) {
-            std::span<f32> values = if (series == 0) { st.scene.pass_history.as_span() } else { st.scene.gpu_history.as_span() };
-            std::ui::color c = if (series == 0) { on_glass.with_alpha(0.55) } else { t.accent };
-            usize n = values.length();
-            if (n < 2) { continue; }
-            f32 step = plot.width / 179.0;
-            f32 start = plot.right() - step * cast::round<f32>(n - 1);
-            for (usize i : 1..n) {
-                std::ui::vec2 a = std::ui::vec2{ .x = start + step * cast::round<f32>(i - 1), .y = plot.bottom() - plot.height * (values[i - 1] / top).min(1.0) };
-                std::ui::vec2 b = std::ui::vec2{ .x = start + step * cast::round<f32>(i), .y = plot.bottom() - plot.height * (values[i] / top).min(1.0) };
-                p.list.line(a, b, 1.5, c);
+        p.text(std::ui::vec2{ .x = hx, .y = y }, size_text.as_str(), small);
+        y += line + (6.0 * k).round();
+        // the plot: each lane's work and the whole pass, on a scale of at least 16.7 ms (a line there: 60 per second)
+        std::ui::rect plot = std::ui::rect{ .x = left, .y = y, .width = inner, .height = plot_h };
+        mut f32 top = 16.7;
+        for (GLT::editor::lane_history& lh : st.scene.lane_history) {
+            for (f32 v : lh.total) { top = top.max(v); }
+        }
+        top = top * 1.1;
+        p.list.fill(std::ui::rect{ .x = plot.x, .y = plot.bottom(), .width = plot.width, .height = 1.0 }, on_glass.with_alpha(0.25), 0.0);
+        f32 sixty = plot.bottom() - plot.height * (16.7 / top);
+        p.list.fill(std::ui::rect{ .x = plot.x, .y = sixty, .width = plot.width, .height = 1.0 }, t.warn.with_alpha(0.35), 0.0);
+        std::array<u32, 4> lane_colors = [0xe8e8e8, 0x5fa8d3, 0x7cc47c, 0xe0a050];
+        for (usize li : 0..st.scene.lane_history.length()) {
+            GLT::editor::lane_history& lh = st.scene.lane_history[li];
+            for (u32 series : 0..2) {
+                // the main thread's whole pass; every lane's work
+                if (series == 0 && lh.name.as_str() != "Main") { continue; }
+                std::span<f32> values = if (series == 0) { lh.total.as_span() } else { lh.work.as_span() };
+                std::ui::color c = if (series == 0) { on_glass.with_alpha(0.4) } else { std::ui::color::hex(lane_colors[li % 4]) };
+                usize n = values.length();
+                if (n < 2) { continue; }
+                f32 step = plot.width / 179.0;
+                f32 start = plot.right() - step * cast::round<f32>(n - 1);
+                for (usize i : 1..n) {
+                    std::ui::vec2 a = std::ui::vec2{ .x = start + step * cast::round<f32>(i - 1), .y = plot.bottom() - plot.height * (values[i - 1] / top).min(1.0) };
+                    std::ui::vec2 b = std::ui::vec2{ .x = start + step * cast::round<f32>(i), .y = plot.bottom() - plot.height * (values[i] / top).min(1.0) };
+                    p.list.line(a, b, 1.5, c);
+                }
             }
         }
-        f32 gpu = if (st.scene.gpu_history.is_empty()) { 0.0 } else { st.scene.gpu_history[st.scene.gpu_history.length() - 1] };
-        f32 pass = if (st.scene.pass_history.is_empty()) { 0.0 } else { st.scene.pass_history[st.scene.pass_history.length() - 1] };
-        std::string head = std::format(f"GPU {gpu:.2} ms");
-        f32 hw = p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.y + (6.0 * k).round() }, head.as_str(),
-            GLT::editor::ui_strong((11.5 * k).round(), t.accent));
-        std::string pass_text = std::format(f"pass {pass:.1} ms · {st.scene.width} × {st.scene.height}");
-        p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round() + hw + (10.0 * k).round(), .y = card.y + (6.0 * k).round() },
-            pass_text.as_str(), small);
+        y += plot_h + (8.0 * k).round();
+        // the lanes: one scale for all, the longest pass or 16.7 ms
+        mut f32 scale = 16.7;
+        for (std::timing::lane& l : st.scene.lanes) { scale = scale.max(l.ms); }
+        f32 name_w = (52.0 * k).round();
+        f32 bar_w = inner - name_w;
+        for (usize li : 0..lanes) {
+            std::timing::lane& l = st.scene.lanes[li];
+            f32 work = std::timing::working_ms(l);
+            f32 waited = std::timing::waiting_ms(l);
+            p.text(std::ui::vec2{ .x = left, .y = y }, l.name.as_str(), GLT::editor::ui_strong((11.0 * k).round(), std::ui::color::hex(lane_colors[li % 4])));
+            std::ui::rect bar = std::ui::rect{ .x = left + name_w, .y = y + (2.0 * k).round(), .width = bar_w, .height = line - (4.0 * k).round() };
+            p.list.fill(bar, on_glass.with_alpha(0.06), 2.0);
+            mut f32 x = bar.x;
+            for (std::timing::part& part : l.parts) {
+                f32 pw = bar.width * (part.ms / scale);
+                if (pw <= 0.0) { continue; }
+                p.list.fill(std::ui::rect{ .x = x, .y = bar.y, .width = pw.min(bar.right() - x).max(0.0), .height = bar.height },
+                    GLT::editor::part_color(part, on_glass), 0.0);
+                x += pw;
+            }
+            // the rest of the pass no part names
+            f32 rest = (l.ms - work - waited).max(0.0);
+            if (rest > 0.01) {
+                p.list.fill(std::ui::rect{ .x = x, .y = bar.y + bar.height * 0.35, .width = (bar.width * (rest / scale)).min(bar.right() - x).max(0.0),
+                    .height = bar.height * 0.3 }, on_glass.with_alpha(0.15), 0.0);
+            }
+            // its pass, what it worked and waited, its biggest parts: the smoothed numbers, each of a fixed width
+            mut std::timing::lane read = l.clone();
+            for (std::timing::lane& smoothed : st.scene.lanes_read) { if (smoothed.name == l.name) { read = smoothed.clone(); } }
+            mut std::darray<std::timing::part> biggest = read.parts.clone();
+            biggest.sort_by([](std::timing::part& a, std::timing::part& b) { return b.ms < a.ms; });
+            p.list.push_clip(std::ui::rect{ .x = left, .y = y + line, .width = inner, .height = line });
+            f32 gap = (9.0 * k).round();
+            mut f32 tx = GLT::editor::stat_text(mut p, left + name_w, y + line, "", read.ms, dim, dim_digits);
+            tx += p.text(std::ui::vec2{ .x = tx + (3.0 * k).round(), .y = y + line }, "ms", dim) + (3.0 * k).round() + gap;
+            tx = GLT::editor::stat_text(mut p, tx, y + line, "work", std::timing::working_ms(read), dim, dim_digits) + gap;
+            tx = GLT::editor::stat_text(mut p, tx, y + line, "waits", std::timing::waiting_ms(read), dim, dim_digits) + gap;
+            mut usize told = 0;
+            for (std::timing::part& part : biggest) {
+                if (told == 3 || part.ms < 0.05) { break; }
+                tx = GLT::editor::stat_text(mut p, tx, y + line, part.name.as_str(), part.ms, dim, dim_digits) + gap;
+                told += 1;
+            }
+            p.list.pop_clip();
+            y += lane_h;
+        }
+        if (lanes == 0) {
+            f32 gpu = if (st.scene.gpu_history.is_empty()) { 0.0 } else { st.scene.gpu_history[st.scene.gpu_history.length() - 1] };
+            p.text(std::ui::vec2{ .x = left, .y = y }, std::format(f"GPU {gpu:.2} ms").as_str(), small);
+        }
         std::string drawn = match (st.scene.statistics) {
             std::some(s) => {
                 f64 tri = cast::round<f64>(s.triangles);
                 std::string triangles = if (tri >= 1000000.0) { std::format(f"{tri / 1000000.0:.2} M") }
                     else if (tri >= 1000.0) { std::format(f"{tri / 1000.0:.1} k") } else { std::format(f"{s.triangles}") };
-                mut std::string line = if (s.draws > 0) { std::format(f"{s.drawn} draws · {triangles.as_str()} triangles") }
+                mut std::string text = if (s.draws > 0) { std::format(f"{s.drawn} draws · {triangles.as_str()} triangles") }
                     else { std::format(f"{triangles.as_str()} triangles") };
-                if (s.occluded > 0) { line.push_str(std::format(f" · {s.occluded} occluded").as_str()); }
-                if (s.samples > 0) { line.push_str(std::format(f" · {s.samples} samples").as_str()); }
-                move line
+                if (s.occluded > 0) { text.push_str(std::format(f" · {s.occluded} occluded").as_str()); }
+                if (s.samples > 0) { text.push_str(std::format(f" · {s.samples} samples").as_str()); }
+                move text
             },
             std::none => std::string{},
         };
-        p.text(std::ui::vec2{ .x = card.x + (8.0 * k).round(), .y = card.bottom() - (20.0 * k).round() }, drawn.as_str(),
-            GLT::editor::ui_text((11.0 * k).round(), on_glass.with_alpha(0.7)));
+        p.text(std::ui::vec2{ .x = left, .y = card.bottom() - (20.0 * k).round() }, drawn.as_str(), dim);
+    }
+
+
+    void take_timings(mut GLT::editor::state& st, std::timing::board& board) {
+
+        // the main thread first, the GPU last, the other threads between in the order they came
+        std::darray<std::timing::lane> published = board.lanes();
+        mut std::darray<std::timing::lane> ordered = default;
+        for (u32 round : 0..3) {
+            for (std::timing::lane& l : published) {
+                u32 place = if (l.name.as_str() == "Main") { 0 } else if (l.name.as_str() == "GPU") { 2 } else { 1 };
+                if (place == round) { ordered.push(l.clone()); }
+            }
+        }
+        st.scene.lanes = move ordered;
+        std::darray<std::timing::lane> newest = st.scene.lanes.clone();
+        for (std::timing::lane& l : newest) {
+            mut bool known = false;
+            for (mut GLT::editor::lane_history& lh : st.scene.lane_history) {
+                if (lh.name != l.name) { continue; }
+                known = true;
+                if (lh.passes == l.passes) { continue; }
+                lh.passes = l.passes;
+                lh.work.push(std::timing::working_ms(l));
+                lh.total.push(l.ms);
+                if (lh.work.length() > 180) { lh.work.remove(0); }
+                if (lh.total.length() > 180) { lh.total.remove(0); }
+            }
+            if (!known) { st.scene.lane_history.push(GLT::editor::lane_history{ .name = l.name.clone(), .passes = l.passes }); }
+        }
+        // the numbers shown: each lane's pass and parts smoothed over its recent passes (a part that stops fades out)
+        f32 share = 0.08;
+        for (std::timing::lane& l : newest) {
+            mut bool known = false;
+            for (mut std::timing::lane& r : st.scene.lanes_read) {
+                if (r.name != l.name) { continue; }
+                known = true;
+                if (r.passes == l.passes) { continue; }
+                r.passes = l.passes;
+                r.ms += (l.ms - r.ms) * share;
+                for (mut std::timing::part& rp : r.parts) {
+                    mut f32 now = 0.0;
+                    for (std::timing::part& lp : l.parts) { if (lp.name == rp.name && lp.waiting == rp.waiting) { now = lp.ms; } }
+                    rp.ms += (now - rp.ms) * share;
+                }
+                for (std::timing::part& lp : l.parts) {
+                    if (!r.parts.any([&lp](std::timing::part& rp) { return rp.name == lp.name && rp.waiting == lp.waiting; })) { r.parts.push(lp.clone()); }
+                }
+                r.parts.retain([](std::timing::part& rp) { return rp.ms >= 0.005; });
+            }
+            if (!known) { st.scene.lanes_read.push(l.clone()); }
+        }
+        st.scene.lanes_read.retain([&newest](std::timing::lane& r) { return newest.any([&r](std::timing::lane& l) { return l.name == r.name; }); });
     }
 
 

@@ -1,5 +1,4 @@
 import std;
-import settings::registry;
 
 
 
@@ -51,8 +50,8 @@ namespace GLT::graph {
 
 
     // The settings of every graph editor
-    @GLT::settings::page{ .title = "Graphs", .note = "How every node graph looks and behaves: links, snapping, the grid",
-        .window = GLT::settings::window::editor }
+    @std::settings::page{ .title = "Graphs", .note = "How every node graph looks and behaves: links, snapping, the grid",
+        .window = "editor" }
     struct graph_look {
 
         @std::ui::tooltip{ .text = "How links run: subway lines in 8 directions, curves or straight" }

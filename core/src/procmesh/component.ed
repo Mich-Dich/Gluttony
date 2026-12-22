@@ -6,7 +6,6 @@ import render::material;
 import render::follow;
 import physics::body;
 import script::script;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::nodes;
 import procmesh::output;
@@ -137,13 +136,13 @@ namespace GLT::procmesh {
     // A hash of a mesh's bytes: its streams and indices (FNV-1a)
     private u64 content_of(GLT::render::mesh_asset& mesh) {
 
-        mut u64 h = 14695981039346656037;
+        mut u64 h = std::stable_hash::start;
         GLT::render::geometry_data& d = *mesh.data;
         for (GLT::render::stream& s : d.get_streams()) {
-            for (u8 b : s.bytes) { h = (h ^ cast<u64>(b)) *% 1099511628211; }
+            for (u8 b : s.bytes) { h = std::stable_hash::step(h, cast<u64>(b)); }
         }
-        for (u32 i : d.get_indices()) { h = (h ^ cast<u64>(i)) *% 1099511628211; }
-        for (GLT::render::material_slot& slot : mesh.slots) { h = (h ^ std::hash(slot.name.as_str())) *% 1099511628211; }
+        for (u32 i : d.get_indices()) { h = std::stable_hash::step(h, cast<u64>(i)); }
+        for (GLT::render::material_slot& slot : mesh.slots) { h = std::stable_hash::step(h, std::hash(slot.name.as_str())); }
         return h;
     }
 
@@ -310,7 +309,7 @@ namespace GLT::procmesh {
 
     // A build of the variant `key` started on a thread of its own (`view`: the world around its entity)
     private void start_variant(mut GLT::procmesh::variant_cache& cache, mut GLT::procmesh::generator_registry& generators,
-        std::option<std::shared_ptr<GLT::render::mesh_processor>>& processor, u64 key, u64 session, std::str recipe_path,
+        std::option<GLT::render::shared_processor>& processor, u64 key, u64 session, std::str recipe_path,
         GLT::procmesh::recipe_asset& recipe, u64 recipe_version, GLT::procmesh::procedural_mesh& p,
         std::option<std::shared_ptr<GLT::procmesh::world_view>> view) {
 
@@ -367,7 +366,7 @@ namespace GLT::procmesh {
         bool looks = view.is_some();
         std::option<GLT::render::shared_processor> lods = if (p.levels) {
             match (processor) {
-                std::some(x) => std::some(GLT::render::shared_processor{ .inner = x.clone() }),
+                std::some(x) => std::some(x.clone()),
                 std::none => std::none,
             }
         } else { std::none };
@@ -385,7 +384,7 @@ namespace GLT::procmesh {
                 std::some(v) => { ctx.world = GLT::procmesh::world_access::make(v.clone(), false); },
                 std::none => {},
             }
-            std::result<GLT::procmesh::geometry, std::string> made = GLT::procmesh::run(table, values.as_span(), mut ctx);
+            std::result<std::modeling::geometry, std::string> made = GLT::procmesh::run(table, values.as_span(), mut ctx);
             GLT::procmesh::end_build(watch);
             mut GLT::procmesh::variant_result out = GLT::procmesh::variant_result{
                 .key = key,
@@ -399,7 +398,7 @@ namespace GLT::procmesh {
                     out.sockets = GLT::procmesh::sockets_of(whole);
                     out.colliders = GLT::procmesh::colliders_of(whole);
                     // the hanging pieces out of the mesh, each a mesh of its own
-                    mut GLT::procmesh::geometry g = whole.clone();
+                    mut std::modeling::geometry g = whole.clone();
                     std::darray<GLT::procmesh::hung_geometry> hanging = GLT::procmesh::take_hanging(mut g);
                     out.instances = GLT::procmesh::take_instances(mut g);
                     for (GLT::procmesh::hung_geometry& h : hanging) { out.pieces.push(GLT::procmesh::hanging_result_of(h)); }
@@ -1192,7 +1191,7 @@ namespace GLT::procmesh {
 
 
     void update_procedural_meshes(mut std::ecs::world& world, mut GLT::procmesh::generator_registry& generators,
-        mut std::asset::registry& assets, std::option<std::shared_ptr<GLT::render::mesh_processor>> processor,
+        mut std::asset::registry& assets, std::option<GLT::render::shared_processor> processor,
         mut GLT::procmesh::variant_cache& cache, u64 session, f32 seconds, bool simulating) {
 
         cache.clock += cast<f64>(seconds);
@@ -1380,9 +1379,14 @@ namespace GLT::procmesh {
                     },
                     std::none => {},
                 }
+                bool outdated = match (cache.variants.get(state.key)) {
+                    std::some(v) => v.ready && v.version != state.applied,
+                    std::none => false,
+                };
+                bool apply = outdated && GLT::procmesh::may_work(mut cache);
                 match (cache.variants.get(state.key)) {
                     std::some(v) => {
-                        if (v.ready && v.version != state.applied && GLT::procmesh::may_work(mut cache)) {
+                        if (apply) {
                             std::string shown = v.path.clone();
                             GLT::render::mesh_bounds bounds = v.bounds;
                             std::darray<GLT::procmesh::socket> sockets = v.sockets.clone();

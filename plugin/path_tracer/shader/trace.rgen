@@ -798,7 +798,9 @@ void main() {
 
     // the glass or water in front of it (which the host draws over it): the surface its mirror reflection meets, for its
     // material's traced_reflection. Only a surface that lets no light through: the sky and the waves beyond are the
-    // material's own (it knows how its water and its sky look; the traced ones are another renderer's idea of them)
+    // material's own (it knows how its water and its sky look; the traced ones are another renderer's idea of them).
+    // The texel's distance is the glass' or water's: positive where the reflection met a surface, negative where it met
+    // none (the host weighs its neighbours by that), 0 without glass or water
     if ((f.lighting_flags & LIGHTING_REFLECTIONS) != 0u) {
         float glass = 0.0;
         vec3 mirrored = vec3(0.0);
@@ -812,6 +814,8 @@ void main() {
         traceRayEXT(scene, gl_RayFlagsNoneEXT, MASK_REFRACTS, 0, 2, 0, vec3(0.0), T_MIN, dir, distance > 0.0 ? distance : T_MAX, 0);
         if (payload.t >= 0.0 && payload.transmission > 0.0 && (payload.flags & HIT_BACK_FACE) == 0u) {
             float at = payload.t;
+            // (the surface is here: negative until its reflection meets something)
+            glass = -at;
             vec3 p = dir * payload.t;
             vec3 geometric = payload.geometric;
             vec3 r = reflect(dir, payload.normal);

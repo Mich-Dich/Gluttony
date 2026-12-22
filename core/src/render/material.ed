@@ -16,46 +16,14 @@ namespace GLT::render {
     private compile_time u8 byte_newline = 10;
     private compile_time u8 byte_return = 13;
     private compile_time u8 byte_space = 32;
-    private compile_time u8 byte_quote = 34;
-    private compile_time u8 byte_open_paren = 40;
-    private compile_time u8 byte_close_paren = 41;
-    private compile_time u8 byte_star = 42;
-    private compile_time u8 byte_plus = 43;
-    private compile_time u8 byte_comma = 44;
-    private compile_time u8 byte_minus = 45;
     private compile_time u8 byte_dot = 46;
     private compile_time u8 byte_slash = 47;
     private compile_time u8 byte_colon = 58;
     private compile_time u8 byte_semicolon = 59;
-    private compile_time u8 byte_equals = 61;
-    private compile_time u8 byte_backslash = 92;
-    private compile_time u8 byte_underscore = 95;
-    private compile_time u8 byte_n = 110;
-    private compile_time u8 byte_open_brace = 123;
-    private compile_time u8 byte_close_brace = 125;
 
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
-
-    // Where a file is being read: the text, the byte and the line (from 1)
-    private view struct scanner {
-
-        std::str                                    text;
-        usize                                       at = 0;
-        u32                                         line = 1;
-    }
-
-
-    // A value as the files write it, before it is known what parameter it is for
-    private enum raw_value : u8 {
-
-        number(f32),
-        tuple(std::darray<f32>),
-        word(std::string),
-        text(std::string),
-    }
-
 
     // A material or an instance the library knows: what its file (or code) says, and what was wrong reading it
     private struct library_entry {
@@ -122,212 +90,23 @@ namespace GLT::render {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // A problem at the scanner's line
-    private GLT::render::source_problem problem_at(GLT::render::scanner& s, std::str message) {
+    // A value of a material file: a tuple has at most 4 numbers
+    private std::result<std::text::value, std::text::problem> raw(mut std::text::scanner& s) {
 
-        return GLT::render::source_problem{
-            .line = s.line,
-            .message = std::string::from(message)
-        };
-    }
-
-
-    private bool is_word_start(u8 b) {
-
-        return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == GLT::render::byte_underscore;
-    }
-
-
-    private bool is_word_byte(u8 b) {
-
-        return GLT::render::is_word_start(b) || (b >= 48 && b <= 57);
-    }
-
-
-    private bool is_number_start(u8 b) {
-
-        return (b >= 48 && b <= 57) || b == GLT::render::byte_minus || b == GLT::render::byte_plus || b == GLT::render::byte_dot;
-    }
-
-
-    // Skips spaces, line ends and comments (// to the line's end, /* to */)
-    private void skip_blank(mut GLT::render::scanner& s) {
-
-        while (s.at < s.text.length()) {
-            u8 b = s.text.byte(s.at);
-            if (b == GLT::render::byte_newline) {
-                s.line += 1;
-                s.at += 1;
-            } else if (b == GLT::render::byte_space || b == GLT::render::byte_tab || b == GLT::render::byte_return) {
-                s.at += 1;
-            }
-                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_slash) {
-                while (s.at < s.text.length() && s.text.byte(s.at) != GLT::render::byte_newline) { s.at += 1; }
-            }
-                else if (b == GLT::render::byte_slash && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_star) {
-                s.at += 2;
-                while (s.at < s.text.length() && !(s.text.byte(s.at) == GLT::render::byte_star
-                    && s.at + 1 < s.text.length() && s.text.byte(s.at + 1) == GLT::render::byte_slash)) {
-                    if (s.text.byte(s.at) == GLT::render::byte_newline) { s.line += 1; }
-                    s.at += 1;
-                }
-                s.at = (s.at + 2).min(s.text.length());
-            } else {
-                return;
-            }
+        std::text::value v = s.value()?;
+        if (v is std::text::value::tuple(items)) {
+            if (items.length() > 4) { return std::error(s.problem_here("a tuple has at most 4 numbers")); }
         }
-    }
-
-
-    // The next byte after blanks, none at the end
-    private std::option<u8> peek(mut GLT::render::scanner& s) {
-
-        GLT::render::skip_blank(mut s);
-        if (s.at >= s.text.length()) { return std::none; }
-        return std::some(s.text.byte(s.at));
-    }
-
-
-    // Takes `b` (after blanks) when it is next
-    private bool take(mut GLT::render::scanner& s, u8 b) {
-
-        if (GLT::render::peek(mut s) is std::some(next)) {
-            if (next == b) {
-                s.at += 1;
-                return true;
-            }
-        }
-        return false;
-    }
-
-
-    private std::result<void, GLT::render::source_problem> expect(mut GLT::render::scanner& s, u8 b, std::str what) {
-
-        if (GLT::render::take(mut s, b)) { return std::ok(); }
-        return std::error(GLT::render::problem_at(s, std::format(f"expected {what}").as_str()));
-    }
-
-
-    // A name: a letter or '_', then letters, digits and '_'
-    private std::option<std::str> word(mut GLT::render::scanner& s) {
-
-        match (GLT::render::peek(mut s)) {
-            std::some(b) => { if (!GLT::render::is_word_start(b)) { return std::none; } },
-            std::none => return std::none,
-        }
-        usize from = s.at;
-        while (s.at < s.text.length() && GLT::render::is_word_byte(s.text.byte(s.at))) { s.at += 1; }
-        return std::some(s.text.slice(from, s.at));
-    }
-
-
-    private std::result<std::str, GLT::render::source_problem> expect_word(mut GLT::render::scanner& s, std::static_str what) {
-
-        match (GLT::render::word(mut s)) {
-            std::some(w) => return std::ok(w),
-            std::none => return std::error(GLT::render::problem_at(s, std::format(f"expected {what}").as_str())),
-        }
-    }
-
-
-    private std::result<f32, GLT::render::source_problem> read_number(mut GLT::render::scanner& s) {
-
-        GLT::render::peek(mut s);
-        usize from = s.at;
-        while (s.at < s.text.length()) {
-            u8 b = s.text.byte(s.at);
-            bool exponent_sign = (b == GLT::render::byte_minus || b == GLT::render::byte_plus) && s.at > from
-                && (s.text.byte(s.at - 1) == 101 || s.text.byte(s.at - 1) == 69);
-            if ((b >= 48 && b <= 57) || b == GLT::render::byte_dot || b == 101 || b == 69 || exponent_sign
-                || (s.at == from && (b == GLT::render::byte_minus || b == GLT::render::byte_plus))) {
-                s.at += 1;
-            } else {
-                break;
-            }
-        }
-        std::str digits = s.text.slice(from, s.at);
-        match (digits.parse<f32>()) {
-            std::some(v) => return std::ok(v),
-            std::none => return std::error(GLT::render::problem_at(s, std::format(f"\"{digits}\" isn't a number").as_str())),
-        }
-    }
-
-
-    // A quoted text with \" and \\ escapes
-    private std::result<std::string, GLT::render::source_problem> quoted(mut GLT::render::scanner& s) {
-
-        GLT::render::expect(mut s, GLT::render::byte_quote, "'\"'")?;
-        mut std::string out = default;
-        usize from = s.at;
-        mut usize run = s.at;
-        while (s.at < s.text.length()) {
-            u8 b = s.text.byte(s.at);
-            if (b == GLT::render::byte_quote) {
-                out.push_str(s.text.slice(run, s.at));
-                s.at += 1;
-                return std::ok(move out);
-            }
-            if (b == GLT::render::byte_newline) { break; }
-            if (b == GLT::render::byte_backslash && s.at + 1 < s.text.length()) {
-                out.push_str(s.text.slice(run, s.at));
-                u8 next = s.text.byte(s.at + 1);
-                if (next == GLT::render::byte_n) { out.push('\n'); }
-                else { out.push_str(s.text.slice(s.at + 1, s.at + 2)); }
-                s.at += 2;
-                run = s.at;
-                continue;
-            }
-            s.at += 1;
-        }
-        s.at = from;
-        return std::error(GLT::render::problem_at(s, "the text has no closing '\"' on its line"));
-    }
-
-
-    // A value: a number, a tuple of numbers, a word (true, opaque, ...) or a quoted text
-    private std::result<GLT::render::raw_value, GLT::render::source_problem> raw(mut GLT::render::scanner& s) {
-
-        match (GLT::render::peek(mut s)) {
-            std::some(b) => {
-                if (b == GLT::render::byte_quote) {
-                    return std::ok(GLT::render::raw_value::text(GLT::render::quoted(mut s)?));
-                }
-                if (b == GLT::render::byte_open_paren) {
-                    s.at += 1;
-                    mut std::darray<f32> items = default;
-                    if (GLT::render::take(mut s, GLT::render::byte_close_paren)) {
-                        return std::error(GLT::render::problem_at(s, "an empty tuple"));
-                    }
-                    while (true) {
-                        items.push(GLT::render::read_number(mut s)?);
-                        if (GLT::render::take(mut s, GLT::render::byte_close_paren)) { break; }
-                        GLT::render::expect(mut s, GLT::render::byte_comma, "',' or ')'")?;
-                    }
-                    if (items.length() > 4) {
-                        return std::error(GLT::render::problem_at(s, "a tuple has at most 4 numbers"));
-                    }
-                    return std::ok(GLT::render::raw_value::tuple(move items));
-                }
-                if (GLT::render::is_number_start(b)) {
-                    return std::ok(GLT::render::raw_value::number(GLT::render::read_number(mut s)?));
-                }
-                if (GLT::render::is_word_start(b)) {
-                    std::str w = GLT::render::word(mut s).value_or("");
-                    return std::ok(GLT::render::raw_value::word(std::string::from(w)));
-                }
-                return std::error(GLT::render::problem_at(s, "expected a value"));
-            },
-            std::none => return std::error(GLT::render::problem_at(s, "expected a value, the file ends")),
-        }
+        return std::ok(move v);
     }
 
 
     // The value of a `kind` parameter written as `v`
-    private std::option<GLT::render::parameter_value> value_for(GLT::render::parameter_kind kind, GLT::render::raw_value& v) {
+    private std::option<GLT::render::parameter_value> value_for(GLT::render::parameter_kind kind, std::text::value& v) {
 
         usize wanted = GLT::render::components_of(kind);
         if (wanted > 0) {
-            if (v is GLT::render::raw_value::tuple(items)) {
+            if (v is std::text::value::tuple(items)) {
                 bool fits = items.length() == wanted || (kind == GLT::render::parameter_kind::color && items.length() == 3);
                 if (fits) {
                     return std::some(GLT::render::parameter_value::vector(GLT::render::tuple_vector(items.as_span())));
@@ -336,23 +115,23 @@ namespace GLT::render {
             return std::none;
         }
         if (kind == GLT::render::parameter_kind::scalar) {
-            if (v is GLT::render::raw_value::number(n)) { return std::some(GLT::render::parameter_value::number(n)); }
+            if (v is std::text::value::number(n)) { return std::some(GLT::render::parameter_value::number(cast::round<f32>(n))); }
             return std::none;
         }
         if (kind == GLT::render::parameter_kind::integer) {
-            if (v is GLT::render::raw_value::number(n) && n == n.round() && n.abs() < 2147483648.0) {
+            if (v is std::text::value::number(n) && n == n.round() && n.abs() < 2147483648.0) {
                 return std::some(GLT::render::parameter_value::integer(cast::saturate<i32>(n)));
             }
             return std::none;
         }
         if (kind == GLT::render::parameter_kind::texture) {
-            if (v is GLT::render::raw_value::text(t)) {
+            if (v is std::text::value::text(t)) {
                 return std::some(GLT::render::parameter_value::texture(t.clone()));
             }
             return std::none;
         }
         // booleans and switches
-        if (v is GLT::render::raw_value::word(w)) {
+        if (v is std::text::value::word(w)) {
             if (w.as_str() == "true") { return std::some(GLT::render::parameter_value::boolean(true)); }
             if (w.as_str() == "false") { return std::some(GLT::render::parameter_value::boolean(false)); }
         }
@@ -361,22 +140,22 @@ namespace GLT::render {
 
 
     // A value written in an instance, whose parameter's kind isn't known yet
-    private GLT::render::parameter_value value_of_raw(GLT::render::raw_value& v) {
+    private GLT::render::parameter_value value_of_raw(std::text::value& v) {
 
         return match (v) {
-            GLT::render::raw_value::number(n) => GLT::render::parameter_value::number(n),
-            GLT::render::raw_value::tuple(items) => GLT::render::parameter_value::vector(GLT::render::tuple_vector(items.as_span())),
-            GLT::render::raw_value::word(w) => GLT::render::parameter_value::boolean(w.as_str() == "true"),
-            GLT::render::raw_value::text(t) => GLT::render::parameter_value::texture(t.clone()),
+            std::text::value::number(n) => GLT::render::parameter_value::number(cast::round<f32>(n)),
+            std::text::value::tuple(items) => GLT::render::parameter_value::vector(GLT::render::tuple_vector(items.as_span())),
+            std::text::value::word(w) => GLT::render::parameter_value::boolean(w.as_str() == "true"),
+            std::text::value::text(t) => GLT::render::parameter_value::texture(t.clone()),
         };
     }
 
 
     // A tuple of 1 to 4 numbers as a vec4: three numbers get an alpha of 1, fewer get zeros
-    private std::math::vec4 tuple_vector(std::span<f32> items) {
+    private std::math::vec4 tuple_vector(std::span<f64> items) {
 
         mut std::array<f32, 4> c = [0.0, 0.0, 0.0, 0.0];
-        for (usize i : 0..items.length().min(4)) { c[i] = items[i]; }
+        for (usize i : 0..items.length().min(4)) { c[i] = cast::round<f32>(items[i]); }
         if (items.length() == 3) { c[3] = 1.0; }
         return std::math::vec4::make(c[0], c[1], c[2], c[3]);
     }
@@ -417,31 +196,31 @@ namespace GLT::render {
 
     // A word of `s` as an alternative of `E` (`what` names it in the problem: "a blend mode")
     private template<type E>
-    std::result<E, GLT::render::source_problem> enum_of(mut GLT::render::scanner& s, std::str what) {
+    std::result<E, std::text::problem> enum_of(mut std::text::scanner& s, std::str what) {
 
         std::string words = GLT::render::words_of<E>();
-        std::str w = match (GLT::render::word(mut s)) {
+        std::str w = match (s.word()) {
             std::some(found) => found,
-            std::none => return std::error(GLT::render::problem_at(s, std::format(f"expected {words.as_str()}").as_str())),
+            std::none => return std::error(s.problem_here( std::format(f"expected {words.as_str()}").as_str())),
         };
         match (GLT::render::from_word<E>(w)) {
             std::some(value) => return std::ok(value),
-            std::none => return std::error(GLT::render::problem_at(s, std::format(f"\"{w}\" isn't {what}: {words.as_str()}").as_str())),
+            std::none => return std::error(s.problem_here( std::format(f"\"{w}\" isn't {what}: {words.as_str()}").as_str())),
         }
     }
 
 
-    private std::result<bool, GLT::render::source_problem> bool_of(mut GLT::render::scanner& s) {
+    private std::result<bool, std::text::problem> bool_of(mut std::text::scanner& s) {
 
-        std::str w = GLT::render::expect_word(mut s, "true or false")?;
+        std::str w = s.expect_word("true or false")?;
         if (w == "true") { return std::ok(true); }
         if (w == "false") { return std::ok(false); }
-        return std::error(GLT::render::problem_at(s, std::format(f"\"{w}\" isn't true or false").as_str()));
+        return std::error(s.problem_here( std::format(f"\"{w}\" isn't true or false").as_str()));
     }
 
 
     // One setting `key = value;` of a material or instance block into `into`; false when `key` isn't a setting
-    private std::result<bool, GLT::render::source_problem> setting(mut GLT::render::scanner& s, std::str key,
+    private std::result<bool, std::text::problem> setting(mut std::text::scanner& s, std::str key,
         mut GLT::render::settings_override& into) {
 
         if (key == "blend") { into.blend = std::some(GLT::render::enum_of<GLT::render::blend_mode>(mut s, "a blend mode")?); }
@@ -449,9 +228,9 @@ namespace GLT::render {
         else if (key == "two_sided") { into.two_sided = std::some(GLT::render::bool_of(mut s)?); }
         else if (key == "depth_write") { into.depth_write = std::some(GLT::render::bool_of(mut s)?); }
         else if (key == "alpha_cutoff") {
-            f32 cut = GLT::render::read_number(mut s)?;
+            f32 cut = cast::round<f32>(s.number()?);
             if (cut < 0.0 || cut > 1.0) {
-                return std::error(GLT::render::problem_at(s, "alpha_cutoff is between 0 and 1"));
+                return std::error(s.problem_here( "alpha_cutoff is between 0 and 1"));
             }
             into.alpha_cutoff = std::some(cut);
         }
@@ -461,56 +240,56 @@ namespace GLT::render {
 
 
     // The attributes of a parameter: `{ group = "..."; min = 0; ... }` (the '{' is taken)
-    private std::result<void, GLT::render::source_problem> attributes(mut GLT::render::scanner& s, mut GLT::render::parameter& p) {
+    private std::result<void, std::text::problem> attributes(mut std::text::scanner& s, mut GLT::render::parameter& p) {
 
-        while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-            std::str key = GLT::render::expect_word(mut s, "an attribute (group, description, min, max, usage, wrap, filter) or '}'")?;
-            GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
-            if (key == "group") { p.group = GLT::render::quoted(mut s)?; }
-            else if (key == "description") { p.description = GLT::render::quoted(mut s)?; }
-            else if (key == "min") { p.min = GLT::render::read_number(mut s)?; }
-            else if (key == "max") { p.max = GLT::render::read_number(mut s)?; }
+        while (!s.take('}')) {
+            std::str key = s.expect_word("an attribute (group, description, min, max, usage, wrap, filter) or '}'")?;
+            s.expect('=', "'='")?;
+            if (key == "group") { p.group = s.quoted()?; }
+            else if (key == "description") { p.description = s.quoted()?; }
+            else if (key == "min") { p.min = cast::round<f32>(s.number()?); }
+            else if (key == "max") { p.max = cast::round<f32>(s.number()?); }
             else if (key == "usage") { p.usage = GLT::render::enum_of<GLT::render::texture_usage>(mut s, "a usage")?; }
             else if (key == "wrap") { p.wrap = GLT::render::enum_of<GLT::render::texture_wrap>(mut s, "a wrap")?; }
             else if (key == "filter") { p.filter = GLT::render::enum_of<GLT::render::texture_filter>(mut s, "a filter")?; }
             else {
-                return std::error(GLT::render::problem_at(s,
+                return std::error(s.problem_here(
                     std::format(f"\"{key}\" isn't an attribute: group, description, min, max, usage, wrap or filter")
                     .as_str()));
             }
-            GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
+            s.expect(';', "';'")?;
         }
         return std::ok();
     }
 
 
     // A material's parameters block (the '{' is taken)
-    private std::result<void, GLT::render::source_problem> material_parameters(mut GLT::render::scanner& s,
+    private std::result<void, std::text::problem> material_parameters(mut std::text::scanner& s,
         mut std::darray<GLT::render::parameter>& into) {
 
-        while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
+        while (!s.take('}')) {
             std::string kinds = GLT::render::words_of<GLT::render::parameter_kind>();
-            std::str kind_word = match (GLT::render::word(mut s)) {
+            std::str kind_word = match (s.word()) {
                 std::some(found) => found,
-                std::none => return std::error(GLT::render::problem_at(s,
+                std::none => return std::error(s.problem_here(
                     std::format(f"expected a kind ({kinds.as_str()}) or '}}'").as_str())),
             };
             GLT::render::parameter_kind kind = match (GLT::render::from_word<GLT::render::parameter_kind>(kind_word)) {
                 std::some(k) => k,
-                std::none => return std::error(GLT::render::problem_at(s,
+                std::none => return std::error(s.problem_here(
                     std::format(f"\"{kind_word}\" isn't a kind: {kinds.as_str()}").as_str())),
             };
-            std::str name = GLT::render::expect_word(mut s, "the parameter's name")?;
+            std::str name = s.expect_word("the parameter's name")?;
             for (GLT::render::parameter& other : into) {
                 if (other.name.as_str() == name) {
-                    return std::error(GLT::render::problem_at(s, std::format(f"\"{name}\" is declared twice").as_str()));
+                    return std::error(s.problem_here( std::format(f"\"{name}\" is declared twice").as_str()));
                 }
             }
-            GLT::render::expect(mut s, GLT::render::byte_equals, "'=' and the default value")?;
-            GLT::render::raw_value v = GLT::render::raw(mut s)?;
+            s.expect('=', "'=' and the default value")?;
+            std::text::value v = GLT::render::raw(mut s)?;
             GLT::render::parameter_value value = match (GLT::render::value_for(kind, v)) {
                 std::some(x) => move x,
-                std::none => return std::error(GLT::render::problem_at(s,
+                std::none => return std::error(s.problem_here(
                     std::format(f"the default of \"{name}\" isn't a {GLT::render::word_of<GLT::render::parameter_kind>(kind)}").as_str())),
             };
             mut GLT::render::parameter p = GLT::render::parameter{
@@ -521,11 +300,11 @@ namespace GLT::render {
             if (kind == GLT::render::parameter_kind::texture && name.ends_with("normal_map")) {
                 p.usage = GLT::render::texture_usage::normal;
             }
-            if (GLT::render::take(mut s, GLT::render::byte_open_brace)) {
+            if (s.take('{')) {
                 GLT::render::attributes(mut s, mut p)?;
-                GLT::render::take(mut s, GLT::render::byte_semicolon);
+                s.take(';');
             } else {
-                GLT::render::expect(mut s, GLT::render::byte_semicolon, "';' or the attributes in '{ }'")?;
+                s.expect(';', "';' or the attributes in '{ }'")?;
             }
             into.push(move p);
         }
@@ -534,14 +313,14 @@ namespace GLT::render {
 
 
     // An instance's parameters block (the '{' is taken)
-    private std::result<void, GLT::render::source_problem> instance_parameters(mut GLT::render::scanner& s,
+    private std::result<void, std::text::problem> instance_parameters(mut std::text::scanner& s,
         mut std::darray<GLT::render::parameter_override>& into) {
 
-        while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-            std::str name = GLT::render::expect_word(mut s, "a parameter's name or '}'")?;
-            GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
-            GLT::render::raw_value v = GLT::render::raw(mut s)?;
-            GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
+        while (!s.take('}')) {
+            std::str name = s.expect_word("a parameter's name or '}'")?;
+            s.expect('=', "'='")?;
+            std::text::value v = GLT::render::raw(mut s)?;
+            s.expect(';', "';'")?;
             mut bool replaced = false;
             for (mut GLT::render::parameter_override& o : into) {
                 if (o.name.as_str() == name) {
@@ -561,12 +340,12 @@ namespace GLT::render {
 
 
     // Whether the scanner is at `name {` (a block); it moves past the '{' then, else stays
-    private bool block_start(mut GLT::render::scanner& s, std::str name) {
+    private bool block_start(mut std::text::scanner& s, std::str name) {
 
         usize at = s.at;
         u32 line = s.line;
-        if (GLT::render::word(mut s) is std::some(w)) {
-            if (w == name && GLT::render::take(mut s, GLT::render::byte_open_brace)) { return true; }
+        if (s.word() is std::some(w)) {
+            if (w == name && s.take('{')) { return true; }
         }
         s.at = at;
         s.line = line;
@@ -575,7 +354,7 @@ namespace GLT::render {
 
 
     // Moves the scanner to the start of the next line when only blanks (and a ';') are left on this one
-    private void finish_line(mut GLT::render::scanner& s) {
+    private void finish_line(mut std::text::scanner& s) {
 
         mut usize at = s.at;
         while (at < s.text.length()) {
@@ -598,9 +377,9 @@ namespace GLT::render {
 
 
     // The text before the first block (comments), and where the blocks start
-    private std::str leading_text(mut GLT::render::scanner& s) {
+    private std::str leading_text(mut std::text::scanner& s) {
 
-        GLT::render::skip_blank(mut s);
+        s.skip_blank();
         // back to the start of the line the first block is on
         mut usize at = s.at;
         while (at > 0 && s.text.byte(at - 1) != GLT::render::byte_newline) { at -= 1; }
@@ -617,25 +396,6 @@ namespace GLT::render {
             return shorter;
         }
         return text;
-    }
-
-
-    // `text` quoted, with '"' and '\' escaped
-    private std::string quote(std::str text) {
-
-        mut std::string out = std::string::from("\"");
-        mut usize run = 0;
-        for (usize i : 0..text.length()) {
-            u8 b = text.byte(i);
-            if (b == GLT::render::byte_quote || b == GLT::render::byte_backslash) {
-                out.push_str(text.slice(run, i));
-                out.push('\\');
-                run = i;
-            }
-        }
-        out.push_str(text.slice(run, text.length()));
-        out.push('"');
-        return out;
     }
 
 
@@ -715,25 +475,6 @@ namespace GLT::render {
     private void put_f32(mut std::darray<u8>& bytes, u32 at, f32 value) {
 
         GLT::render::put_u32(mut bytes, at, unsafe { cast::reinterpret<u32>(value) });
-    }
-
-
-    // Mixes `value` into the hash `h` (FNV-1a over its bytes)
-    private u64 mix(u64 h, u64 value) {
-
-        mut u64 out = h;
-        for (u32 i : 0..8) {
-            out = (out ^ ((value >> (cast<u64>(i) * 8)) & 0xff)) *% 1099511628211;
-        }
-        return out;
-    }
-
-
-    private u64 mix_text(u64 h, std::str text) {
-
-        mut u64 out = h;
-        for (usize i : 0..text.length()) { out = (out ^ cast<u64>(text.byte(i))) *% 1099511628211; }
-        return out;
     }
 
 
@@ -905,6 +646,7 @@ namespace GLT::render {
         source.push_str("vec4 sample_texture_level(texture_slot t, vec2 uv, float level) { return vec4(1.0); }\n");
         source.push_str("vec2 texture_size(texture_slot t) { return vec2(1.0); }\n");
         source.push_str("bool traced_reflection(surface_input i, out vec3 light) { light = vec3(0.0); return false; }\n");
+        source.push_str("float traced_reflection_share(surface_input i, out vec3 light) { light = vec3(0.0); return 0.0; }\n");
         source.push_str(m.glsl().as_str());
         source.push_str("\n#line 1 \"engine:check\"\nlayout(push_constant) uniform check_constants { material_parameters block; } pc;\n");
         if (m.settings().domain == GLT::render::material_domain::background) {
@@ -997,31 +739,31 @@ namespace GLT::render {
     }
 
 
-    std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text) {
+    private std::result<GLT::render::material_source, std::text::problem> material_of_text(std::str text) {
 
-        mut GLT::render::scanner s = GLT::render::scanner{ .text = text };
+        mut std::text::scanner s = std::text::scanner::over(text);
         mut GLT::render::material_source out = default;
         mut usize code_from = 0;
         mut u32 code_line = 1;
         mut bool saw_settings = false;
         mut bool saw_parameters = false;
         while (true) {
-            GLT::render::skip_blank(mut s);
+            s.skip_blank();
             if (!saw_settings && GLT::render::block_start(mut s, "material")) {
                 saw_settings = true;
                 mut GLT::render::settings_override set = default;
                 mut GLT::render::material_domain domain = GLT::render::material_domain::surface;
-                while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-                    std::str key = GLT::render::expect_word(mut s, "a setting (domain, blend, shading, two_sided, alpha_cutoff, depth_write) or '}'")?;
-                    GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
+                while (!s.take('}')) {
+                    std::str key = s.expect_word("a setting (domain, blend, shading, two_sided, alpha_cutoff, depth_write) or '}'")?;
+                    s.expect('=', "'='")?;
                     if (key == "domain") {
                         domain = GLT::render::enum_of<GLT::render::material_domain>(mut s, "a domain")?;
                     } else if (!GLT::render::setting(mut s, key, mut set)?) {
-                        return std::error(GLT::render::problem_at(s,
+                        return std::error(s.problem_here(
                             std::format(f"\"{key}\" isn't a setting: domain, blend, shading, two_sided, alpha_cutoff or depth_write")
                             .as_str()));
                     }
-                    GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
+                    s.expect(';', "';'")?;
                 }
                 out.settings = GLT::render::apply_settings(GLT::render::material_settings{}, set);
                 out.settings.domain = domain;
@@ -1037,67 +779,76 @@ namespace GLT::render {
         }
         if (saw_settings || saw_parameters) {
             // the comments before the first block stay with the file's header; the code starts after the last block
-            mut GLT::render::scanner head = GLT::render::scanner{ .text = text };
+            mut std::text::scanner head = std::text::scanner::over(text);
             out.header = std::string::from(GLT::render::leading_text(mut head));
         }
         out.code = std::string::from(text.slice(code_from, text.length()));
         out.code_line = code_line;
         if (out.settings.domain == GLT::render::material_domain::background) {
             if (!out.code.as_str().contains("background(")) {
-                return std::error(GLT::render::source_problem{
-                    .line = code_line,
-                    .message = std::string::from("a background material's code must define void background(background_input i, inout background_output o)")
-                });
+                return std::error(std::text::problem::at(code_line, "a background material's code must define void background(background_input i, inout background_output o)"));
             }
         } else if (!out.code.as_str().contains("surface(")) {
-            return std::error(GLT::render::source_problem{
-                .line = code_line,
-                .message = std::string::from("the code must define void surface(surface_input i, inout surface_output o)")
-            });
+            return std::error(std::text::problem::at(code_line, "the code must define void surface(surface_input i, inout surface_output o)"));
         }
         return std::ok(move out);
     }
 
 
-    std::result<GLT::render::instance_source, GLT::render::source_problem> parse_instance(std::str text) {
+    private std::result<GLT::render::instance_source, std::text::problem> instance_of_text(std::str text) {
 
-        mut GLT::render::scanner s = GLT::render::scanner{ .text = text };
+        mut std::text::scanner s = std::text::scanner::over(text);
         mut GLT::render::instance_source out = default;
         mut bool saw_instance = false;
         mut bool saw_parameters = false;
-        mut GLT::render::scanner head = GLT::render::scanner{ .text = text };
+        mut std::text::scanner head = std::text::scanner::over(text);
         out.header = std::string::from(GLT::render::leading_text(mut head));
         while (true) {
-            GLT::render::skip_blank(mut s);
+            s.skip_blank();
             if (s.at >= s.text.length()) { break; }
             if (!saw_instance && GLT::render::block_start(mut s, "instance")) {
                 saw_instance = true;
-                while (!GLT::render::take(mut s, GLT::render::byte_close_brace)) {
-                    std::str key = GLT::render::expect_word(mut s, "parent, a setting or '}'")?;
-                    GLT::render::expect(mut s, GLT::render::byte_equals, "'='")?;
+                while (!s.take('}')) {
+                    std::str key = s.expect_word("parent, a setting or '}'")?;
+                    s.expect('=', "'='")?;
                     if (key == "parent") {
-                        out.parent = GLT::render::quoted(mut s)?;
+                        out.parent = s.quoted()?;
                     } else if (!GLT::render::setting(mut s, key, mut out.settings)?) {
-                        return std::error(GLT::render::problem_at(s,
+                        return std::error(s.problem_here(
                             std::format(f"\"{key}\" isn't parent or a setting (blend, shading, two_sided, alpha_cutoff, depth_write)").as_str()));
                     }
-                    GLT::render::expect(mut s, GLT::render::byte_semicolon, "';'")?;
+                    s.expect(';', "';'")?;
                 }
             } else if (!saw_parameters && GLT::render::block_start(mut s, "parameters")) {
                 saw_parameters = true;
                 GLT::render::instance_parameters(mut s, mut out.overrides)?;
             } else {
-                return std::error(GLT::render::problem_at(s, "expected an instance { } or parameters { } block (instances have no code)"));
+                return std::error(s.problem_here( "expected an instance { } or parameters { } block (instances have no code)"));
             }
-            GLT::render::take(mut s, GLT::render::byte_semicolon);
+            s.take(';');
         }
         if (out.parent.is_empty()) {
-            return std::error(GLT::render::source_problem{
-                .line = 1,
-                .message = std::string::from("the instance names no parent: instance { parent = \"...\"; }")
-            });
+            return std::error(std::text::problem::at(1, "the instance names no parent: instance { parent = \"...\"; }"));
         }
         return std::ok(move out);
+    }
+
+
+    std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text) {
+
+        match (GLT::render::material_of_text(text)) {
+            std::ok(source) => return std::ok(move source),
+            std::error(p) => return std::error(GLT::render::source_problem{ .line = p.line, .message = p.message.clone() }),
+        }
+    }
+
+
+    std::result<GLT::render::instance_source, GLT::render::source_problem> parse_instance(std::str text) {
+
+        match (GLT::render::instance_of_text(text)) {
+            std::ok(source) => return std::ok(move source),
+            std::error(p) => return std::error(GLT::render::source_problem{ .line = p.line, .message = p.message.clone() }),
+        }
     }
 
 
@@ -1127,7 +878,7 @@ namespace GLT::render {
                 std::string head = std::format(f"{p.name.as_str()} = {GLT::render::value_text(p.kind, p.value).as_str()}");
                 mut std::string attributes = default;
                 if (!p.group.is_empty()) {
-                    attributes.push_str(std::format(f" group = {GLT::render::quote(p.group.as_str()).as_str()};").as_str());
+                    attributes.push_str(std::format(f" group = {std::text::quoted(p.group.as_str()).as_str()};").as_str());
                 }
                 if (p.min < p.max) {
                     attributes.push_str(
@@ -1143,7 +894,7 @@ namespace GLT::render {
                     }
                 }
                 if (!p.description.is_empty()) {
-                    attributes.push_str(std::format(f" description = {GLT::render::quote(p.description.as_str()).as_str()};").as_str());
+                    attributes.push_str(std::format(f" description = {std::text::quoted(p.description.as_str()).as_str()};").as_str());
                 }
                 if (attributes.is_empty()) {
                     out.push_str(head.as_str());
@@ -1167,7 +918,7 @@ namespace GLT::render {
 
         mut std::string out = source.header.clone();
         out.push_str("instance {\n");
-        GLT::render::write_setting(mut out, "parent", GLT::render::quote(source.parent.as_str()).as_str());
+        GLT::render::write_setting(mut out, "parent", std::text::quoted(source.parent.as_str()).as_str());
         if (source.settings.blend is std::some(b)) {
             GLT::render::write_setting(mut out, "blend", GLT::render::word_of<GLT::render::blend_mode>(b));
         }
@@ -1223,7 +974,7 @@ namespace GLT::render {
             GLT::render::parameter_value::number(n) => GLT::render::number_text(n),
             GLT::render::parameter_value::integer(i) => std::format(f"{i}"),
             GLT::render::parameter_value::boolean(b) => std::string::from(if (b) { "true" } else { "false" }),
-            GLT::render::parameter_value::texture(t) => GLT::render::quote(t.as_str()),
+            GLT::render::parameter_value::texture(t) => std::text::quoted(t.as_str()),
             GLT::render::parameter_value::vector(v) => {
                 usize count = GLT::render::components_of(kind).max(1);
                 std::array<f32, 4> c = [v.x, v.y, v.z, v.w];
@@ -1537,13 +1288,13 @@ namespace GLT::render {
                 }
                 switch_index += 1;
             }
-            mut u64 key = GLT::render::mix(14695981039346656037, m.serial());
-            key = GLT::render::mix_text(key, m.name());
-            key = GLT::render::mix(key, bits);
-            key = GLT::render::mix(key, cast<u64>(cast<u8>(settings.blend)));
-            key = GLT::render::mix(key, cast<u64>(cast<u8>(settings.shading)));
-            key = GLT::render::mix(key, if (settings.two_sided) { 1 } else { 0 });
-            key = GLT::render::mix(key, if (settings.depth_write) { 1 } else { 0 });
+            mut u64 key = std::stable_hash::value(std::stable_hash::start, m.serial());
+            key = std::stable_hash::text(key, m.name());
+            key = std::stable_hash::value(key, bits);
+            key = std::stable_hash::value(key, cast<u64>(cast<u8>(settings.blend)));
+            key = std::stable_hash::value(key, cast<u64>(cast<u8>(settings.shading)));
+            key = std::stable_hash::value(key, if (settings.two_sided) { 1 } else { 0 });
+            key = std::stable_hash::value(key, if (settings.depth_write) { 1 } else { 0 });
 
             // the parameter block
             mut GLT::render::packed_parameters block = default;
@@ -1628,7 +1379,7 @@ namespace GLT::render {
                 };
                 out.push_str(std::format(f"const bool {p.name.as_str()} = {if (on) { "true" } else { "false" }};\n").as_str());
             }
-            out.push_str(std::format(f"#line {m.source().code_line} {GLT::render::quote(m.name()).as_str()}\n").as_str());
+            out.push_str(std::format(f"#line {m.source().code_line} {std::text::quoted(m.name()).as_str()}\n").as_str());
             out.push_str(m.source().code.as_str());
             out.push_str("\n");
             return out;

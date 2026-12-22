@@ -1,6 +1,4 @@
 import std;
-import graph::document;
-import graph::library;
 import procmesh::recipe;
 import procmesh::types;
 import procmesh::nodes;
@@ -14,35 +12,35 @@ i32 main() {
     mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
     GLT::procmesh::register_builtin_nodes(mut registry);
     GLT::procmesh::register_all(mut registry);
-    GLT::graph::library lib = GLT::procmesh::graph_library(registry, "gpgraph");
+    std::graph::library lib = GLT::procmesh::graph_library(registry, "gpgraph");
     run_time check (lib.kinds.length() > 50 && lib.find("box").is_some() && lib.find("start").is_some()) else f"every node of the registry is a kind ({lib.kinds.length()})";
-    GLT::graph::node_kind start = lib.find("start").expect("there").clone();
+    std::graph::node_kind start = lib.find("start").expect("there").clone();
     run_time check (start.entry && start.unique && !start.step_in && start.step_outs.length() == 1) else "start begins the step line";
-    GLT::graph::node_kind box = lib.find("box").expect("there").clone();
+    std::graph::node_kind box = lib.find("box").expect("there").clone();
     run_time check (box.step_in && box.outputs.length() == 1 && box.outputs[0].value_type.as_str() == "geometry"
         && box.setting_named("size").is_some()) else "a box is a step node giving geometry, with its settings";
     run_time check (lib.links_into("f32", "f64") && !lib.links_into("geometry", "f32")) else "types link as procmesh::types says";
 
     // a graph with the nodes whose pins follow their settings, a reroute, an include and a math node
     std::str text = "procedural_graph {\n    seed = 3;\n    ghost = (4, 5);\n}\ntiles {\n    size = 256;\n    first = (-1, -1);\n    last = (1, 1);\n    gap = 8;\n    preview = 4;\n}\nparameter width {\n    type = f32;\n    value = 2;\n    min = 1;\n    max = 9;\n    tooltip = \"How wide\";\n}\nvariable hull {\n    type = geometry;\n}\nvariable count {\n    type = u32;\n    value = 0;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (240, 0) {\n    size = (1, 2, 3);\n}\nnode 3 set_variable at (480, 0) {\n    variable = \"hull\";\n}\nnode 4 get_variable at (480, 200) {\n    variable = \"count\";\n}\nnode 5 vector at (0, 200) {\n    type = vec2<f32>;\n    x = 1;\n    y = 2;\n}\nnode 6 reroute at (200, 200) {\n}\nnode 7 math at (700, 200) {\n    formula = $a * $width;\n    a = 4;\n}\nnode 8 output at (700, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 3 -> 8;\nlink 2 -> 3.0;\nlink 5.0.y -> 6.0;\nlink 6 -> 7.a;\ncomment 9 at (-20, -60) size (900, 400) color #20406080 holds (1, 2, 3) \"The hull\";\n";
-    GLT::graph::document doc = GLT::graph::read_document(text).expect("it reads");
-    std::darray<GLT::graph::finding> found = GLT::graph::check(doc, lib);
-    for (GLT::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
+    std::graph::document doc = std::graph::read_document(text).expect("it reads");
+    std::darray<std::graph::finding> found = std::graph::check(doc, lib);
+    for (std::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
     run_time check (found.is_empty()) else "a good graph has no findings";
-    GLT::graph::node_kind setter = lib.kind_of(doc, 3).expect("there");
+    std::graph::node_kind setter = lib.kind_of(doc, 3).expect("there");
     run_time check (setter.inputs.length() == 1 && setter.inputs[0].value_type.as_str() == "geometry" && setter.setting_named("value").is_none())
         else "setting a geometry variable takes geometry";
-    GLT::graph::node_kind getter = lib.kind_of(doc, 4).expect("there");
+    std::graph::node_kind getter = lib.kind_of(doc, 4).expect("there");
     run_time check (getter.outputs[0].value_type.as_str() == "u32") else f"reading a variable gives its type ({getter.outputs[0].value_type.as_str()})";
-    GLT::graph::node_kind vector = lib.kind_of(doc, 5).expect("there");
+    std::graph::node_kind vector = lib.kind_of(doc, 5).expect("there");
     run_time check (vector.setting_named("z").is_none() && vector.setting_named("y").is_some() && vector.outputs[0].value_type.as_str() == "vec2<f32>")
         else "a vec2 has x and y";
 
     // a link that doesn't fit, a setting a box hasn't got
-    mut GLT::graph::document bad = doc.clone();
-    bad.links.push(GLT::graph::link{ .from = 2, .to = 5, .setting = std::string::from("x") });
+    mut std::graph::document bad = doc.clone();
+    bad.links.push(std::graph::link{ .from = 2, .to = 5, .setting = std::string::from("x") });
     bad.set_setting(2, "colour", "red");
-    std::darray<GLT::graph::finding> wrong = GLT::graph::check(bad, lib);
+    std::darray<std::graph::finding> wrong = std::graph::check(bad, lib);
     run_time check (wrong.length() == 2) else f"geometry into a number and a setting a kind hasn't got are found ({wrong.length()})";
 
     // the file through the general document, and back the same

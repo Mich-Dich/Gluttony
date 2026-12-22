@@ -1,0 +1,63 @@
+
+// The engine's core, a shared library (libcore.so): the program `engine` and every plugin link it, so there is one of
+// everything in it, the engine's state (application.edh) included. A module is in the library when this file imports it:
+// add new ones here
+
+import std;
+import animation::animator;
+import animation::clip;
+import animation::graph;
+import animation::ik;
+import animation::pose;
+import animation::skeleton;
+import application;
+import asset::packs;
+import asset::templates;
+import audio::sound;
+import game::services;
+import game::clock;
+import game::session;
+import game::session_manager;
+import game::spectator;
+import input::action;
+import input::definition;
+import input::runtime;
+import inspect::marks;
+import inspect::registry;
+import physics::body;
+import platform::window_system;
+import platform::window_types;
+import plugin_system::catalog;
+import plugin_system::i_game_loop;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+import plugin_system::plugin_manager;
+import prefab::prefab;
+import procmesh::collider;
+import procmesh::component;
+import procmesh::convert;
+import procmesh::edits;
+import procmesh::graph;
+import procmesh::library;
+import procmesh::nodes;
+import procmesh::output;
+import procmesh::recipe;
+import procmesh::types;
+import procmesh::world;
+import render::follow;
+import render::material;
+import render::mesh;
+import render::mesh_processing;
+import render::particles;
+import render::render_system;
+import render::scene;
+import render::shapes;
+import render::water;
+import script::c_api;
+import script::compile;
+import script::graph;
+import script::script;
+import util::logging;
+import util::plugin_use;
+import world::naming;
+import world::space;

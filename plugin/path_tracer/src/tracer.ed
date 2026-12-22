@@ -9,7 +9,6 @@ import engine::render::particles;
 import engine::render::water;
 import engine::world::space;
 import engine::animation::animator;
-import engine::settings::registry;
 import frame::state;
 import frame::passes;
 import scene::meshes;
@@ -288,7 +287,12 @@ namespace path_tracer {
             sync_meshes(g, mut s);
             std::result<usize, std::string> recorded = record(g, mut s, mut frame_graph, sized);
             std::result<void, std::string> result = match (move recorded) {
-                std::ok(_) => path_tracer::record_hosted_lighting(g, mut s, f.commands, request.buffer, sized.width, sized.height),
+                std::ok(_) => {
+                    if (request.timer != 0) {
+                        unsafe { g.vk().vkCmdWriteTimestamp2(f.commands, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, request.timer, request.timer_query); }
+                    }
+                    path_tracer::record_hosted_lighting(g, mut s, f.commands, request.buffer, sized.width, sized.height)
+                },
                 std::error(e) => std::error(move e),
             };
             if (result.is_ok()) { frames_drawn += 1; }

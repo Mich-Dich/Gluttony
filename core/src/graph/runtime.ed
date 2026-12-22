@@ -11,8 +11,6 @@ namespace GLT::graph {
 
     // CONSTANTS =======================================================================================================
 
-    private compile_time u64 fnv_offset = 0xcbf29ce484222325;
-    private compile_time u64 fnv_prime = 0x100000001b3;
 
     // MACROS ==========================================================================================================
 
@@ -127,22 +125,13 @@ namespace GLT::graph {
 
     u64 mix(u64 a, u64 b) {
 
-        mut u64 h = GLT::graph::fnv_offset;
-        std::array<u64, 2> words = [a, b];
-        for (u64 word : words) {
-            for (u64 i : 0..8) {
-                h = (h ^ ((word >> (i * 8)) & 0xff)) *% GLT::graph::fnv_prime;
-            }
-        }
-        return h;
+        return std::stable_hash::value(std::stable_hash::value(std::stable_hash::start, a), b);
     }
 
 
     u64 key_of_text(std::str text) {
 
-        mut u64 h = GLT::graph::fnv_offset;
-        for (usize i : 0..text.length()) { h = (h ^ cast<u64>(text.byte(i))) *% GLT::graph::fnv_prime; }
-        return h;
+        return std::stable_hash::of_text(text);
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================

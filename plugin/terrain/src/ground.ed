@@ -1,8 +1,6 @@
 
 import std;
-import engine::procmesh::geometry;
 import engine::procmesh::recipe;
-import engine::procmesh::ops;
 import field;
 
 
@@ -13,7 +11,7 @@ namespace terrain {
 
     struct ground_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return terrain::ground_of(terrain::field_of(this));
         }
@@ -44,12 +42,12 @@ namespace terrain {
     }
 
 
-    GLT::procmesh::geometry ground_of(terrain::field& f) {
+    std::modeling::geometry ground_of(terrain::field& f) {
 
         terrain::heights h = terrain::heights_of(f);
         u32 cells = h.side - 1;
         f32 side = h.spacing * cast::round<f32>(cells);
-        mut GLT::procmesh::geometry g = GLT::procmesh::grid(std::math::vec2::make(side, side), cells, cells);
+        mut std::modeling::geometry g = std::modeling::grid(std::math::vec2::make(side, side), cells, cells);
         f32 start = -side * 0.5;
         usize n = cast<usize>(h.side);
         for (mut std::math::vec3& position : g.positions.as_mut_span()) {
@@ -58,7 +56,7 @@ namespace terrain {
             usize z = cast::truncate<usize>(std::math::floor((at.z - start) / h.spacing + 0.5)).min(n - 1);
             position = std::math::vec3::make(at.x, h.values[z * n + x], at.z);
         }
-        GLT::procmesh::normals(mut g, 180.0);
+        std::modeling::normals(mut g, 180.0);
         return g;
     }
 

@@ -60,7 +60,7 @@ namespace mesh_optimizer {
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
             std::shared_ptr<GLT::render::mesh_processor> made = std::shared_ptr<mesh_optimizer::processor>::make(mesh_optimizer::processor{});
-            ctx.services.mesh_processing = std::some(move made);
+            ctx.services.mesh_processing = std::some(GLT::render::shared_processor{ .inner = move made, .library = ctx.library.clone() });
         }
 
 

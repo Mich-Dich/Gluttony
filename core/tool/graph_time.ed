@@ -20,11 +20,9 @@
 import std;
 import procmesh::graph;
 import procmesh::nodes;
-import procmesh::geometry;
 import procmesh::recipe;
 import procmesh::output;
 import script::script;
-import graph::runtime;
 
 
 
@@ -61,7 +59,7 @@ std::option<i32> signed_of(std::str text) {
 
 
 // `g`'s closed polygons as OBJ lines, its points numbered after `base` points written before
-void obj_lines(mut std::string& lines, GLT::procmesh::geometry& g, u32 base) {
+void obj_lines(mut std::string& lines, std::modeling::geometry& g, u32 base) {
 
     for (std::math::vec3 p : g.positions) { lines.push_str(std::format(f"v {p.x} {p.y} {p.z}\n").as_str()); }
     for (u32 p : 0..g.primitive_count()) {
@@ -98,7 +96,7 @@ i32 time_tiles(GLT::procmesh::graph_program& program, GLT::procmesh::graph_tiles
         slowest = slowest.max(seconds);
         match (r.made) {
             std::some(g) => {
-                mut GLT::procmesh::geometry rest = g.clone();
+                mut std::modeling::geometry rest = g.clone();
                 usize placed = GLT::procmesh::take_instances(mut rest).length();
                 instances += placed;
                 points += cast<usize>(g.point_count());
@@ -272,7 +270,7 @@ i32 main(std::span<std::str> args) {
                 std::println(f"run {run + 1}: {seconds * 1000.0:.1} ms, {r.node_runs} node runs, {g.point_count()} points, {g.primitive_count()} primitives");
                 std::println(f"  from ({b.min.x:.2}, {b.min.y:.2}, {b.min.z:.2}) to ({b.max.x:.2}, {b.max.y:.2}, {b.max.z:.2})");
                 if (run == 0) {
-                    mut GLT::procmesh::geometry rest = g.clone();
+                    mut std::modeling::geometry rest = g.clone();
                     std::darray<GLT::procmesh::hung_geometry> hung = GLT::procmesh::take_hanging(mut rest);
                     for (GLT::procmesh::hung_geometry& h : hung) {
                         std::println(f"  hangs \"{h.name.as_str()}\" from ({h.at.x:.2}, {h.at.y:.2}, {h.at.z:.2}), away ({h.away.x:.2}, {h.away.y:.2}, {h.away.z:.2}), {h.geometry.primitive_count()} primitives");
@@ -316,14 +314,14 @@ i32 main(std::span<std::str> args) {
         }
 
         // the slowest nodes of the last run
-        mut std::darray<GLT::graph::node_report> reports = r.reports.clone();
-        reports.sort_by([](GLT::graph::node_report& a, GLT::graph::node_report& b) { return a.seconds > b.seconds; });
+        mut std::darray<std::graph::node_report> reports = r.reports.clone();
+        reports.sort_by([](std::graph::node_report& a, std::graph::node_report& b) { return a.seconds > b.seconds; });
         mut f64 sum = 0.0;
-        for (GLT::graph::node_report& rep : reports) { sum += rep.seconds; }
+        for (std::graph::node_report& rep : reports) { sum += rep.seconds; }
         std::println(f"nodes: {sum * 1000.0:.1} ms of {seconds * 1000.0:.1} ms (the rest: running the graph itself)");
         usize shown = if (asked.top == 0) { reports.length() } else { asked.top.min(reports.length()) };
         for (usize k : 0..shown) {
-            GLT::graph::node_report& rep = reports[k];
+            std::graph::node_report& rep = reports[k];
             std::string title = asset.title_of(rep.node);
             std::println(f"{rep.seconds * 1000.0:9.2} ms  x{rep.runs:<4} node {rep.node:<5} {title.as_str()} {rep.problem.as_str()}");
         }

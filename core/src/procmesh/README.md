@@ -2,9 +2,13 @@
 
 Meshes made by a recipe. The plan and its progress: `docs/roadmap/procedural_mesh.md`.
 
+The modelling kernel (`geometry`, `ops`, `curves`, `solid`, `sdf` below) is part of the Edax standard library since
+2026-12-22: `std::modeling` (edax `docs/design/stdlib/geometry/modeling.md`), no import needed. The engine's modules
+are the recipes, nodes, graphs, components, outputs and colliders on top of it.
+
 | Module | What it has |
 |---|---|
-| `geometry` | `GLT::procmesh::geometry`: points, vertices, primitives (polygons, open polylines) and the detail, attributes on any of them (numbers 1 to 4 wide, integers, texts) and groups of points or primitives; edges found on demand (`edges_of`) |
+| `geometry` | `std::modeling::geometry`: points, vertices, primitives (polygons, open polylines) and the detail, attributes on any of them (numbers 1 to 4 wide, integers, texts) and groups of points or primitives; edges found on demand (`edges_of`) |
 | `ops` | The operations: `box`, `grid`, `tube`, `circle`, `line`; `transform`, `merge`, `extrude`, `inset`, `reverse`, `mirror`, `fuse`, `triangulate`, `delete_primitives`; `normals`, `uv_box`, `uv_planar`, `set_material`; `group_by_box`, `group_by_normal`; `parts_of` (the connected part of each primitive), `merge_flat` (flat neighbours joined), `ray_hit` |
 | `collider` | Collider pieces in a recipe (`mark_collider`, `colliders_of`, `without_colliders`, `collider_parts_of`): see *Colliders* under *On entities* |
 <<<<<<< Updated upstream
@@ -47,14 +51,14 @@ struct crate {
     f32 size = 1.0;
     bool lid = true;
 
-    GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) {
-        mut GLT::procmesh::geometry g = GLT::procmesh::box(std::math::vec3::make(size, size, size));
+    std::modeling::geometry build(mut GLT::procmesh::context& ctx) {
+        mut std::modeling::geometry g = std::modeling::box(std::math::vec3::make(size, size, size));
         if (!lid) {
-            _ = GLT::procmesh::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
-            GLT::procmesh::delete_primitives(mut g, "top");
+            _ = std::modeling::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
+            std::modeling::delete_primitives(mut g, "top");
         }
-        GLT::procmesh::normals(mut g, 30.0);
-        GLT::procmesh::uv_box(mut g, 1.0);
+        std::modeling::normals(mut g, 30.0);
+        std::modeling::uv_box(mut g, 1.0);
         return g;
     }
 }
@@ -352,7 +356,7 @@ kept in step with the graph:
 ```
 // raise: extrude
 f32 raise_distance = cast::round<f32>((0.1f64 + (GLT::procmesh::graph_div(GLT::procmesh::graph_mod((each_lot_iteration * 7.0f64), 5.0f64), 4.0f64) * this.height)));
-GLT::procmesh::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
+std::modeling::geometry raise = GLT::procmesh::run_node(GLT::procmesh::extrude_node{
     .source = move input_3,
     .distance = raise_distance,
     .inset = 0.05,
@@ -485,13 +489,13 @@ GLT::procmesh::light_sample light = ctx.world.light_at(at, normal);       // col
 ## Geometry in short
 
 ```
-mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+mut std::modeling::geometry g = std::modeling::geometry{};
 u32 a = g.add_point(std::math::vec3::make(0.0, 0.0, 0.0));
 ...
 u32 face = g.add_polygon([a, b, c, d]);          // counter-clockwise seen from the side it faces
-GLT::procmesh::handle cd = g.add_attribute(GLT::procmesh::owner::primitive, "Cd", 3, [1.0, 1.0, 1.0]);
+std::modeling::handle cd = g.add_attribute(std::modeling::owner::primitive, "Cd", 3, [1.0, 1.0, 1.0]);
 g.set_vec3(cd, face, std::math::vec3::make(0.8, 0.2, 0.1));
-u32 top = g.add_group(GLT::procmesh::owner::primitive, "top");
+u32 top = g.add_group(std::modeling::owner::primitive, "top");
 g.set_in_group(top, face, true);
 ```
 
@@ -503,8 +507,8 @@ primitive text `material` (the mesh's slots).
 
 | Module | What |
 |---|---|
-| `procmesh::ops` | makers (box, grid, tube, circle, line), transform, merge, extrude (and in `procmesh::edits`: `solidify`, a surface made a shell, `thickness`, `offset` -1 to 1 for where it lies, `even` thickness; `extend_border`, a surface's open borders on a plane carried straight on past it along the surface, so a half hull's keel and stem go past the middle and a solidify cut at the plane mirrors without a seam), inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
-| `procmesh::curves` | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles, `spline_through` spline points: `spline_point` with its handles, `collinear` and `equal_magnitude`, held together by `held_together`, handles not set flowing naturally by `flowing`), `resample`, `resample_by_length`, `extend` (made longer in a straight line at its ends, on the way it runs or a direction given), `transformed`, `frames_along` (no twisting), `curve_of` a primitive, `section` (a surface cut by a plane: curves with the surface's normals as `N`), `leans_toward` (how far a sweep leans its profile at each point so it lies on a surface); shapes: `polygon`, `h_beam` (an H beam's profile, flat on the surface or `turned` to stand on it; its node takes the depth and width as one `size`), `sweep` (a profile along a path: caps, taper, twist, `lean`), `loft` (through sections: a hull through its frames), `network_surface` (through stringers and ribs crossing each other: Coons patches between them), `revolve` (around y: buoys, bollards, masts), `sphere` |
+| `std::modeling` (ops) | makers (box, grid, tube, circle, line), transform, merge, extrude (and in `procmesh::edits`: `solidify`, a surface made a shell, `thickness`, `offset` -1 to 1 for where it lies, `even` thickness; `extend_border`, a surface's open borders on a plane carried straight on past it along the surface, so a half hull's keel and stem go past the middle and a solidify cut at the plane mirrors without a seam), inset, reverse, mirror, fuse, triangulate, delete, normals, box and planar UVs, materials, groups by box and by normal |
+| `std::modeling` (curves) | curves (`polyline`, `circle_curve`, `arc`, `rectangle`, `spline` through points, `bezier` through points with in and out handles, `spline_through` spline points: `spline_point` with its handles, `collinear` and `equal_magnitude`, held together by `held_together`, handles not set flowing naturally by `flowing`), `resample`, `resample_by_length`, `extend` (made longer in a straight line at its ends, on the way it runs or a direction given), `transformed`, `frames_along` (no twisting), `curve_of` a primitive, `section` (a surface cut by a plane: curves with the surface's normals as `N`), `leans_toward` (how far a sweep leans its profile at each point so it lies on a surface); shapes: `polygon`, `h_beam` (an H beam's profile, flat on the surface or `turned` to stand on it; its node takes the depth and width as one `size`), `sweep` (a profile along a path: caps, taper, twist, `lean`), `loft` (through sections: a hull through its frames), `network_surface` (through stringers and ribs crossing each other: Coons patches between them), `revolve` (around y: buoys, bollards, masts), `sphere` |
 | `procmesh::edits` | `bevel` (chamfered edges), `subdivide` (Catmull-Clark), `copy_to_points` (turned by `N` and `up`, sized by `pscale` and per axis by `scale_x`, `scale_y`, `scale_z`), `array_along` a curve, `ramp` / `ramp_color` along a direction, `ramp_curve` (an attribute shaped by a profile curve), `noise_attribute`, `displace_by_noise`, `color_group`, `curvature_attribute` (how sharp an edge each point is on: convex towards 1, concave towards -1), `distance_attribute` (how far each point is from another geometry, at most a reach; a uniform grid of its triangles), `formula_attribute` (an attribute of points, vertices or primitives from a formula: `@P`, `@N`, `@index`, `@name` of any number attribute, `$a` to `$d`), `falloff_attribute` (a strength near a place, fading to 0 at a radius, measured square to an axis, set, added, maxed, mined or multiplied into what the attribute holds), `brush` (points near a place, near a curve's segments (`segments_of`) or all of them, moved along a direction: `raise` by an amount, `level` to a height, `dig` only down to it, `fill` only up to it, `noise` of a `noise_kind`, warped; weighted by a falloff whose edge may wander and an optional mask attribute; split over the workers), `noise_at` (smooth, ridged, billow or cells noise at a point), `instance_copies` (copies that become entities, see On entities), groups `group_by` (any lambda), `group_every`, `group_by_attribute`, `uv_cylinder` |
 | `procmesh::output` | `to_mesh`, sockets, hanging pieces, instances |
 
@@ -513,11 +517,11 @@ give their shapes texture coordinates (u around the profile, v along the path in
 goes round from 0 to 1) and turn closed shapes to face out; call `normals` after.
 
 ```
-GLT::procmesh::curve keel = GLT::procmesh::spline([bow, mid, stern], 8, false);
-GLT::procmesh::geometry rail = GLT::procmesh::sweep(GLT::procmesh::circle_curve(0.04, 8), keel,
-    GLT::procmesh::sweep_settings{ .caps = true });
-GLT::procmesh::geometry posts = GLT::procmesh::array_along(post, keel, 0.8, std::math::vec3::unit_y());
-GLT::procmesh::geometry hull = GLT::procmesh::subdivide(GLT::procmesh::loft(frames.as_span(), true, false, 1.0), 2);
+std::modeling::curve keel = std::modeling::spline([bow, mid, stern], 8, false);
+std::modeling::geometry rail = std::modeling::sweep(std::modeling::circle_curve(0.04, 8), keel,
+    std::modeling::sweep_settings{ .caps = true });
+std::modeling::geometry posts = GLT::procmesh::array_along(post, keel, 0.8, std::math::vec3::unit_y());
+std::modeling::geometry hull = GLT::procmesh::subdivide(std::modeling::loft(frames.as_span(), true, false, 1.0), 2);
 ```
 
 A rib that follows a hull: `section` cuts the hull at a plane and gives each piece as a curve whose points carry the
@@ -529,14 +533,14 @@ beam stays square to it, while across it the beam follows the hull as it curves.
 so a script can build its own beam the same way, or change the lean list or the profile first:
 
 ```
-GLT::procmesh::geometry cut = GLT::procmesh::section(hull, std::math::vec3::make(7.0, 0.0, 0.0), std::math::vec3::unit_x());
-GLT::procmesh::curve path = GLT::procmesh::curve_of(cut, 0);
-GLT::procmesh::handle n = cut.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+std::modeling::geometry cut = std::modeling::section(hull, std::math::vec3::make(7.0, 0.0, 0.0), std::math::vec3::unit_x());
+std::modeling::curve path = std::modeling::curve_of(cut, 0);
+std::modeling::handle n = cut.find(std::modeling::owner::point, std::modeling::normal_name);
 mut std::darray<std::math::vec3> normals = default;
 for (u32 p : 0..cut.point_count()) { normals.push(cut.get_vec3(n, p)); }
-GLT::procmesh::geometry rib = GLT::procmesh::sweep(GLT::procmesh::h_beam(0.18, 0.12, 0.02, 0.015, false), path,
-    GLT::procmesh::sweep_settings{ .up = std::math::vec3::unit_x(), .caps = true,
-        .lean = GLT::procmesh::leans_toward(path, std::math::vec3::unit_x(), normals.as_span()) });
+std::modeling::geometry rib = std::modeling::sweep(std::modeling::h_beam(0.18, 0.12, 0.02, 0.015, false), path,
+    std::modeling::sweep_settings{ .up = std::math::vec3::unit_x(), .caps = true,
+        .lean = std::modeling::leans_toward(path, std::math::vec3::unit_x(), normals.as_span()) });
 ```
 
 The sweep's `up` should be the cut's normal, so the beam's web lies in the cut plane. `h_beam(height, width, flange,
@@ -580,12 +584,12 @@ metres round where they meet; `sdf_moved` moves, turns and scales one; `sdf_nois
 noise (the same seed, the same rock).
 
 ```
-GLT::procmesh::sdf dome = GLT::procmesh::sdf_sphere(std::math::vec3::make(0.0, 0.9, 0.0), 1.0);
-GLT::procmesh::sdf spur = GLT::procmesh::sdf_capsule(std::math::vec3::make(0.4, 0.5, 0.2), std::math::vec3::make(1.3, 0.3, 0.6), 0.35);
-GLT::procmesh::sdf rock = GLT::procmesh::sdf_noisy(GLT::procmesh::sdf_combine(dome, spur, GLT::procmesh::boolean_op::union_of, 0.35),
+std::modeling::sdf dome = std::modeling::sdf_sphere(std::math::vec3::make(0.0, 0.9, 0.0), 1.0);
+std::modeling::sdf spur = std::modeling::sdf_capsule(std::math::vec3::make(0.4, 0.5, 0.2), std::math::vec3::make(1.3, 0.3, 0.6), 0.35);
+std::modeling::sdf rock = std::modeling::sdf_noisy(std::modeling::sdf_combine(dome, spur, std::modeling::boolean_op::union_of, 0.35),
     0.18, 0.55, 4, 3);
-GLT::procmesh::geometry g = GLT::procmesh::boolean(GLT::procmesh::mesh_sdf(rock, 0.05), GLT::procmesh::tube(0.22, 0.22, 4.0, 24, 1, true),
-    GLT::procmesh::boolean_op::difference);
+std::modeling::geometry g = std::modeling::boolean(std::modeling::mesh_sdf(rock, 0.05), std::modeling::tube(0.22, 0.22, 4.0, 24, 1, true),
+    std::modeling::boolean_op::difference);
 ```
 
 In a graph the *Solids* nodes do the same: `boolean`; `sdf_sphere`, `sdf_box`, `sdf_capsule`, `sdf_torus`,

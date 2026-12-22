@@ -23,13 +23,6 @@ namespace GLT::graph {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
-    // A problem at `line`
-    private GLT::graph::problem problem_at(u32 line, std::str message) {
-
-        return GLT::graph::problem{ .line = line, .message = std::string::from(message) };
-    }
-
-
     // `text` without a ; at its end
     private std::str unended(std::str text) {
 
@@ -98,114 +91,7 @@ namespace GLT::graph {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::str uncommented(std::str text) {
-
-        mut bool inside = false;
-        for (usize i : 0..text.length()) {
-            u8 c = text.byte(i);
-            if (c == 34) { inside = !inside; }
-            if (!inside && c == 47 && i + 1 < text.length() && text.byte(i + 1) == 47) { return text.slice(0, i); }
-        }
-        return text;
-    }
-
-
-    std::string quoted(std::str text) {
-
-        mut std::string out = std::string::from("\"");
-        for (usize i : 0..text.length()) {
-            u8 c = text.byte(i);
-            if (c == 34) { out.push_str("\\\""); }
-            else if (c == 92) { out.push_str("\\\\"); }
-            else if (c == 10) { out.push_str("\\n"); }
-            else { out.push_str(text.slice(i, i + 1)); }
-        }
-        out.push_str("\"");
-        return out;
-    }
-
-
-    std::string unquoted(std::str text) {
-
-        if (text.length() < 2 || !text.starts_with("\"") || !text.ends_with("\"")) { return std::string::from(text); }
-        std::str inner = text.slice(1, text.length() - 1);
-        mut std::string out = default;
-        mut usize i = 0;
-        while (i < inner.length()) {
-            u8 c = inner.byte(i);
-            if (c == 92 && i + 1 < inner.length()) {
-                u8 next = inner.byte(i + 1);
-                out.push_str(if (next == 110) { "\n" } else { inner.slice(i + 1, i + 2) });
-                i += 2;
-                continue;
-            }
-            out.push_str(inner.slice(i, i + 1));
-            i += 1;
-        }
-        return out;
-    }
-
-
-    std::string color_text(std::math::color c) {
-
-        std::str digits = "0123456789ABCDEF";
-        std::array<f32, 4> parts = [c.r, c.g, c.b, c.a];
-        mut std::string out = std::string::from("#");
-        for (f32 x : parts) {
-            u32 v = cast::saturate<u32>((x.clamp(0.0, 1.0) * 255.0).round());
-            out.push_str(digits.slice(cast<usize>(v / 16), cast<usize>(v / 16) + 1));
-            out.push_str(digits.slice(cast<usize>(v % 16), cast<usize>(v % 16) + 1));
-        }
-        return out;
-    }
-
-
-    std::option<std::math::color> read_color(std::str text) {
-
-        std::str t = if (text.starts_with("#")) { text.slice(1, text.length()) } else { text };
-        if (t.length() != 8 && t.length() != 6) { return std::none; }
-        mut std::darray<f32> parts = default;
-        mut usize at = 0;
-        while (at < t.length()) {
-            mut u32 v = 0;
-            for (usize k : at..at + 2) {
-                u8 b = t.byte(k);
-                u32 d = if (b >= 48 && b <= 57) { cast<u32>(b - 48) } else if (b >= 65 && b <= 70) { cast<u32>(b - 55) }
-                    else if (b >= 97 && b <= 102) { cast<u32>(b - 87) } else { return std::none; };
-                v = v * 16 + d;
-            }
-            parts.push(cast::round<f32>(v) / 255.0);
-            at += 2;
-        }
-        if (parts.length() == 3) { parts.push(1.0); }
-        return std::some(std::math::color{ .r = parts[0], .g = parts[1], .b = parts[2], .a = parts[3] });
-    }
-
-
-    std::darray<std::string> words_of(std::str line) {
-
-        mut std::darray<std::string> out = default;
-        mut usize at = 0;
-        while (at < line.length()) {
-            u8 c = line.byte(at);
-            if (c == 32 || c == 9) {
-                at += 1;
-                continue;
-            }
-            mut usize end = at + 1;
-            if (c == 40) { while (end < line.length() && line.byte(end - 1) != 41) { end += 1; } }
-            else if (c == 34) {
-                while (end < line.length() && line.byte(end) != 34) { end += if (line.byte(end) == 92) { 2 } else { 1 }; }
-                end = (end + 1).min(line.length());
-            } else { while (end < line.length() && line.byte(end) != 32 && line.byte(end) != 9) { end += 1; } }
-            out.push(std::string::from(line.slice(at, end)));
-            at = end;
-        }
-        return out;
-    }
-
-
-    std::result<GLT::graph::document, GLT::graph::problem> read_document(std::str text) {
+    std::result<GLT::graph::document, std::text::problem> read_document(std::str text) {
 
         mut GLT::graph::document out = GLT::graph::document{};
         mut std::string block = default;            // what the open block is: "", "node", "parameter", "variable", "other"
@@ -221,7 +107,7 @@ namespace GLT::graph {
                 out.header.push_str("\n");
                 continue;
             }
-            std::str l = GLT::graph::uncommented(raw).trim();
+            std::str l = std::text::uncommented(raw).trim();
             if (l.is_empty()) { continue; }
             if (!block.is_empty()) {
                 if (l == "}") {
@@ -231,7 +117,7 @@ namespace GLT::graph {
                 std::str entry = GLT::graph::unended(l);
                 usize at = match (entry.find("=")) {
                     std::some(i) => i,
-                    std::none => return std::error(GLT::graph::problem_at(line, std::format(f"expected name = value, found [{l}]").as_str())),
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected name = value, found [{l}]").as_str())),
                 };
                 std::str key = entry.slice(0, at).trim();
                 std::str value = entry.slice(at + 1, entry.length()).trim();
@@ -244,15 +130,15 @@ namespace GLT::graph {
                     else if (key == "min") { p.min = value.parse<f32>().value_or(0.0); }
                     else if (key == "max") { p.max = value.parse<f32>().value_or(0.0); }
                     else if (key == "step") { p.step = value.parse<f32>().value_or(0.0); }
-                    else if (key == "tooltip") { p.tooltip = GLT::graph::unquoted(value); }
-                    else if (key == "enum" || key == "choices") { p.choices = GLT::graph::unquoted(value); }
-                    else { return std::error(GLT::graph::problem_at(line, std::format(f"a parameter has no {key}").as_str())); }
+                    else if (key == "tooltip") { p.tooltip = std::text::unquoted(value); }
+                    else if (key == "enum" || key == "choices") { p.choices = std::text::unquoted(value); }
+                    else { return std::error(std::text::problem::at(line, std::format(f"a parameter has no {key}").as_str())); }
                 } else if (block.as_str() == "variable") {
                     mut GLT::graph::variable& v = out.variables[current];
                     if (key == "type" || key == "kind") { v.value_type = std::string::from(value); }
                     else if (key == "value") { v.text = std::string::from(value); }
                     else if (key == "output") { v.output = value == "true"; }
-                    else { return std::error(GLT::graph::problem_at(line, std::format(f"a variable has no {key}").as_str())); }
+                    else { return std::error(std::text::problem::at(line, std::format(f"a variable has no {key}").as_str())); }
                 } else {
                     out.blocks[current].entries.push(GLT::graph::setting{ .name = std::string::from(key), .text = std::string::from(value) });
                 }
@@ -263,7 +149,7 @@ namespace GLT::graph {
                 std::str rest = GLT::graph::unended(l.slice(5, l.length()));
                 usize arrow = match (rest.find("->")) {
                     std::some(i) => i,
-                    std::none => return std::error(GLT::graph::problem_at(line, std::format(f"expected step a -> b, found [{l}]").as_str())),
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected step a -> b, found [{l}]").as_str())),
                 };
                 std::str left = rest.slice(0, arrow).trim();
                 mut std::option<u64> from = left.parse<u64>();
@@ -277,7 +163,7 @@ namespace GLT::graph {
                 }
                 std::option<u64> to = rest.slice(arrow + 2, rest.length()).trim().parse<u64>();
                 if (from.is_none() || to.is_none() || out_index == 9999) {
-                    return std::error(GLT::graph::problem_at(line, std::format(f"[{l}] doesn't read as a step").as_str()));
+                    return std::error(std::text::problem::at(line, std::format(f"[{l}] doesn't read as a step").as_str()));
                 }
                 out.steps.push(GLT::graph::step{ .from = from.expect("read"), .out = out_index, .to = to.expect("read") });
                 continue;
@@ -286,7 +172,7 @@ namespace GLT::graph {
                 std::str rest = GLT::graph::unended(l.slice(5, l.length()));
                 usize arrow = match (rest.find("->")) {
                     std::some(i) => i,
-                    std::none => return std::error(GLT::graph::problem_at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
                 };
                 // from: "5", "5.1", "5.1.y"
                 std::str left = rest.slice(0, arrow).trim();
@@ -295,7 +181,7 @@ namespace GLT::graph {
                 std::str right = rest.slice(arrow + 2, rest.length()).trim();
                 usize dot = match (right.find(".")) {
                     std::some(i) => i,
-                    std::none => return std::error(GLT::graph::problem_at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
                 };
                 std::option<u64> from = from_parts[0].parse<u64>();
                 u32 output = if (from_parts.length() > 1) { from_parts[1].parse<u32>().value_or(9999) } else { 0 };
@@ -303,7 +189,7 @@ namespace GLT::graph {
                 std::option<u64> to = right.slice(0, dot).trim().parse<u64>();
                 std::str end = right.slice(dot + 1, right.length()).trim();
                 if (from.is_none() || to.is_none() || output == 9999 || end.is_empty() || from_parts.length() > 3) {
-                    return std::error(GLT::graph::problem_at(line, std::format(f"[{l}] doesn't read as a link").as_str()));
+                    return std::error(std::text::problem::at(line, std::format(f"[{l}] doesn't read as a link").as_str()));
                 }
                 match (end.parse<u32>()) {
                     std::some(i) => out.links.push(GLT::graph::link{ .from = from.expect("read"), .output = output, .part = move part, .to = to.expect("read"), .input = i }),
@@ -313,41 +199,41 @@ namespace GLT::graph {
                 continue;
             }
             if (l.starts_with("comment ")) {
-                std::darray<std::string> words = GLT::graph::words_of(GLT::graph::unended(l.slice(8, l.length())));
-                if (words.is_empty()) { return std::error(GLT::graph::problem_at(line, "a comment without an id")); }
+                std::darray<std::string> words = std::text::words(GLT::graph::unended(l.slice(8, l.length())));
+                if (words.is_empty()) { return std::error(std::text::problem::at(line, "a comment without an id")); }
                 mut GLT::graph::comment c = GLT::graph::comment{};
                 c.id = match (words[0].as_str().parse<u64>()) {
                     std::some(v) => v,
-                    std::none => return std::error(GLT::graph::problem_at(line, "a comment's id is a whole number")),
+                    std::none => return std::error(std::text::problem::at(line, "a comment's id is a whole number")),
                 };
                 mut usize w = 1;
                 while (w < words.length()) {
                     std::str key = words[w].as_str();
                     if (key.starts_with("\"")) {
-                        c.text = GLT::graph::unquoted(key);
+                        c.text = std::text::unquoted(key);
                         w += 1;
                         continue;
                     }
-                    if (w + 1 >= words.length()) { return std::error(GLT::graph::problem_at(line, std::format(f"comment: {key} without a value").as_str())); }
+                    if (w + 1 >= words.length()) { return std::error(std::text::problem::at(line, std::format(f"comment: {key} without a value").as_str())); }
                     std::str value = words[w + 1].as_str();
                     if (key == "at" || key == "size") {
                         std::math::vec2 xy = match (GLT::graph::pair_of(value)) {
                             std::some(v) => v,
-                            std::none => return std::error(GLT::graph::problem_at(line, std::format(f"{key} {value} isn't (x, y)").as_str())),
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"{key} {value} isn't (x, y)").as_str())),
                         };
                         if (key == "at") { c.at = xy; } else { c.size = xy; }
                     } else if (key == "holds") {
                         c.holds = match (GLT::graph::ids_of(value)) {
                             std::some(ids) => move ids,
-                            std::none => return std::error(GLT::graph::problem_at(line, std::format(f"holds {value}: node ids are whole numbers").as_str())),
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"holds {value}: node ids are whole numbers").as_str())),
                         };
                     } else if (key == "color") {
-                        c.color = match (GLT::graph::read_color(value)) {
+                        c.color = match (std::math::color::from_text(value)) {
                             std::some(col) => col,
-                            std::none => return std::error(GLT::graph::problem_at(line, std::format(f"color {value} isn't #RRGGBBAA").as_str())),
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"color {value} isn't #RRGGBBAA").as_str())),
                         };
                     } else {
-                        return std::error(GLT::graph::problem_at(line, std::format(f"[{key}] isn't known on a comment").as_str()));
+                        return std::error(std::text::problem::at(line, std::format(f"[{key}] isn't known on a comment").as_str()));
                     }
                     w += 2;
                 }
@@ -355,12 +241,12 @@ namespace GLT::graph {
                 out.comments.push(move c);
                 continue;
             }
-            if (!l.ends_with("{")) { return std::error(GLT::graph::problem_at(line, std::format(f"expected a block, found [{l}]").as_str())); }
-            std::darray<std::string> words = GLT::graph::words_of(l.slice(0, l.length() - 1).trim());
-            if (words.is_empty()) { return std::error(GLT::graph::problem_at(line, "a block without a name")); }
+            if (!l.ends_with("{")) { return std::error(std::text::problem::at(line, std::format(f"expected a block, found [{l}]").as_str())); }
+            std::darray<std::string> words = std::text::words(l.slice(0, l.length() - 1).trim());
+            if (words.is_empty()) { return std::error(std::text::problem::at(line, "a block without a name")); }
             std::str first = words[0].as_str();
             if (first == "parameter" || first == "variable") {
-                if (words.length() != 2) { return std::error(GLT::graph::problem_at(line, std::format(f"expected {first} <name> {{").as_str())); }
+                if (words.length() != 2) { return std::error(std::text::problem::at(line, std::format(f"expected {first} <name> {{").as_str())); }
                 if (first == "parameter") {
                     out.parameters.push(GLT::graph::parameter{ .name = words[1].clone() });
                     current = out.parameters.length() - 1;
@@ -372,10 +258,10 @@ namespace GLT::graph {
                 continue;
             }
             if (first == "node") {
-                if (words.length() < 3) { return std::error(GLT::graph::problem_at(line, "expected node <id> <kind> ... {")); }
+                if (words.length() < 3) { return std::error(std::text::problem::at(line, "expected node <id> <kind> ... {")); }
                 u64 id = match (words[1].as_str().parse<u64>()) {
                     std::some(v) => v,
-                    std::none => return std::error(GLT::graph::problem_at(line, std::format(f"node {words[1].as_str()}: the id is a whole number").as_str())),
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"node {words[1].as_str()}: the id is a whole number").as_str())),
                 };
                 mut GLT::graph::node n = GLT::graph::node{ .id = id, .kind = words[2].clone() };
                 mut usize w = 3;
@@ -385,21 +271,21 @@ namespace GLT::graph {
                     if (key == "at") {
                         n.at = match (GLT::graph::pair_of(value)) {
                             std::some(v) => v,
-                            std::none => return std::error(GLT::graph::problem_at(line, std::format(f"at {value} isn't (x, y)").as_str())),
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"at {value} isn't (x, y)").as_str())),
                         };
                     } else if (key == "called") {
-                        n.label = GLT::graph::unquoted(value);
+                        n.label = std::text::unquoted(value);
                     } else if (key == "split") {
                         mut std::str inner = value.trim();
                         if (inner.starts_with("(")) { inner = inner.slice(1, inner.length()); }
                         if (inner.ends_with(")")) { inner = inner.slice(0, inner.length() - 1); }
                         for (std::str one : inner.split(',')) { if (!one.trim().is_empty()) { n.split.push(std::string::from(one.trim())); } }
                     } else {
-                        return std::error(GLT::graph::problem_at(line, std::format(f"[{key}] isn't known on a node's line").as_str()));
+                        return std::error(std::text::problem::at(line, std::format(f"[{key}] isn't known on a node's line").as_str()));
                     }
                     w += 2;
                 }
-                if (out.index_of(id).is_some()) { return std::error(GLT::graph::problem_at(line, std::format(f"a second node {id}").as_str())); }
+                if (out.index_of(id).is_some()) { return std::error(std::text::problem::at(line, std::format(f"a second node {id}").as_str())); }
                 if (id > highest) { highest = id; }
                 out.nodes.push(move n);
                 out.node_at.insert(id, out.nodes.length() - 1);
@@ -407,13 +293,13 @@ namespace GLT::graph {
                 block = std::string::from("node");
                 continue;
             }
-            if (words.length() != 1) { return std::error(GLT::graph::problem_at(line, std::format(f"expected {first} {{").as_str())); }
-            if (out.find_block(first).is_some()) { return std::error(GLT::graph::problem_at(line, std::format(f"a second {first} block").as_str())); }
+            if (words.length() != 1) { return std::error(std::text::problem::at(line, std::format(f"expected {first} {{").as_str())); }
+            if (out.find_block(first).is_some()) { return std::error(std::text::problem::at(line, std::format(f"a second {first} block").as_str())); }
             out.blocks.push(GLT::graph::block{ .name = std::string::from(first) });
             current = out.blocks.length() - 1;
             block = std::string::from("other");
         }
-        if (!block.is_empty()) { return std::error(GLT::graph::problem_at(line, "the last block has no }")); }
+        if (!block.is_empty()) { return std::error(std::text::problem::at(line, "the last block has no }")); }
         out.next_id = highest + 1;
         out.index();
         return std::ok(move out);
@@ -434,8 +320,8 @@ namespace GLT::graph {
                 out.push_str(std::format(f"    min = {GLT::graph::number_text(cast<f64>(p.min)).as_str()};\n    max = {GLT::graph::number_text(cast<f64>(p.max)).as_str()};\n").as_str());
             }
             if (p.step != 0.0) { out.push_str(std::format(f"    step = {GLT::graph::number_text(cast<f64>(p.step)).as_str()};\n").as_str()); }
-            if (!p.tooltip.is_empty()) { out.push_str(std::format(f"    tooltip = {GLT::graph::quoted(p.tooltip.as_str()).as_str()};\n").as_str()); }
-            if (!p.choices.is_empty()) { out.push_str(std::format(f"    enum = {GLT::graph::quoted(p.choices.as_str()).as_str()};\n").as_str()); }
+            if (!p.tooltip.is_empty()) { out.push_str(std::format(f"    tooltip = {std::text::quoted(p.tooltip.as_str()).as_str()};\n").as_str()); }
+            if (!p.choices.is_empty()) { out.push_str(std::format(f"    enum = {std::text::quoted(p.choices.as_str()).as_str()};\n").as_str()); }
             out.push_str("}\n");
         }
         for (GLT::graph::variable& v : doc.variables) {
@@ -446,7 +332,7 @@ namespace GLT::graph {
         }
         for (GLT::graph::node& n : doc.nodes) {
             out.push_str(std::format(f"node {n.id} {n.kind.as_str()} at ({GLT::graph::place_text(n.at.x).as_str()}, {GLT::graph::place_text(n.at.y).as_str()})").as_str());
-            if (!n.label.is_empty()) { out.push_str(std::format(f" called {GLT::graph::quoted(n.label.as_str()).as_str()}").as_str()); }
+            if (!n.label.is_empty()) { out.push_str(std::format(f" called {std::text::quoted(n.label.as_str()).as_str()}").as_str()); }
             if (!n.split.is_empty()) {
                 out.push_str(" split (");
                 for (usize k : 0..n.split.length()) {
@@ -479,7 +365,7 @@ namespace GLT::graph {
                 }
                 held.push_str(")");
             }
-            out.push_str(std::format(f"comment {c.id} at ({GLT::graph::place_text(c.at.x).as_str()}, {GLT::graph::place_text(c.at.y).as_str()}) size ({GLT::graph::place_text(c.size.x).as_str()}, {GLT::graph::place_text(c.size.y).as_str()}) color {GLT::graph::color_text(c.color).as_str()}{held.as_str()} {GLT::graph::quoted(c.text.as_str()).as_str()};\n").as_str());
+            out.push_str(std::format(f"comment {c.id} at ({GLT::graph::place_text(c.at.x).as_str()}, {GLT::graph::place_text(c.at.y).as_str()}) size ({GLT::graph::place_text(c.size.x).as_str()}, {GLT::graph::place_text(c.size.y).as_str()}) color {c.color.to_text().as_str()}{held.as_str()} {std::text::quoted(c.text.as_str()).as_str()};\n").as_str());
         }
         return out;
     }

@@ -1,6 +1,4 @@
 import std;
-import graph::document;
-import graph::library;
 
 
 
@@ -45,7 +43,7 @@ namespace GLT::script {
     std::string graph_code_name(std::str path);
 
     // `doc` (read from `text`, at content path `path`) as Edax, by `lib`'s kinds; why not (a node kind it doesn't know)
-    std::result<GLT::script::graph_source, std::string> graph_to_edax(GLT::graph::document& doc, GLT::graph::library& lib, std::str path, std::str text);
+    std::result<GLT::script::graph_source, std::string> graph_to_edax(std::graph::document& doc, std::graph::library& lib, std::str path, std::str text);
 
     // Writes every script graph under `content` as Edax into `src` (a game code's src/: into its graph/ folder), and
     // takes out what it wrote for graphs that are gone; how many files changed. The graphs that can't be written are in

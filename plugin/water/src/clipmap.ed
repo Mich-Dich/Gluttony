@@ -21,6 +21,14 @@ namespace water::clipmap {
     }
 
 
+    water::clipmap::placement placement_for(water::clipmap::layout l, f32 height) {
+
+        f32 steps = std::math::log2(std::math::abs(height).max(0.001) / water::clipmap::reach_of(l, 0)).max(0.0);
+        f32 whole = std::math::floor(steps).min(12.0);
+        return water::clipmap::placement{ .factor = std::math::exp2(whole), .inner_slide = ((steps - whole - 0.5) / 0.4).clamp(0.0, 1.0) };
+    }
+
+
     f32 cell_of(water::clipmap::layout l, u32 level) { return l.finest * std::math::exp2(cast::round<f32>(level)); }
 
 
@@ -68,13 +76,14 @@ namespace water::clipmap {
     usize index_count(water::clipmap::layout l) { return cast<usize>(l.levels) * cast<usize>(l.cells) * cast<usize>(l.cells) * 6; }
 
 
-    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, std::math::vec2<f64> point, std::math::vec2<f64> square,
-        f64 half_side) {
+    u32 rings_over(water::clipmap::layout l, std::math::vec2<f64> camera, f32 height, std::math::vec2<f64> point,
+        std::math::vec2<f64> square, f64 half_side) {
 
+        f64 factor = cast<f64>(water::clipmap::placement_for(l, height).factor);
         mut u32 count = 0;
         for (u32 level : 0..l.levels) {
-            f64 cell = cast<f64>(water::clipmap::cell_of(l, level));
-            f64 reach = cast<f64>(water::clipmap::reach_of(l, level));
+            f64 cell = cast<f64>(water::clipmap::cell_of(l, level)) * factor;
+            f64 reach = cast<f64>(water::clipmap::reach_of(l, level)) * factor;
             std::math::vec2<f64> center = std::math::floor(camera / (2.0 * cell)) * (2.0 * cell) - camera;
             std::math::vec2<f64> from = point - center;
             if (std::math::abs(from.x) >= reach || std::math::abs(from.y) >= reach) { continue; }
@@ -83,7 +92,7 @@ namespace water::clipmap {
                 std::math::abs(middle.y - square.y) - 0.5 * cell >= half_side;
             if (outside) { continue; }
             if (level > 0) {
-                f64 hole = cast<f64>(water::clipmap::reach_of(l, level - 1));
+                f64 hole = cast<f64>(water::clipmap::reach_of(l, level - 1)) * factor;
                 std::math::vec2<f64> finer = std::math::floor(camera / cell) * cell - camera;
                 if (std::math::abs(middle.x - finer.x) < hole && std::math::abs(middle.y - finer.y) < hole) { continue; }
             }

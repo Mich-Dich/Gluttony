@@ -2,8 +2,6 @@ import std;
 import render::scene;
 import render::mesh;
 import render::shapes;
-import procmesh::geometry;
-import procmesh::ops;
 import procmesh::collider;
 
 // hot code: optimized in every build, debug included
@@ -43,12 +41,12 @@ namespace GLT::procmesh {
 
 
     // Which element of attribute `h` belongs to geometry vertex `v` (of point `q`, primitive `p`)
-    private u32 element_of(GLT::procmesh::geometry& g, GLT::procmesh::handle h, u32 v, u32 q, u32 p) {
+    private u32 element_of(std::modeling::geometry& g, std::modeling::handle h, u32 v, u32 q, u32 p) {
 
         return match (g.attributes[cast<usize>(h.index)].owner) {
-            GLT::procmesh::owner::vertex => v,
-            GLT::procmesh::owner::point => q,
-            GLT::procmesh::owner::primitive => p,
+            std::modeling::owner::vertex => v,
+            std::modeling::owner::point => q,
+            std::modeling::owner::primitive => p,
             _ => 0,
         };
     }
@@ -57,35 +55,35 @@ namespace GLT::procmesh {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::result<GLT::render::mesh_asset, std::string> to_mesh(GLT::procmesh::geometry& source) {
+    std::result<GLT::render::mesh_asset, std::string> to_mesh(std::modeling::geometry& source) {
 
         match (source.problem()) {
             std::some(p) => return std::error(move p),
             std::none => {},
         }
-        mut GLT::procmesh::geometry g = source.clone();
+        mut std::modeling::geometry g = source.clone();
         // only polygons, as triangles (not collider pieces)
         mut std::darray<bool> polygons = default;
-        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3 && !GLT::procmesh::is_collider(g, p)); }
+        for (u32 p : 0..g.primitive_count()) { polygons.push(g.is_closed(p) && g.size_of(p) >= 3 && !std::modeling::is_collider(g, p)); }
         g.keep_primitives(polygons.as_span());
         if (g.primitive_count() == 0) { return std::error(std::string::from("there are no polygons")); }
-        if (!g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name).valid() && !g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name).valid()) {
-            GLT::procmesh::normals(mut g, 30.0);
+        if (!g.find(std::modeling::owner::vertex, std::modeling::normal_name).valid() && !g.find(std::modeling::owner::point, std::modeling::normal_name).valid()) {
+            std::modeling::normals(mut g, 30.0);
         }
-        GLT::procmesh::triangulate(mut g, "");
-        GLT::procmesh::handle vertex_n = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::normal_name);
-        GLT::procmesh::handle point_n = g.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
-        GLT::procmesh::handle vertex_uv = g.find(GLT::procmesh::owner::vertex, GLT::procmesh::uv_name);
-        GLT::procmesh::handle point_uv = g.find(GLT::procmesh::owner::point, GLT::procmesh::uv_name);
-        GLT::procmesh::handle material = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::material_name);
+        std::modeling::triangulate(mut g, "");
+        std::modeling::handle vertex_n = g.find(std::modeling::owner::vertex, std::modeling::normal_name);
+        std::modeling::handle point_n = g.find(std::modeling::owner::point, std::modeling::normal_name);
+        std::modeling::handle vertex_uv = g.find(std::modeling::owner::vertex, std::modeling::uv_name);
+        std::modeling::handle point_uv = g.find(std::modeling::owner::point, std::modeling::uv_name);
+        std::modeling::handle material = g.find(std::modeling::owner::primitive, std::modeling::material_name);
         // the colour ("Cd" and "Alpha") of a vertex, its point or its primitive, the first that has one
-        std::array<GLT::procmesh::owner, 3> owners = [GLT::procmesh::owner::vertex, GLT::procmesh::owner::point, GLT::procmesh::owner::primitive];
-        mut GLT::procmesh::handle color = GLT::procmesh::handle{};
-        mut GLT::procmesh::handle alpha = GLT::procmesh::handle{};
-        for (GLT::procmesh::owner o : owners) {
-            GLT::procmesh::handle c = g.find(o, GLT::procmesh::color_name);
+        std::array<std::modeling::owner, 3> owners = [std::modeling::owner::vertex, std::modeling::owner::point, std::modeling::owner::primitive];
+        mut std::modeling::handle color = std::modeling::handle{};
+        mut std::modeling::handle alpha = std::modeling::handle{};
+        for (std::modeling::owner o : owners) {
+            std::modeling::handle c = g.find(o, std::modeling::color_name);
             if (!color.valid() && c.valid() && g.attributes[cast<usize>(c.index)].width >= 3) { color = c; }
-            GLT::procmesh::handle a = g.find(o, GLT::procmesh::alpha_name);
+            std::modeling::handle a = g.find(o, std::modeling::alpha_name);
             if (!alpha.valid() && a.valid()) { alpha = a; }
         }
         bool colored = color.valid() || alpha.valid();
@@ -94,7 +92,7 @@ namespace GLT::procmesh {
         mut std::darray<GLT::render::material_slot> slots = default;
         mut std::darray<u32> slot_of = default;
         for (u32 p : 0..g.primitive_count()) {
-            std::str wanted = if (material.valid() && g.attributes[cast<usize>(material.index)].kind == GLT::procmesh::attribute_kind::text
+            std::str wanted = if (material.valid() && g.attributes[cast<usize>(material.index)].kind == std::modeling::attribute_kind::text
                 && !g.get_text(material, p).is_empty()) { g.get_text(material, p) } else { GLT::procmesh::default_slot };
             mut u32 found = cast::truncate<u32>(slots.length());
             for (usize s : 0..slots.length()) { if (slots[s].name.as_str() == wanted) { found = cast::truncate<u32>(s); } }
@@ -216,13 +214,13 @@ namespace GLT::procmesh {
     }
 
 
-    u32 add_socket(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up) {
+    u32 add_socket(mut std::modeling::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up) {
 
         std::array<f32, 3> ahead = [0.0, 0.0, 1.0];
         std::array<f32, 3> above = [0.0, 1.0, 0.0];
-        GLT::procmesh::handle named = g.add_text_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_name, "");
-        GLT::procmesh::handle z = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_z_name, 3, ahead.as_span());
-        GLT::procmesh::handle y = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::socket_y_name, 3, above.as_span());
+        std::modeling::handle named = g.add_text_attribute(std::modeling::owner::point, GLT::procmesh::socket_name, "");
+        std::modeling::handle z = g.add_attribute(std::modeling::owner::point, GLT::procmesh::socket_z_name, 3, ahead.as_span());
+        std::modeling::handle y = g.add_attribute(std::modeling::owner::point, GLT::procmesh::socket_y_name, 3, above.as_span());
         u32 p = g.add_point(at);
         g.set_text(named, p, name);
         g.set_vec3(z, p, facing);
@@ -231,13 +229,13 @@ namespace GLT::procmesh {
     }
 
 
-    std::darray<GLT::procmesh::socket> sockets_of(GLT::procmesh::geometry& g) {
+    std::darray<GLT::procmesh::socket> sockets_of(std::modeling::geometry& g) {
 
         mut std::darray<GLT::procmesh::socket> out = default;
-        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_name);
+        std::modeling::handle named = g.find(std::modeling::owner::point, GLT::procmesh::socket_name);
         if (!named.valid()) { return out; }
-        GLT::procmesh::handle z = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_z_name);
-        GLT::procmesh::handle y = g.find(GLT::procmesh::owner::point, GLT::procmesh::socket_y_name);
+        std::modeling::handle z = g.find(std::modeling::owner::point, GLT::procmesh::socket_z_name);
+        std::modeling::handle y = g.find(std::modeling::owner::point, GLT::procmesh::socket_y_name);
         for (u32 p : 0..g.point_count()) {
             std::str name = g.get_text(named, p);
             if (name.is_empty()) { continue; }
@@ -258,12 +256,12 @@ namespace GLT::procmesh {
     }
 
 
-    void mark_hanging(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away) {
+    void mark_hanging(mut std::modeling::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away) {
 
         std::array<f32, 3> zero = [0.0, 0.0, 0.0];
-        GLT::procmesh::handle named = g.add_text_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name, "");
-        GLT::procmesh::handle from = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name, 3, zero.as_span());
-        GLT::procmesh::handle out = g.add_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name, 3, zero.as_span());
+        std::modeling::handle named = g.add_text_attribute(std::modeling::owner::primitive, std::modeling::hang_name, "");
+        std::modeling::handle from = g.add_attribute(std::modeling::owner::point, std::modeling::hang_at_name, 3, zero.as_span());
+        std::modeling::handle out = g.add_attribute(std::modeling::owner::point, std::modeling::hang_away_name, 3, zero.as_span());
         std::math::vec3 way = std::math::normalize_or_zero(away);
         for (u32 p : 0..g.primitive_count()) { g.set_text(named, p, name); }
         for (u32 q : 0..g.point_count()) {
@@ -273,13 +271,13 @@ namespace GLT::procmesh {
     }
 
 
-    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut GLT::procmesh::geometry& g) {
+    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut std::modeling::geometry& g) {
 
         mut std::darray<GLT::procmesh::hung_geometry> out = default;
-        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
-        GLT::procmesh::handle from = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
+        std::modeling::handle named = g.find(std::modeling::owner::primitive, std::modeling::hang_name);
+        std::modeling::handle from = g.find(std::modeling::owner::point, std::modeling::hang_at_name);
         if (!named.valid() || !from.valid() || g.primitive_count() == 0) { return out; }
-        GLT::procmesh::handle out_way = g.find(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+        std::modeling::handle out_way = g.find(std::modeling::owner::point, std::modeling::hang_away_name);
 
         // per primitive: which piece (the name and the place it hangs from tell them apart)
         mut std::darray<u32> piece_of = default;
@@ -312,19 +310,19 @@ namespace GLT::procmesh {
         for (usize k : 0..names.length()) {
             mut std::darray<bool> keep = default;
             for (u32 p : 0..g.primitive_count()) { keep.push(piece_of[cast<usize>(p)] == cast::truncate<u32>(k)); }
-            mut GLT::procmesh::geometry piece = g.clone();
+            mut std::modeling::geometry piece = g.clone();
             piece.keep_primitives(keep.as_span());
             for (mut std::math::vec3& q : piece.positions.as_mut_span()) { q = q - places[k]; }
-            piece.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
-            piece.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
-            piece.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+            piece.remove_attribute(std::modeling::owner::primitive, std::modeling::hang_name);
+            piece.remove_attribute(std::modeling::owner::point, std::modeling::hang_at_name);
+            piece.remove_attribute(std::modeling::owner::point, std::modeling::hang_away_name);
             out.push(GLT::procmesh::hung_geometry{ .name = names[k].clone(), .geometry = move piece, .at = places[k],
                 .away = std::math::normalize_or_zero(ways[k]) });
         }
 
         // the rest: its primitives; every point stays (sockets are points no primitive uses: they must stay, and the
         // pieces' points left over aren't drawn)
-        mut GLT::procmesh::geometry rest = std::take(mut g);
+        mut std::modeling::geometry rest = std::take(mut g);
         mut std::darray<u32> vertex_from = default;
         mut std::darray<u32> starts = default;
         mut std::darray<u8> closed = default;
@@ -337,23 +335,23 @@ namespace GLT::procmesh {
             primitive_from.push(p);
         }
         rest.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
-        rest.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::hang_name);
-        rest.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_at_name);
-        rest.remove_attribute(GLT::procmesh::owner::point, GLT::procmesh::hang_away_name);
+        rest.remove_attribute(std::modeling::owner::primitive, std::modeling::hang_name);
+        rest.remove_attribute(std::modeling::owner::point, std::modeling::hang_at_name);
+        rest.remove_attribute(std::modeling::owner::point, std::modeling::hang_away_name);
         g = move rest;
         return out;
     }
 
 
-    std::darray<GLT::procmesh::placed_instance> take_instances(mut GLT::procmesh::geometry& g) {
+    std::darray<GLT::procmesh::placed_instance> take_instances(mut std::modeling::geometry& g) {
 
         mut std::darray<GLT::procmesh::placed_instance> out = default;
-        GLT::procmesh::handle named = g.find(GLT::procmesh::owner::primitive, GLT::procmesh::instance_name);
-        GLT::procmesh::handle at = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_at_name);
+        std::modeling::handle named = g.find(std::modeling::owner::primitive, std::modeling::instance_name);
+        std::modeling::handle at = g.find(std::modeling::owner::point, std::modeling::instance_at_name);
         if (!named.valid() || !at.valid()) { return out; }
-        GLT::procmesh::handle hx = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_x_name);
-        GLT::procmesh::handle hy = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_y_name);
-        GLT::procmesh::handle hz = g.find(GLT::procmesh::owner::point, GLT::procmesh::instance_z_name);
+        std::modeling::handle hx = g.find(std::modeling::owner::point, std::modeling::instance_x_name);
+        std::modeling::handle hy = g.find(std::modeling::owner::point, std::modeling::instance_y_name);
+        std::modeling::handle hz = g.find(std::modeling::owner::point, std::modeling::instance_z_name);
 
         // per primitive whether it belongs to an instance; one instance per asset and place
         mut std::darray<bool> taken = default;
@@ -383,7 +381,7 @@ namespace GLT::procmesh {
         if (out.is_empty()) { return out; }
 
         // the rest: the other primitives; every point stays (sockets and the instances' points aren't drawn)
-        mut GLT::procmesh::geometry rest = std::take(mut g);
+        mut std::modeling::geometry rest = std::take(mut g);
         mut std::darray<u32> vertex_from = default;
         mut std::darray<u32> starts = default;
         mut std::darray<u8> closed = default;
@@ -396,7 +394,7 @@ namespace GLT::procmesh {
             primitive_from.push(p);
         }
         rest.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
-        rest.remove_attribute(GLT::procmesh::owner::primitive, GLT::procmesh::instance_name);
+        rest.remove_attribute(std::modeling::owner::primitive, std::modeling::instance_name);
         g = move rest;
         return out;
     }

@@ -1,16 +1,10 @@
 import std;
-import procmesh::geometry;
 import procmesh::recipe;
-import procmesh::ops;
-import procmesh::curves;
 import procmesh::edits;
 import procmesh::output;
-import procmesh::solid;
 import procmesh::collider;
 import physics::body;
-import procmesh::sdf;
 import procmesh::types;
-import graph::expression;
 
 // hot code: optimized in every build, debug included
 @std::optimize{ .level = std::build::optimization::speed };
@@ -38,27 +32,27 @@ namespace GLT::procmesh {
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // The curves of `g`: one per primitive
-    private std::darray<GLT::procmesh::curve> curves_in(GLT::procmesh::geometry& g) {
+    private std::darray<std::modeling::curve> curves_in(std::modeling::geometry& g) {
 
-        mut std::darray<GLT::procmesh::curve> out = default;
-        for (u32 p : 0..g.primitive_count()) { out.push(GLT::procmesh::curve_of(g, p)); }
+        mut std::darray<std::modeling::curve> out = default;
+        for (u32 p : 0..g.primitive_count()) { out.push(std::modeling::curve_of(g, p)); }
         return out;
     }
 
 
     // The first curve of `g` (none: an empty one)
-    private GLT::procmesh::curve first_curve(GLT::procmesh::geometry& g) {
+    private std::modeling::curve first_curve(std::modeling::geometry& g) {
 
-        if (g.primitive_count() == 0) { return GLT::procmesh::curve{}; }
-        return GLT::procmesh::curve_of(g, 0);
+        if (g.primitive_count() == 0) { return std::modeling::curve{}; }
+        return std::modeling::curve_of(g, 0);
     }
 
 
     // A detail attribute `name` set to `v` (a number)
-    private void set_detail(mut GLT::procmesh::geometry& g, std::str name, f32 v) {
+    private void set_detail(mut std::modeling::geometry& g, std::str name, f32 v) {
 
         std::array<f32, 1> fallback = [0.0];
-        GLT::procmesh::handle h = g.add_attribute(GLT::procmesh::owner::detail, name, 1, fallback.as_span());
+        std::modeling::handle h = g.add_attribute(std::modeling::owner::detail, name, 1, fallback.as_span());
         g.set_f32(h, 0, v);
     }
 
@@ -66,10 +60,10 @@ namespace GLT::procmesh {
 
     struct box_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = GLT::procmesh::box(size);
-            if (center.x != 0.0 || center.y != 0.0 || center.z != 0.0) { GLT::procmesh::transform(mut g, std::math::mat4x3::translation(center), ""); }
+            mut std::modeling::geometry g = std::modeling::box(size);
+            if (center.x != 0.0 || center.y != 0.0 || center.z != 0.0) { std::modeling::transform(mut g, std::math::mat4x3::translation(center), ""); }
             return g;
         }
     }
@@ -77,13 +71,13 @@ namespace GLT::procmesh {
 
     struct grid_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::grid(size, columns.max(1), rows.max(1)); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::grid(size, columns.max(1), rows.max(1)); }
     }
 
 
     struct tile_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             GLT::procmesh::tile_place t = ctx.tile.value_or(GLT::procmesh::tile_place{ .size = std::math::max(this.size, 0.001) });
             u32 across = std::math::max(this.cells / std::math::max(t.detail, 1), 1);
@@ -93,7 +87,7 @@ namespace GLT::procmesh {
             // indices on the world's grid, so neighbouring tiles make the same points
             i64 first_x = cast<i64>(t.x) * cast<i64>(across) - cast<i64>(edge);
             i64 first_z = cast<i64>(t.z) * cast<i64>(across) - cast<i64>(edge);
-            mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+            mut std::modeling::geometry g = std::modeling::geometry{};
             for (u32 j : 0..side + 1) {
                 for (u32 i : 0..side + 1) {
                     f64 x = cast::round<f64>(first_x + cast<i64>(i)) * step;
@@ -105,11 +99,11 @@ namespace GLT::procmesh {
             for (u32 j : 0..side) {
                 for (u32 i : 0..side) {
                     u32 a = j * (side + 1) + i;
-                    GLT::procmesh::face(mut g, [a, a + side + 1, a + side + 2, a + 1], up);
+                    std::modeling::face(mut g, [a, a + side + 1, a + side + 2, a + 1], up);
                 }
             }
             if (edge > 0 && !this.border_group.is_empty()) {
-                u32 group = g.add_group(GLT::procmesh::owner::primitive, this.border_group.as_str());
+                u32 group = g.add_group(std::modeling::owner::primitive, this.border_group.as_str());
                 for (u32 j : 0..side) {
                     for (u32 i : 0..side) {
                         bool outside = i < edge || j < edge || i >= side - edge || j >= side - edge;
@@ -124,111 +118,111 @@ namespace GLT::procmesh {
 
     struct tube_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            return GLT::procmesh::tube(bottom, top, height, segments.max(3), rows.max(1), caps);
+            return std::modeling::tube(bottom, top, height, segments.max(3), rows.max(1), caps);
         }
     }
 
 
     struct circle_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::circle(radius, segments.max(3)); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::circle(radius, segments.max(3)); }
     }
 
 
     struct sphere_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            return GLT::procmesh::sphere(radius, segments.max(3), rings.max(2));
+            return std::modeling::sphere(radius, segments.max(3), rings.max(2));
         }
     }
 
 
     struct line_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::line(from, to, points.max(2)); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::line(from, to, points.max(2)); }
     }
 
 
     struct polyline_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::polyline(points.as_span(), closed);
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve c = std::modeling::polyline(points.as_span(), closed);
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct circle_curve_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::circle_curve(radius, segments.max(3));
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve c = std::modeling::circle_curve(radius, segments.max(3));
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct arc_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::arc(radius, from, to, segments.max(1));
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve c = std::modeling::arc(radius, from, to, segments.max(1));
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct rectangle_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::rectangle(size, corner);
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve c = std::modeling::rectangle(size, corner);
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct smooth_curve_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve given = GLT::procmesh::first_curve(through);
-            GLT::procmesh::curve c = GLT::procmesh::spline(given.points.as_span(), per_segment.max(1), given.closed);
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve given = GLT::procmesh::first_curve(through);
+            std::modeling::curve c = std::modeling::spline(given.points.as_span(), per_segment.max(1), given.closed);
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct spline_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             GLT::procmesh::data_type list = GLT::procmesh::data_type{ .element = GLT::procmesh::scalar_type::t_spline_point,
                 .container = GLT::procmesh::container_kind::darray };
-            GLT::graph::value read = match (GLT::procmesh::read_typed(list, points.as_str())) {
+            std::graph::value read = match (GLT::procmesh::read_typed(list, points.as_str())) {
                 std::ok(v) => v.clone(),
                 std::error(why) => {
                     ctx.fail(std::format(f"points: {why.as_str()}").as_str());
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            mut std::darray<GLT::procmesh::spline_point> through = std::darray<GLT::procmesh::spline_point>::with_capacity(read.items.length());
-            for (GLT::graph::value& item : read.items) { through.push(GLT::procmesh::spline_point_of(item)); }
-            GLT::procmesh::curve c = GLT::procmesh::spline_through(through.as_span(), per_segment.max(1), closed);
-            return GLT::procmesh::curve_geometry(c);
+            mut std::darray<std::modeling::spline_point> through = std::darray<std::modeling::spline_point>::with_capacity(read.items.length());
+            for (std::graph::value& item : read.items) { through.push(GLT::procmesh::spline_point_of(item)); }
+            std::modeling::curve c = std::modeling::spline_through(through.as_span(), per_segment.max(1), closed);
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct spline_point_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::spline_point p = GLT::procmesh::spline_point{ .point = point, .handle_in = handle_in, .handle_out = handle_out,
+            std::modeling::spline_point p = std::modeling::spline_point{ .point = point, .handle_in = handle_in, .handle_out = handle_out,
                 .collinear = collinear, .equal_magnitude = equal_magnitude };
             return GLT::procmesh::exact_value(GLT::procmesh::spline_point_value(p).to_text().as_str());
         }
@@ -237,13 +231,13 @@ namespace GLT::procmesh {
 
     struct resample_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};
-            for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(curves)) {
-                GLT::procmesh::curve even = if (spacing > 0.0) { GLT::procmesh::resample_by_length(c, spacing) }
-                    else { GLT::procmesh::resample(c, count.max(2)) };
-                out.append(GLT::procmesh::curve_geometry(even));
+            mut std::modeling::geometry out = std::modeling::geometry{};
+            for (std::modeling::curve& c : GLT::procmesh::curves_in(curves)) {
+                std::modeling::curve even = if (spacing > 0.0) { std::modeling::resample_by_length(c, spacing) }
+                    else { std::modeling::resample(c, count.max(2)) };
+                out.append(std::modeling::curve_geometry(even));
             }
             return out;
         }
@@ -252,11 +246,11 @@ namespace GLT::procmesh {
 
     struct extend_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry out = GLT::procmesh::geometry{};
-            for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(curves)) {
-                out.append(GLT::procmesh::curve_geometry(GLT::procmesh::extend(c, start, end, start_toward, end_toward)));
+            mut std::modeling::geometry out = std::modeling::geometry{};
+            for (std::modeling::curve& c : GLT::procmesh::curves_in(curves)) {
+                out.append(std::modeling::curve_geometry(std::modeling::extend(c, start, end, start_toward, end_toward)));
             }
             return out;
         }
@@ -265,29 +259,29 @@ namespace GLT::procmesh {
 
     struct polygon_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::first_curve(outline);
-            return GLT::procmesh::polygon(c.points.as_span());
+            std::modeling::curve c = GLT::procmesh::first_curve(outline);
+            return std::modeling::polygon(c.points.as_span());
         }
     }
 
 
     struct sweep_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve shape = GLT::procmesh::first_curve(profile);
-            GLT::procmesh::curve along = GLT::procmesh::first_curve(path);
+            std::modeling::curve shape = GLT::procmesh::first_curve(profile);
+            std::modeling::curve along = GLT::procmesh::first_curve(path);
             // leaning onto the surface the path was cut from: its points' normals
             mut std::darray<f32> leans = default;
-            GLT::procmesh::handle normals = path.find(GLT::procmesh::owner::point, GLT::procmesh::normal_name);
+            std::modeling::handle normals = path.find(std::modeling::owner::point, std::modeling::normal_name);
             if (follow_surface && normals.valid() && path.primitive_count() > 0) {
                 mut std::darray<std::math::vec3> at = default;
                 for (u32 k : 0..path.size_of(0)) { at.push(path.get_vec3(normals, path.point_of(0, k))); }
-                leans = GLT::procmesh::leans_toward(along, up, at.as_span());
+                leans = std::modeling::leans_toward(along, up, at.as_span());
             }
-            return GLT::procmesh::sweep(shape, along, GLT::procmesh::sweep_settings{ .caps = caps, .up = up, .scale_end = scale_end,
+            return std::modeling::sweep(shape, along, std::modeling::sweep_settings{ .caps = caps, .up = up, .scale_end = scale_end,
                 .twist = twist, .uv_scale = uv_scale, .lean = move leans });
         }
     }
@@ -295,57 +289,57 @@ namespace GLT::procmesh {
 
     struct section_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            return GLT::procmesh::section(source, origin, normal);
+            return std::modeling::section(source, origin, normal);
         }
     }
 
 
     struct h_beam_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve c = GLT::procmesh::h_beam(size.x, size.y, flange, web, turned);
-            return GLT::procmesh::curve_geometry(c);
+            std::modeling::curve c = std::modeling::h_beam(size.x, size.y, flange, web, turned);
+            return std::modeling::curve_geometry(c);
         }
     }
 
 
     struct loft_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut std::darray<GLT::procmesh::curve> all = default;
-            for (GLT::procmesh::geometry& g : sections) {
-                for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(g)) { all.push(c.clone()); }
+            mut std::darray<std::modeling::curve> all = default;
+            for (std::modeling::geometry& g : sections) {
+                for (std::modeling::curve& c : GLT::procmesh::curves_in(g)) { all.push(c.clone()); }
             }
             if (all.length() < 2) {
                 ctx.fail("loft needs two curves or more");
-                return GLT::procmesh::geometry{};
+                return std::modeling::geometry{};
             }
-            return GLT::procmesh::loft(all.as_span(), caps, loop, uv_scale);
+            return std::modeling::loft(all.as_span(), caps, loop, uv_scale);
         }
     }
 
 
     struct network_surface_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut std::darray<GLT::procmesh::curve> along_curves = default;
-            for (GLT::procmesh::geometry& g : stringers) {
-                for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(g)) { along_curves.push(c.clone()); }
+            mut std::darray<std::modeling::curve> along_curves = default;
+            for (std::modeling::geometry& g : stringers) {
+                for (std::modeling::curve& c : GLT::procmesh::curves_in(g)) { along_curves.push(c.clone()); }
             }
-            mut std::darray<GLT::procmesh::curve> across_curves = default;
-            for (GLT::procmesh::geometry& g : ribs) {
-                for (GLT::procmesh::curve& c : GLT::procmesh::curves_in(g)) { across_curves.push(c.clone()); }
+            mut std::darray<std::modeling::curve> across_curves = default;
+            for (std::modeling::geometry& g : ribs) {
+                for (std::modeling::curve& c : GLT::procmesh::curves_in(g)) { across_curves.push(c.clone()); }
             }
-            GLT::procmesh::geometry made = match (GLT::procmesh::network_surface(along_curves.as_span(), across_curves.as_span(), along, across, flip)) {
+            std::modeling::geometry made = match (std::modeling::network_surface(along_curves.as_span(), across_curves.as_span(), along, across, flip)) {
                 std::ok(g) => g.clone(),
                 std::error(why) => {
                     ctx.fail(why.as_str());
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
             return made;
@@ -355,22 +349,22 @@ namespace GLT::procmesh {
 
     struct revolve_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve shape = GLT::procmesh::first_curve(profile);
-            return GLT::procmesh::revolve(shape, degrees, segments.max(3), caps);
+            std::modeling::curve shape = GLT::procmesh::first_curve(profile);
+            return std::modeling::revolve(shape, degrees, segments.max(3), caps);
         }
     }
 
 
     struct transform_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             std::math::quat turn = std::math::quat::rotation_z(std::math::deg(rotate.z)) * std::math::quat::rotation_y(std::math::deg(rotate.y))
                 * std::math::quat::rotation_x(std::math::deg(rotate.x));
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::transform(mut g, std::math::mat4x3::trs(translate, turn, scale), this.group.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::transform(mut g, std::math::mat4x3::trs(translate, turn, scale), this.group.as_str());
             return g;
         }
     }
@@ -378,7 +372,7 @@ namespace GLT::procmesh {
 
     struct extend_border_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::extend_border(source, origin, normal, tolerance, distance);
         }
@@ -387,7 +381,7 @@ namespace GLT::procmesh {
 
     struct solidify_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::solidify(source, thickness, offset, even);
         }
@@ -396,10 +390,10 @@ namespace GLT::procmesh {
 
     struct extrude_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::extrude(mut g, this.group.as_str(), GLT::procmesh::extrude_settings{ .distance = distance, .inset = this.inset,
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::extrude(mut g, this.group.as_str(), std::modeling::extrude_settings{ .distance = distance, .inset = this.inset,
                 .separate = separate });
             return g;
         }
@@ -408,10 +402,10 @@ namespace GLT::procmesh {
 
     struct inset_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::inset(mut g, this.group.as_str(), amount, inner_group.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::inset(mut g, this.group.as_str(), amount, inner_group.as_str());
             return g;
         }
     }
@@ -419,9 +413,9 @@ namespace GLT::procmesh {
 
     struct bevel_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::bevel(mut g, this.group.as_str(), width);
             return g;
         }
@@ -430,16 +424,16 @@ namespace GLT::procmesh {
 
     struct subdivide_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::subdivide(source, levels.min(4)); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::subdivide(source, levels.min(4)); }
     }
 
 
     struct mirror_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::mirror(mut g, origin, normal, weld);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::mirror(mut g, origin, normal, weld);
             return g;
         }
     }
@@ -447,10 +441,10 @@ namespace GLT::procmesh {
 
     struct fuse_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::fuse(mut g, distance);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::fuse(mut g, distance);
             return g;
         }
     }
@@ -458,10 +452,10 @@ namespace GLT::procmesh {
 
     struct reverse_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::reverse(mut g, this.group.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::reverse(mut g, this.group.as_str());
             return g;
         }
     }
@@ -469,10 +463,10 @@ namespace GLT::procmesh {
 
     struct triangulate_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::triangulate(mut g, this.group.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::triangulate(mut g, this.group.as_str());
             return g;
         }
     }
@@ -480,9 +474,9 @@ namespace GLT::procmesh {
 
     struct displace_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::displace_by_noise(mut g, this.group.as_str(), size, amplitude, octaves, seed);
             return g;
         }
@@ -491,16 +485,16 @@ namespace GLT::procmesh {
 
     struct merge_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::merge(parts.as_span()); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::merge(parts.as_span()); }
     }
 
 
     struct delete_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            std::darray<bool> picked = GLT::procmesh::primitives_in(g, this.group.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::darray<bool> picked = std::modeling::primitives_in(g, this.group.as_str());
             mut std::darray<bool> stays = default;
             for (bool p : picked) { stays.push(p == keep); }
             g.keep_primitives(stays.as_span());
@@ -512,12 +506,12 @@ namespace GLT::procmesh {
 
     struct skirt_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             if (depth <= 0.0) { return g; }
-            std::darray<bool> picked = GLT::procmesh::primitives_in(g, this.group.as_str());
-            GLT::procmesh::edges e = GLT::procmesh::edges_of(g);
+            std::darray<bool> picked = std::modeling::primitives_in(g, this.group.as_str());
+            std::modeling::edges e = std::modeling::edges_of(g);
             u32 vertices = g.vertex_count();
             u32 primitives = g.primitive_count();
             // per point: the point below it (none yet)
@@ -536,18 +530,18 @@ namespace GLT::procmesh {
                 for (u32 q : ends) {
                     if (below[cast<usize>(q)] != 0xffffffff) { continue; }
                     u32 made = g.add_point(g.positions[cast<usize>(q)] + down);
-                    g.copy_element(GLT::procmesh::owner::point, q, made);
+                    g.copy_element(std::modeling::owner::point, q, made);
                     g.positions[cast<usize>(made)] = g.positions[cast<usize>(q)] + down;
                     below[cast<usize>(q)] = made;
                 }
                 std::array<u32, 4> wall = [a, below[cast<usize>(a)], below[cast<usize>(b)], b];
                 u32 made = g.add_polygon(wall.as_span());
-                g.copy_element(GLT::procmesh::owner::primitive, p, made);
+                g.copy_element(std::modeling::owner::primitive, p, made);
                 u32 first = g.first_vertex(made);
-                g.copy_element(GLT::procmesh::owner::vertex, v, first);
-                g.copy_element(GLT::procmesh::owner::vertex, v, first + 1);
-                g.copy_element(GLT::procmesh::owner::vertex, w, first + 2);
-                g.copy_element(GLT::procmesh::owner::vertex, w, first + 3);
+                g.copy_element(std::modeling::owner::vertex, v, first);
+                g.copy_element(std::modeling::owner::vertex, v, first + 1);
+                g.copy_element(std::modeling::owner::vertex, w, first + 2);
+                g.copy_element(std::modeling::owner::vertex, w, first + 3);
             }
             return g;
         }
@@ -556,18 +550,18 @@ namespace GLT::procmesh {
 
     struct copy_to_points_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::copy_to_points(piece, points, this.group.as_str()); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::copy_to_points(piece, points, this.group.as_str()); }
     }
 
 
     struct array_along_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve along = GLT::procmesh::first_curve(path);
+            std::modeling::curve along = GLT::procmesh::first_curve(path);
             if (spacing <= 0.0) {
                 ctx.fail("array_along needs a spacing above 0");
-                return GLT::procmesh::geometry{};
+                return std::modeling::geometry{};
             }
             return GLT::procmesh::array_along(piece, along, spacing, up);
         }
@@ -576,10 +570,10 @@ namespace GLT::procmesh {
 
     struct normals_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::normals(mut g, cusp);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::normals(mut g, cusp);
             return g;
         }
     }
@@ -587,10 +581,10 @@ namespace GLT::procmesh {
 
     struct uv_box_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::uv_box(mut g, scale);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::uv_box(mut g, scale);
             return g;
         }
     }
@@ -598,10 +592,10 @@ namespace GLT::procmesh {
 
     struct uv_planar_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::uv_planar(mut g, direction, scale);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::uv_planar(mut g, direction, scale);
             return g;
         }
     }
@@ -609,9 +603,9 @@ namespace GLT::procmesh {
 
     struct uv_cylinder_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::uv_cylinder(mut g, origin, axis, scale);
             return g;
         }
@@ -620,10 +614,10 @@ namespace GLT::procmesh {
 
     struct material_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::set_material(mut g, this.group.as_str(), name.as_str());
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::set_material(mut g, this.group.as_str(), name.as_str());
             return g;
         }
     }
@@ -631,9 +625,9 @@ namespace GLT::procmesh {
 
     struct color_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::color_group(mut g, this.group.as_str(), color);
             return g;
         }
@@ -642,9 +636,9 @@ namespace GLT::procmesh {
 
     struct ramp_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             std::array<f32, 2> values = [low, high];
             GLT::procmesh::ramp(mut g, this.owner, name.as_str(), direction, from, to, values.as_span());
             return g;
@@ -654,10 +648,10 @@ namespace GLT::procmesh {
 
     struct ramp_curve_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::curve shape = GLT::procmesh::first_curve(profile);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::curve shape = GLT::procmesh::first_curve(profile);
             GLT::procmesh::ramp_curve(mut g, this.owner, name.as_str(), direction, from, to, shape);
             return g;
         }
@@ -666,9 +660,9 @@ namespace GLT::procmesh {
 
     struct ramp_color_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             std::array<std::math::vec3, 2> colors = [low, high];
             GLT::procmesh::ramp_color(mut g, this.owner, direction, from, to, colors.as_span());
             return g;
@@ -678,9 +672,9 @@ namespace GLT::procmesh {
 
     struct noise_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::noise_attribute(mut g, this.owner, name.as_str(), size, amplitude, octaves, seed);
             return g;
         }
@@ -689,9 +683,9 @@ namespace GLT::procmesh {
 
     struct curvature_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::curvature_attribute(mut g, name.as_str(), scale);
             return g;
         }
@@ -700,9 +694,9 @@ namespace GLT::procmesh {
 
     struct falloff_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::falloff_attribute(mut g, name.as_str(), at, radius, softness, axis, strength, combine);
             return g;
         }
@@ -711,9 +705,9 @@ namespace GLT::procmesh {
 
     struct brush_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             std::darray<std::math::vec3> along = GLT::procmesh::segments_of(path);
             GLT::procmesh::brush(mut g, mode, at, along.as_span(), radius, softness, wander, direction, amount, kind, size, octaves, roughness,
                 warp, seed, mask.as_str(), ctx.workers.clone());
@@ -724,11 +718,11 @@ namespace GLT::procmesh {
 
     struct instance_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             if (recipe.is_empty()) {
                 ctx.fail("name the procedural mesh asset the copies become");
-                return GLT::procmesh::geometry{};
+                return std::modeling::geometry{};
             }
             return GLT::procmesh::instance_copies(piece, points, this.group.as_str(), recipe.as_str());
         }
@@ -737,9 +731,9 @@ namespace GLT::procmesh {
 
     struct distance_to_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::distance_attribute(mut g, target, name.as_str(), reach, ctx.workers.clone());
             return g;
         }
@@ -748,9 +742,9 @@ namespace GLT::procmesh {
 
     struct attribute_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             std::array<f32, 4> values = [a, b, c, d];
             match (GLT::procmesh::formula_attribute(mut g, this.owner, name.as_str(), width, formula.as_str(), values, ctx.workers.clone())) {
                 std::ok(_) => {},
@@ -763,13 +757,13 @@ namespace GLT::procmesh {
 
     struct detail_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             u32 w = width.clamp(1, 4);
             std::array<f32, 4> fallback = [0.0, 0.0, 0.0, 0.0];
-            g.remove_attribute(GLT::procmesh::owner::detail, name.as_str());
-            GLT::procmesh::handle h = g.add_attribute(GLT::procmesh::owner::detail, name.as_str(), w, fallback.as_span().slice(0, cast<usize>(w)));
+            g.remove_attribute(std::modeling::owner::detail, name.as_str());
+            std::modeling::handle h = g.add_attribute(std::modeling::owner::detail, name.as_str(), w, fallback.as_span().slice(0, cast<usize>(w)));
             if (w == 1) { g.set_f32(h, 0, value.x); }
             else if (w == 2) { g.set_vec2(h, 0, std::math::vec2::make(value.x, value.y)); }
             else if (w == 3) { g.set_vec3(h, 0, std::math::vec3::make(value.x, value.y, value.z)); }
@@ -781,9 +775,9 @@ namespace GLT::procmesh {
 
     struct measure_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             std::math::aabb<f32> b = g.bounds();
             std::math::vec3 size = if (g.point_count() == 0) { std::math::vec3::make(0.0, 0.0, 0.0) } else { b.max - b.min };
             mut f32 area = 0.0;
@@ -801,10 +795,10 @@ namespace GLT::procmesh {
 
     struct group_box_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::group_by_box(mut g, name.as_str(), std::math::aabb<f32>{ .min = min, .max = max });
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::group_by_box(mut g, name.as_str(), std::math::aabb<f32>{ .min = min, .max = max });
             return g;
         }
     }
@@ -812,10 +806,10 @@ namespace GLT::procmesh {
 
     struct group_normal_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::group_by_normal(mut g, name.as_str(), direction, spread);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::group_by_normal(mut g, name.as_str(), direction, spread);
             return g;
         }
     }
@@ -823,9 +817,9 @@ namespace GLT::procmesh {
 
     struct group_every_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::group_every(mut g, name.as_str(), this.owner, every.max(1), offset);
             return g;
         }
@@ -834,9 +828,9 @@ namespace GLT::procmesh {
 
     struct group_attribute_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::group_by_attribute(mut g, name.as_str(), this.owner, this.attribute.as_str(), low, high);
             return g;
         }
@@ -845,9 +839,9 @@ namespace GLT::procmesh {
 
     struct socket_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::add_socket(mut g, name.as_str(), at, facing, up);
             return g;
         }
@@ -856,9 +850,9 @@ namespace GLT::procmesh {
 
     struct hang_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::mark_hanging(mut g, name.as_str(), at, away);
             return g;
         }
@@ -867,9 +861,9 @@ namespace GLT::procmesh {
 
     struct collider_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::mark_collider(mut g, shape, cell, thickness);
             return g;
         }
@@ -878,10 +872,10 @@ namespace GLT::procmesh {
 
     struct simplify_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            mut GLT::procmesh::geometry g = std::take(mut source);
-            GLT::procmesh::merge_flat(mut g, angle, straight);
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::merge_flat(mut g, angle, straight);
             return g;
         }
     }
@@ -889,19 +883,19 @@ namespace GLT::procmesh {
 
     struct boolean_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            if (hulls) { return GLT::procmesh::boolean_hulls(a, b, operation, margin); }
-            return GLT::procmesh::boolean(a, b, operation);
+            if (hulls) { return std::modeling::boolean_hulls(a, b, operation, margin); }
+            return std::modeling::boolean(a, b, operation);
         }
     }
 
 
     struct ray_hit_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            return match (GLT::procmesh::ray_hit(source, origin, direction, reach, nth)) {
+            return match (std::modeling::ray_hit(source, origin, direction, reach, nth)) {
                 std::some(h) => GLT::procmesh::vector_value(if (normal) { h.normal } else { h.point }),
                 std::none => {
                     ctx.fail(std::format(f"the ray meets {if (nth > 1) { "too few places of" } else { "nothing of" }} the geometry").as_str());
@@ -914,243 +908,243 @@ namespace GLT::procmesh {
 
     struct convex_hull_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            return GLT::procmesh::convex_hull(source.positions.as_span());
+            return std::modeling::convex_hull(source.positions.as_span());
         }
     }
 
 
     struct sdf_sphere_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_sphere(center, radius);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_sphere(center, radius);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_box_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_box(center, half, rounding);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_box(center, half, rounding);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_capsule_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_capsule(from, to, radius);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_capsule(from, to, radius);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_torus_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_torus(center, major, minor);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_torus(center, major, minor);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_cylinder_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_cylinder(center, radius, half_height, rounding);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_cylinder(center, radius, half_height, rounding);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_combine_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf fa = match (GLT::procmesh::sdf_of(a)) {
+            std::modeling::sdf fa = match (std::modeling::sdf_of(a)) {
                 std::some(x) => x.clone(),
                 std::none => {
                     ctx.fail("sdf_combine: input a isn't a distance field");
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            GLT::procmesh::sdf fb = match (GLT::procmesh::sdf_of(b)) {
+            std::modeling::sdf fb = match (std::modeling::sdf_of(b)) {
                 std::some(x) => x.clone(),
                 std::none => {
                     ctx.fail("sdf_combine: input b isn't a distance field");
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_combine(fa, fb, operation, smooth);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_combine(fa, fb, operation, smooth);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_transform_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf inner = match (GLT::procmesh::sdf_of(field)) {
+            std::modeling::sdf inner = match (std::modeling::sdf_of(field)) {
                 std::some(x) => x.clone(),
                 std::none => {
                     ctx.fail("sdf_transform: its input isn't a distance field");
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_moved(inner, translate, rotate, scale);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_moved(inner, translate, rotate, scale);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_noise_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf inner = match (GLT::procmesh::sdf_of(field)) {
+            std::modeling::sdf inner = match (std::modeling::sdf_of(field)) {
                 std::some(x) => x.clone(),
                 std::none => {
                     ctx.fail("sdf_noise: its input isn't a distance field");
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            GLT::procmesh::sdf f = GLT::procmesh::sdf_noisy(inner, amplitude, size, octaves, seed);
-            return GLT::procmesh::sdf_geometry(f);
+            std::modeling::sdf f = std::modeling::sdf_noisy(inner, amplitude, size, octaves, seed);
+            return std::modeling::sdf_geometry(f);
         }
     }
 
 
     struct sdf_mesh_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::sdf f = match (GLT::procmesh::sdf_of(field)) {
+            std::modeling::sdf f = match (std::modeling::sdf_of(field)) {
                 std::some(x) => x.clone(),
                 std::none => {
                     ctx.fail("sdf_mesh: its input isn't a distance field");
-                    return GLT::procmesh::geometry{};
+                    return std::modeling::geometry{};
                 },
             };
-            return GLT::procmesh::mesh_sdf(f, cell);
+            return std::modeling::mesh_sdf(f, cell);
         }
     }
 
 
     struct null_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
     }
 
 
     struct reroute_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut value); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut value); }
     }
 
 
     struct output_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
     }
 
 
     struct input_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct include_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::merge(sources.as_span()); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::merge(sources.as_span()); }
     }
 
 
     struct for_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct for_each_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
     }
 
 
     struct while_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut source); }
     }
 
 
     struct start_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct set_variable_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut piece); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::take(mut piece); }
     }
 
 
     struct get_variable_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct branch_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct sequence_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct area_sequence_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
 
     struct switch_node_settings {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::geometry{}; }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::geometry{}; }
     }
 
     // VALUES ----------------------------------------------------------------------------------------------------------
 
     struct number_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::number_value(value); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::number_value(value); }
     }
 
 
     struct integer_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::integer_value(value); }
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::integer_value(value); }
     }
 
 
     struct vector_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::vector_value(std::math::vec3::make(cast::round<f32>(x), cast::round<f32>(y), cast::round<f32>(z)));
         }
@@ -1159,7 +1153,7 @@ namespace GLT::procmesh {
 
     struct math_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::number_value(0.0);
         }
@@ -1168,7 +1162,7 @@ namespace GLT::procmesh {
 
     struct list_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::number_value(0.0);
         }
@@ -1193,7 +1187,7 @@ namespace GLT::procmesh {
 
     struct operation_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::number_value(0.0);
         }
@@ -1246,7 +1240,7 @@ namespace GLT::procmesh {
 
     struct compare_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::truth_value(match (operation) {
                 GLT::procmesh::comparison::less => a < b,
@@ -1262,7 +1256,7 @@ namespace GLT::procmesh {
 
     struct choose_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             return GLT::procmesh::number_value(if (condition) { if_true } else { if_false });
         }
@@ -1271,7 +1265,7 @@ namespace GLT::procmesh {
 
     struct random_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut std::math::random r = ctx.random(std::format(f"random {seed}").as_str());
             return GLT::procmesh::number_value(minimum + (maximum - minimum) * r.unit_f64());
@@ -1281,7 +1275,7 @@ namespace GLT::procmesh {
 
     struct random_vector_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut std::math::random r = ctx.random(std::format(f"random vector {seed}").as_str());
             f32 x = minimum.x + (maximum.x - minimum.x) * r.unit();
@@ -1296,10 +1290,10 @@ namespace GLT::procmesh {
 
     struct random_points_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut std::math::random r = ctx.random(std::format(f"random points {seed}").as_str());
-            mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+            mut std::modeling::geometry g = std::modeling::geometry{};
             mut std::darray<std::math::vec3> placed = default;
             f32 gap = spacing.max(0.0);
             u32 tries = count * (if (gap > 0.0) { 30 } else { 1 });
@@ -1322,7 +1316,7 @@ namespace GLT::procmesh {
 
     struct scatter_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut std::math::random r = ctx.random(std::format(f"scatter {seed}").as_str());
             // every triangle of every polygon (as a fan) by its area
@@ -1347,10 +1341,10 @@ namespace GLT::procmesh {
                     running.push(total);
                 }
             }
-            mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+            mut std::modeling::geometry g = std::modeling::geometry{};
             if (total <= 0.0) { return g; }
             std::array<f32, 3> up = [0.0, 1.0, 0.0];
-            GLT::procmesh::handle facing = g.add_attribute(GLT::procmesh::owner::point, "N", 3, up.as_span());
+            std::modeling::handle facing = g.add_attribute(std::modeling::owner::point, "N", 3, up.as_span());
             for (u32 k : 0..count) {
                 if (!ctx.check(1)) { return g; }
                 f32 pick = r.unit() * total;
@@ -1379,17 +1373,17 @@ namespace GLT::procmesh {
 
     struct points_on_curve_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            GLT::procmesh::curve given = GLT::procmesh::first_curve(this.curve);
-            mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+            std::modeling::curve given = GLT::procmesh::first_curve(this.curve);
+            mut std::modeling::geometry g = std::modeling::geometry{};
             if (given.points.length() < 2) { return g; }
-            GLT::procmesh::curve even = if (count > 0) { GLT::procmesh::resample(given, count.max(2)) }
-                else { GLT::procmesh::resample_by_length(given, spacing.max(0.001)) };
+            std::modeling::curve even = if (count > 0) { std::modeling::resample(given, count.max(2)) }
+                else { std::modeling::resample_by_length(given, spacing.max(0.001)) };
             std::array<f32, 3> ahead = [0.0, 0.0, 1.0];
             std::array<f32, 3> up = [0.0, 1.0, 0.0];
-            GLT::procmesh::handle facing = g.add_attribute(GLT::procmesh::owner::point, "N", 3, ahead.as_span());
-            g.add_attribute(GLT::procmesh::owner::point, "up", 3, up.as_span());
+            std::modeling::handle facing = g.add_attribute(std::modeling::owner::point, "N", 3, ahead.as_span());
+            g.add_attribute(std::modeling::owner::point, "up", 3, up.as_span());
             usize n = even.points.length();
             for (usize i : 0..n) {
                 std::math::vec3 before = even.points[if (i == 0) { 0 } else { i - 1 }];
@@ -1405,10 +1399,10 @@ namespace GLT::procmesh {
 
     struct jitter_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             mut std::math::random r = ctx.random(std::format(f"jitter {seed}").as_str());
-            mut GLT::procmesh::geometry g = std::take(mut source);
+            mut std::modeling::geometry g = std::take(mut source);
             for (mut std::math::vec3& position : g.positions.as_mut_span()) {
                 std::math::vec3 shift = std::math::vec3::make((r.unit() * 2.0 - 1.0) * amount.x, (r.unit() * 2.0 - 1.0) * amount.y,
                     (r.unit() * 2.0 - 1.0) * amount.z);
@@ -1421,12 +1415,12 @@ namespace GLT::procmesh {
 
     struct curve_through_node {
 
-        GLT::procmesh::geometry build(mut GLT::procmesh::context& ctx) mut {
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
-            if (points.positions.length() < 2) { return GLT::procmesh::geometry{}; }
-            GLT::procmesh::curve c = if (smooth) { GLT::procmesh::spline(points.positions.as_span(), per_segment.max(1), closed) }
-                else { GLT::procmesh::polyline(points.positions.as_span(), closed) };
-            return GLT::procmesh::curve_geometry(c);
+            if (points.positions.length() < 2) { return std::modeling::geometry{}; }
+            std::modeling::curve c = if (smooth) { std::modeling::spline(points.positions.as_span(), per_segment.max(1), closed) }
+                else { std::modeling::polyline(points.positions.as_span(), closed) };
+            return std::modeling::curve_geometry(c);
         }
     }
 
@@ -1546,59 +1540,59 @@ namespace GLT::procmesh {
     }
 
 
-    GLT::procmesh::geometry number_value(f64 x) {
+    std::modeling::geometry number_value(f64 x) {
 
-        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        mut std::modeling::geometry g = std::modeling::geometry{};
         std::array<f32, 1> zero = [0.0];
-        GLT::procmesh::handle h = g.add_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_attribute, 1, zero.as_span());
+        std::modeling::handle h = g.add_attribute(std::modeling::owner::detail, GLT::procmesh::value_attribute, 1, zero.as_span());
         g.set_f32(h, 0, cast::round<f32>(x));
         return g;
     }
 
 
-    GLT::procmesh::geometry integer_value(i64 x) {
+    std::modeling::geometry integer_value(i64 x) {
 
-        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
-        GLT::procmesh::handle h = g.add_integer_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_attribute, 0);
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::modeling::handle h = g.add_integer_attribute(std::modeling::owner::detail, GLT::procmesh::value_attribute, 0);
         g.set_i32(h, 0, cast::saturate<i32>(x));
         return g;
     }
 
 
-    GLT::procmesh::geometry truth_value(bool x) { return GLT::procmesh::integer_value(if (x) { 1 } else { 0 }); }
+    std::modeling::geometry truth_value(bool x) { return GLT::procmesh::integer_value(if (x) { 1 } else { 0 }); }
 
 
-    GLT::procmesh::geometry vector_value(std::math::vec3 x) {
+    std::modeling::geometry vector_value(std::math::vec3 x) {
 
-        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
+        mut std::modeling::geometry g = std::modeling::geometry{};
         std::array<f32, 3> zero = [0.0, 0.0, 0.0];
-        GLT::procmesh::handle h = g.add_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_attribute, 3, zero.as_span());
+        std::modeling::handle h = g.add_attribute(std::modeling::owner::detail, GLT::procmesh::value_attribute, 3, zero.as_span());
         g.set_vec3(h, 0, x);
         return g;
     }
 
 
-    GLT::procmesh::geometry text_value(std::str x) {
+    std::modeling::geometry text_value(std::str x) {
 
-        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
-        GLT::procmesh::handle h = g.add_text_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_attribute, "");
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::modeling::handle h = g.add_text_attribute(std::modeling::owner::detail, GLT::procmesh::value_attribute, "");
         g.set_text(h, 0, x);
         return g;
     }
 
 
-    GLT::procmesh::geometry exact_value(std::str written) {
+    std::modeling::geometry exact_value(std::str written) {
 
-        mut GLT::procmesh::geometry g = GLT::procmesh::geometry{};
-        GLT::procmesh::handle h = g.add_text_attribute(GLT::procmesh::owner::detail, GLT::procmesh::value_text_attribute, "");
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::modeling::handle h = g.add_text_attribute(std::modeling::owner::detail, GLT::procmesh::value_text_attribute, "");
         g.set_text(h, 0, written);
         return g;
     }
 
 
-    GLT::procmesh::geometry primitive_piece(GLT::procmesh::geometry& g, std::span<bool> keep) {
+    std::modeling::geometry primitive_piece(std::modeling::geometry& g, std::span<bool> keep) {
 
-        mut GLT::procmesh::geometry piece = g.clone();
+        mut std::modeling::geometry piece = g.clone();
         piece.keep_primitives(keep);
         piece.remove_unused_points();
         return piece;

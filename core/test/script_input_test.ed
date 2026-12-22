@@ -1,8 +1,4 @@
 import std;
-import graph::expression;
-import graph::document;
-import graph::library;
-import graph::flow;
 import input::definition;
 import input::runtime;
 import render::scene;
@@ -39,10 +35,10 @@ f64 variable(std::ecs::world& world, std::ecs::entity e, std::str name) {
 
 i32 main() {
 
-    GLT::graph::document doc = GLT::graph::read_document(player_graph).expect("the graph reads");
-    GLT::graph::library lib = GLT::script::script_library();
-    std::darray<GLT::graph::finding> found = GLT::graph::check(doc, lib);
-    for (GLT::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
+    std::graph::document doc = std::graph::read_document(player_graph).expect("the graph reads");
+    std::graph::library lib = GLT::script::script_library();
+    std::darray<std::graph::finding> found = std::graph::check(doc, lib);
+    for (std::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
     run_time check (found.is_empty()) else "the player graph checks";
 
     std::filesystem::path folder = std::filesystem::temp_dir() / "glt_script_input_test";
@@ -61,7 +57,7 @@ i32 main() {
     world.register_component<GLT::input::possessed>();
     world.set_resource(GLT::input::players::make());
     GLT::script::registry no_code = GLT::script::registry::make();
-    std::ecs::entity player = world.spawn(GLT::render::transform{}, GLT::script::running_graph("player.gscript", std::darray<GLT::graph::setting>{}));
+    std::ecs::entity player = world.spawn(GLT::render::transform{}, GLT::script::running_graph("player.gscript", std::darray<std::graph::setting>{}));
     world.update();
 
     // a pass as a session has it: the input fed, the actions worked out, then the graphs

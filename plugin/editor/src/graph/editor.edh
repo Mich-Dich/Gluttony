@@ -1,15 +1,13 @@
 import std;
 import app::state;
 import engine::game::services;
-import engine::graph::document;
-import engine::graph::library;
 
 
 
 // FORWARD DECLARATIONS ================================================================================================
 
 // The windows of the general graph editor: each open graph in a window of its own with three panels, Graph (the
-// canvas), Details (the picked node) and Members (the graph's parameters and variables), drawn by graph::canvas over
+// canvas), Details (the picked node) and Members (the graph's parameters and variables), drawn by std::graph::editor over
 // the library of the graph's kind. Script graphs (.gscript) open here; a kind of graph joins by giving its library in
 // graph_library_for.
 //
@@ -29,7 +27,7 @@ namespace GLT::editor {
     // FUNCTION DECLARATION ============================================================================================
 
     // The library of the graphs with `path`'s extension (none: the general graph editor doesn't open them)
-    std::option<GLT::graph::library> graph_library_for(std::str path);
+    std::option<std::graph::library> graph_library_for(std::str path);
 
     // Whether the general graph editor opens `path`
     bool opens_in_graph_editor(std::str path);
@@ -49,7 +47,7 @@ namespace GLT::editor {
 
     // The parameters of the graph or recipe `path` (content-relative) names, their choices as words: what an entity's
     // parameter values are for (kept, read again when the file or the loaded generators change)
-    std::darray<GLT::graph::parameter> asset_parameters(mut GLT::editor::state& st, mut GLT::game::services& services, std::str path);
+    std::darray<std::graph::parameter> asset_parameters(mut GLT::editor::state& st, mut GLT::game::services& services, std::str path);
 
     // The panels of the active graph (st.graphs.active)
     void graph_editor_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);

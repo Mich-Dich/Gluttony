@@ -894,16 +894,16 @@ namespace GLT::editor {
             {
                 mut std::ui::immediate::scope cell = w.region(std::hash("inspector material choice"),
                     std::ui::rect{ .x = line.x, .y = line.y, .width = combo_w, .height = line.height }, 0.0);
-                mut std::darray<GLT::inspect::asset_choice> offered = default;
-                for (std::string& n : names) { offered.push(GLT::inspect::asset_choice{ .value = n.clone() }); }
+                mut std::darray<std::ui::files::choice> offered = default;
+                for (std::string& n : names) { offered.push(std::ui::files::choice{ .value = n.clone() }); }
                 mut std::string picked = std::string::from(shown_name);
                 mut std::ui::immediate::scope field = cell.width(std::ui::px(combo_w));
-                mut GLT::inspect::content_view view = if (world.has_resource<GLT::inspect::content_view>()) {
-                    world.resource<GLT::inspect::content_view>().clone() } else { st.content.view.clone() };
-                if (GLT::inspect::pick_asset(mut field, "", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
+                mut std::ui::files::folder_view view = if (world.has_resource<std::ui::files::folder_view>()) {
+                    world.resource<std::ui::files::folder_view>().clone() } else { st.content.view.clone() };
+                if (std::ui::files::pick(mut field, "", mut picked, offered.as_span(), "", mut view, "gmat gminst").changed) {
                     chosen_asset = std::some(move picked);
                 }
-                if (world.has_resource<GLT::inspect::content_view>()) { world.set_resource(move view); }
+                if (world.has_resource<std::ui::files::folder_view>()) { world.set_resource(move view); }
             }
             {
                 mut std::ui::immediate::scope cell = w.region(std::hash("inspector material edit cell"),

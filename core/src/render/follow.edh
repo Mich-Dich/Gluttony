@@ -31,7 +31,11 @@ namespace GLT::render {
 
     // Keeps every transform's local and world together, parents before children, and places the booms. `seconds` is the
     // simulated time of the pass (lag); `snap` places booms where they want to be at once (a world that doesn't
-    // simulate, the first pass)
+    // simulate, the first pass).
+    // A pass only costs what changed: a tree is placed again when one of its entities changed since the last pass (as
+    // std::ecs::world::changed_entities sees it: a transform written through add, get_mut or a `mut` query, a parent
+    // given or taken), holds a child seen for the first time or has a boom. A transform written with
+    // get_mut_unmarked is not seen, so its children stay behind
     void update_hierarchy(mut std::ecs::world& world, f32 seconds, bool snap);
 
     // Makes `child` a child of `parent` that follows it from where it is now (its local place taken from both worlds)
@@ -42,6 +46,16 @@ namespace GLT::render {
 
     // Puts `e` at `local` on its parent (a transform given when it has none); written only when it differs
     void set_local(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 local);
+
+    // Where `e` is in the region's frame now, before this pass's update_hierarchy: its world when someone set that
+    // since the last pass, else where its local puts it on its parent as the parent is now (a boom: where its arm
+    // wants to be, without the lag). Identity without a transform
+    std::math::mat4x3 world_place(mut std::ecs::world& world, std::ecs::entity e);
+
+    // Puts `e` at `place` in the region's frame: its local is set to what puts it there on its parent as the parent is
+    // now, so it stays on the parent as the parent moves on (a boom lags there as its settings say). Nothing without a
+    // transform
+    void set_world_place(mut std::ecs::world& world, std::ecs::entity e, std::math::mat4x3 place);
 
     // Where the children of the boom `e` hang from: the end of its arm (its transform moved `length` along its +z)
     std::math::mat4x3 boom_end(std::ecs::world& world, std::ecs::entity e);
@@ -65,6 +79,21 @@ namespace GLT::render {
     struct hierarchy_pass {
 
         u32                                         tick = 0;
+    }
+
+
+    // Parts of the parent's place a child doesn't take: those of its local are its own in the region's frame (a camera
+    // that keeps level on a rolling boat: rotation). With all three its local is its place in the region's frame
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.ignore_parent" }
+    struct ignore_parent {
+
+        @std::ui::tooltip{ .text = "The parent's location isn't added: the local location is where it is" }
+        bool                                        location = false;
+        @std::ui::tooltip{ .text = "The parent's rotation isn't added: it turns only by its local rotation" }
+        bool                                        rotation = false;
+        @std::ui::tooltip{ .text = "The parent's scale isn't taken" }
+        bool                                        scale = false;
     }
 
 

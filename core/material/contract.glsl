@@ -104,6 +104,13 @@ vec2 texture_size(texture_slot t);
 // reflects then
 bool traced_reflection(surface_input i, out vec3 light);
 
+// The same, weighed: how much of this fragment's mirror reflection meets a surface (0 to 1) and that surface's light,
+// both taken over the traced reflections of the same glass or water around the fragment. A material mixes its own
+// reflection with `light` by it (mix(own, light, share)), so the edge of what is reflected fades over a few pixels and
+// rippled water shows a steady, soft reflection where single pixels would flicker between it and the sky. 0 where
+// traced_reflection is false
+float traced_reflection_share(surface_input i, out vec3 light);
+
 // A tangent-space normal from a normal map's texel (0 to 1 becomes -1 to 1), its slope scaled by `strength`
 vec3 unpack_normal(vec4 texel, float strength) {
     vec3 n = texel.xyz * 2.0 - 1.0;

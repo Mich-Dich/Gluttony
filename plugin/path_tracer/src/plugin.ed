@@ -2,7 +2,6 @@
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
-import engine::settings::registry;
 import tracer;
 
 
@@ -26,6 +25,7 @@ namespace path_tracer {
         .load_phase = GLT::api::phase::on_demand,
         .dependencies = [],
         .target = "renderer",
+        .hot_reload = false,
     };
 
     @std::plugin_export
@@ -44,27 +44,8 @@ namespace path_tracer {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
-    @std::plugin_entry
-    class path_tracer_plugin : GLT::api::renderer {
-
-        static path_tracer_plugin make() { return path_tracer_plugin{}; }
-
-
-        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
-
-            std::log::info(f"path tracer: activated in project [{ctx.project.name.as_str()}]");
-            GLT::settings::add<path_tracer::trace_settings>(mut ctx.services.settings);
-        }
-
-
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
-
-            std::log::info(f"path tracer: deactivated after {traced.frames_done()} frames");
-        }
-
-
-        void on_update(mut GLT::api::update_context& ctx) mut override { }
-
+    // The engine's calls handed to a tracer of its own
+    class trace_renderer : GLT::api::renderer {
 
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut override { return traced.attach(ctx); }
 
@@ -78,6 +59,32 @@ namespace path_tracer {
         void detach() mut override { traced.detach(); }
 
         path_tracer::tracer                                     traced = path_tracer::tracer::make();
+    }
+
+
+    @std::plugin_entry
+    class path_tracer_plugin : GLT::api::renderer_plugin {
+
+        static path_tracer_plugin make() { return path_tracer_plugin{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::log::info(f"path tracer: activated in project [{ctx.project.name.as_str()}]");
+            std::settings::add<path_tracer::trace_settings>(mut ctx.services.settings);
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { std::log::info("path tracer: deactivated"); }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        std::unique_ptr<GLT::api::renderer> make_renderer() mut override {
+
+            return std::unique_ptr<path_tracer::trace_renderer>::make(path_tracer::trace_renderer{});
+        }
     }
 
 }

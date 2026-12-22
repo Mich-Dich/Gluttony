@@ -1,6 +1,7 @@
 
 import std;
 import render::scene;
+import render::follow;
 import physics::body;
 import world::naming;
 
@@ -1353,36 +1354,34 @@ namespace GLT::script {
 
         std::math::vec3 position(std::ecs::entity e) mut {
 
-            return match (this.world.find<GLT::render::transform>(e)) {
-                std::some(t) => t.world.c3,
-                std::none => std::math::vec3::make(0.0, 0.0, 0.0),
-            };
+            if (!this.world.has<GLT::render::transform>(e)) { return std::math::vec3::make(0.0, 0.0, 0.0); }
+            return GLT::render::world_place(mut this.world, e).c3;
         }
 
 
         void set_position(std::ecs::entity e, std::math::vec3 at) mut {
 
             if (!this.world.has<GLT::render::transform>(e)) { return; }
-            this.world.get_mut<GLT::render::transform>(e).world.c3 = at;
+            std::math::mat4x3 now = GLT::render::world_place(mut this.world, e);
+            GLT::render::set_world_place(mut this.world, e, std::math::mat4x3::from_columns(now.c0, now.c1, now.c2, at));
         }
 
 
         std::math::quat rotation(std::ecs::entity e) mut {
 
-            return match (this.world.find<GLT::render::transform>(e)) {
-                std::some(t) => std::math::quat::from_mat3(std::math::mat3::from_columns(std::math::normalize(t.world.c0),
-                    std::math::normalize(t.world.c1), std::math::normalize(t.world.c2))),
-                std::none => std::math::quat::identity(),
-            };
+            if (!this.world.has<GLT::render::transform>(e)) { return std::math::quat::identity(); }
+            std::math::mat4x3 now = GLT::render::world_place(mut this.world, e);
+            return std::math::quat::from_mat3(std::math::mat3::from_columns(std::math::normalize(now.c0), std::math::normalize(now.c1),
+                std::math::normalize(now.c2)));
         }
 
 
         void set_rotation(std::ecs::entity e, std::math::quat turn) mut {
 
             if (!this.world.has<GLT::render::transform>(e)) { return; }
-            std::math::mat4x3 old = this.world.get<GLT::render::transform>(e).world;
+            std::math::mat4x3 old = GLT::render::world_place(mut this.world, e);
             std::math::vec3 scale = std::math::vec3::make(std::math::length(old.c0), std::math::length(old.c1), std::math::length(old.c2));
-            this.world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::trs(old.c3, turn, scale);
+            GLT::render::set_world_place(mut this.world, e, std::math::mat4x3::trs(old.c3, turn, scale));
         }
 
 

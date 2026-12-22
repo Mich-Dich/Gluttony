@@ -1,5 +1,8 @@
 
 import std;
+import game::clock;
+import game::services;
+import input::runtime;
 
 
 
@@ -37,8 +40,8 @@ namespace GLT::game {
 
     // What a session is for
     enum session_role : u8 {
-        editor,                         // the world an editor edits: nothing simulates in it
-        standalone,                     // a game on its own (the engine without an editor, or Play in the editor)
+        edited,                         // a world a tool edits: nothing simulates in it
+        standalone,                     // a game on its own (the engine alone, or a tool's Play)
         server,                         // the authority of a networked game (later)
         client,                         // a player of a networked game (later)
         // a tool's own small world (the mesh window's preview): nothing simulates, and no world is loaded into it
@@ -46,27 +49,9 @@ namespace GLT::game {
     }
 
 
-    // A session's time (a resource of its world). `delta` is what simulation uses: the pass's seconds times `scale`, 0
-    // while paused (but for a single step) or not simulating
-    @std::ecs::resource
-    struct session_clock {
-
-        f32                                         delta = 0.0;
-        f32                                         real_delta = 0.0;       // the pass's seconds, unscaled
-        f64                                         elapsed = 0.0;          // simulated seconds since the start
-        f32                                         scale = 1.0;
-        bool                                        simulating = true;      // false: an editor's world
-        bool                                        paused = false;
-        bool                                        step = false;           // paused: the next pass runs anyway
-        u64                                         passes = 0;             // simulated passes
-
-        // Whether game code runs this pass: simulating, and not paused (or stepping)
-        bool running();
-    }
-
-
-    // One session
-    struct session {
+    // One session. It does the work of its own pass: the loop calls begin_pass, lets the plugins update it
+    // (on_session_update), then calls update and, after drawing, end_pass
+    class session {
 
         GLT::game::session_id                       id = default;
         std::string                                 name = default;
@@ -80,6 +65,21 @@ namespace GLT::game {
         bool                                        started = false;               // the plugins' on_session_start ran
         bool                                        ending = false;                // ended at the start of the next pass
         u64                                         passes = 0;                    // passes since it started
+
+        // The start of its pass, `seconds` after the last one: its clock, the keyboard and mouse it gets this pass
+        // (`input`, for player 0), its events delivered, its players' actions and its spectators. Nothing before it
+        // started
+        void begin_pass(f32 seconds, GLT::input::frame_input input, mut GLT::game::services& services) mut;
+
+
+        // Its own systems, after the plugins' on_session_update (physics stepped, contacts posted): animation, scripts
+        // and script graphs, prefab instances, procedural meshes, the hierarchy, poses, particles and the meshes'
+        // geometries. Each is a part of `timing`. Nothing before it started
+        void update(mut GLT::game::services& services, std::thread_pool& workers, f32 seconds, mut std::timing::lane_timer& timing) mut;
+
+
+        // The end of its pass: this pass's input is used up and its world's change marks are over
+        void end_pass() mut;
     }
 
     // EVENTS ==========================================================================================================
@@ -102,7 +102,7 @@ namespace GLT::game {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // What a role is called ("editor", "standalone", ...)
+    // What a role is called ("edited", "standalone", ...)
     std::static_str role_name(GLT::game::session_role role);
 
     // TEMPLATE DECLARATION ============================================================================================

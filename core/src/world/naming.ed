@@ -54,6 +54,15 @@ namespace GLT::world {
 
         world.register_component<GLT::world::name>();
         world.register_component<GLT::world::folder>();
+        // undo steps name the entity they changed by its name
+        world.set_resource(std::ecs::edit::describer{
+            .name_of = [](std::ecs::world& named, std::ecs::entity e) -> std::string {
+                match (named.find<GLT::world::name>(e)) {
+                    std::some(n) => return n.text.clone(),
+                    std::none => return std::string{},
+                }
+            }
+        });
     }
 
 

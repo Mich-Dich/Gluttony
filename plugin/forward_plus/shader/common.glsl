@@ -92,33 +92,110 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     traced_list traced;         // the path tracer's lighting of this frame's pixels (TRACED_* in traced_flags), then
                                 // with TRACED_REFLECTIONS one more each for the glass and water in front
     uint traced_flags;          // 0: none
-    uint traced_width;          // its pixels across
+    uint traced_width;          // its texels across (the image's pixels, or fewer: traced at a share of the resolution)
     float traced_reach;         // with traced caustics: how far from the camera (x or z, m) they reach
+    uint traced_height;         // its texels down
 };
 
-// The path tracer's lighting of a pixel (path_tracer::lighting_texel): the sun's light reaching the pixel's first opaque
-// surface, what that surface reflects, and the surface's distance from the camera (negative: nothing reflected; 0: no
-// surface). `distance` is the fragment's: the texel is the fragment's only where the traced surface is that far (a
-// surface in front of it, glass or water, has its own). False without one
-bool traced_at(frame_data f, ivec2 pixel, float distance, out vec3 sun, out vec3 reflection, out bool reflects) {
+// The traced texels of a fragment at `at` (gl_FragCoord.xy), `distance` from the camera: `count` of them (1 when every
+// pixel has its own texel; else the 4 around it, the rays being traced at a share of the resolution), each with its
+// place in a plane of texels and its weight. `slack` is how far a texel's surface may be from `distance` to be the
+// fragment's: `slope` (the distance's change over a pixel: the caller's fwidth) lets the next texel's place on a
+// slanted surface in
+void traced_texels(frame_data f, vec2 at, float distance, float slope, out uint places[4], out float weights[4], out int count,
+        out float slack) {
+    uvec2 size = uvec2(f.traced_width, max(f.traced_height, 1u));
+    slack = 0.01 * distance + 0.03;
+    if (vec2(size) == f.screen.xy) {
+        ivec2 pixel = ivec2(at);
+        places[0] = uint(pixel.y) * size.x + uint(pixel.x);
+        weights[0] = 1.0;
+        count = 1;
+        return;
+    }
+    vec2 share = vec2(size) / f.screen.xy;
+    slack += slope * 1.5 / min(share.x, share.y);
+    vec2 p = at * share - 0.5;
+    ivec2 base = ivec2(floor(p));
+    vec2 w = p - vec2(base);
+    for (int k = 0; k < 4; k++) {
+        ivec2 q = clamp(base + ivec2(k & 1, k >> 1), ivec2(0), ivec2(size) - 1);
+        places[k] = uint(q.y) * size.x + uint(q.x);
+        // (never nothing: a fragment on a texel's corner still takes the others when its own isn't its surface)
+        weights[k] = ((k & 1) == 0 ? 1.0 - w.x : w.x) * ((k >> 1) == 0 ? 1.0 - w.y : w.y) + 0.02;
+    }
+    count = 4;
+}
+
+// The path tracer's lighting of a fragment (path_tracer::lighting_texel): the sun's light reaching the first opaque
+// surface there, what that surface reflects, and the surface's distance from the camera (negative: nothing reflected;
+// 0: no surface). `at` is gl_FragCoord.xy, `distance` the fragment's and `slope` its change over a pixel (fwidth): only
+// texels whose traced surface is that far are the fragment's (a surface in front of it, glass or water, has its own;
+// traced at a share of the resolution, the texels around the fragment are weighed by how near they are). False
+// without one
+bool traced_at(frame_data f, vec2 at, float distance, float slope, out vec3 sun, out vec3 reflection, out bool reflects) {
     sun = vec3(1.0);
     reflection = vec3(0.0);
     reflects = false;
     if (f.traced_flags == 0u) {
         return false;
     }
-    uvec4 texel = f.traced.items[uint(pixel.y) * f.traced_width + uint(pixel.x)];
-    float traced = uintBitsToFloat(texel.w);
-    float away = abs(traced);
-    if (away <= 0.0 || abs(away - distance) > 0.01 * distance + 0.03) {
-        return false;
+    uint places[4];
+    float weights[4];
+    int count;
+    float slack;
+    traced_texels(f, at, distance, slope, places, weights, count, slack);
+    vec3 sun_sum = vec3(0.0);
+    vec3 reflection_sum = vec3(0.0);
+    float found = 0.0;
+    float mirrors = 0.0;
+    // (with several texels: the one nearest the fragment's distance, should none be within the slack)
+    uvec4 nearest = uvec4(0u);
+    float nearest_off = 1e30;
+    for (int k = 0; k < count; k++) {
+        uvec4 texel = f.traced.items[places[k]];
+        float traced = uintBitsToFloat(texel.w);
+        float away = abs(traced);
+        if (away <= 0.0) {
+            continue;
+        }
+        float off = abs(away - distance);
+        if (off < nearest_off) {
+            nearest_off = off;
+            nearest = texel;
+        }
+        if (off > slack) {
+            continue;
+        }
+        vec2 a = unpackHalf2x16(texel.x);
+        vec2 b = unpackHalf2x16(texel.y);
+        sun_sum += vec3(a, b.x) * weights[k];
+        found += weights[k];
+        if (traced > 0.0) {
+            reflection_sum += vec3(b.y, unpackHalf2x16(texel.z)) * weights[k];
+            mirrors += weights[k];
+        }
     }
-    vec2 a = unpackHalf2x16(texel.x);
-    vec2 b = unpackHalf2x16(texel.y);
-    vec2 c = unpackHalf2x16(texel.z);
-    sun = vec3(a, b.x);
-    reflection = vec3(b.y, c);
-    reflects = traced > 0.0;
+    if (found <= 0.0) {
+        // between the texels of a broken surface (the crests of waves far away) none is exactly the fragment's: the
+        // nearest one still is its surface a little further along, so its light doesn't drop out from pixel to pixel
+        if (count == 1 || nearest_off > 4.0 * slack) {
+            return false;
+        }
+        vec2 b = unpackHalf2x16(nearest.y);
+        sun = vec3(unpackHalf2x16(nearest.x), b.x);
+        reflects = uintBitsToFloat(nearest.w) > 0.0;
+        if (reflects) {
+            reflection = vec3(b.y, unpackHalf2x16(nearest.z));
+        }
+        return true;
+    }
+    sun = sun_sum / found;
+    // (the texels that reflect speak for the fragment: a rough neighbour says nothing about a smooth surface)
+    reflects = mirrors > 0.0;
+    if (reflects) {
+        reflection = reflection_sum / mirrors;
+    }
     return true;
 }
 
@@ -265,13 +342,19 @@ vec3 through_water(frame_data f, vec3 color, float path) {
     return color * t + f.water_scatter.rgb * (1.0 - t);
 }
 
-// The pattern of light the waves focus on what is under the surface (0 to about 1): the edges of moving cells, two
-// sizes; `p` a world position (x, z, meters), repeating every 4096 m
-float water_caustics(vec2 p, float time) {
+// The pattern of light the waves focus on what is `depth` meters under the surface (0 to about 1): the edges of moving
+// cells. Small ripples focus just under the surface and long waves far down, so the net is fine and sharp in shallow
+// water and wide and soft in deep water: two sizes a factor of two apart around the size for this depth, faded into
+// each other; `p` a world position (x, z, meters), repeating every 4096 m
+float water_caustics(vec2 p, float time, float depth) {
     float c = 0.0;
-    float scale = 0.55;
+    float size = clamp(log2(1.6 / (0.5 + 0.35 * depth)), -2.5, 1.5);
+    float lower = floor(size);
+    float between = size - lower;
+    float scale = 0.55 * exp2(lower);
+    float sharp = mix(5.0, 2.0, smoothstep(1.0, 12.0, depth));
     for (int layer = 0; layer < 2; layer++) {
-        vec2 q = p * scale + vec2(float(layer) * 17.3, float(layer) * 5.1);
+        vec2 q = p * scale + vec2((lower + float(layer)) * 17.3, (lower + float(layer)) * 5.1);
         q += 0.35 * vec2(sin(q.y * 0.9 + time * 0.7), sin(q.x * 0.8 - time * 0.6));     // bent, not straight cells
         vec2 cell = floor(q);
         vec2 inside = q - cell;
@@ -281,7 +364,8 @@ float water_caustics(vec2 p, float time) {
             for (int x = -1; x <= 1; x++) {
                 vec2 at = cell + vec2(x, y);
                 vec2 wrapped = mod(at, 4096.0 * scale);
-                uint h = uint(int(wrapped.x)) * 1597334677u ^ uint(int(wrapped.y)) * 3812015801u ^ uint(layer) * 2798796415u;
+                uint h = uint(int(wrapped.x)) * 1597334677u ^ uint(int(wrapped.y)) * 3812015801u
+                    ^ uint(int(lower) + layer + 8) * 2798796415u;
                 h = (h ^ (h >> 16)) * 2246822519u;
                 vec2 jitter = vec2(float(h & 0xffffu), float(h >> 16)) / 65535.0;
                 vec2 point = vec2(x, y) + 0.5 + 0.4 * sin(time * (0.6 + 0.4 * float(layer)) + jitter * 6.2831);
@@ -294,10 +378,10 @@ float water_caustics(vec2 p, float time) {
                 }
             }
         }
-        c += pow(clamp(1.0 - (second - first) * 2.2, 0.0, 1.0), 5.0) * (layer == 0 ? 1.0 : 0.5);
-        scale *= 2.3;
+        c += pow(clamp(1.0 - (second - first) * 2.2, 0.0, 1.0), sharp) * (layer == 0 ? 1.0 - between : between);
+        scale *= 2.0;
     }
-    return c * 0.7;
+    return c;
 }
 
 // Per cluster the number of lights that touch it, then per cluster MAX_LIGHTS_PER_CLUSTER light indices

@@ -93,47 +93,47 @@ namespace GLT::inspect {
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
                 if (w.alive(e)) { w.remove<C>(e); }
             },
-            .fields = []() -> std::darray<GLT::graph::setting_spec> {
+            .fields = []() -> std::darray<std::graph::setting_spec> {
 
-                mut std::darray<GLT::graph::setting_spec> out = GLT::graph::component_fields_of<C>();
+                mut std::darray<std::graph::setting_spec> out = std::graph::component_fields_of<C>();
                 // asset fields name the content's files of their extensions (picked with the asset picker)
                 for compile_time (std::meta::field f : std::meta::fields<C>()) {
                     if compile_time (f.has<GLT::inspect::asset>()) {
-                        for (mut GLT::graph::setting_spec& s : out.as_mut_span()) {
+                        for (mut std::graph::setting_spec& s : out.as_mut_span()) {
                             if (s.name.as_str() == f.name) { s.assets = std::string::from(f.annotation<GLT::inspect::asset>().expect("has").extensions); }
                         }
                     }
                     if compile_time (f.has<std::ui::label>()) {
-                        for (mut GLT::graph::setting_spec& s : out.as_mut_span()) {
+                        for (mut std::graph::setting_spec& s : out.as_mut_span()) {
                             if (s.name.as_str() == f.name && s.tooltip.is_empty()) { s.tooltip = std::string::from(f.annotation<std::ui::label>().expect("has").text); }
                         }
                     }
                 }
                 return out;
             },
-            .parameters_of = GLT::graph::parameters_named_by<C>(),
-            .read = [](std::any_mut world_at, std::ecs::entity e) -> std::option<std::darray<GLT::graph::value>> {
+            .parameters_of = std::graph::parameters_named_by<C>(),
+            .read = [](std::any_mut world_at, std::ecs::entity e) -> std::option<std::darray<std::graph::value>> {
 
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
                 if (!w.alive(e) || !w.has<C>(e)) { return std::none; }
-                return std::some(GLT::graph::component_values_of<C>(w.get<C>(e)));
+                return std::some(std::graph::component_values_of<C>(w.get<C>(e)));
             },
-            .write = [](std::any_mut world_at, std::ecs::entity e, std::str name, GLT::graph::value& value) -> std::string {
+            .write = [](std::any_mut world_at, std::ecs::entity e, std::str name, std::graph::value& value) -> std::string {
 
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
                 if (!w.alive(e) || !w.has<C>(e)) { return std::string::from("the entity hasn't got it"); }
-                return GLT::graph::put_component_value<C>(mut w.get_mut<C>(e), name, value);
+                return std::graph::put_component_value<C>(mut w.get_mut<C>(e), name, value);
             },
-            .parameter_texts = [](std::any_mut world_at, std::ecs::entity e) -> std::darray<GLT::graph::setting> {
+            .parameter_texts = [](std::any_mut world_at, std::ecs::entity e) -> std::darray<std::graph::setting> {
 
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
-                if (!w.alive(e) || !w.has<C>(e)) { return std::darray<GLT::graph::setting>{}; }
-                return GLT::graph::parameter_texts_of<C>(w.get<C>(e));
+                if (!w.alive(e) || !w.has<C>(e)) { return std::darray<std::graph::setting>{}; }
+                return std::graph::parameter_texts_of<C>(w.get<C>(e));
             },
             .put_parameter = [](std::any_mut world_at, std::ecs::entity e, std::str name, std::str text) {
 
                 mut std::ecs::world& w = world_at.get<std::ecs::world>().expect("the world");
-                if (w.alive(e) && w.has<C>(e)) { GLT::graph::put_parameter_text<C>(mut w.get_mut<C>(e), name, text); }
+                if (w.alive(e) && w.has<C>(e)) { std::graph::put_parameter_text<C>(mut w.get_mut<C>(e), name, text); }
             },
         };
     }
@@ -145,7 +145,7 @@ namespace GLT::inspect {
 
         mut bool found = false;
         for compile_time (std::meta::field f : std::meta::fields<C>()) {
-            if compile_time (f.has<GLT::inspect::asset>() || f.has<GLT::graph::parameter_values>()) { found = true; }
+            if compile_time (f.has<GLT::inspect::asset>() || f.has<std::graph::parameter_values>()) { found = true; }
         }
         return found;
     }
@@ -164,7 +164,7 @@ namespace GLT::inspect {
         if compile_time (GLT::inspect::has_asset_fields<C>()) {
             // field by field: the asset fields as drop-downs of the content's assets
             for compile_time (std::meta::field f : std::meta::fields<C>()) {
-                if compile_time (f.has<GLT::graph::parameter_values>()) {
+                if compile_time (f.has<std::graph::parameter_values>()) {
                     // (the Inspector shows each parameter as its type wants, after the fields)
                 } else if compile_time (f.has<GLT::inspect::asset>()) {
                     std::str label = if compile_time (f.has<std::ui::label>()) { f.annotation<std::ui::label>().expect("has").text }
@@ -229,130 +229,18 @@ namespace GLT::inspect {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    bool fits_extensions(std::str path, std::str extensions) {
-
-        for (std::str one : extensions.split(' ')) {
-            std::str wanted = one.trim();
-            if (wanted.is_empty()) { continue; }
-            if (path.ends_with(std::format(f".{wanted}").as_str())) { return true; }
-        }
-        return false;
-    }
-
-
-    std::darray<std::string> content_files(mut GLT::inspect::content_view& view, std::str extensions) {
-
-        u64 wanted = std::hash(extensions);
-        if (view.files_for != wanted) {
-            view.files = std::darray<std::string>{};
-            view.files_for = wanted;
-            std::str root = view.root.as_str();
-            if (!root.is_empty()) {
-                match (std::filesystem::walk_all(view.root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
-                    std::ok(entries) => {
-                        for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
-                            std::str p = e.path.as_str();
-                            if (!GLT::inspect::fits_extensions(p, extensions) || !p.starts_with(root)) { continue; }
-                            mut usize from = root.length();
-                            while (from < p.length() && p.byte(from) == 47) { from += 1; }       // past '/'
-                            view.files.push(std::string::from(p.slice(from, p.length())));
-                        }
-                    },
-                    std::error(_) => {},
-                }
-            }
-            view.files.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
-        }
-        return view.files.clone();
-    }
-
-
-    std::darray<GLT::inspect::asset_choice> file_choices(mut GLT::inspect::content_view& view, std::str extensions) {
-
-        mut std::darray<GLT::inspect::asset_choice> out = default;
-        for (std::string& f : GLT::inspect::content_files(mut view, extensions)) { out.push(GLT::inspect::asset_choice{ .value = f.clone() }); }
-        return out;
-    }
-
-
-    std::ui::edit pick_asset(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<GLT::inspect::asset_choice> choices,
-        std::str none, mut GLT::inspect::content_view& view, std::str extensions) {
-
-        mut std::ui::edit done = std::ui::edit{};
-        std::string now = value.clone();
-        mut std::darray<std::string> stored = default;
-        mut std::darray<std::str> items = default;
-        mut usize at = 0;
-        mut bool found = false;
-        if (!none.is_empty()) {
-            items.push(none);
-            stored.push(std::string{});
-            found = now.is_empty();
-        }
-        for (GLT::inspect::asset_choice& c : choices) {
-            if (!found && c.value.as_str() == now.as_str()) {
-                at = items.length();
-                found = true;
-            }
-            items.push(if (c.label.is_empty()) { c.value.as_str() } else { c.label.as_str() });
-            stored.push(c.value.clone());
-        }
-        if (!found) {
-            // chosen, but not offered (a missing file): listed as it is
-            at = items.length();
-            items.push(now.as_str());
-            stored.push(now.clone());
-        }
-        std::string hint = if (extensions.is_empty()) { std::string::from("Search…") } else { std::format(f"Search {extensions}…") };
-        std::ui::rect before = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
-        mut std::string search = std::take(mut view.search);
-        bool picked = s.search_combo(label, mut at, items.as_span(), mut search, hint.as_str(), if (none.is_empty()) { "-" } else { none });
-        view.search = move search;
-        std::ui::rect after = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
-        if (picked && stored[at].as_str() != now.as_str()) {
-            value = stored[at].clone();
-            done.changed = true;
-            done.committed = true;
-        }
-        // an asset of the Content browser dragged over the field, and let go on it
-        if (extensions.is_empty()) { return done; }
-        std::ui::rect r = std::ui::rect{ .x = before.x, .y = before.y, .width = (after.right() - before.x).max(s.available_width()),
-            .height = (after.y - before.y).max(1.0) };
-        bool fits = !view.dragged.is_empty() && GLT::inspect::fits_extensions(view.dragged.as_str(), extensions);
-        if (fits && r.contains(view.cursor)) {
-            mut std::ui::painter p = s.painter();
-            p.list.stroke(r, s.ctx.look.colors.primary, 4.0, 1.5);
-            s.tooltip("Let go to use this asset");
-        }
-        if (!view.dropped.is_empty() && r.contains(view.dropped_at) && GLT::inspect::fits_extensions(view.dropped.as_str(), extensions)) {
-            std::string dropped = std::take(mut view.dropped);
-            view.taken = true;
-            mut std::string chosen = dropped.clone();
-            for (GLT::inspect::asset_choice& c : choices) {
-                if (c.value.as_str() == dropped.as_str() || c.label.as_str() == dropped.as_str()) { chosen = c.value.clone(); }
-            }
-            if (chosen.as_str() != now.as_str()) {
-                value = move chosen;
-                done.changed = true;
-                done.committed = true;
-            }
-        }
-        return done;
-    }
-
-
     std::ui::edit asset_field(mut std::ui::immediate::scope& s, mut std::ecs::world& world, std::str label, mut std::string& path,
         std::str extensions) {
 
-        if (!world.has_resource<GLT::inspect::content_view>()) {
+        if (!world.has_resource<std::ui::files::folder_view>()) {
             mut std::ui::edit done = std::ui::edit{};
             done.changed = s.input_text(label, mut path);
             done.committed = done.changed;
             return done;
         }
-        mut GLT::inspect::content_view& view = world.resource_mut<GLT::inspect::content_view>();
-        std::darray<GLT::inspect::asset_choice> choices = GLT::inspect::file_choices(mut view, extensions);
-        return GLT::inspect::pick_asset(mut s, label, mut path, choices.as_span(), "None", mut view, extensions);
+        mut std::ui::files::folder_view& view = world.resource_mut<std::ui::files::folder_view>();
+        std::darray<std::ui::files::choice> choices = std::ui::files::choices(mut view, extensions);
+        return std::ui::files::pick(mut s, label, mut path, choices.as_span(), "None", mut view, extensions);
     }
 
 

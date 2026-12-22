@@ -1,0 +1,23 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Objects that a plugin hands out run the plugin's code, also after the plugin is deactivated: a background build still
+// uses the mesh processor, a cache still destroys one. What a plugin puts into the engine's services therefore holds a
+// GLT::plugin_use (GLT::api::lifecycle_context::library), and the plugin manager unloads the library only when the last
+// one is gone
+
+namespace GLT {
+
+    // TYPES ===========================================================================================================
+
+    // One activation of a plugin. While a std::shared_ptr of it lives, the plugin's library stays loaded
+    struct plugin_use {
+
+        std::string                                 plugin = default;       // its name, for the log
+    }
+
+}

@@ -23,8 +23,8 @@ namespace assimp_factory {
     struct mesh_factory : std::asset::factory {
 
         // The processor of the services, kept current by the plugin (none while mesh_optimizer isn't active)
-        std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>> processing =
-            std::shared_ptr<std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>>::make(std::mutex<std::option<std::shared_ptr<GLT::render::mesh_processor>>>::make(std::none));
+        std::shared_ptr<std::mutex<std::option<GLT::render::shared_processor>>> processing =
+            std::shared_ptr<std::mutex<std::option<GLT::render::shared_processor>>>::make(std::mutex<std::option<GLT::render::shared_processor>>::make(std::none));
 
         // One binding to glt.mesh per extension assimp reports it can read (aiGetExtensionList)
         std::darray<std::asset::binding> bindings() override;

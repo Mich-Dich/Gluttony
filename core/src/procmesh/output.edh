@@ -1,7 +1,6 @@
 import std;
 import render::scene;
 import render::mesh;
-import procmesh::geometry;
 
 
 
@@ -70,7 +69,7 @@ namespace GLT::procmesh {
     struct hung_geometry {
 
         std::string                                 name = default;
-        GLT::procmesh::geometry                     geometry = default;
+        std::modeling::geometry                     geometry = default;
         std::math::vec3                             at = default;
         std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
     }
@@ -80,27 +79,27 @@ namespace GLT::procmesh {
     // FUNCTION DECLARATION ============================================================================================
 
     // `g` as a mesh asset; what is wrong otherwise (no polygons, geometry out of step)
-    std::result<GLT::render::mesh_asset, std::string> to_mesh(GLT::procmesh::geometry& g);
+    std::result<GLT::render::mesh_asset, std::string> to_mesh(std::modeling::geometry& g);
 
 
     // Adds the socket `name` at `at` facing `facing` with `up` above it (both made square to each other); its point
-    u32 add_socket(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up);
+    u32 add_socket(mut std::modeling::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 facing, std::math::vec3 up);
 
 
     // The sockets of `g`, in the order of their points
-    std::darray<GLT::procmesh::socket> sockets_of(GLT::procmesh::geometry& g);
+    std::darray<GLT::procmesh::socket> sockets_of(std::modeling::geometry& g);
 
 
     // Makes all of `g` the hanging piece `name`, hanging from `at` and swinging away towards `away`
-    void mark_hanging(mut GLT::procmesh::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away);
+    void mark_hanging(mut std::modeling::geometry& g, std::str name, std::math::vec3 at, std::math::vec3 away);
 
 
     // Takes the hanging pieces out of `g` (see the top), in the order their first primitives come; `g` keeps the rest,
     // its sockets too
-    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut GLT::procmesh::geometry& g);
+    std::darray<GLT::procmesh::hung_geometry> take_hanging(mut std::modeling::geometry& g);
 
 
     // Takes the instances out of `g` (see the top), in the order their first primitives come; `g` keeps the rest
-    std::darray<GLT::procmesh::placed_instance> take_instances(mut GLT::procmesh::geometry& g);
+    std::darray<GLT::procmesh::placed_instance> take_instances(mut std::modeling::geometry& g);
 
 }

@@ -8,7 +8,7 @@ This page is the introduction. The full explanation of every part lives in the w
 
 ## Highlights
 
-- **Plugin core:** the engine runs the plugins the project chose, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors). Some plugins fill a *target*, a part of the engine exactly one plugin provides (renderer, world, physics); the rest are extensions, any number of them.
+- **Plugin core:** the engine is a shared library (`libcore.so`) that the program and every plugin link, so a plugin calls the engine's functions and uses its state (`GLT::application`) as the engine does itself. The engine runs the plugins the project chose, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors). Some plugins fill a *target*, a part of the engine exactly one plugin provides (renderer, world, physics, audio, game loop); the rest are extensions, any number of them.
 - **Assets:** meshes, textures, materials and instances are binary files of the project's content, kept by the Edax standard library's asset registry: ids that survive moves, references that keep assets loaded, hot reload. Images, models of every format assimp reads and text materials are imported into them.
 - **Sessions:** every playable instance has its own ECS world, events, clock and players. The editor edits one session and plays copies of it, several at once for multiplayer tests.
 - **Forward+ renderer:** clustered light culling, metallic-roughness shading, shadows (sun cascades, spot and point lights in one atlas), backgrounds drawn by materials (a sky gradient, or the space_sky pack's stars), automatic exposure, bloom and AgX tonemapping, a material system with GLSL surface functions, textures, instances and hot reload. It draws into a window or offscreen into the editor.
@@ -22,7 +22,8 @@ This page is the introduction. The full explanation of every part lives in the w
 
 | Folder | Content |
 |---|---|
-| `core/` | The engine: application loop, plugin system, sessions, input actions, render system, materials, world spaces |
+| `core/` | The engine, `libcore.so` (`src/`), and the small program that starts it (`src/entry_point.ed`): the application (starts and stops the systems), plugin system, sessions, input actions, render system, materials, world spaces |
+| `plugin/game_loop/` | The loop: it owns the pass, calls the engine's systems in its order and decides how often a pass runs (the pass limit) |
 | `plugin/editor/` | The editor, with the mesh editor (preview, checks, GPU statistics, optimizing) |
 | `plugin/forward_plus/` | The Forward+ renderer |
 | `plugin/world/` | Regions, world files and streaming |

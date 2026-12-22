@@ -275,7 +275,9 @@ namespace GLT::editor {
                 if (closed.is_empty()) { _ = window_menu.menu_item(std::ui::icon::none, "All windows are open", ""); }
                 for (usize i : 0..closed.length()) {
                     mut std::ui::immediate::scope item = window_menu.id(i);
-                    if (item.menu_item(std::ui::icon::layers, closed[i].as_str(), "")) {
+                    // (the icon its tab shows)
+                    std::ui::icon symbol = ws.icon_of(closed[i].as_str());
+                    if (item.menu_item(if (symbol == std::ui::icon::none) { std::ui::icon::layers } else { symbol }, closed[i].as_str(), "")) {
                         ws.reopen(closed[i].as_str());
                     }
                 }

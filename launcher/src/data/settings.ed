@@ -60,14 +60,19 @@ namespace GLT::launcher {
 
     GLT::launcher::launcher_settings load_settings() {
 
-        GLT::launcher::key_values file = GLT::launcher::key_values::load(GLT::launcher::config_dir() / "launcher.cfg").value_or(default);
-        return GLT::launcher::read_fields<GLT::launcher::launcher_settings>(file);
+        std::config::file file = std::config::file::load(GLT::launcher::config_dir() / "launcher.cfg").value_or(std::config::file{});
+        mut GLT::launcher::launcher_settings out = default;
+        for (std::string& problem : file.read_fields<GLT::launcher::launcher_settings>(mut out, "")) { std::log::warn(f"setting {problem.as_str()}"); }
+        return out;
     }
 
 
     std::result<void, std::io_error> save_settings(GLT::launcher::launcher_settings& settings) {
 
-        return GLT::launcher::write_fields(settings).save(GLT::launcher::config_dir() / "launcher.cfg");
+        std::filesystem::path at = GLT::launcher::config_dir() / "launcher.cfg";
+        mut std::config::file file = std::config::file::load(at).value_or(std::config::file{});
+        file.write(settings, "");
+        return file.save(at);
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

@@ -3,9 +3,6 @@ import std;
 import render::scene;
 import physics::body;
 import world::naming;
-import graph::expression;
-import graph::flow;
-import graph::document;
 
 
 
@@ -86,9 +83,9 @@ namespace GLT::script {
 
         mut std::ecs::world&                        world;
         std::ecs::entity                            self = std::ecs::entity::null();
-        mut GLT::graph::flow_state&                 state;
+        mut std::graph::flow_state&                 state;
         f32                                         seconds = 0.0;
-        std::darray<GLT::graph::value>              given = default;        // what an input action's event gives (value, elapsed, triggered seconds)
+        std::darray<std::graph::value>              given = default;        // what an input action's event gives (value, elapsed, triggered seconds)
     }
 
 
@@ -189,7 +186,7 @@ namespace GLT::script {
         std::string                                 name = default;
         bool                                        enabled = true;
         std::darray<GLT::script::field_value>       values = default;
-        std::darray<GLT::graph::setting>            parameters = default;
+        std::darray<std::graph::setting>            parameters = default;
     }
 
 

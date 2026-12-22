@@ -41,28 +41,62 @@ layout(push_constant, std430) uniform draw_constants {
     info_list infos;
 } pc;
 
-// The contract's traced_reflection: the path tracer's texel for this fragment's glass or water (after the opaque texels
-// in frame.traced), where its distance is the fragment's
-bool traced_reflection(surface_input i, out vec3 light) {
+// The contract's traced_reflection_share: the path tracer's texels for the glass or water around this fragment (after
+// the opaque texels in frame.traced; a texel's distance is the glass' or water's, positive where its reflection met a
+// surface, negative where it met none). Over the texels up to two away whose surface is the fragment's (their distance
+// the fragment's, the slope of the surface let in), nearer ones weighing more: the share whose reflection met a surface,
+// and those surfaces' light
+float traced_reflection_share(surface_input i, out vec3 light) {
     light = vec3(0.0);
 #ifdef STAGE_FRAGMENT
     frame_data f = pc.frame;
     if ((f.traced_flags & TRACED_REFLECTIONS) == 0u) {
-        return false;
+        return 0.0;
     }
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    uint pixels = f.traced_width * uint(f.screen.y);
-    uvec4 texel = f.traced.items[pixels + uint(pixel.y) * f.traced_width + uint(pixel.x)];
-    float traced = uintBitsToFloat(texel.w);
     float distance = length(i.world_position - f.camera_position.xyz);
-    if (traced <= 0.0 || abs(traced - distance) > 0.01 * distance + 0.03) {
-        return false;
+    uvec2 size = uvec2(f.traced_width, max(f.traced_height, 1u));
+    vec2 share = vec2(size) / f.screen.xy;
+    // the fragment among the texels, and how much further a texel's surface is per texel away from it
+    vec2 p = gl_FragCoord.xy * share - 0.5;
+    ivec2 middle = ivec2(floor(p + 0.5));
+    float per_texel = fwidth(distance) / min(share.x, share.y);
+    float slack = 0.01 * distance + 0.03;
+    uint plane = size.x * size.y;
+    float surface = 0.0;
+    float met = 0.0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            ivec2 q = middle + ivec2(x, y);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(size)))) {
+                continue;
+            }
+            vec2 off = vec2(q) - p;
+            uvec4 texel = f.traced.items[plane + uint(q.y) * size.x + uint(q.x)];
+            float traced = uintBitsToFloat(texel.w);
+            if (traced == 0.0 || abs(abs(traced) - distance) > slack + per_texel * (length(off) + 0.5)) {
+                continue;
+            }
+            float weight = exp(-dot(off, off) * 0.3);
+            surface += weight;
+            if (traced > 0.0) {
+                light += vec3(unpackHalf2x16(texel.x), unpackHalf2x16(texel.y).x) * weight;
+                met += weight;
+            }
+        }
     }
-    light = vec3(unpackHalf2x16(texel.x), unpackHalf2x16(texel.y).x);
-    return true;
+    if (met <= 0.0) {
+        return 0.0;
+    }
+    light /= met;
+    return met / surface;
 #else
-    return false;
+    return 0.0;
 #endif
+}
+
+// The contract's traced_reflection: true where most of the fragment's reflection meets a surface
+bool traced_reflection(surface_input i, out vec3 light) {
+    return traced_reflection_share(i, light) >= 0.5;
 }
 
 // The colours of the debug views: std::geometry::level_color and cluster_color, the same hash and hues

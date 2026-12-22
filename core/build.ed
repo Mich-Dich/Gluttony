@@ -8,12 +8,22 @@ namespace build {
     compile_time void build(mut std::build::graph& graph) {
 
         graph.output_dir("../build/{name}/{mode}");
+        // the engine itself: a shared library, so that the program and the plugins share its code and its state
+        std::build::target core = graph.add_shared_library(std::build::edax_target{
+            .name = "core",
+            .root = "src/core.ed",
+            .modules = "src"
+        });
+        graph.output_dir(core, "../build/engine/{mode}");   // next to the program
+        graph.export_modules(core, "engine", "src");        // what other projects import as `engine::...`; plugins link `core`
+
+        // the program: starts it, runs it, stops it
         std::build::target engine = graph.add_executable(std::build::edax_target{
             .name = "engine",
             .root = "src/entry_point.ed",
             .modules = "src"
         });
-        graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`
+        graph.link(engine, core);
 
         // what C and C++ scripts of a game plugin link: include/gluttony/script.h and script.hpp, and the list their
         // classes register in as the library is loaded (the game's code/build.ed links it)
@@ -24,6 +34,7 @@ namespace build {
 
         // Add all plugins in the plugins dir
         std::trace::build_options tracing = std::trace::read_options(mut graph);
+        tracing.apply(mut graph, core);
         tracing.apply(mut graph, engine);
         std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugin");
         for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins,
@@ -58,13 +69,6 @@ namespace build {
             .modules = "src"
         });
             
-        // the undo history without a window
-        graph.add_test(std::build::edax_target{
-            .name = "edit_test",
-            .root = "test/edit_test.ed",
-            .modules = "src"
-        });
-
         // sessions and input without a window
         graph.add_test(std::build::edax_target{
             .name = "procmesh_test",
@@ -78,11 +82,18 @@ namespace build {
             .root = "tool/graph_time.ed",
             .modules = "src"
         });
-        // how fast the engine's heavy modules run (tool/mode_bench.ed, tool/mode_bench.sh): in a debug build their hot
-        // files are optimized by their own @std::optimize; `--mode=release` optimizes everything
+        // what a pass costs when nothing happens: every step a session runs each pass, timed on a world that stands still
+        // (tool/pass_bench.ed)
         graph.add_executable(std::build::edax_target{
-            .name = "mode_bench",
-            .root = "tool/mode_bench.ed",
+            .name = "pass_bench",
+            .root = "tool/pass_bench.ed",
+            .modules = "src"
+        });
+
+        // children following their parents, and passes without changes that place nothing, without a window
+        graph.add_test(std::build::edax_target{
+            .name = "hierarchy_test",
+            .root = "test/hierarchy_test.ed",
             .modules = "src"
         });
 
@@ -95,12 +106,6 @@ namespace build {
         graph.add_test(std::build::edax_target{
             .name = "procmesh_convert_test",
             .root = "test/procmesh_convert_test.ed",
-            .modules = "src"
-        });
-
-        graph.add_test(std::build::edax_target{
-            .name = "graph_flow_test",
-            .root = "test/graph_flow_test.ed",
             .modules = "src"
         });
 
