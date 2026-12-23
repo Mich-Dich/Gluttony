@@ -20,10 +20,31 @@
   (`first(list[0], growing(mut list))` compiles and reads freed memory). See Edax's CHANGES of 2026-12-22.
 
 # Water
-- **Splashes made by the ocean itself.** The water plugin reads the physics colliders (all of them, or those with a
-  tag) and makes what happens where they meet the water: a hull slapping down, something falling in, a wave breaking
-  on rocks or on a ship. Spray, rings of waves from the hit, particles, foam left behind; made by the plugin, no
-  script that fakes them. Thought through in the project doc `ocean_reach_height_look_and_splash_plan_2026-12-22`.
+- **One reader for a geometry's positions:** `GLT::render::positions_of` (core, `render/mesh`) is new; the physics
+  plugin (`positions_of` in `src/simulation.ed`), the mesh optimizer, the procedural meshes, the editor and Forward+
+  still read the "position" field with their own pointer code. Move them over.
+- **Remove the script graphs' *Float on water* node** (`float_on_water`, `core/src/script/graph.ed` and its test): the
+  water plugin floats every dynamic body now (`plugin/water/src/buoyancy`), and a graph that still uses the node lifts
+  its body twice. Storm Keeper's ship no longer uses it.
+- Floating: a body that lies still is woken by the water's push every step, so it never sleeps; the sea under a body
+  is looked at at 4 or 9 points, so waves shorter than a long hull are evened out under it.
+- **The stirred water** (bodies make waves, foam and spray by themselves: `plugin/water/README.md`), what is left:
+  - What stands still is a wall to it (shores, rocks, quays), with foam and spray where the sea hits. Left there:
+    the sea's own waves (the ocean's) still go through a wall, so a harbour is only calm in its stirred water, and
+    the breakers break anywhere, not on the shore; a wall stands where the still water level is, so a beach's
+    waterline does not move with the waves in it; how hard the sea hits (speed towards the wall times the crest's
+    height) is a simple measure with fixed numbers (`whitens_from`, `thrown_from`, `piles_up`, `throws` in
+    `src/stir.ed`), not a setting; triangles on a body that moves (a kinematic mesh collider) do not take part.
+  - A big mesh collider in the grid is gone through triangle by triangle whenever the walls are put up (1.8 ms for
+    100,000 on the cloud's core). If that shows: sort its triangles into coarse cells once.
+  - It ends 32 m from the point it lies around (the water the view looks at, at most 20 m before the camera). A
+    second, coarser grid around it would carry a wake further out, and a camera more than about 45 m from its boat
+    sees none of it.
+  - The water is drawn inside an open hull (the heap under a body is hidden, the sea itself is not).
+  - Spray off a breaker's lip (a breaker throws none).
+  - Its cost on a real machine is not measured (about 1.7 ms a pass in a debug build on the cloud's slow core while
+    something moves in the water, nothing while nothing does). If it is too much: the waves and the picture only over
+    the cells that move, or the grid on the GPU.
 - Tessellation: `resolution` 128 costs 3.6 times the vertices of 64, and three quarters of them are outside the view.
   Skipping the waves for vertices outside the frustum needs the view in a material's `vertex()` (the contract has only
   the camera's place).

@@ -42,7 +42,81 @@ its `propeller` are and where it heads (`forward`, all in the entity's space), h
 `wash`: how hard the propeller works right now, 0 to 1, which the game sets every pass (Storm Keeper's `boat_controller`
 does, from the throttle). The ocean then shows the water piled up at the bow, the V of waves behind the boat with the
 churned water between its arms, and the white water the propeller throws back (it boils behind a boat that pulls hard
-without getting anywhere). One wake is drawn: the one nearest the active camera.
+without getting anywhere). One wake is drawn: the one nearest the active camera. It is the far view of a wake: where
+the boat is in the stirred water (below), that water has its wake and this drawn one gives way.
+
+**The water reacts to what is in it** (the stirred water, `src/stir`): nothing has to be set up. Every body with a
+collider takes part: what falls in or slams down throws a wave out to all sides, turns the water white where it hit
+and throws spray up; a hull that drives through it has a wave beside its bow, a trough and churned white water behind
+its stern and its wake's waves running out to both sides. What stands still (a shore, a rock, a quay, a post) is a
+wall to it: its waves turn back from it and the sea whitens against it (next point but one). A boat's `water::wake`
+adds the one thing a collider cannot show: where the propeller is and how hard it works (`wash`), which churns the
+water behind it.
+
+- It is real water on a grid: a square of 64 m with cells of 25 cm, moved on by the wave equation every pass on the
+  CPU and drawn into a texture the material reads. It lies around the water the view's camera looks at
+  (`GLT::render::view_camera`, the camera that is drawn: with several active cameras the one with the lowest order,
+  as a steered boat's own), at most 20 m before that camera, so a camera that follows a boat has the boat in the
+  middle of it. The ocean under that point has it.
+- **Which colliders move the water:** boxes, spheres, capsules, cylinders, a hull around the entity's geometry, and
+  compound colliders with their boxes and convex hulls (a procedural mesh's collider nodes: plates, or a hull cut
+  into convex pieces as Storm Keeper's boats have). The pieces of one body are one shape, filled from its lowest
+  piece to its highest, so a boat is a hull and not a set of thin plates. A hull of up to 24 corners is taken as it
+  is; one of more by the planes that touch it from 128 sides, which is its shape to about a cell. Not sensors, and
+  not triangles that move (a mesh collider on a body that is not still).
+- **Shores, rocks and quays:** what the physics takes as standing still (a collider without a rigid body, or with a
+  still one) does not push water around, it stands in it. Where it goes through the surface there is no stirred
+  water: a wake or the ring of a splash turns back from a quay, the water behind a breakwater stays calm. And where
+  the sea runs against it, the water before it whitens, piles up and runs back as small waves; a crest that hits
+  hard throws spray up the wall. Every kind of collider stands: the ones above, triangle meshes (the entity's
+  geometry, a compound's mesh pieces) and height fields (the terrain). Of triangles, what they close in stands
+  where the water level is inside it, and so does everything under an open sheet of them (ground made as a mesh); a
+  bridge over the water does not. How hard the sea hits is how fast its water runs at the wall times how high the
+  wave stands there, so a lagoon's ripples leave a quay alone and a swell's crest does not.
+  - **A collider that code moves needs a rigid body with `motion = kinematic`** (the physics wants that too).
+    Without one it counts as standing: it makes no waves, and the walls are put up again every time it moves.
+  - The sea's own waves (the ocean's, not the stirred water's) still go through a quay as before: only what is
+    stirred is turned back and sheltered.
+- **When nothing shows:** the log says at debug level where the water is and what is in it (`water: the stirred water
+  around (x, z) has [n] bodies in it ([m] pieces), [k] stand in it ([c] cells of shore)`). No such line: no ocean
+  under the view. 0 bodies: the colliders near it are of a kind that does not take part, or too far from that point.
+  Something stands in it but there are 0 cells of shore: it does not go through the water level there.
+- **`water::stir::stirring`** ("Stirring" in the Inspector), only where the default is not wanted: `enabled` (off:
+  the body leaves the water alone), `waves` (how high its waves are, 1 as its shape makes them) and `spray` (how
+  much water it throws up, 0 for none).
+- **The spray** is one entity the plugin makes when the first water is thrown up ("Ocean spray": a
+  `GLT::render::particle_emitter` whose particles the plugin adds; marked `made_at_run_time`, so no file keeps it).
+  Change the emitter's values on it to change how the drops look.
+- It needs no physics plugin: how fast a body moves is taken from where its collider was a pass ago.
+- What it costs: nothing while nothing moves in the water. With something in it, about 1.7 ms a pass in a debug
+  build on the cloud's slow core (0.1 ms the bodies, with a boat of 400 plates; 0.9 ms the waves; 0.7 ms the
+  texture's pixels); not measured on a real machine yet. The walls are put up when the grid moves on (every 2 m of
+  the point it lies around) and when what stands in it changes, not every pass: on the same core 0.6 ms for ground
+  under all of the grid, 1.8 ms for a mesh of 100,000 triangles that lies in it (0.7 ms when it reaches into the
+  grid's surroundings only), 0.2 ms for the shore. The sea is looked at at 64 cells of the shore a pass.
+- **Not yet:** it ends 32 m from the point it lies around (so about 50 m before the camera and 12 m behind it), and
+  one speed carries all its waves (2.6 m/s: a wake's angle goes by the boat's speed alone). A wall stands where
+  the still water level is: the sea's waves do not move the waterline of a beach in it.
+
+**Bodies float by themselves** (`src/buoyancy`): every dynamic body in an ocean is carried by the water, from its
+collider's shape and its mass. No sensors, no areas, no script.
+
+- It lies as deep as its mass says (the weight of the water it takes the place of), rights itself, and follows the
+  sea under each part of it: the waves, and the stirred water, so a boat rides another boat's wake and is lifted by
+  the water it piles up itself.
+- Moving up and down it is held gently when it bobs and hard when it slams in, which is what makes a landing: it
+  dives under its depth, comes back and settles in a few swings.
+- Moving along the water it is held little along its longer side and much across it (a long hull about ten times
+  harder), so a boat holds its course without the game saying so.
+- **`water::buoyancy::floating`** ("Floating" in the Inspector, or a script graph's *Add component*), only where the
+  default is not wanted: `enabled` (off for a body with a float script of its own), `lift`, `damping`, `drag` (its
+  top speed for a given push) and `side_drag` (its grip).
+- The same colliders as above. A body's mass and center of mass decide how it lies: a hull whose center of mass is
+  not over the middle of what it has under water trims by the bow or the stern.
+- It needs the physics plugin (it is a physics step hook, `GLT::physics::step_hook`); what it costs is small (a
+  boat of 240 columns: 20 µs a step unoptimized).
+- **A script that floats a body must go** (or the body's `floating` be off): two pushes lift it twice. The script
+  graphs' *Float on water* node is such a script.
 
 The surface on the CPU (buoyancy, a boat's hull, splashes) is `water::sample(sea, x, z, seconds)`: the height over the
 water level, the normal and the water's velocity at a world point. `water::sea_of(ocean)` makes the waves;
@@ -112,6 +186,53 @@ waves following between its arms, the dip and the foam of the churned water behi
 from the patches the wash: ragged white water that heaves. Its height moves the mesh where the cells are under two
 meters; its foam and its slopes are per pixel.
 
+**The stirred water** (`src/stir`, `stirred_at()` in the material): a grid of 256 × 256 heights, 25 cm apart, that
+follows the point the view looks at (above) in steps of eight cells (the water in it stays where it is in the world).
+Each pass:
+
+1. The plugin makes the bodies (`water::stir::solid`) from the session's colliders: a shape per collider, made once
+   and kept until the collider changes (a compound's convex hulls with their faces, `water::stir::faces_of`), placed
+   where the entity is now, with its speed (from where it was a pass ago) and the sea's own surface under it
+   (`water::sample`; under a body of many pieces every two meters). What stands still is kept apart, with a key of
+   what stands where.
+2. The walls, only when the grid moved or that key is another: `clear_standing`, then everything that stands is
+   added (`stand_solids` for pieces, as `press` takes them; `stand_ground` for a height field, solid all the way
+   down; `stand_triangles` for meshes), and `wall_up` makes a wall of every cell whose still water surface is inside
+   one of them and lists the shore: the cells of water next to a wall, each with the way its wall is (from the walls
+   two cells around, so a shore that runs askew has no steps). Triangles are counted over each cell's middle: those
+   over the water level that look up less those that look down; not zero means inside (a closed mesh around the
+   surface: one more up; a bridge: one up, one down; open ground over the water: one up). A cell's middle on an edge
+   two triangles share counts for exactly one of them (the edge is always looked at from the same end), or a closed
+   mesh would leak there. A mesh collider's positions are read from its geometry (`GLT::render::positions_of`) when
+   it first stands in the grid and kept.
+3. `press`: over every cell a body is over, how far the body's underside is under the sea (of all of a body's pieces:
+   the lowest underside and the highest top, so plates are a hull; what is wholly under water is closed over by the
+   sea). Where a body went further under since the last pass, the water it took the place of is added to the grid;
+   where it came out, the water is taken away. That is all a wave needs: the heap runs off to all sides. Where a body
+   met the water faster than 1.8 m/s (all of its speed up and down, a quarter of its speed along the water: a bow
+   cuts, an underside slams) the water turns white and some of it is thrown up (`splashes`), and the water a body
+   leaves behind at more than 1.5 m/s is left white, more so the faster it went. A body that moves along the water
+   piles more of it up than its depth alone (the water has no time to get out of its way): up to twice as much, at
+   7 m/s and faster.
+4. `churn`: a working propeller under water (`water::wake`) whitens and shakes the water around it.
+5. `wash`: the sea against the shore. The plugin looks at the sea (`water::sample`) at 64 cells of the shore a pass,
+   in turn, and gives how hard it comes at the wall there: its speed towards the wall times the height it stands at
+   (a crest of 0.4 m counts whole, 0.8 m and more double). Over 0.2 m/s (the stirred water's own rise at the wall
+   counted in, so a wake whitens a quay too) the three cells before the wall whiten and the water piles up, unevenly,
+   which runs back as small waves; over 0.7 m/s some of it is thrown up the wall and back. Each look stands for the
+   time until that cell's turn comes again, so a long shore gets as much as a short one.
+6. `advance`: the wave equation moves the heights on (2.6 m/s, in steps short enough to stay stable), the waves lose
+   35 % of their speed per second, foam 22 %, and the last cells before the edge take waves away instead of
+   throwing them back. A wall takes no water and counts as being as high as the water before it, so nothing flows
+   into it and the wave turns back. A grid in which nothing moves is skipped altogether.
+7. `picture`: the grid as a texture (height, slope along x and z, foam), written with the material library's
+   `write_texture` (a live texture: the same GPU image gets new pixels). The material moves the mesh by the height
+   where the cells are small enough, tilts the surface per pixel by the slopes and draws the foam with the wake's.
+   The heap under a body itself is not drawn, so the water does not come up through a hull.
+
+The splashes become particles of the spray entity. The drawn wake of `water::wake` (above) gives way inside the grid
+when its boat is one of the bodies.
+
 **The surface** (`shader/water.material`): the normal per pixel from the waves and ripples (what is too small to see
 roughens the surface instead); the wind's gusts roughen the water in patches that drift with it, with calmer, glossier
 water between them. From above: reflection of a sky gradient and of the sun (its glitter sharpens
@@ -154,7 +275,8 @@ the waves beyond stay `sky_horizon` and `sky_zenith`, and the sun's glint the ma
 **Not yet** (forward_plus): refraction (the renderer can't hand a material the scene behind it), reflections of the real sky and of
 what stands around without the traced reflections (no reflection probes), the waterline across the lens when the camera is half under, god rays,
 spray thrown off a breaker's lip, breakers that know the sea floor (they break anywhere, not only where it gets
-shallow), more than one wake at a time, wakes that move what floats.
+shallow), more than one drawn wake at a time (the stirred water has every boat's near the camera), wakes that move
+what floats.
 
 ## Where it lives
 
@@ -183,9 +305,11 @@ Its modules are exported as `water`: game code that makes oceans imports them (`
 | `src/plugin.ed` | The plugin: the Inspector entry, the material, each session's clock, the oceans' meshes, values and volumes; the demo |
 | `src/ocean.edh/.ed` | `water::ocean`, the spectrum, the swell, the breakers' trains and the waves, `water::sample`, the material's values, the renderer's volume |
 | `src/wake.edh/.ed` | `water::wake`, a wake's trail and wash (`water::advance`), the material's values for it |
+| `src/buoyancy.edh/.ed` | What floats: a body's columns (`profile_of`), the water's push on it (`push_of`: lift, damping, drag); `water::buoyancy::floating` |
+| `src/stir.edh/.ed` | The stirred water: the grid (`water::stir::layer`), bodies as it sees them (`solid`, a hull's faces), `press`, `churn`, its walls (`clear_standing`, `stand_solids`, `stand_ground`, `stand_triangles`, `wall_up`) and the sea against them (`wash`), `advance`, its texture (`picture`) and the material's values; `water::stir::stirring` |
 | `src/clipmap.edh/.ed` | The rings' mesh, and the shader's choice of cells on the CPU (for the test) |
-| `shader/water.material` | The material: `vertex()` places the rings and moves them (waves, breakers, wake), `surface()` shades |
-| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, and that the material's code compiles |
+| `shader/water.material` | The material: `vertex()` places the rings and moves them (waves, breakers, wake, stirred water), `surface()` shades |
+| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
 
 In the engine: `core/src/render/water.edh` (the volumes, `water_height`, and the breakers' life: `breaker_at`,
 `breaker_lean`), and in forward_plus `shader/common.glsl`
@@ -194,15 +318,20 @@ In the engine: `core/src/render/water.edh` (the volumes, `water_height`, and the
 `edaxc test` runs the test (with `GLT_ENGINE_CORE` set as above). `GLT_WATER_DEMO=1` gives a session without a camera
 a camera, a sun, a sandy floor 12 m down with a sandbank and rocks, and an ocean; `GLT_WATER_DEMO_VIEW=0..7` picks the
 camera (low, high, towards the sun, down at the sandbank, under water along the floor, under water up at the surface, at
-the buoys, at a boat's height). `GLT_WATER_DEMO_BUOYS=n` adds n buoys (dynamic bodies with the game code's `buoy`
-script, so it needs the physics plugin and the game code), `GLT_WATER_DEMO_PRESET=<name>` gives the ocean a preset,
+the buoys, at a boat's height). `GLT_WATER_DEMO_BUOYS=n` adds n buoys (dynamic bodies dropped
+from a little over the water, which float by themselves: it needs the physics plugin), `GLT_WATER_DEMO_PRESET=<name>` gives the ocean a preset,
 and with `GLT_TERRAIN_DEMO=1` the terrain plugin makes the floor instead. For pictures of a moment: `GLT_WATER_DEMO_EYE="x y z"` and
 `GLT_WATER_DEMO_TARGET="x y z"` put the camera anywhere, `GLT_WATER_DEMO_CLOCK=<seconds>` stops the waves at that
 second, `GLT_WATER_DEMO_BREAKING="share height"` sets the breakers, and `GLT_WATER_DEMO_WAKE="speed wash"` lets a wake
 run along -z past the origin (a boat that has gone at `speed` for six seconds, its propeller at `wash`).
+`GLT_WATER_DEMO_STIR=<speed>` shows the stirred water: a crate falls into the sea from five meters every six seconds
+and a hull drives in a circle at that speed in m/s (both are kinematic colliders the demo moves, so it needs no
+physics plugin; view 6 looks at them), around a quay (a box), a rock (a mesh collider) and a sandbank (a height
+field) that stand in the water: `GLT_WATER_DEMO=1 GLT_WATER_DEMO_VIEW=6 GLT_WATER_DEMO_STIR=7`, from above with
+`GLT_WATER_DEMO_EYE="5 16 2" GLT_WATER_DEMO_TARGET="4 0 -14"`.
 
 ## Floating things on it
 
-Each pass the plugin puts every ocean into `GLT::render::water_volumes` with its waves as they are now, and
-`GLT::render::water_height` gives the surface over any point (the one that is drawn). A physics step hook can read it
-and push bodies up: the game code's `buoy` script (`code/src/buoy.edh`) does that for a buoy.
+The plugin floats every dynamic body itself ("Bodies float by themselves" above). For code that needs the surface:
+each pass the plugin puts every ocean into `GLT::render::water_volumes` with its waves as they are now, and
+`GLT::render::water_height` gives the surface over any point (the one that is drawn).

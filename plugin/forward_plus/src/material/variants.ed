@@ -182,7 +182,8 @@ namespace forward_plus {
     }
 
 
-    // The table index of `t` on the GPU: uploaded (every mip) the first time
+    // The table index of `t` on the GPU: uploaded (every mip) the first time, and again when its pixels were written
+    // anew (texture_data::revision: the same image, the same index)
     private std::result<u32, std::string> texture_index(vk::device<GLT::platform::vulkan>& g,
         mut forward_plus::render_state& s,
         mut forward_plus::draw_context& ctx,
@@ -191,6 +192,12 @@ namespace forward_plus {
         match (s.textures.get_mut(t.serial())) {
             std::some(found) => {
                 found.used = ctx.frame;
+                if (found.revision != t.revision()) {
+                    for (u32 level : 0..t.mip_count())
+                        ctx.uploads.copy_to_image(found.image, t.mip(level), level, 0);
+                    found.revision = t.revision();
+                    uploaded = true;
+                }
                 return std::ok(found.index);
             },
             std::none => {},
@@ -212,7 +219,8 @@ namespace forward_plus {
         s.textures.insert(t.serial(), forward_plus::gpu_texture{
             .image = move image,
             .index = index,
-            .used = ctx.frame
+            .used = ctx.frame,
+            .revision = t.revision()
         });
         return std::ok(index);
     }

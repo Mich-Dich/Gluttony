@@ -423,18 +423,25 @@ namespace GLT::render {
 
     // A texture's pixels: 8-bit RGBA and every mip level down to 1 x 1, made when it is loaded (colours are averaged
     // as linear light, normals renormalized). Shared and never changed: a changed file is a new texture_data with a
-    // new serial
+    // new serial. A live texture, one that code draws into every pass (material_library::write_texture), has its
+    // full size only (no mips: nothing is worked out for a write), keeps its serial and counts its `revision`
+    // instead: the same texture for a renderer, with new pixels of the same size
     class texture_data {
 
         // `image` with its mips, for `usage`. `serial` tells versions apart (the library counts them)
         static std::shared_ptr<GLT::render::texture_data> make(std::str name, std::image::rgba8 image,
             GLT::render::texture_usage usage, u64 serial);
 
+        // A live texture's pixels (read as data, texture_usage::linear): `image` alone, its `revision` counts the writes
+        static std::shared_ptr<GLT::render::texture_data> make_live(std::str name, std::image::rgba8 image, u64 serial, u64 revision);
+
         // GETTERS -----------------------------------------------------------------------------------------------------
 
         std::str name();
 
         u64 serial();
+
+        u64 revision();
 
         GLT::render::texture_usage usage();
 
@@ -601,6 +608,13 @@ namespace GLT::render {
         void add_instance(std::str name, GLT::render::instance_source source) mut;
 
         void add_texture(std::str name, std::image::rgba8 image) mut;
+
+        // The pixels of the live texture `name`: a texture that code draws into every pass, read as data
+        // (texture_usage::linear) at its full size (it has no mips). The first write, and one with another size, makes
+        // the texture; after that it stays the same texture: a renderer writes the pixels into the image it has for
+        // it, and nothing that watches generation() starts over. An instance made after a write (find_with) has the
+        // new pixels
+        void write_texture(std::str name, std::image::rgba8 image) mut;
 
         // EDITING -----------------------------------------------------------------------------------------------------
 

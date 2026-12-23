@@ -1,0 +1,208 @@
+import std;
+import stir;
+
+
+
+namespace water::buoyancy {
+
+    // CONSTANTS =======================================================================================================
+
+    // How much of the damping that would stop its bobbing at once a body gets (the water takes its bobbing away over a
+    // few swings, as it does a boat's)
+    private compile_time f32 bobbing_held = 0.18;
+
+    // How hard the water resists a body that moves through its surface fast (a flat underside slamming in: about 1)
+    private compile_time f32 slam = 0.9;
+
+    // A column counts as wholly in the water for the damping when its underside is this deep (m)
+    private compile_time f32 wet_from = 0.25;
+
+    // How much a blunt shape is held back (a plate across the flow), and the most a long body is held against sliding
+    // sideways compared to that
+    private compile_time f32 blunt = 1.2;
+    private compile_time f32 most_grip = 4.0;
+
+    // The water never throws a body up harder than this many times its weight (a light board pushed under does not
+    // shoot out), and never takes more than this share of what a part of it moves at in one step
+    private compile_time f32 most_lift = 7.0;
+    private compile_time f32 most_held = 0.5;
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    water::buoyancy::profile profile_of(std::span<water::stir::solid> pieces, std::span<std::math::vec4> faces, u32 most) {
+
+        mut water::buoyancy::profile shape = water::buoyancy::profile{};
+        if (pieces.is_empty())
+            return shape;
+        // the box around all of it, in its own x and z
+        mut std::math::vec2 low_corner = std::math::vec2::make(1.0e9, 1.0e9);
+        mut std::math::vec2 high_corner = std::math::vec2::make(-1.0e9, -1.0e9);
+        for (water::stir::solid& piece : pieces) {
+            // (a capsule's round ends and a ball are inside the box of their half sizes along x and z)
+            std::math::vec2 middle = std::math::vec2::make(cast::round<f32>(piece.center.x), cast::round<f32>(piece.center.z));
+            std::math::vec2 half = std::math::vec2::make(piece.half.x, piece.half.z);
+            low_corner = std::math::min(low_corner, middle - half);
+            high_corner = std::math::max(high_corner, middle + half);
+        }
+        std::math::vec2 size = high_corner - low_corner;
+        shape.spacing = (size.x.max(size.y) / cast::round<f32>(most.max(1))).max(0.25);
+        shape.columns = cast::truncate<u32>(std::math::ceil(size.x / shape.spacing)).max(1);
+        shape.rows = cast::truncate<u32>(std::math::ceil(size.y / shape.spacing)).max(1);
+        // (the lattice in the middle of the box, when it is a little bigger than the box)
+        shape.corner = (low_corner + high_corner) * 0.5 -
+            std::math::vec2::make(cast::round<f32>(shape.columns), cast::round<f32>(shape.rows)) * (shape.spacing * 0.5);
+        for (u32 row : 0..shape.rows) {
+            for (u32 column : 0..shape.columns) {
+                std::math::vec2<f64> at = std::math::vec2<f64>::make(
+                    cast<f64>(shape.corner.x + (cast::round<f32>(column) + 0.5) * shape.spacing),
+                    cast<f64>(shape.corner.y + (cast::round<f32>(row) + 0.5) * shape.spacing));
+                // the body is filled from its lowest piece to its highest
+                mut f32 lowest = 1.0e9;
+                mut f32 highest = -1.0e9;
+                for (water::stir::solid& piece : pieces) {
+                    match (water::stir::reach_at(piece, faces, at)) {
+                        std::some(reach) => {
+                            lowest = lowest.min(cast::round<f32>(piece.center.y) + reach.x);
+                            highest = highest.max(cast::round<f32>(piece.center.y) + reach.y);
+                        },
+                        std::none => {},
+                    }
+                }
+                shape.low.push(lowest);
+                shape.high.push(highest);
+                if (highest > lowest)
+                    shape.volume += (highest - lowest) * shape.spacing * shape.spacing;
+            }
+        }
+        return shape;
+    }
+
+
+    std::math::vec3<f64> column_place(water::buoyancy::profile& shape, water::buoyancy::pose& body, u32 column, u32 row) {
+
+        f32 along_x = shape.corner.x + (cast::round<f32>(column) + 0.5) * shape.spacing;
+        f32 along_z = shape.corner.y + (cast::round<f32>(row) + 0.5) * shape.spacing;
+        return body.origin + (body.axis_x * along_x + body.axis_z * along_z).to<f64>();
+    }
+
+
+    water::buoyancy::push push_of(water::buoyancy::profile& shape, water::buoyancy::pose& body, std::span<f32> surface, std::span<f32> rising,
+        water::buoyancy::floating how, f32 seconds) {
+
+        mut water::buoyancy::push out = water::buoyancy::push{};
+        usize count = cast<usize>(shape.columns) * cast<usize>(shape.rows);
+        if (count == 0 || body.mass <= 0.0 || surface.length() < count || rising.length() < count)
+            return out;
+        f32 area = shape.spacing * shape.spacing;
+        // every column's part under water: where its middle is (from the origin), how much it is, how deep its
+        // underside is; and the body's side and front as the water meets them (the deepest column of each line)
+        mut std::darray<std::math::vec3> middles = default;
+        mut std::darray<f32> volumes = default;
+        mut std::darray<f32> depths = default;
+        mut std::darray<f32> deepest_in_column = default;
+        mut std::darray<f32> deepest_in_row = default;
+        middles.resize(count, std::math::vec3::zero());
+        volumes.resize(count, 0.0);
+        depths.resize(count, 0.0);
+        deepest_in_column.resize(cast<usize>(shape.columns), 0.0);
+        deepest_in_row.resize(cast<usize>(shape.rows), 0.0);
+        mut f32 waterplane = 0.0;
+        for (u32 row : 0..shape.rows) {
+            for (u32 column : 0..shape.columns) {
+                usize index = cast<usize>(row) * cast<usize>(shape.columns) + cast<usize>(column);
+                if (shape.high[index] <= shape.low[index])
+                    continue;
+                f32 along_x = shape.corner.x + (cast::round<f32>(column) + 0.5) * shape.spacing;
+                f32 along_z = shape.corner.y + (cast::round<f32>(row) + 0.5) * shape.spacing;
+                std::math::vec3 foot = body.axis_x * along_x + body.axis_z * along_z;
+                std::math::vec3 underside = foot + body.axis_y * shape.low[index];
+                std::math::vec3 top = foot + body.axis_y * shape.high[index];
+                // (a body on its side or upside down: the end that is lower in the world is the one that goes under)
+                std::math::vec3 lower_end = if (underside.y <= top.y) { underside } else { top };
+                std::math::vec3 upper_end = if (underside.y <= top.y) { top } else { underside };
+                f32 tall = upper_end.y - lower_end.y;
+                f32 depth = surface[index] - lower_end.y;
+                if (depth <= 0.0)
+                    continue;
+                f32 wet = if (tall < 1.0e-3) { 1.0 } else { (depth / tall).min(1.0) };
+                volumes[index] = (shape.high[index] - shape.low[index]) * wet * area;
+                middles[index] = lower_end + (upper_end - lower_end) * (wet * 0.5);
+                depths[index] = depth;
+                out.under += volumes[index];
+                waterplane += area;
+                deepest_in_column[cast<usize>(column)] = deepest_in_column[cast<usize>(column)].max(depth.min(tall.max(shape.spacing)));
+                deepest_in_row[cast<usize>(row)] = deepest_in_row[cast<usize>(row)].max(depth.min(tall.max(shape.spacing)));
+            }
+        }
+        if (out.under <= 0.0)
+            return out;
+
+        // the body's longer side (in the world, level) and what the water meets of it: looking along that side its
+        // front, looking across it its side (m²)
+        f32 length_x = cast::round<f32>(shape.columns) * shape.spacing;
+        f32 length_z = cast::round<f32>(shape.rows) * shape.spacing;
+        bool long_x = length_x >= length_z;
+        std::math::vec3 long_axis = if (long_x) { body.axis_x } else { body.axis_z };
+        mut std::math::vec3 ahead = std::math::vec3::make(long_axis.x, 0.0, long_axis.z);
+        f32 level_length = std::math::length(ahead);
+        ahead = if (level_length > 1.0e-3) { ahead / level_length } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+        mut f32 seen_along_x = 0.0;                 // looking along its x: one column of each row
+        mut f32 seen_along_z = 0.0;
+        for (f32 deep : deepest_in_row)
+            seen_along_x += deep * shape.spacing;
+        for (f32 deep : deepest_in_column)
+            seen_along_z += deep * shape.spacing;
+        f32 front = if (long_x) { seen_along_x } else { seen_along_z };
+        f32 side = if (long_x) { seen_along_z } else { seen_along_x };
+        f32 slender = (length_x.min(length_z) / length_x.max(length_z)).clamp(0.05, 1.0);
+        f32 held_ahead = water::buoyancy::blunt * std::math::sqrt(slender) * how.drag.max(0.0) * front;
+        f32 held_aside = water::buoyancy::blunt * (1.0 / slender).min(water::buoyancy::most_grip) * how.side_drag.max(0.0) * side;
+
+        // how much damping stops its bobbing: from how stiffly the water carries it and how heavy it is
+        f32 stiffness = water::buoyancy::water_density * water::buoyancy::gravity * waterplane;
+        f32 settle = 2.0 * water::buoyancy::bobbing_held * std::math::sqrt(stiffness * body.mass) / waterplane.max(area);
+        std::math::vec3 to_origin = (body.origin - body.center_of_mass).to<f32>();
+        mut f32 lifting = 0.0;
+        mut std::math::vec3 lift_torque = std::math::vec3::zero();
+        f32 over = seconds.max(1.0e-4);
+        for (usize index : 0..count) {
+            if (volumes[index] <= 0.0)
+                continue;
+            std::math::vec3 arm = to_origin + middles[index];
+            std::math::vec3 moving = body.linear + std::math::cross(body.angular, arm);
+            f32 share = volumes[index] / out.under;
+            // up: the weight of the water it takes the place of (summed apart: it is kept under most_lift below)
+            f32 lift = water::buoyancy::water_density * water::buoyancy::gravity * volumes[index] * how.lift.max(0.0);
+            lifting += lift;
+            lift_torque += std::math::cross(arm, std::math::vec3::make(0.0, lift, 0.0));
+            // held against moving through the surface (measured against the water's own rise and fall)
+            f32 through = moving.y - rising[index];
+            f32 wet = (depths[index] / water::buoyancy::wet_from).min(1.0);
+            mut f32 hold = (settle * area * through + 0.5 * water::buoyancy::water_density * water::buoyancy::slam * area * std::math::abs(through) * through) *
+                wet * how.damping.max(0.0);
+            f32 most_hold = water::buoyancy::most_held * body.mass * (area / waterplane.max(area)) * std::math::abs(through) / over;
+            hold = hold.clamp(-most_hold, most_hold);
+            // held against moving along the water: along its longer side and across it
+            std::math::vec3 sliding = std::math::vec3::make(moving.x, 0.0, moving.z);
+            f32 forwards = std::math::dot(sliding, ahead);
+            std::math::vec3 sideways = sliding - ahead * forwards;
+            mut std::math::vec3 slow = (ahead * (held_ahead * std::math::abs(forwards) * forwards) + sideways * (held_aside * std::math::length(sideways))) *
+                (0.5 * water::buoyancy::water_density * share);
+            f32 most_slow = water::buoyancy::most_held * body.mass * share * std::math::length(sliding) / over;
+            f32 slowing = std::math::length(slow);
+            if (slowing > most_slow && slowing > 0.0)
+                slow = slow * (most_slow / slowing);
+            std::math::vec3 held = std::math::vec3::make(-slow.x, -hold, -slow.z);
+            out.force += held;
+            out.torque += std::math::cross(arm, held);
+        }
+        f32 most = water::buoyancy::most_lift * body.mass * water::buoyancy::gravity;
+        f32 kept = if (lifting > most) { most / lifting } else { 1.0 };
+        out.force.y += lifting * kept;
+        out.torque += lift_torque * kept;
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

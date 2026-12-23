@@ -110,20 +110,30 @@ namespace GLT::render {
     }
 
 
-    GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data) {
+    std::darray<std::math::vec3> positions_of(GLT::render::geometry_data& data) {
 
+        mut std::darray<std::math::vec3> positions = default;
         GLT::render::found_field found = match (data.find_field("position")) {
-            std::some(f) => f,
-            std::none => return GLT::render::mesh_bounds{},
+            std::some(field) => field,
+            std::none => return positions,
         };
-        GLT::render::stream& s = data.get_streams()[found.stream];
-        usize stride = cast<usize>(s.layout.size);
+        GLT::render::stream& elements = data.get_streams()[found.stream];
+        usize stride = cast<usize>(elements.layout.size);
         usize offset = cast<usize>(found.field.offset);
-        mut std::darray<std::math::vec3> positions = std::darray<std::math::vec3>::with_capacity(s.count);
-        for (usize i : 0..s.count) {
-            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(s.bytes.as_span().as_ptr().offset(i * stride + offset)) };
+        positions.reserve(elements.count);
+        for (usize element : 0..elements.count) {
+            std::raw_ptr<f32> at = unsafe { cast::reinterpret<std::raw_ptr<f32>>(elements.bytes.as_span().as_ptr().offset(element * stride + offset)) };
             positions.push(unsafe { std::math::vec3::make(*at, *at.offset(1), *at.offset(2)) });
         }
+        return positions;
+    }
+
+
+    GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data) {
+
+        std::darray<std::math::vec3> positions = GLT::render::positions_of(data);
+        if (positions.is_empty())
+            return GLT::render::mesh_bounds{};
         auto position = [](std::math::vec3& p) { return p; };
         return GLT::render::mesh_bounds{
             .box = std::geometry::bounds(positions.as_span(), position),

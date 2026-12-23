@@ -57,6 +57,9 @@ parameters {
     vec4    breaker_1 = (-1, 0, 0, 0)                  { group = "Breakers (set by the plugin)"; description = "The train's wave (-1: none), its groups' wave numbers (x, z), their phase now"; }
     vec4    breaker_1_b = (0, 0, 0, 0)                 { group = "Breakers (set by the plugin)"; description = "The lobes along the crest: wave numbers (x, z), phase now; the share that breaks"; }
     vec4    breaker_1_c = (0, 0, 0, 1)                 { group = "Breakers (set by the plugin)"; description = "Whole turns of the groups and the lobes, the groups' speed per wave's, the seed"; }
+    texture stirred = "engine:grey"                    { group = "Stirred water (set by the plugin)"; usage = linear; wrap = clamp; description = "The stirred water: height, slope along x and z, foam"; }
+    vec4    stirred_area = (0, 0, 64, 0)                { group = "Stirred water (set by the plugin)"; description = "Its square: the center (x, z) in its tile, its side (m), 1 when there is any"; }
+    vec4    stirred_tile = (0, 0, 0, 1)                 { group = "Stirred water (set by the plugin)"; description = "The center's tiles (x, z), 1 when the boat of the wake below stirs it, the height the texture holds (m)"; }
     vec4    wake_boat = (0, 0, 0, -1)                   { group = "Wake (set by the plugin)"; description = "The bow (x, z from the square's center) and where the boat heads (x, z)"; }
     vec4    wake_boat_b = (0, 0, 2, 1)                  { group = "Wake (set by the plugin)"; description = "The boat's speed (m/s), how hard its propeller works, its beam (m), the wake's strength"; }
     vec4    wake_look = (0, 0, 10, 0)                   { group = "Wake (set by the plugin)"; description = "Points of the trail, patches of wash, how old the trail gets (s)"; }
@@ -195,6 +198,38 @@ vec2 bend_of(vec2 world, float time) {
     return 0.5 * vec2(sin(dot(world, vec2(0.37, 0.17)) + creep) + sin(dot(world, vec2(-0.26, 0.74)) - creep * 0.8 + 2.1),
             sin(dot(world, vec2(0.23, -0.45)) - creep + 1.7) + sin(dot(world, vec2(0.94, 0.44)) + creep * 0.7 + 4.1))
         + 0.13 * vec2(sin(dot(world, vec2(-1.61, 1.89)) + 2.3 - creep * 3.0), sin(dot(world, vec2(1.81, 1.22)) + 5.2 + creep * 3.0));
+}
+
+// How much the stirred water (src/stir: what bodies left in the sea) counts at `at` (camera relative): 0 outside its
+// square and when there is none, 1 inside, fading out towards the square's edge. `uv`: where its texture is read there
+float stirred_cover(vec2 at, vec3 camera, vec3 camera_tile, out vec2 uv) {
+    uv = vec2(0.5);
+    if (params.stirred_area.w < 0.5) {
+        return 0.0;
+    }
+    vec2 from = (at + camera.xz - params.stirred_area.xy) + (camera_tile.xz - params.stirred_tile.xy) * WORLD_TILE;
+    uv = from / params.stirred_area.z + 0.5;
+    return 1.0 - smoothstep(0.42, 0.49, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+}
+
+// The stirred water at `at` (camera relative): its height (m), how it rises along x and along z, its foam
+vec4 stirred_at(vec2 at, vec3 camera, vec3 camera_tile) {
+    vec2 uv;
+    float cover = stirred_cover(at, camera, camera_tile, uv);
+    if (cover <= 0.0) {
+        return vec4(0.0);
+    }
+    // (a live texture: it has its full size only)
+    vec4 texel = sample_texture_level(params.stirred, uv, 0.0);
+    return vec4((texel.r - 128.0 / 255.0) * 2.0 * params.stirred_tile.w, (texel.g - 128.0 / 255.0) * 2.0, (texel.b - 128.0 / 255.0) * 2.0,
+        texel.a) * cover;
+}
+
+// How much of the drawn wake (water::wake: the boat's own, drawn from its trail) shows at `at` (camera relative): all
+// of it, except where the boat stirs the stirred water, which has its wake then
+float drawn_wake_share(vec2 at, vec3 camera, vec3 camera_tile) {
+    vec2 unused;
+    return 1.0 - stirred_cover(at, camera, camera_tile, unused) * step(0.5, params.stirred_tile.z);
 }
 
 // The waves at `at` (camera relative, before they move it): how far they move it, how much they squeeze it together
@@ -506,9 +541,11 @@ void vertex(inout vertex_data v) {
     load_waves(w);
     vec3 moved = swell(w, at, bend_of(at + camera.xz + v.camera_tile.xz * WORLD_TILE, v.time), camera, smallest, squeeze, along_x, along_z);
     moved += breakers_shift(w, at, camera, v.camera_tile, smallest, cells);
+    // the stirred water's waves are a meter and more long: where the cells are small enough to show them
+    moved.y += stirred_at(at, camera, v.camera_tile).x * (1.0 - smoothstep(0.75, 2.5, cells));
     // a wake is a meter or two across: only where the cells are small enough to show it
     float white;
-    moved.y += wake(at + moved.xz - square, v.time, white) * (1.0 - smoothstep(0.75, 2.5, cells));
+    moved.y += wake(at + moved.xz - square, v.time, white) * (1.0 - smoothstep(0.75, 2.5, cells)) * drawn_wake_share(at, camera, v.camera_tile);
     v.world_position = vec3(at.x + moved.x, level + moved.y, at.y + moved.z);
     v.uv = at;
     v.color = vec4(squeeze, moved.y / max(params.shape.y, 1e-3), cells, 1.0);
@@ -658,12 +695,20 @@ void surface(surface_input i, inout surface_output o) {
     vec2 on_square = i.world_position.xz - placed.xz;
     float wake_foam;
     float wake_height = wake(on_square, i.time, wake_foam);
-    if (params.wake_bounds.w > 0.5) {
+    float wake_share = drawn_wake_share(at, camera, i.camera_tile);
+    wake_foam *= wake_share;
+    if (params.wake_bounds.w > 0.5 && wake_share > 0.0) {
         float wake_step = clamp(pixel, 0.05, 0.5);
         float unused;
-        along_x.y += (wake(on_square + vec2(wake_step, 0.0), i.time, unused) - wake_height) / wake_step;
-        along_z.y += (wake(on_square + vec2(0.0, wake_step), i.time, unused) - wake_height) / wake_step;
+        along_x.y += (wake(on_square + vec2(wake_step, 0.0), i.time, unused) - wake_height) / wake_step * wake_share;
+        along_z.y += (wake(on_square + vec2(0.0, wake_step), i.time, unused) - wake_height) / wake_step * wake_share;
     }
+
+    // the stirred water: how it tilts the surface, and its foam with the wake's
+    vec4 stirred = stirred_at(at, camera, i.camera_tile);
+    along_x.y += stirred.y;
+    along_z.y += stirred.z;
+    wake_foam = max(wake_foam, stirred.w);
 
     // the ripples' slopes on top, read on the bent sheet too. The wind comes in gusts that roughen the water in patches
     // drifting with it, with calmer, glossier water between them

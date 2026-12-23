@@ -3,14 +3,19 @@ import std;
 import engine::plugin_system::i_plugin;
 import engine::render::scene;
 import engine::render::material;
+import engine::render::mesh;
 import engine::render::shapes;
 import engine::render::water;
 import engine::world::space;
 import engine::inspect::registry;
 import engine::physics::body;
-import engine::script::script;
+import engine::render::particles;
+import engine::prefab::prefab;
+import engine::world::naming;
 import ocean;
 import clipmap;
+import stir;
+import buoyancy;
 import wake;
 
 
@@ -27,11 +32,13 @@ import wake;
 //
 // GLT_WATER_DEMO=1 gives a session whose world has no camera a camera, a sun, a sea floor and an ocean to look at
 // (GLT_WATER_DEMO_VIEW=0..7 picks where the camera is: 4 and 5 under water, 6 at the buoys, 7 at a boat's height).
-// GLT_WATER_DEMO_BUOYS=n adds n buoys (bodies with the game code's "buoy" script), GLT_WATER_DEMO_PRESET=<name> gives
+// GLT_WATER_DEMO_BUOYS=n adds n buoys (dynamic bodies: they need the physics plugin), GLT_WATER_DEMO_PRESET=<name> gives
 // the ocean a preset; with GLT_TERRAIN_DEMO=1 the terrain plugin makes the floor instead of the demo's.
 // GLT_WATER_DEMO_EYE="x y z" and GLT_WATER_DEMO_TARGET="x y z" put the camera somewhere else, GLT_WATER_DEMO_CLOCK=<s>
-// stops the waves at that second, GLT_WATER_DEMO_BREAKING="share height" sets the ocean's breakers and
-// GLT_WATER_DEMO_WAKE="speed wash" lets a boat's wake run past the origin along -z: test hooks
+// stops the waves at that second, GLT_WATER_DEMO_BREAKING="share height" sets the ocean's breakers,
+// GLT_WATER_DEMO_WAKE="speed wash" lets a boat's wake run past the origin along -z and GLT_WATER_DEMO_STIR=<speed>
+// drops a crate into the sea every six seconds and drives a hull in a circle at that speed (m/s) around a quay, a rock
+// and a sandbank that stand in the water, for the stirred water (view 6 looks at them): test hooks
 
 namespace water {
 
@@ -50,6 +57,9 @@ namespace water {
         .target = "",
     };
 
+    // The name of the plugin's physics step hook (GLT::physics::add_step_hook): what floats
+    private compile_time std::static_str float_hook_name = "water: floating";
+
     // TYPES ===========================================================================================================
 
     // An ocean as the plugin drew it: what its mesh and its waves were made from
@@ -67,6 +77,91 @@ namespace water {
     private struct drawn_oceans {
 
         std::hash_map<std::ecs::entity, water::drawn> oceans = default;
+    }
+
+
+    // The sea under a floating body as the step hook keeps it from one pass to the next: its height (from its level)
+    // at a few points of the body's footprint, `across` along each side in rows along the body's z, and how fast it
+    // rises there (m/s, from one pass to the next)
+    private struct sea_under {
+
+        u64                                         pass = 0;               // the water clock's pass it was looked at in (0: never)
+        f32                                         since = 0.0;            // seconds of physics steps since then
+        u32                                         across = 2;
+        std::darray<f32>                            height = default;
+        std::darray<f32>                            rising = default;
+    }
+
+
+    // A body's collider as the water takes it: its pieces in the entity's own space with its scale (a piece's center
+    // is from the entity's origin along the entity's axes), and what they were made from. The stirred water presses
+    // with the pieces; what floats is carried by their columns (`profile`, made when the body first floats). A
+    // collider of triangles or a height field has no pieces: it only stands in the water (its triangles and heights
+    // are read from its components when the walls are put up)
+    private struct body_shape {
+
+        GLT::physics::collider                      made_from = default;
+        std::math::vec3                             scale = default;
+        u64                                         geometry = 0;           // the geometry a mesh or hull collider is around (0: none)
+        u32                                         made = 0;               // which of the session's shapes it is (carried::made_shapes)
+        bool                                        waits = false;          // a compound whose pieces are not there yet
+        std::darray<water::stir::solid>             pieces = default;
+        std::darray<std::math::vec4>                faces = default;        // of its hulls (water::stir::faces_of)
+        std::darray<std::math::vec3>                points = default;       // a mesh collider's geometry, read when it first stands
+                                                                            // in the stirred water
+        std::math::vec3                             middle = default;       // of its pieces
+        f32                                         reach = 0.0;            // how far from the origin it goes at most
+        water::buoyancy::profile                    profile = default;
+        bool                                        profiled = false;
+        water::sea_under                            sea = default;
+    }
+
+
+    // A session's bodies as the water takes them: made when a collider is first seen and again when it changes
+    @std::ecs::resource
+    private struct carried {
+
+        std::hash_map<std::ecs::entity, water::body_shape> shapes = default;
+        u32                                         made_shapes = 0;        // counted up with every shape made
+        u32                                         parts_tick = 0;         // the world's tick when collider_parts and height
+                                                                            // fields were last looked at
+    }
+
+
+    // A session's stirred water (src/stir): the ocean the view looks at has it. `places`: where each body's collider
+    // was a pass ago (how fast it moves is taken from that, so it needs no physics plugin)
+    @std::ecs::resource
+    private struct stirred {
+
+        water::stir::layer                          layer = default;
+        bool                                        made = false;
+        std::hash_map<std::ecs::entity, std::math::vec3<f64>> places = default;
+        u32                                         said_bodies = 0;        // the bodies in it the log was last told of,
+        u64                                         said_in_pass = 0;       // and in which pass
+        u64                                         walls_of = 0;           // what stood in the grid when its walls were put up
+                                                                            // (bodies_near::standing_key)
+        usize                                       shore_next = 0;         // where along the shore the sea is looked at next
+    }
+
+
+    // A body where it is in the world: its origin and its axes (unit length)
+    private struct placed_body {
+
+        std::ecs::entity                            entity = default;
+        std::math::vec3<f64>                        origin = default;
+        std::math::vec3                             axis_x = default;
+        std::math::vec3                             axis_y = default;
+        std::math::vec3                             axis_z = default;
+    }
+
+
+    // What solids_near finds in the stirred water's grid
+    private struct bodies_near {
+
+        std::darray<water::stir::solid>             pressing = default;     // the pieces of what moves,
+        std::darray<std::math::vec4>                faces = default;        // and the faces of their hulls
+        std::darray<water::placed_body>             standing = default;     // what stands still (carried::shapes has its shape)
+        u64                                         standing_key = 0;       // tells what stands where from anything else
     }
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
@@ -128,6 +223,436 @@ namespace water {
     }
 
 
+    // The address of the geometry `e`'s collider is around when it is a mesh or a hull around one (0: another collider,
+    // or no geometry yet): a geometry is shared and never changed, another one has another address
+    private u64 geometry_under(std::ecs::world& world, std::ecs::entity e, GLT::physics::collider& collider) {
+
+        if (collider.shape != GLT::physics::shape_kind::mesh && collider.shape != GLT::physics::shape_kind::convex_hull)
+            return 0;
+        match (world.find<GLT::render::geometry>(e)) {
+            std::some(g) => return unsafe { cast::reinterpret<u64>(std::raw::address_of(*g.data)) },
+            std::none => return 0,
+        }
+    }
+
+
+    // Adds the hull around `corners` (in the entity's own space, scaled) to `shape`: the box around them, and its
+    // faces from the box's middle; a box when no faces can be made (water::stir::faces_of)
+    private void add_hull(mut water::body_shape& shape, std::span<std::math::vec3> corners) {
+
+        if (corners.is_empty())
+            return;
+        mut std::math::vec3 low = corners[0];
+        mut std::math::vec3 high = low;
+        for (std::math::vec3 corner : corners) {
+            low = std::math::min(low, corner);
+            high = std::math::max(high, corner);
+        }
+        std::math::vec3 box_middle = (low + high) * 0.5;
+        mut std::darray<std::math::vec3> from_middle = default;
+        for (std::math::vec3 corner : corners)
+            from_middle.push(corner - box_middle);
+        std::darray<std::math::vec4> hull_faces = water::stir::faces_of(from_middle.as_span());
+        shape.pieces.push(water::stir::solid{
+            .kind = if (hull_faces.is_empty()) { water::stir::solid_kind::box } else { water::stir::solid_kind::hull },
+            .center = box_middle.to<f64>(),
+            .half = (high - low) * 0.5,
+            .first_face = cast::truncate<u32>(shape.faces.length()),
+            .faces = cast::truncate<u32>(hull_faces.length()) });
+        for (std::math::vec4 face : hull_faces)
+            shape.faces.push(face);
+    }
+
+
+    // The collider `made_from` of `e` (scaled by `scale`) for the water. A box, a ball, a capsule or a cylinder is one
+    // piece, a hull around the entity's geometry one, a compound one for each of its boxes and hulls: those stir the
+    // water and float. Triangles (a mesh collider, a compound's mesh pieces) and a height field have no pieces: the
+    // shape only says how far they reach
+    private water::body_shape shape_of(std::ecs::world& world, std::ecs::entity e, GLT::physics::collider& made_from, std::math::vec3 scale) {
+
+        mut water::body_shape shape = water::body_shape{ .made_from = made_from, .scale = scale, .geometry = water::geometry_under(world, e, made_from) };
+        f32 around = scale.x.max(scale.z);
+        if (made_from.shape == GLT::physics::shape_kind::box) {
+            shape.pieces.push(water::stir::solid{ .center = (made_from.offset * scale).to<f64>(), .half = made_from.half_extent * scale });
+        } else if (made_from.shape == GLT::physics::shape_kind::sphere) {
+            shape.pieces.push(water::stir::solid{ .kind = water::stir::solid_kind::ball, .center = (made_from.offset * scale).to<f64>(),
+                .half = std::math::vec3::splat(made_from.radius) * scale });
+        } else if (made_from.shape == GLT::physics::shape_kind::capsule || made_from.shape == GLT::physics::shape_kind::cylinder) {
+            shape.pieces.push(water::stir::solid{
+                .kind = if (made_from.shape == GLT::physics::shape_kind::capsule) { water::stir::solid_kind::capsule } else { water::stir::solid_kind::cylinder },
+                .center = (made_from.offset * scale).to<f64>(),
+                .half = std::math::vec3::make(made_from.radius * around, made_from.half_height * scale.y, made_from.radius * around) });
+        } else if (made_from.shape == GLT::physics::shape_kind::compound) {
+            shape.waits = true;
+            if (world.find<GLT::physics::collider_parts>(e) is std::some(parts)) {
+                shape.waits = parts.pieces.is_empty();
+                for (GLT::physics::collider_piece& piece : parts.pieces) {
+                    if (piece.kind == GLT::physics::piece_kind::box) {
+                        shape.pieces.push(water::stir::solid{ .center = ((made_from.offset + piece.center) * scale).to<f64>(), .half = piece.half_extent * scale });
+                        continue;
+                    }
+                    mut std::darray<std::math::vec3> corners = default;
+                    for (std::math::vec3 point : piece.points)
+                        corners.push((point + made_from.offset) * scale);
+                    if (piece.kind == GLT::physics::piece_kind::convex_hull) {
+                        water::add_hull(mut shape, corners.as_span());
+                    } else {
+                        for (std::math::vec3 corner : corners)
+                            shape.reach = shape.reach.max(std::math::length(corner));
+                    }
+                }
+            }
+        } else if (made_from.shape == GLT::physics::shape_kind::height_field) {
+            if (world.find<GLT::physics::height_field>(e) is std::some(ground)) {
+                mut f32 highest = 0.0;
+                for (f32 height : ground.heights)
+                    highest = highest.max(std::math::abs(height));
+                f32 side = ground.spacing * cast::round<f32>(ground.side.max(1) - 1);
+                shape.reach = std::math::length((made_from.offset + std::math::vec3::make(side, 0.0, side)) * scale) + highest * scale.y;
+            }
+        } else if (shape.geometry != 0) {
+            // around the entity's geometry: a hull's corners, or a mesh's triangles
+            if (world.find<GLT::render::geometry>(e) is std::some(drawn)) {
+                mut std::darray<std::math::vec3> corners = GLT::render::positions_of(*drawn.data);
+                for (usize number : 0..corners.length())
+                    corners[number] = (corners[number] + made_from.offset) * scale;
+                if (made_from.shape == GLT::physics::shape_kind::convex_hull) {
+                    water::add_hull(mut shape, corners.as_span());
+                } else {
+                    for (std::math::vec3 corner : corners)
+                        shape.reach = shape.reach.max(std::math::length(corner));
+                }
+            }
+        }
+        for (water::stir::solid& piece : shape.pieces) {
+            shape.middle += piece.center.to<f32>() / cast::round<f32>(shape.pieces.length());
+            shape.reach = shape.reach.max(std::math::length(piece.center.to<f32>()) + std::math::length(piece.half) + piece.half.x);
+        }
+        return shape;
+    }
+
+
+    // Makes sure `bodies` has the shape of `e`'s collider `collider` at `scale` as it is now: made again when the
+    // collider, the scale or the geometry under it is another. A compound without pieces yet is looked at again
+    // every time: a procedural mesh's collider parts come later
+    private void keep_shape(std::ecs::world& world, mut water::carried& bodies, std::ecs::entity e, GLT::physics::collider& collider,
+        std::math::vec3 scale) {
+
+        u64 geometry = water::geometry_under(world, e, collider);
+        bool made = match (bodies.shapes.get(e)) {
+            std::some(known) => known.made_from == collider && std::math::length(known.scale - scale) < 1.0e-4 && known.geometry == geometry &&
+                !(known.waits && world.has<GLT::physics::collider_parts>(e)),
+            std::none => false,
+        };
+        if (made)
+            return;
+        mut water::body_shape shape = water::shape_of(world, e, collider, scale);
+        bodies.made_shapes += 1;
+        shape.made = bodies.made_shapes;
+        bodies.shapes.insert(e, move shape);
+    }
+
+
+    // The value at (`along_x`, `along_z`: 0 to 1 across the body's footprint) of what a sea_under keeps at its points
+    private f32 sea_between(std::span<f32> points, u32 across, f32 along_x, f32 along_z) {
+
+        f32 last = cast::round<f32>(across - 1);
+        u32 first_x = cast::truncate<u32>(along_x.clamp(0.0, 1.0) * last).min(across - 2);
+        u32 first_z = cast::truncate<u32>(along_z.clamp(0.0, 1.0) * last).min(across - 2);
+        f32 share_x = along_x.clamp(0.0, 1.0) * last - cast::round<f32>(first_x);
+        f32 share_z = along_z.clamp(0.0, 1.0) * last - cast::round<f32>(first_z);
+        usize corner = cast<usize>(first_z * across + first_x);
+        f32 near_row = std::math::lerp(points[corner], points[corner + 1], share_x);
+        f32 far_row = std::math::lerp(points[corner + cast<usize>(across)], points[corner + cast<usize>(across) + 1], share_x);
+        return std::math::lerp(near_row, far_row, share_z);
+    }
+
+
+    // The session's bodies as the stirred water of the sea `sea` (its waves after `waves_at` seconds) sees them: every
+    // collider, unless it is a sensor, its `stirring` is off, or it is far from the grid or over the highest wave.
+    // What the physics takes as standing still (no rigid body, or a still one) stands in the water; of the others,
+    // those shape_of has pieces for press on it. `seconds`: since the last pass
+    private water::bodies_near solids_near(mut std::ecs::world& world, mut water::stirred& stirring, mut water::carried& bodies,
+        water::sea& sea, f64 waves_at, f32 seconds) {
+
+        mut water::bodies_near near = water::bodies_near{ .standing_key = std::stable_hash::start };
+        mut std::darray<std::ecs::entity> colliding = default;
+        world.each([mut &colliding](std::ecs::entity e, GLT::physics::collider& c, GLT::render::transform& t) { colliding.push(e); });
+
+        f64 size = cast<f64>(stirring.layer.cell) * cast::round<f64>(water::stir::side);
+        std::math::vec2<f64> grid_middle = stirring.layer.corner + std::math::vec2<f64>::splat(size * 0.5);
+        f64 highest_sea = stirring.layer.level + cast<f64>(sea.heights) + 1.0;
+        mut std::hash_map<std::ecs::entity, std::math::vec3<f64>> places_now = default;
+        // (the sea under a body of many pieces is looked up every two meters, not under every piece)
+        f64 lattice = 2.0;
+        mut std::hash_map<u64, water::surface_point> sea_near = default;
+        mut u32 owner = 0;
+        for (std::ecs::entity e : colliding) {
+            GLT::physics::collider collider = world.get<GLT::physics::collider>(e);
+            if (collider.sensor)
+                continue;
+            mut water::stir::stirring how = water::stir::stirring{};
+            if (world.has<water::stir::stirring>(e))
+                how = world.get<water::stir::stirring>(e);
+            if (!how.enabled)
+                continue;
+            std::math::mat4x3 placed = world.get<GLT::render::transform>(e).world;
+            std::math::vec3 scale = std::math::vec3::make(std::math::length(placed.c0).max(1.0e-4), std::math::length(placed.c1).max(1.0e-4),
+                std::math::length(placed.c2).max(1.0e-4));
+            water::keep_shape(world, mut bodies, e, collider, scale);
+            water::body_shape& shape = bodies.shapes.get(e).expect("kept above");
+            bool stands = match (world.find<GLT::physics::rigid_body>(e)) {
+                std::some(body) => body.motion == GLT::physics::motion::still,
+                std::none => true,
+            };
+            if (shape.reach <= 0.0 || (shape.pieces.is_empty() && !stands))
+                continue;
+            GLT::world::frame frame = GLT::world::frame_of(world, e);
+            std::math::vec3<f64> origin = frame.to_world(placed.c3).at;
+            f64 reach = cast<f64>(shape.reach);
+            if (std::math::abs(origin.x - grid_middle.x) > size * 0.5 + reach || std::math::abs(origin.z - grid_middle.y) > size * 0.5 + reach)
+                continue;
+            if (stands) {
+                if (origin.y - reach > highest_sea)
+                    continue;
+                water::placed_body where = water::placed_body{ .entity = e, .origin = origin, .axis_x = frame.direction_to_world(placed.c0 / scale.x).to<f32>(),
+                    .axis_y = frame.direction_to_world(placed.c1 / scale.y).to<f32>(), .axis_z = frame.direction_to_world(placed.c2 / scale.z).to<f32>() };
+                near.standing_key = std::stable_hash::step(std::stable_hash::step(near.standing_key, e.hash()), cast<u64>(shape.made));
+                std::array<f64, 3> place = [origin.x, origin.y, origin.z];
+                for (f64 along : place)
+                    near.standing_key = std::stable_hash::step(near.standing_key, unsafe { cast::reinterpret<u64>(along) });
+                std::array<f32, 6> turned = [where.axis_x.x, where.axis_x.y, where.axis_x.z, where.axis_y.x, where.axis_y.y, where.axis_y.z];
+                for (f32 along : turned)
+                    near.standing_key = std::stable_hash::step(near.standing_key, cast<u64>(unsafe { cast::reinterpret<u32>(along) }));
+                near.standing.push(where);
+                continue;
+            }
+            mut std::math::vec3 velocity = std::math::vec3::zero();
+            if (stirring.places.get(e) is std::some(before) && seconds > 0.0) {
+                velocity = ((origin - before) / cast<f64>(seconds)).to<f32>();
+                // (a body that was put somewhere else did not fly there)
+                if (std::math::length(velocity) > 80.0)
+                    velocity = std::math::vec3::zero();
+            }
+            places_now.insert(e, origin);
+            if (origin.y - reach > highest_sea)
+                continue;
+            std::math::vec3 axis_x = frame.direction_to_world(placed.c0 / scale.x).to<f32>();
+            std::math::vec3 axis_y = frame.direction_to_world(placed.c1 / scale.y).to<f32>();
+            std::math::vec3 axis_z = frame.direction_to_world(placed.c2 / scale.z).to<f32>();
+            std::math::vec3<f64> owner_center = origin + (axis_x * shape.middle.x + axis_y * shape.middle.y + axis_z * shape.middle.z).to<f64>();
+            u32 first_face = cast::truncate<u32>(near.faces.length());
+            for (std::math::vec4 face : shape.faces)
+                near.faces.push(face);
+            owner += 1;
+            for (water::stir::solid& piece : shape.pieces) {
+                mut water::stir::solid part = piece;
+                std::math::vec3 from_origin = piece.center.to<f32>();
+                part.center = origin + (axis_x * from_origin.x + axis_y * from_origin.y + axis_z * from_origin.z).to<f64>();
+                part.axis_x = axis_x;
+                part.axis_y = axis_y;
+                part.axis_z = axis_z;
+                part.first_face = first_face + piece.first_face;
+                part.owner = owner;
+                part.owner_center = owner_center;
+                part.velocity = velocity;
+                part.waves = how.waves;
+                part.spray = how.spray;
+                // the sea under it: its height there, how it rises along x and z, how fast it rises
+                mut std::math::vec2<f64> sea_at = std::math::vec2<f64>::make(part.center.x, part.center.z);
+                mut water::surface_point surface = water::surface_point{};
+                if (shape.pieces.length() <= 4) {
+                    surface = water::sample(sea, sea_at.x, sea_at.y, waves_at);
+                } else {
+                    i64 lattice_x = cast::truncate<i64>(std::math::floor(sea_at.x / lattice));
+                    i64 lattice_z = cast::truncate<i64>(std::math::floor(sea_at.y / lattice));
+                    sea_at = std::math::vec2<f64>::make((cast::round<f64>(lattice_x) + 0.5) * lattice, (cast::round<f64>(lattice_z) + 0.5) * lattice);
+                    u64 key = (cast::truncate<u64>(lattice_x + 0x40000000) << 32) | cast::truncate<u64>(lattice_z + 0x40000000);
+                    if (!sea_near.contains(key))
+                        sea_near.insert(key, water::sample(sea, sea_at.x, sea_at.y, waves_at));
+                    surface = sea_near.get(key).expect("looked up above");
+                }
+                part.sea_slope = std::math::vec2::make(-surface.normal.x, -surface.normal.z) / surface.normal.y.max(0.2);
+                part.sea = cast::round<f32>(surface.height) + part.sea_slope.x * cast::round<f32>(part.center.x - sea_at.x) +
+                    part.sea_slope.y * cast::round<f32>(part.center.z - sea_at.y);
+                part.sea_speed = surface.velocity.y;
+                near.pressing.push(part);
+            }
+        }
+        stirring.places = move places_now;
+        return near;
+    }
+
+
+    // Puts up the stirred water's walls from what stands in its grid: the pieces of still bodies, the triangles of
+    // mesh colliders and of a compound's mesh pieces, and height fields
+    private void wall_pass(std::ecs::world& world, mut water::stir::layer& grid, mut water::carried& bodies, std::span<water::placed_body> standing) {
+
+        water::stir::clear_standing(mut grid);
+        mut std::darray<water::stir::solid> solids = default;
+        mut std::darray<std::math::vec4> faces = default;
+        for (water::placed_body& where : standing) {
+            mut water::body_shape& shape = bodies.shapes.get_mut(where.entity).expect("solids_near kept it");
+            u32 first_face = cast::truncate<u32>(faces.length());
+            for (std::math::vec4 face : shape.faces)
+                faces.push(face);
+            for (water::stir::solid& piece : shape.pieces) {
+                mut water::stir::solid part = piece;
+                std::math::vec3 from_origin = piece.center.to<f32>();
+                part.center = where.origin + (where.axis_x * from_origin.x + where.axis_y * from_origin.y + where.axis_z * from_origin.z).to<f64>();
+                part.axis_x = where.axis_x;
+                part.axis_y = where.axis_y;
+                part.axis_z = where.axis_z;
+                part.first_face = first_face + piece.first_face;
+                solids.push(part);
+            }
+            // a point (x, y, z) of its triangles or heights: at ((x, y, z) + the collider's offset) * its scale along
+            // the entity's axes
+            std::math::vec3 moved = shape.made_from.offset * shape.scale;
+            std::math::vec3<f64> from = where.origin + (where.axis_x * moved.x + where.axis_y * moved.y + where.axis_z * moved.z).to<f64>();
+            std::math::vec3 along_x = where.axis_x * shape.scale.x;
+            std::math::vec3 along_y = where.axis_y * shape.scale.y;
+            std::math::vec3 along_z = where.axis_z * shape.scale.z;
+            if (shape.made_from.shape == GLT::physics::shape_kind::compound) {
+                if (world.find<GLT::physics::collider_parts>(where.entity) is std::some(parts)) {
+                    for (GLT::physics::collider_piece& piece : parts.pieces) {
+                        if (piece.kind == GLT::physics::piece_kind::mesh)
+                            water::stir::stand_triangles(mut grid, from, along_x, along_y, along_z, piece.points.as_span(), piece.indices.as_span());
+                    }
+                }
+            } else if (shape.made_from.shape == GLT::physics::shape_kind::mesh) {
+                if (world.find<GLT::render::geometry>(where.entity) is std::some(drawn) && (*drawn.data).get_topology() == GLT::render::topology::triangles) {
+                    if (shape.points.is_empty())
+                        shape.points = GLT::render::positions_of(*drawn.data);
+                    water::stir::stand_triangles(mut grid, from, along_x, along_y, along_z, shape.points.as_span(), (*drawn.data).get_indices());
+                }
+            } else if (shape.made_from.shape == GLT::physics::shape_kind::height_field) {
+                if (world.find<GLT::physics::height_field>(where.entity) is std::some(ground)) {
+                    water::stir::stand_ground(mut grid, from, std::math::vec2::make(along_x.x, along_x.z) * ground.spacing,
+                        std::math::vec2::make(along_z.x, along_z.z) * ground.spacing, shape.scale.y, ground.side, ground.heights.as_span());
+                }
+            }
+        }
+        water::stir::stand_solids(mut grid, solids.as_span(), faces.as_span());
+        water::stir::wall_up(mut grid);
+    }
+
+
+    // The stirred water's pass for the ocean the camera is over (its waves `sea` after `waves_at` seconds, its water at
+    // `level`): the grid is laid around `looking_at`, what stands still in it becomes its walls (put up again when
+    // the grid moved or what stands there is another), the session's moving bodies press on it, the propellers churn
+    // it, the sea washes against its shore (a part of it every pass), its waves move on, and what was thrown up
+    // becomes the spray entity's particles. `seconds`: since the last pass; `pass`: its number
+    private void stir_pass(mut std::ecs::world& world, mut water::stirred& stirring, mut water::carried& bodies, water::sea& sea, f64 waves_at,
+        std::math::vec3<f64> looking_at, f64 level, f32 seconds, u64 pass) {
+
+        if (!stirring.made) {
+            stirring.layer = water::stir::make(0.25);
+            stirring.made = true;
+        }
+        bool moved = water::stir::center_on(mut stirring.layer, std::math::vec2<f64>::make(looking_at.x, looking_at.z), level);
+        water::bodies_near near = water::solids_near(mut world, mut stirring, mut bodies, sea, waves_at, seconds);
+        // (a grid that moved has no walls: nothing to do when nothing stands in it)
+        if ((moved && !near.standing.is_empty()) || near.standing_key != stirring.walls_of) {
+            water::wall_pass(world, mut stirring.layer, mut bodies, near.standing.as_span());
+            stirring.walls_of = near.standing_key;
+        }
+        if (seconds <= 0.0)
+            return;
+        std::darray<water::stir::solid>& pressing = near.pressing;
+        // (said in the log when the bodies in it become more or fewer, every two hundred passes at most: where the
+        // water is and what it has in it is the first thing to know when nothing shows)
+        u32 in_it = if (pressing.is_empty()) { 0 } else { pressing[pressing.length() - 1].owner };
+        if (in_it != stirring.said_bodies && (stirring.said_in_pass == 0 || pass >= stirring.said_in_pass + 200)) {
+            std::log::debug(f"water: the stirred water around ({looking_at.x:.0}, {looking_at.z:.0}) has [{in_it}] bodies in it ([{pressing.length()}] pieces), [{near.standing.length()}] stand in it ([{stirring.layer.shore.length()}] cells of shore)");
+            stirring.said_bodies = in_it;
+            stirring.said_in_pass = pass.max(1);
+        }
+        water::stir::press(mut stirring.layer, pressing.as_span(), near.faces.as_span(), seconds);
+        // the propellers that work under water churn it (water::wake: where a boat's propeller is, and its wash)
+        mut std::darray<std::ecs::entity> boats = default;
+        world.each([mut &boats](std::ecs::entity e, water::wake& w, GLT::render::transform& t) { boats.push(e); });
+        for (std::ecs::entity boat : boats) {
+            water::wake driven = world.get<water::wake>(boat);
+            if (driven.wash <= 0.02)
+                continue;
+            std::math::vec3<f64> propeller = GLT::world::frame_of(world, boat).to_world(
+                std::math::transform_point(world.get<GLT::render::transform>(boat).world, driven.propeller)).at;
+            if (propeller.y > level + water::sample(sea, propeller.x, propeller.z, waves_at).height + 0.3)
+                continue;
+            water::stir::churn(mut stirring.layer, std::math::vec2<f64>::make(propeller.x, propeller.z), (driven.beam * 0.3).clamp(0.3, 1.5),
+                driven.wash, seconds);
+        }
+        // the sea against the shore, at sixty-four cells a pass, each standing for the time until its turn comes again:
+        // how fast its water runs at the wall there, times how high the wave stands there (a crest of 0.4 m counts
+        // whole, one of 0.8 m and more double; ripples run fast too, but there is no water behind them)
+        usize shore = stirring.layer.shore.length();
+        if (shore > 0) {
+            usize looked_at = shore.min(64);
+            mut std::darray<water::stir::shore_hit> hits = default;
+            for (usize number : 0..looked_at) {
+                usize place = (stirring.shore_next + number) % shore;
+                usize index = cast<usize>(stirring.layer.shore[place]);
+                std::math::vec2 towards = stirring.layer.shore_towards[place];
+                water::surface_point surface = water::sample(sea,
+                    stirring.layer.corner.x + (cast::round<f64>(index % cast<usize>(water::stir::side)) + 0.5) * cast<f64>(stirring.layer.cell),
+                    stirring.layer.corner.y + (cast::round<f64>(index / cast<usize>(water::stir::side)) + 0.5) * cast<f64>(stirring.layer.cell), waves_at);
+                hits.push(water::stir::shore_hit{ .shore = cast::truncate<u32>(place),
+                    .speed = (surface.velocity.x * towards.x + surface.velocity.z * towards.y).max(0.0) * (cast::round<f32>(surface.height) / 0.4).clamp(0.0, 2.0) });
+            }
+            stirring.shore_next = (stirring.shore_next + looked_at) % shore;
+            water::stir::wash(mut stirring.layer, hits.as_span(), seconds * cast::round<f32>(shore) / cast::round<f32>(looked_at));
+        }
+        water::stir::advance(mut stirring.layer, seconds);
+        if (stirring.layer.splashes.is_empty())
+            return;
+        std::ecs::entity spray = water::spray_of(mut world);
+        if (!world.has<GLT::render::particle_state>(spray))
+            world.add(spray, GLT::render::particle_state{});
+        GLT::world::frame spray_frame = GLT::world::frame_of(world, spray);
+        mut GLT::render::particle_state& flying = world.get_mut_unmarked<GLT::render::particle_state>(spray);
+        mut u32 drop = cast::truncate<u32>(pass);
+        for (water::stir::splash& thrown : stirring.layer.splashes) {
+            // a few drops a splash, each a little off the splash's own way
+            u32 drops = 2 + cast::truncate<u32>(thrown.strength.min(4.0));
+            for (u32 number : 0..drops) {
+                if (flying.particles.length() >= 6000)
+                    break;
+                drop = std::math::noise::hash(drop + number);
+                std::math::vec3 off = std::math::vec3::make(cast::round<f32>(drop & 0xff) / 255.0 - 0.5,
+                    cast::round<f32>((drop >> 8) & 0xff) / 255.0, cast::round<f32>((drop >> 16) & 0xff) / 255.0 - 0.5);
+                flying.particles.push(GLT::render::particle{
+                    .position = spray_frame.to_local(GLT::world::world_point{ .at = thrown.at }) + off * 0.3,
+                    .velocity = thrown.velocity * (0.6 + 0.8 * off.y) + off * 1.2,
+                    .life = 0.6 + 0.9 * off.y,
+                    .size = 0.6 + 0.9 * cast::round<f32>((drop >> 24) & 0xff) / 255.0
+                });
+            }
+        }
+    }
+
+
+    // The entity whose particles are the ocean's spray: made here the first time, never saved
+    private std::ecs::entity spray_of(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, water::stir::spray& s) { found = std::some(e); });
+        if (found is std::some(e))
+            return e;
+        return world.spawn(
+            GLT::render::transform{},
+            GLT::world::name{ .text = std::string::from("Ocean spray") },
+            water::stir::spray{},
+            GLT::prefab::made_at_run_time{},
+            GLT::render::particle_emitter{
+                .emitting = false, .rate = 0.0, .max_particles = 6000, .lifetime = 1.2, .gravity = 1.0, .drag = 0.5,
+                .start_size = 0.14, .end_size = 0.45, .size_spread = 0.5,
+                .start_color = std::math::vec4::make(1.0, 1.0, 1.0, 0.7), .end_color = std::math::vec4::make(1.0, 1.0, 1.0, 0.0),
+                .softness = 0.9
+            });
+    }
+
+
     // The demo's things, for a world without a camera (`floor`: its own sea floor, `buoys` floating buoys); its camera
     private std::ecs::entity spawn_demo(mut std::ecs::world& world, u32 view, bool floor, u32 buoys) {
 
@@ -163,9 +688,6 @@ namespace water {
                 water::tinted(if (i % 2 == 0) { std::math::vec4::make(0.9, 0.25, 0.08, 1.0) } else { std::math::vec4::make(0.95, 0.85, 0.2, 1.0) }),
                 GLT::physics::collider{ .shape = GLT::physics::shape_kind::cylinder, .radius = 1.0, .half_height = 1.0 },
                 GLT::physics::rigid_body{ .mass = 350.0, .center_of_mass_offset = std::math::vec3::make(0.0, -0.5, 0.0) });
-            mut GLT::script::scripts attached = GLT::script::scripts{};
-            attached.list.push(GLT::script::attached{ .name = std::string::from("buoy") });
-            world.add(buoy, move attached);
         }
         // GLT_WATER_DEMO_PRESET: a preset's name (storm, tropical, ...)
         mut water::ocean sea = water::ocean{};
@@ -216,6 +738,136 @@ namespace water {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
+    // The water's push on every dynamic body in an ocean, before every physics step: a body floats by its collider's
+    // shape and its mass (src/buoyancy), on the sea's waves and on the stirred water where that is. Not sensors, not
+    // still or kinematic bodies, not a body whose `floating` is off
+    private class float_hook : GLT::physics::step_hook {
+
+        void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
+
+            if (!world.has_resource<GLT::render::water_volumes>() || !world.has_resource<water::carried>() || !world.has_resource<water::clock>())
+                return;
+            u64 pass = world.resource<water::clock>().passes;
+            mut std::darray<std::ecs::entity> moving = default;
+            world.each([mut &moving](std::ecs::entity e, GLT::physics::rigid_body& b, GLT::physics::collider& c, GLT::render::transform& t) {
+                if (b.motion == GLT::physics::motion::dynamic && !c.sensor) { moving.push(e); }
+            });
+            if (moving.is_empty())
+                return;
+            mut water::carried bodies = world.take_resource<water::carried>().expect("checked above");
+            GLT::render::water_volumes& waters = world.resource<GLT::render::water_volumes>();
+            mut std::darray<f32> surface = default;
+            mut std::darray<f32> rising = default;
+            for (std::ecs::entity e : moving) {
+                mut water::buoyancy::floating how = water::buoyancy::floating{};
+                if (world.has<water::buoyancy::floating>(e))
+                    how = world.get<water::buoyancy::floating>(e);
+                if (!how.enabled)
+                    continue;
+                GLT::physics::body_state state = match (simulation.state_of(e)) {
+                    std::some(known) => known,
+                    std::none => continue,
+                };
+                if (state.mass <= 0.0)
+                    continue;
+                usize which = match (GLT::render::water_near(waters, state.position.x, state.position.z)) {
+                    std::some(nearest) => nearest,
+                    std::none => continue,
+                };
+                GLT::render::water_volume& sea = waters.volumes[which];
+                if (!GLT::render::over_water(sea, state.position.x, state.position.z))
+                    continue;
+                GLT::physics::collider collider = world.get<GLT::physics::collider>(e);
+                std::math::mat4x3 placed = world.get<GLT::render::transform>(e).world;
+                std::math::vec3 scale = std::math::vec3::make(std::math::length(placed.c0).max(1.0e-4), std::math::length(placed.c1).max(1.0e-4),
+                    std::math::length(placed.c2).max(1.0e-4));
+                water::keep_shape(world, mut bodies, e, collider, scale);
+                mut water::body_shape& shape = bodies.shapes.get_mut(e).expect("kept above");
+                if (shape.pieces.is_empty())
+                    continue;
+                // (well over the highest wave: nothing to do)
+                mut f32 highest_wave = 0.0;
+                for (std::math::vec4 wave : sea.waves)
+                    highest_wave += std::math::abs(wave.z);
+                if (state.position.y - cast<f64>(shape.reach) > sea.center.y + cast<f64>(highest_wave) + 1.5)
+                    continue;
+                if (!shape.profiled) {
+                    shape.profile = water::buoyancy::profile_of(shape.pieces.as_span(), shape.faces.as_span(), 24);
+                    shape.profiled = true;
+                }
+                water::buoyancy::pose body = water::buoyancy::pose{
+                    .origin = state.position,
+                    .axis_x = state.rotation * std::math::vec3::make(1.0, 0.0, 0.0),
+                    .axis_y = state.rotation * std::math::vec3::make(0.0, 1.0, 0.0),
+                    .axis_z = state.rotation * std::math::vec3::make(0.0, 0.0, 1.0),
+                    .center_of_mass = state.center_of_mass,
+                    .linear = state.linear,
+                    .angular = state.angular,
+                    .mass = state.mass
+                };
+                // the sea under it, looked at once a pass (the waves move once a pass): at the corners of its footprint,
+                // and in between for a body longer than three meters
+                f32 length_x = cast::round<f32>(shape.profile.columns) * shape.profile.spacing;
+                f32 length_z = cast::round<f32>(shape.profile.rows) * shape.profile.spacing;
+                if (shape.sea.pass != pass) {
+                    u32 across = if (length_x.max(length_z) > 3.0) { 3 } else { 2 };
+                    bool known = shape.sea.pass != 0 && shape.sea.across == across && shape.sea.since > 0.0;
+                    if (!known) {
+                        shape.sea.height.clear();
+                        shape.sea.rising.clear();
+                        shape.sea.height.resize(cast<usize>(across * across), 0.0);
+                        shape.sea.rising.resize(cast<usize>(across * across), 0.0);
+                    }
+                    for (u32 point_z : 0..across) {
+                        for (u32 point_x : 0..across) {
+                            f32 own_x = shape.profile.corner.x + length_x * cast::round<f32>(point_x) / cast::round<f32>(across - 1);
+                            f32 own_z = shape.profile.corner.y + length_z * cast::round<f32>(point_z) / cast::round<f32>(across - 1);
+                            std::math::vec3<f64> over = body.origin + (body.axis_x * own_x + body.axis_z * own_z).to<f64>();
+                            f32 height_now = cast::round<f32>(GLT::render::water_height(sea, over.x, over.z));
+                            usize point = cast<usize>(point_z * across + point_x);
+                            if (known)
+                                shape.sea.rising[point] = ((height_now - shape.sea.height[point]) / shape.sea.since).clamp(-4.0, 4.0);
+                            shape.sea.height[point] = height_now;
+                        }
+                    }
+                    shape.sea.across = across;
+                    shape.sea.pass = pass;
+                    shape.sea.since = 0.0;
+                }
+                shape.sea.since += seconds;
+                // the water over each of its columns: the sea, and the stirred water where that is
+                bool stirred_here = world.has_resource<water::stirred>() && world.resource<water::stirred>().made &&
+                    !world.resource<water::stirred>().layer.still;
+                f32 level = cast::round<f32>(sea.center.y - state.position.y);
+                surface.clear();
+                rising.clear();
+                for (u32 row : 0..shape.profile.rows) {
+                    f32 along_z = (cast::round<f32>(row) + 0.5) / cast::round<f32>(shape.profile.rows);
+                    for (u32 column : 0..shape.profile.columns) {
+                        f32 along_x = (cast::round<f32>(column) + 0.5) / cast::round<f32>(shape.profile.columns);
+                        mut f32 water_here = level + water::sea_between(shape.sea.height.as_span(), shape.sea.across, along_x, along_z);
+                        mut f32 rising_here = water::sea_between(shape.sea.rising.as_span(), shape.sea.across, along_x, along_z);
+                        if (stirred_here) {
+                            std::math::vec3<f64> over = water::buoyancy::column_place(shape.profile, body, column, row);
+                            water::stir::layer& grid = world.resource<water::stirred>().layer;
+                            water_here += water::stir::height_at(grid, std::math::vec2<f64>::make(over.x, over.z));
+                            rising_here += water::stir::rising_at(grid, std::math::vec2<f64>::make(over.x, over.z));
+                        }
+                        surface.push(water_here);
+                        rising.push(rising_here);
+                    }
+                }
+                water::buoyancy::push pushed = water::buoyancy::push_of(shape.profile, body, surface.as_span(), rising.as_span(), how, seconds);
+                if (pushed.under > 0.0) {
+                    simulation.add_force(e, pushed.force);
+                    simulation.add_torque(e, pushed.torque);
+                }
+            }
+            world.set_resource(move bodies);
+        }
+    }
+
+
     @std::plugin_entry
     class water_entry : GLT::api::module {
 
@@ -226,10 +878,15 @@ namespace water {
 
             GLT::inspect::register_component<water::ocean>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::wake>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<water::stir::stirring>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<water::buoyancy::floating>(mut ctx.services.inspectors);
             match (GLT::render::parse_material(std::embed_text("../shader/water.material"))) {
                 std::ok(source) => ctx.services.materials.add_material(water::material_name, move source),
                 std::error(problem) => std::log::error(f"water: shader/water.material line {problem.line}: {problem.message.as_str()}"),
             }
+            // the stirred water's texture: still water until a pass draws into it
+            ctx.services.materials.write_texture(water::stir::texture,
+                std::image::rgba8::filled(water::stir::side, water::stir::side, 128, 128, 128, 0));
             demo = match (std::env::variable("GLT_WATER_DEMO")) {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,
@@ -242,6 +899,7 @@ namespace water {
                 std::some(v) => v.as_str().parse<u32>().value_or(0),
                 std::none => 0,
             };
+            demo_stir = water::numbers_of("GLT_WATER_DEMO_STIR");
             demo_floor = match (std::env::variable("GLT_TERRAIN_DEMO")) {
                 std::some(v) => v.as_str() != "1",
                 std::none => true,
@@ -260,12 +918,65 @@ namespace water {
             ctx.world.register_component<water::ocean>();
             ctx.world.register_component<water::wake>();
             ctx.world.register_component<water::wake_trail>();
+            ctx.world.register_component<water::stir::stirring>();
+            ctx.world.register_component<water::stir::spray>();
+            ctx.world.register_component<water::buoyancy::floating>();
             ctx.world.set_resource(water::clock{});
             ctx.world.set_resource(water::drawn_oceans{});
+            ctx.world.set_resource(water::stirred{});
+            ctx.world.set_resource(water::carried{});
+            GLT::physics::add_step_hook(mut ctx.world, water::float_hook_name, std::unique_ptr<water::float_hook>::make(water::float_hook{}));
             if (demo && ctx.copy_of.is_none()) {
                 mut bool has_camera = false;
                 ctx.world.each([mut &has_camera](std::ecs::entity e, GLT::render::camera& c) { has_camera = true; });
                 if (!has_camera) { demo_camera = std::some(water::spawn_demo(mut ctx.world, demo_view, demo_floor, demo_buoys)); }
+                // GLT_WATER_DEMO_STIR: a crate and a hull, colliders the code moves (on_session_update), and what stands
+                // in the water: a quay (a box), a rock (a mesh collider around a ball) and a sandbank (a height field)
+                if (!has_camera && demo_stir.length() == 1) {
+                    demo_crate = std::some(ctx.world.spawn(
+                        GLT::render::transform{},
+                        GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(0.6, 0.6, 0.6)) },
+                        water::tinted(std::math::vec4::make(0.55, 0.36, 0.16, 1.0)),
+                        GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = std::math::vec3::make(0.6, 0.6, 0.6) },
+                        GLT::physics::rigid_body{ .motion = GLT::physics::motion::kinematic }));
+                    demo_hull = std::some(ctx.world.spawn(
+                        GLT::render::transform{},
+                        GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.2, 0.7, 3.5)) },
+                        water::tinted(std::math::vec4::make(0.85, 0.85, 0.8, 1.0)),
+                        GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = std::math::vec3::make(1.2, 0.7, 3.5) },
+                        GLT::physics::rigid_body{ .motion = GLT::physics::motion::kinematic },
+                        // (it goes along its +z: the propeller under its stern, working)
+                        water::wake{ .beam = 2.4, .bow = std::math::vec3::make(0.0, 0.0, 3.5), .propeller = std::math::vec3::make(0.0, -0.5, -3.7),
+                            .forward = std::math::vec3::make(0.0, 0.0, 1.0), .wash = (demo_stir[0] / 12.0).clamp(0.0, 1.0) }));
+                    ctx.world.spawn(
+                        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 0.2, -14.0)) },
+                        GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(5.0, 1.0, 1.0)) },
+                        water::tinted(std::math::vec4::make(0.5, 0.5, 0.48, 1.0)),
+                        GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = std::math::vec3::make(5.0, 1.0, 1.0) });
+                    ctx.world.spawn(
+                        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(-2.0, 0.1, -9.0)) },
+                        GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.6, 24, 12) },
+                        water::tinted(std::math::vec4::make(0.3, 0.29, 0.27, 1.0)),
+                        GLT::physics::collider{ .shape = GLT::physics::shape_kind::mesh });
+                    // (the sandbank: the top of a flat ball six meters across its middle, a meter of it under the
+                    // water, as heights every half meter and as the ball that is drawn)
+                    mut GLT::physics::height_field sandbank = GLT::physics::height_field{ .side = 32, .spacing = 0.5 };
+                    for (u32 sample_z : 0..32) {
+                        for (u32 sample_x : 0..32) {
+                            f32 from_middle = std::math::length(std::math::vec2::make(cast::round<f32>(sample_x) * 0.5 - 7.75, cast::round<f32>(sample_z) * 0.5 - 7.75));
+                            sandbank.heights.push(0.3 * std::math::sqrt((36.0 - from_middle * from_middle).max(0.0)) - 1.0);
+                        }
+                    }
+                    ctx.world.spawn(
+                        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(2.0 - 7.75, 0.0, -22.0 - 7.75)) },
+                        GLT::physics::collider{ .shape = GLT::physics::shape_kind::height_field },
+                        move sandbank);
+                    ctx.world.spawn(
+                        GLT::render::transform{ .world = std::math::mat4x3::trs(std::math::vec3::make(2.0, -1.0, -22.0), std::math::quat::identity(),
+                            std::math::vec3::make(1.0, 0.3, 1.0)) },
+                        GLT::render::geometry{ .data = GLT::render::shapes::sphere(6.0, 48, 24) },
+                        water::tinted(std::math::vec4::make(0.8, 0.72, 0.52, 1.0)));
+                }
             }
         }
 
@@ -274,6 +985,7 @@ namespace water {
 
             if (!ctx.world.has_resource<water::clock>() || !ctx.world.has_resource<water::drawn_oceans>()) { return; }
             ctx.world.resource_mut<water::clock>().seconds += cast<f64>(ctx.delta_time);
+            ctx.world.resource_mut<water::clock>().passes += 1;
             if (demo && demo_camera.is_some()) {
                 // GLT_WATER_DEMO_CLOCK: the waves stand still at that second
                 std::darray<f32> stopped = water::numbers_of("GLT_WATER_DEMO_CLOCK");
@@ -301,6 +1013,18 @@ namespace water {
                 }
             }
             f64 seconds = ctx.world.resource<water::clock>().seconds;
+            // GLT_WATER_DEMO_STIR: the crate falls from five meters every six seconds, the hull goes round
+            if (demo_crate is std::some(crate) && ctx.world.alive(crate)) {
+                f32 falling = cast::round<f32>(seconds - std::math::floor(seconds / 6.0) * 6.0);
+                ctx.world.get_mut<GLT::render::transform>(crate).world = std::math::mat4x3::translation(
+                    std::math::vec3::make(5.0, (5.0 - 4.9 * falling * falling).max(-0.2), -9.0));
+            }
+            if (demo_hull is std::some(hull) && ctx.world.alive(hull) && demo_stir.length() == 1) {
+                f32 turned = cast::round<f32>(seconds) * demo_stir[0] / 14.0;
+                ctx.world.get_mut<GLT::render::transform>(hull).world = std::math::mat4x3::trs(
+                    std::math::vec3::make(2.0 + 14.0 * std::math::cos(std::math::rad(turned)), -0.1, -18.0 + 14.0 * std::math::sin(std::math::rad(turned))),
+                    std::math::quat::rotation_y(std::math::rad(-turned)), std::math::vec3::make(1.0, 1.0, 1.0));
+            }
             mut water::drawn_oceans state = ctx.world.take_resource<water::drawn_oceans>().expect("the oceans");
 
             mut std::darray<std::ecs::entity> found = default;
@@ -339,10 +1063,16 @@ namespace water {
             // the wakes: every boat's trail moves on; the one nearest the active camera is drawn
             mut std::darray<std::ecs::entity> boats = default;
             ctx.world.each([mut &boats](std::ecs::entity e, water::wake& w, GLT::render::transform& t) { boats.push(e); });
+            // (the camera the view shows: a world can have more than one active camera, and the view takes the one
+            // with the lowest order, as a boat's own camera has while it is steered)
             mut std::option<std::math::vec3<f64>> eye = std::none;
-            ctx.world.each([mut &eye, &ctx](std::ecs::entity e, GLT::render::camera& c, GLT::render::transform& t) {
-                if (c.active && eye.is_none()) { eye = std::some(GLT::world::frame_of(ctx.world, e).to_world(t.world.c3).at); }
-            });
+            mut std::math::vec3 gaze = std::math::vec3::make(0.0, -1.0, 0.0);      // which way it looks (a camera looks along its -z)
+            if (GLT::render::view_camera(mut ctx.world) is std::some(viewing)) {
+                std::math::mat4x3 view_place = ctx.world.get<GLT::render::transform>(viewing).world;
+                GLT::world::frame view_frame = GLT::world::frame_of(ctx.world, viewing);
+                eye = std::some(view_frame.to_world(view_place.c3).at);
+                gaze = std::math::normalize_or_zero(view_frame.direction_to_world(view_place.c2 * -1.0).to<f32>());
+            }
             mut std::option<std::ecs::entity> drawn_wake = std::none;
             mut f64 nearest_wake = f64::max;
             for (std::ecs::entity e : boats) {
@@ -374,6 +1104,25 @@ namespace water {
             }
 
             mut GLT::render::water_volumes bodies = GLT::render::water_volumes{};
+            mut water::stirred stirring = ctx.world.take_resource<water::stirred>().value_or(water::stirred{});
+            // the bodies' shapes: a compound whose pieces or a ground whose heights changed since the last pass gets its
+            // shape made again, and now and then the shapes of bodies that are gone are dropped
+            mut water::carried carried_bodies = ctx.world.take_resource<water::carried>().value_or(water::carried{});
+            std::ecs::filter pieces_changed = std::ecs::filter::make().changed<GLT::physics::collider_parts>().since(carried_bodies.parts_tick.max(1) - 1);
+            std::ecs::filter ground_changed = std::ecs::filter::make().changed<GLT::physics::height_field>().since(carried_bodies.parts_tick.max(1) - 1);
+            mut std::darray<std::ecs::entity> outdated = default;
+            ctx.world.each(pieces_changed, [mut &outdated](std::ecs::entity e, GLT::physics::collider_parts& p) { outdated.push(e); });
+            ctx.world.each(ground_changed, [mut &outdated](std::ecs::entity e, GLT::physics::height_field& ground) { outdated.push(e); });
+            carried_bodies.parts_tick = ctx.world.tick();
+            if (ctx.frame % 600 == 0) {
+                for (std::map_entry<std::ecs::entity, water::body_shape> known : carried_bodies.shapes.entries()) {
+                    if (!ctx.world.alive(known.key))
+                        outdated.push(known.key);
+                }
+            }
+            for (std::ecs::entity changed : outdated)
+                carried_bodies.shapes.remove(changed);
+            mut bool stirred_one = false;                   // an ocean has the stirred water this pass
             for (std::ecs::entity e : found) {
                 mut water::ocean o = ctx.world.get<water::ocean>(e);
 
@@ -430,6 +1179,33 @@ namespace water {
                 f64 waves_at = seconds * cast<f64>(o.speed);
                 mut std::darray<GLT::render::parameter_override> values = water::material_values(o, d.sea, center, wanted, waves_at,
                     to_sun, sunlight);
+                // the stirred water, for the ocean the camera is over: its pass, and the material gets it as a texture
+                // (it is laid around the water the view looks at, at most 20 m before the camera: a camera that
+                // follows a boat from behind has the boat in the middle of it, not at its edge)
+                mut std::math::vec3<f64> looking_at = eye.value_or(center);
+                f32 level_gaze = std::math::length(std::math::vec2::make(gaze.x, gaze.z));
+                if (eye.is_some() && level_gaze > 1.0e-3) {
+                    f64 over_water = (looking_at.y - center.y).max(0.0);
+                    f64 ahead = if (gaze.y < -1.0e-3) { (over_water / cast<f64>(-gaze.y) * cast<f64>(level_gaze)).min(20.0) } else { 20.0 };
+                    looking_at.x += cast<f64>(gaze.x / level_gaze) * ahead;
+                    looking_at.z += cast<f64>(gaze.z / level_gaze) * ahead;
+                }
+                f64 half_side = cast<f64>(o.size) * 0.5;
+                if (!stirred_one && std::math::abs(looking_at.x - center.x) <= half_side && std::math::abs(looking_at.z - center.z) <= half_side) {
+                    stirred_one = true;
+                    water::stir_pass(mut ctx.world, mut stirring, mut carried_bodies, d.sea, waves_at, looking_at, center.y, ctx.delta_time, ctx.frame);
+                    if (!stirring.layer.still)
+                        ctx.services.materials.write_texture(water::stir::texture, water::stir::picture(stirring.layer));
+                    // (the boat whose wake is drawn from its trail: in the stirred water it has its wake there)
+                    bool wake_in_it = match (drawn_wake) {
+                        std::some(boat) => match (carried_bodies.shapes.get(boat)) {
+                            std::some(shape) => !shape.pieces.is_empty() && stirring.places.contains(boat),
+                            std::none => false,
+                        },
+                        std::none => false,
+                    };
+                    water::stir::add_values(mut values, stirring.layer, true, wake_in_it);
+                }
                 match (drawn_wake) {
                     std::some(boat) => {
                         for (GLT::render::parameter_override& v : water::wake_values(ctx.world.get<water::wake>(boat),
@@ -444,6 +1220,8 @@ namespace water {
                 ctx.world.add(e, GLT::render::material{ .asset = std::string::from(water::material_name), .overrides = move values });
             }
             ctx.world.set_resource(move state);
+            ctx.world.set_resource(move stirring);
+            ctx.world.set_resource(move carried_bodies);
             // for the renderer: what is under the water, and whether a camera is
             if (bodies.volumes.is_empty()) { ctx.world.take_resource<GLT::render::water_volumes>(); }
             else { ctx.world.set_resource(move bodies); }
@@ -462,8 +1240,11 @@ namespace water {
 
         void on_session_end(mut GLT::api::session_context& ctx) mut override {
 
+            GLT::physics::remove_step_hook(mut ctx.world, water::float_hook_name);
             ctx.world.take_resource<water::clock>();
             ctx.world.take_resource<water::drawn_oceans>();
+            ctx.world.take_resource<water::stirred>();
+            ctx.world.take_resource<water::carried>();
             ctx.world.take_resource<GLT::render::water_volumes>();
         }
 
@@ -472,6 +1253,9 @@ namespace water {
         u32                                                             demo_buoys = 0;         // GLT_WATER_DEMO_BUOYS
         bool                                                            demo_floor = true;      // not GLT_TERRAIN_DEMO=1
         std::option<std::ecs::entity>                                   demo_camera = std::none;
+        std::darray<f32>                                                demo_stir = default;    // GLT_WATER_DEMO_STIR
+        std::option<std::ecs::entity>                                   demo_crate = std::none;
+        std::option<std::ecs::entity>                                   demo_hull = std::none;
     }
 
 }

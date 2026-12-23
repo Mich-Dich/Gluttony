@@ -1187,8 +1187,30 @@ namespace GLT::render {
         }
 
 
+        static std::shared_ptr<GLT::render::texture_data> make_live(std::str called, std::image::rgba8 image, u64 serial, u64 revision) {
+
+            mut std::image::rgba8 first = move image;
+            mut std::darray<std::darray<u8>> levels = default;
+            mut std::darray<u32> widths = default;
+            mut std::darray<u32> heights = default;
+            widths.push(first.width.max(1));
+            heights.push(first.height.max(1));
+            levels.push(std::take(mut first.pixels));
+            return std::shared_ptr<GLT::render::texture_data>::make(GLT::render::texture_data{
+                .label = std::string::from(called),
+                .number = serial,
+                .pixels_version = revision,
+                .kind = GLT::render::texture_usage::linear,
+                .levels = move levels,
+                .widths = move widths,
+                .heights = move heights
+            });
+        }
+
+
         std::str name() { return label.as_str(); }
         u64 serial() { return number; }
+        u64 revision() { return pixels_version; }
         GLT::render::texture_usage usage() { return kind; }
         u32 width() { return widths[0]; }
         u32 height() { return heights[0]; }
@@ -1199,6 +1221,7 @@ namespace GLT::render {
 
         std::string                                 label = default;
         u64                                         number = 0;
+        u64                                         pixels_version = 0;          // revision()
         GLT::render::texture_usage                  kind = GLT::render::texture_usage::color;
         std::darray<std::darray<u8>>                levels = default;
         std::darray<u32>                            widths = default;
@@ -1664,6 +1687,27 @@ namespace GLT::render {
                     .data = GLT::render::texture_data::make(name, image.clone(), usage, serials) 
                 });
             }
+            changes += 1;
+        }
+
+
+        void write_texture(std::str name, std::image::rgba8 image) mut {
+
+            std::string key = GLT::render::material_library::texture_key(name, GLT::render::texture_usage::linear);
+            // (the same size as before: the same texture; a renderer's image for another size would not fit)
+            bool fits = match (textures.get(key)) {
+                std::some(known) => (*known.data).mip_count() == 1 && (*known.data).width() == image.width && (*known.data).height() == image.height,
+                std::none => false,
+            };
+            if (fits) {
+                mut GLT::render::texture_entry& entry = textures.get_mut(key).expect("looked up above");
+                entry.data = GLT::render::texture_data::make_live(name, move image, (*entry.data).serial(), (*entry.data).revision() + 1);
+                return;
+            }
+            bool known = added_textures.any([&name](std::string& a) { return a.as_str() == name; });
+            if (!known) { added_textures.push(std::string::from(name)); }
+            serials += 1;
+            textures.insert(move key, GLT::render::texture_entry{ .data = GLT::render::texture_data::make_live(name, move image, serials, 0) });
             changes += 1;
         }
 

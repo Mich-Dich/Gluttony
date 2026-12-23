@@ -561,6 +561,7 @@ namespace path_tracer {
         vk::gpu_image<GLT::platform::vulkan>        image;
         u32                                         index = 0;
         u64                                         used = 0;
+        u64                                         revision = 0;           // of the pixels it has (texture_data::revision)
     }
 
 

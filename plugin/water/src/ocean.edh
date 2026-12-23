@@ -245,6 +245,7 @@ namespace water {
     struct clock {
 
         f64                                         seconds = 0.0;
+        u64                                         passes = 0;             // counted too: what floats looks at the sea once a pass
     }
 
     // STATIC VARIABLES ================================================================================================

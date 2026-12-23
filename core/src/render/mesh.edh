@@ -170,6 +170,9 @@ namespace GLT::render {
     // Registers glt.mesh in `assets` and provides the engine's meshes (the application does it when it starts)
     void register_meshes(mut std::asset::registry& assets);
 
+    // A geometry's "position" field, element by element (none when it has no such field)
+    std::darray<std::math::vec3> positions_of(GLT::render::geometry_data& data);
+
     // The bounds of a geometry's "position" field (zero bounds when it has none)
     GLT::render::mesh_bounds bounds_of(GLT::render::geometry_data& data);
 

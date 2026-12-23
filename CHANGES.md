@@ -169,6 +169,151 @@ Release build, one thread, in the cloud; every result is the same as before, bit
   sample), multiversioned. 100 000 samples of 32 waves: 233 ms → 95 ms, with two breaking trains 541 ms → 253 ms (the
   breakers stay scalar). Sums agree to 1e-15.
 
+## Shores, rocks and quays stand in the stirred water (2026-12-23, morning)
+What the physics takes as standing still is a wall to the stirred water. Changed: `core/src/render/mesh.edh`,
+`mesh.ed` (one new function), the water plugin's `src/plugin.ed`, `src/stir.ed`, `src/stir.edh`, `test/water_test.ed`,
+`README.md`. Nothing committed, no Edax change (rebuild the engine; the game code needs no change).
+
+- **Walls** (`water::stir`): a collider without a rigid body, or with a still one, no longer presses on the water. Where
+  it goes through the water level the grid has a wall: no water in it, and `advance` takes a wall as being as high as
+  the water before it, so a wake or a splash's ring turns back from a quay and the water behind it stays calm (test:
+  0 m behind a quay where open water has 0.008 m; 0.032 m before it where open water has 0.017 m).
+- **Every kind of collider stands:** the pieces the water already knew (`stand_solids`), height fields (`stand_ground`:
+  the terrain, turned and scaled with its entity) and triangles (`stand_triangles`: a mesh collider's geometry, a
+  compound's mesh pieces). Triangles are counted over each cell (those over the water level that look up less those
+  that look down), so a closed rock stands, open ground stands where it is over the water, and a bridge does not. A
+  cell's middle on an edge two triangles share counts for exactly one of them.
+- **The sea against the shore** (`wash`): the cells of water next to a wall are the shore. The plugin looks at the sea
+  at 64 of them a pass; where a crest runs at the wall (its speed towards it times the height it stands at) the water
+  before the wall whitens and piles up, and a hard hit throws spray up the wall. A wake whitens a quay too. A calm
+  lagoon leaves its shore alone (measured: at most 0.11 against the 0.2 it takes; open ocean up to 0.89, where
+  spray starts at 0.7).
+- **When the walls are made:** when the grid moves on (every 2 m of the point it lies around) and when what stands in
+  it is another (an entity placed, moved, its collider, its pieces, its geometry or its heights changed), never
+  otherwise. Cost on the cloud's core, optimized as the plugin is built: 0.6 ms for ground under all of the grid,
+  1.8 ms for 100,000 triangles in it, 0.2 ms for the shore.
+- **A hull around an entity's geometry** (`shape = convex_hull`) is a piece now, like a compound's hulls: such a body
+  stirs the water, and a dynamic one floats by itself. It did neither before.
+- **A collider that code moves must have a rigid body with `motion = kinematic`** to make waves. Without one it
+  stands (it is what the physics takes as still), and its walls are put up again whenever it moves. The demo's crate
+  and hull are kinematic now.
+- **`GLT::render::positions_of(geometry_data)`** (core, `render/mesh`): a geometry's "position" field, element by
+  element. `bounds_of` uses it; the water plugin reads a mesh collider's triangles with it.
+- **The demo** (`GLT_WATER_DEMO_STIR`) has a quay (a box), a rock (a mesh collider) and a sandbank (a height field).
+- **Checked:** the water test (new: a quay, a beach as a height field, turned ground, a block of triangles, a bridge,
+  the block on its side, an open sheet, the wash); core 20 of 20, physics, terrain, mesh optimizer 1 of 1; the engine
+  and Storm Keeper's game code build without errors or warnings; the demo with the physics plugin and buoys, and the
+  editor, run without errors; in pictures from the software renderer the foam lies along the quay, the rock and the
+  sandbank where the wake and the crests arrive, and spray rises at the rock. **Not checked:** anything at 60 passes
+  a second, and Storm Keeper's own islands and harbour.
+- **Left** (`docs/todos.md`): the sea's own waves still go through a wall (only stirred water is turned back and
+  sheltered); a wall stands at the still water level; triangles on a moving body do not take part.
+
+## Bodies float by themselves (2026-12-23, morning)
+The water plugin floats every dynamic body in an ocean from its collider's shape and its mass. Changed: the water
+plugin's `src/plugin.ed`, `src/ocean.edh`, `src/stir.ed`, `src/stir.edh`, `test/water_test.ed`, `README.md`; new:
+`src/buoyancy.edh`, `src/buoyancy.ed`. Storm Keeper's ship and its code no longer float anything themselves (last
+point). Nothing committed, no Edax change (rebuild the engine and the game).
+
+- **`water::buoyancy`** (new): a body's shape as columns along its own y (`profile_of`, from the same pieces the stirred
+  water presses with: a boat is filled from its lowest piece to its highest) and the water's push on it (`push_of`):
+  - up, with the weight of the water each column takes the place of: the body lies as deep as its mass says, rights
+    itself and follows the waves under each part of it;
+  - held against moving through the surface, gently while it bobs (0.18 of what would stop it at once) and hard when
+    it slams in (with the square of its speed): a landing dives under its depth and settles in a few swings;
+  - held against moving along the water, little along its longer side and much across it (from what the water meets
+    of it and how slender it is).
+- **The plugin's physics step hook** (`float_hook` in `src/plugin.ed`) runs it for every dynamic body before every
+  step: the sea under a body is looked at once a pass at 4 or 9 points of its footprint, the stirred water at every
+  column, so a boat rides wakes and is lifted by the water it piles up itself.
+- **`water::buoyancy::floating`** ("Floating"): `enabled`, `lift`, `damping`, `drag`, `side_drag`, for a body that
+  should not float or should differ.
+- **One shape per body for both uses** (`body_shape`, the `carried` resource): the stirred water and floating share
+  it; it is made again when the collider, its scale or its pieces change.
+- **The demo's buoys** (`GLT_WATER_DEMO_BUOYS=n`) float by themselves now and need no game script.
+- **Still in core and now without a use:** the script graphs' *Float on water* node (`float_on_water` in
+  `core/src/script/graph.ed`). A graph that uses it on a body the plugin floats lifts that body twice. It is not
+  removed yet: my copy of the core lags behind yours since the code moved into Edax's std, so I could not build that
+  change. `docs/todos.md`.
+- **Storm Keeper** (`~/workspace/game_idea/storm_keeper`):
+  - `content/player/player.gscript`: the *Float on water* node is gone; the ship gets a Floating component
+    (`drag = 0.49`, `side_drag = 1.1`: what holds it at 5 m/s is what its ten sensors held it with, so its top speed
+    and its grip stay) and its center of mass is 0.05 of its length aft, where its hull's lift is (with the center of
+    mass at the origin the real hull trims 2.4° by the bow). With its 8400 kg it now lies with the water 0.64 m over
+    its origin: the line its antifouling paint ends at (0.36 of the hull's height). On its sensors it lay 0.3 m
+    higher. The code in `code/src/graph/player_player_graph.ed` is written again by the editor when it starts.
+  - `code/src/harbour.ed`, `shop.ed`, `shop.edh`, `boat.edh`, `mesh/boat.ed`, `mesh/boat.edh`: the cargo and the
+    harbour's boat no longer get the `hull_buoyancy` script, the boat's layout no longer has its sensors.
+  - **Delete `code/src/hull.ed` and `code/src/hull.edh`** (the script, not used any more; the editor writes
+    `scripts.edh` again without it).
+- **Checked:** `water_test` (a cube lies as deep as Archimedes says, slamming in is held, a tipped raft is turned
+  back, a hull is held 11.6 times harder across than along, a light board is not shot out, a dropped cube dives and
+  comes to rest, also with the stirred water under it). In the engine with the physics plugin and the pass time fixed
+  at 1/60 s: two 350 kg buoys dropped from a meter dive half a meter under their depth, come back and lie with
+  0.34 m³ under water (350 kg of sea water) after about four seconds, without jitter. The editor ran 41 passes.
+  The ship's real collider (built from its graph without a window): where it lies, its trim for three places of the
+  center of mass, what holds it along and across. Storm Keeper's code builds without the script's uses (against my
+  copy of the engine; `mesh/boat.ed` and `.edh` got the same change as yours, which I can't build here).
+  **Not seen in real time, and not in your world.**
+
+## The stirred water was around the wrong camera (2026-12-23, morning)
+Why the ocean looked as before in Storm Keeper after the night's changes: `plugin/water/src/plugin.ed` took the first
+active camera it found, not the one the view shows. A world with a camera of its own and a boat whose camera is
+activated when it is steered (order -100) has two active cameras; the square of stirred water lay around the world's
+camera, wherever the editor had left it, and the boat drove outside it. Changed: the water plugin's `src/plugin.ed`,
+`src/stir.ed`, `src/stir.edh`, `test/water_test.ed` and `README.md`, and `docs/todos.md`. Nothing to delete, nothing
+committed, no Edax change (rebuild the engine only).
+
+- **The camera the view shows** (`GLT::render::view_camera`) decides where the stirred water is, and it lies around
+  the water that camera looks at (at most 20 m before it) instead of around the camera itself: a camera that follows a
+  boat from 15 m behind has the boat in the middle of the square and not near its edge.
+- **Hulls of many corners** are no longer taken as the box around them: `water::stir::faces_of` gives them the planes
+  that touch them from 128 sides. Storm Keeper's boat (`boat/boat_exterior.gpgraph`: 7 boxes and 13 convex hulls of
+  15 to 323 corners) was a row of 3 m boxes before; now its footprint in the water is a hull's, pointed at both ends.
+- **A body that moves along the water piles more of it up** than its depth alone, up to twice as much at 7 m/s and
+  faster. The boat above at 8 m/s: a wave of 0.22 m beside the bow and a trough of 0.29 m behind (0.11 and 0.14 m
+  without it, which was little to see).
+- **The log says where the stirred water is and what is in it** (debug level: `water: the stirred water around (x, z)
+  has [n] bodies in it ([m] pieces)`), when that number changes, every 200 passes at most.
+- **Checked:** the fault was reproduced in the demo with a second active camera far away (the old wake only, no
+  splash) and is gone with the fix. The boat's real collider was built from its graph without a window and put
+  through the stirred water in a test run: its footprint, and driven at 8 m/s its bow waves, trough and white water
+  behind it. `water_test` passes (a hull of 200 corners added). Still not seen at 60 passes a second.
+
+## The ocean reacts to what is in it (night)
+The water plugin, the material library (a texture that code writes every pass) and both renderers' texture uploads.
+**Needs the Edax fix of the same night** (`g.optimize_files` reaches functions declared in headers): build and install
+edaxc first, then the engine. No file to delete. Nothing was committed.
+
+- **The stirred water** (`plugin/water/src/stir.edh/.ed`, new): a square of 64 m where the view looks whose water
+  really carries waves (a grid of 25 cm cells, the wave equation on the CPU, drawn into a texture the ocean's material
+  reads). Every body with a collider takes part, nothing to set up: what falls in or slams down throws a wave out,
+  whitens the water and throws spray up; a driven hull has a wave beside its bow, a trough and churned white water
+  behind its stern and its wake running out to the sides; a wave rising against something that stands still is thrown
+  back. The spray is particles on one entity the plugin makes ("Ocean spray", never saved).
+- **Colliders:** boxes, spheres, capsules, cylinders, and compounds with their boxes and convex hulls, exact (a hull's
+  faces are worked out once). A boat made of collider plates is filled from its lowest plate to its highest, so it is
+  a hull. Not: triangle meshes, a single hull around the geometry, height fields, sensors.
+- **`water::stir::stirring`** ("Stirring" in the Inspector) for a body that should not take part, or more or less than
+  its shape says: `enabled`, `waves`, `spray`.
+- **The propeller:** `water::wake`'s `propeller` and `wash` churn the stirred water behind a boat (that is the one
+  thing a collider cannot show). The drawn wake of `water::wake` stays as the far view: inside the stirred water it
+  gives way when its boat is one of the bodies, so there are not two wakes.
+- **Live textures** (`GLT::render::material_library::write_texture(name, image)`, `texture_data::revision()`): a
+  texture that code writes every pass. It has its full size only (no mips are worked out), keeps its serial and counts
+  its revisions; Forward+ and the path tracer write the new pixels into the image they already have for it
+  (`texture_index` in `material/variants.ed` and `scene/materials.ed`, `gpu_texture.revision`).
+- **`GLT_WATER_DEMO_STIR=<speed>`**: a crate dropped into the sea every six seconds and a hull driven in a circle, to
+  look at it without a game (`GLT_WATER_DEMO=1 GLT_WATER_DEMO_VIEW=6 GLT_WATER_DEMO_STIR=7`).
+- **Not in it:** the stirred water does not push bodies (a boat's landing is still the buoyancy script's), and it ends
+  32 m from the point it lies around. `docs/todos.md` has the list.
+- **Checked:** `water_test` (shapes, a hull's faces, a dropped crate, plates as a hull, a driven hull, the propeller,
+  the texture). On a software GPU with the pass time fixed at 1/20 s: the crate's splash, rings and spray, the hull's
+  bow wave, trough, wash and wake from the water and from above. **Not seen in real time** (the cloud draws one pass a
+  second), so how it moves at 60 passes a second is yours to judge. Cost: about 1.7 ms a pass in a debug build on the
+  cloud's slow core while something moves in the water (bodies 0.1 ms with a hull of 400 plates, waves 0.9 ms, the
+  texture's pixels 0.7 ms), nothing when nothing does.
+
 ## The ocean: further reach, rings that follow the camera's height, a less artificial look (evening)
 The water plugin (`plugin/water`) and Forward+'s two shader files with the caustics. No file to delete.
 

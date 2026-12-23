@@ -5,6 +5,8 @@ import engine::render::scene;
 import engine::render::water;
 import ocean;
 import clipmap;
+import stir;
+import buoyancy;
 import wake;
 
 
@@ -174,6 +176,482 @@ void rings() {
     run_time check (water::clipmap::placement_for(l, doubles_at * 0.999) == water::clipmap::placement{ .factor = 1.0, .inner_slide = 1.0 }) else "all the way before the rings double";
     run_time check (water::clipmap::placement_for(l, doubles_at * 1.001) == water::clipmap::placement{ .factor = 2.0, .inner_slide = 0.0 }) else "doubled";
     run_time check (water::clipmap::placement_for(l, -doubles_at * 4.5).factor == 8.0) else "under the water as over it";
+}
+
+
+// What stands still through the surface is a wall to the stirred water: its waves turn back, the sea washes against it
+void walls_in_the_water() {
+
+    std::darray<std::math::vec4> no_faces = default;
+    // a quay across the water five meters behind where a crate falls in
+    mut water::stir::layer grid = water::stir::make(0.25);
+    run_time check (water::stir::center_on(mut grid, std::math::vec2<f64>::make(0.0, 0.0), 0.0)) else "a new grid is moved to where it is wanted";
+    run_time check (!water::stir::center_on(mut grid, std::math::vec2<f64>::make(0.3, -0.4), 0.0)) else "less than a step further it stays, and keeps its walls";
+    mut std::darray<water::stir::solid> quay = default;
+    quay.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.0, 5.0), .half = std::math::vec3::make(20.0, 1.0, 0.5) });
+    water::stir::clear_standing(mut grid);
+    water::stir::stand_solids(mut grid, quay.as_span(), no_faces.as_span());
+    water::stir::wall_up(mut grid);
+    usize cells = cast<usize>(water::stir::side);
+    usize in_quay = (128 + 20) * cells + 128;
+    usize before_quay = (128 + 17) * cells + 128;
+    run_time check (grid.wall[in_quay] == 1 && grid.wall[before_quay] == 0) else "the quay is a wall, the water before it is not";
+    mut bool found_shore = false;
+    for (usize number : 0..grid.shore.length()) {
+        if (cast<usize>(grid.shore[number]) == before_quay) {
+            found_shore = true;
+            run_time check (grid.shore_towards[number].y > 0.9) else "the water before the quay has its wall behind it";
+        }
+    }
+    run_time check (found_shore) else "the cells next to the quay are its shore";
+
+    // the same crate once with the quay and once without: behind the quay the water stays still
+    mut water::stir::layer open_water = water::stir::make(0.25);
+    water::stir::center_on(mut open_water, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    mut std::darray<water::stir::solid> crate = default;
+    crate.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.2, 0.0), .half = std::math::vec3::make(0.5, 0.5, 0.5),
+        .velocity = std::math::vec3::make(0.0, -5.0, 0.0) });
+    mut f32 behind_quay = 0.0;
+    mut f32 behind_nothing = 0.0;
+    mut f32 before_wall = 0.0;
+    mut f32 before_nothing = 0.0;
+    for (u32 pass : 0..300) {
+        water::stir::press(mut grid, crate.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        water::stir::advance(mut grid, 1.0 / 60.0);
+        water::stir::press(mut open_water, crate.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        water::stir::advance(mut open_water, 1.0 / 60.0);
+        behind_quay = behind_quay.max(std::math::abs(water::stir::height_at(grid, std::math::vec2<f64>::make(0.0, 8.0))));
+        behind_nothing = behind_nothing.max(std::math::abs(water::stir::height_at(open_water, std::math::vec2<f64>::make(0.0, 8.0))));
+        before_wall = before_wall.max(std::math::abs(water::stir::height_at(grid, std::math::vec2<f64>::make(0.0, 4.3))));
+        before_nothing = before_nothing.max(std::math::abs(water::stir::height_at(open_water, std::math::vec2<f64>::make(0.0, 4.3))));
+    }
+    run_time check (behind_nothing > 0.002 && behind_quay < behind_nothing * 0.2) else f"behind the quay the water stays still ({behind_quay} against {behind_nothing} m)";
+    run_time check (before_wall > before_nothing * 1.3) else f"before it the wave piles up and turns back ({before_wall} against {before_nothing} m)";
+
+    // a beach: the ground rises along x from two meters under the water to two over it
+    mut water::stir::layer bay = water::stir::make(0.25);
+    water::stir::center_on(mut bay, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    mut std::darray<f32> ground = default;
+    for (u32 sample_z : 0..4) {
+        for (u32 sample_x : 0..4)
+            ground.push(-2.0 + 4.0 * cast::round<f32>(sample_x) / 3.0);
+    }
+    water::stir::clear_standing(mut bay);
+    water::stir::stand_ground(mut bay, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(10.0, 0.0), std::math::vec2::make(0.0, 10.0),
+        1.0, 4, ground.as_span());
+    water::stir::wall_up(mut bay);
+    run_time check (bay.wall[128 * cells + 128 + 8] == 1 && bay.wall[128 * cells + 128 - 8] == 0) else "the beach over the water is land, under it water";
+    mut f32 up_the_beach = 0.0;
+    for (usize number : 0..bay.shore.length()) {
+        if (cast<usize>(bay.shore[number]) / cells == 128)
+            up_the_beach = up_the_beach.max(bay.shore_towards[number].x);
+    }
+    run_time check (up_the_beach > 0.9) else f"its shore looks up the beach ({up_the_beach})";
+    run_time check (bay.wall[10 * cells + 128 + 8] == 0) else "where the ground ends there is none";
+
+    // a block of triangles standing in the water (a box: two meters wide and long, from a meter under to a meter over)
+    mut std::darray<std::math::vec3> corners = default;
+    std::array<f32, 2> ends = [-1.0, 1.0];
+    for (f32 up : ends) {
+        for (f32 along_z : ends) {
+            for (f32 along_x : ends)
+                corners.push(std::math::vec3::make(along_x, up, along_z));
+        }
+    }
+    std::darray<u32> faces_of_box = std::darray<u32>::from([0u32, 1, 3, 0, 3, 2, 4, 7, 5, 4, 6, 7, 0, 5, 1, 0, 4, 5, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]);
+    mut water::stir::layer harbour = water::stir::make(0.25);
+    water::stir::center_on(mut harbour, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    water::stir::clear_standing(mut harbour);
+    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.0, -2.0), std::math::vec3::make(1.0, 0.0, 0.0),
+        std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 0.0, 1.0), corners.as_span(), faces_of_box.as_span());
+    water::stir::wall_up(mut harbour);
+    mut u32 walled = 0;
+    for (u8 standing : harbour.wall)
+        walled += cast<u32>(standing);
+    run_time check (walled == 64) else f"a block of two by two meters is sixty-four cells of wall ({walled})";
+
+    // the same block as a bridge three meters over the water stands in nothing; on its side through the surface it
+    // does (turned a quarter about x: its y is the world's z); a sheet of ground over the water is land, under it not
+    std::math::vec3 unit_x = std::math::vec3::make(1.0, 0.0, 0.0);
+    std::math::vec3 unit_y = std::math::vec3::make(0.0, 1.0, 0.0);
+    std::math::vec3 unit_z = std::math::vec3::make(0.0, 0.0, 1.0);
+    water::stir::clear_standing(mut harbour);
+    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 4.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
+    water::stir::wall_up(mut harbour);
+    walled = 0;
+    for (u8 standing : harbour.wall)
+        walled += cast<u32>(standing);
+    run_time check (walled == 0 && harbour.shore.is_empty()) else f"a bridge over the water is no wall ({walled} cells)";
+    water::stir::clear_standing(mut harbour);
+    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.5, -2.0), unit_x * 2.0, unit_z, unit_y * -1.0, corners.as_span(),
+        faces_of_box.as_span());
+    water::stir::wall_up(mut harbour);
+    walled = 0;
+    for (u8 standing : harbour.wall)
+        walled += cast<u32>(standing);
+    run_time check (walled == 128) else f"turned and twice as long it is a hundred and twenty-eight cells ({walled})";
+    std::darray<std::math::vec3> sheet = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, -1.0, 0.0), std::math::vec3::make(4.0, 1.0, 0.0),
+        std::math::vec3::make(4.0, 1.0, 4.0), std::math::vec3::make(0.0, -1.0, 0.0), std::math::vec3::make(4.0, 1.0, 4.0), std::math::vec3::make(0.0, -1.0, 4.0)]);
+    std::darray<u32> in_order = default;
+    water::stir::clear_standing(mut harbour);
+    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(-10.0, 0.0, -10.0), unit_x, unit_y, unit_z, sheet.as_span(), in_order.as_span());
+    water::stir::wall_up(mut harbour);
+    walled = 0;
+    for (u8 standing : harbour.wall)
+        walled += cast<u32>(standing);
+    run_time check (walled == 128) else f"a slope of four by four meters is land where it is over the water: half of it ({walled} cells)";
+
+    // ground turned a quarter: its rows run along the world's z
+    water::stir::clear_standing(mut bay);
+    water::stir::stand_ground(mut bay, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(0.0, 10.0), std::math::vec2::make(10.0, 0.0),
+        1.0, 4, ground.as_span());
+    water::stir::wall_up(mut bay);
+    run_time check (bay.wall[(128 + 8) * cells + 128] == 1 && bay.wall[(128 - 8) * cells + 128] == 0) else "turned ground rises along the world's z";
+
+    // back to the block in the water
+    water::stir::clear_standing(mut harbour);
+    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
+    water::stir::wall_up(mut harbour);
+
+    // the sea running against it: slowly nothing, fast white water and spray thrown back from the wall
+    mut std::darray<water::stir::shore_hit> hits = default;
+    hits.push(water::stir::shore_hit{ .shore = 0, .speed = 0.1 });
+    water::stir::wash(mut harbour, hits.as_span(), 1.0 / 60.0);
+    run_time check (harbour.still && harbour.splashes.is_empty()) else "water that laps at a wall leaves it alone";
+    mut usize thrown = 0;
+    mut f32 back = 0.0;
+    for (u32 again : 0..20) {
+        hits.clear();
+        hits.push(water::stir::shore_hit{ .shore = 0, .speed = 2.5 });
+        water::stir::wash(mut harbour, hits.as_span(), 0.5);
+        for (water::stir::splash& drop : harbour.splashes) {
+            thrown += 1;
+            back = back.min(drop.velocity.x * harbour.shore_towards[0].x + drop.velocity.z * harbour.shore_towards[0].y);
+            run_time check (drop.velocity.y > 2.0) else "thrown up";
+        }
+        harbour.splashes.clear();
+    }
+    usize struck = cast<usize>(harbour.shore[0]);
+    run_time check (!harbour.still && harbour.foam[struck] > 0.5 && harbour.height[struck] > 0.05) else f"a wave that hits it whitens and piles up ({harbour.foam[struck]})";
+    run_time check (thrown > 5 && back < 0.0) else f"and throws water up and back from the wall ({thrown} drops)";
+    std::println(f"walls: behind a quay {behind_quay} m (open water {behind_nothing} m), before it {before_wall} m (open water {before_nothing} m); {grid.shore.length()} cells of shore");
+}
+
+
+// Bodies float by themselves: the water's push from a body's own shape
+void floating_bodies() {
+
+    std::darray<std::math::vec4> no_faces = default;
+    // a cube of one meter: sixteen columns, a cubic meter
+    mut std::darray<water::stir::solid> cube = default;
+    cube.push(water::stir::solid{ .half = std::math::vec3::make(0.5, 0.5, 0.5) });
+    water::buoyancy::profile cube_shape = water::buoyancy::profile_of(cube.as_span(), no_faces.as_span(), 24);
+    run_time check (cube_shape.columns == 4 && cube_shape.rows == 4 && std::math::abs(cube_shape.volume - 1.0) < 1e-3) else
+        f"a cube's columns ({cube_shape.columns} x {cube_shape.rows}, {cube_shape.volume} m³)";
+
+    // it lies as deep as its mass says: 500 kg take the place of 500 kg of water
+    f32 weight = 500.0 * water::buoyancy::gravity;
+    f32 draft = 500.0 / water::buoyancy::water_density;
+    mut std::darray<f32> still = default;
+    mut std::darray<f32> calm = default;
+    still.resize(16, draft - 0.5);                  // the water's height over each column, from the cube's middle
+    calm.resize(16, 0.0);
+    mut water::buoyancy::pose at_rest = water::buoyancy::pose{ .mass = 500.0 };
+    water::buoyancy::push carried = water::buoyancy::push_of(cube_shape, at_rest, still.as_span(), calm.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (std::math::abs(carried.force.y - weight) < weight * 0.01) else f"at its depth the water carries its weight ({carried.force.y} of {weight} N)";
+    run_time check (std::math::length(carried.torque) < 1.0 && std::math::abs(carried.under - draft) < 1e-3) else "level, and no turning";
+
+    // moving down it is held harder, moving up less: what makes a landing
+    mut water::buoyancy::pose sinking = at_rest;
+    sinking.linear = std::math::vec3::make(0.0, -3.0, 0.0);
+    water::buoyancy::push slammed = water::buoyancy::push_of(cube_shape, sinking, still.as_span(), calm.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (slammed.force.y > weight * 1.5) else f"slamming in it is held ({slammed.force.y} N)";
+    // ... but water that rises with it does not hold it
+    mut std::darray<f32> falling_water = default;
+    falling_water.resize(16, -3.0);
+    water::buoyancy::push riding = water::buoyancy::push_of(cube_shape, sinking, still.as_span(), falling_water.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (std::math::abs(riding.force.y - weight) < weight * 0.01) else "it rides water that moves as it does";
+
+    // a raft tipped to one side is turned back (four meters wide, half a meter high, 800 kg)
+    mut std::darray<water::stir::solid> raft = default;
+    raft.push(water::stir::solid{ .half = std::math::vec3::make(2.0, 0.25, 1.0) });
+    water::buoyancy::profile raft_shape = water::buoyancy::profile_of(raft.as_span(), no_faces.as_span(), 24);
+    f32 tip = 0.14;                                 // rad around its z: its +x side up
+    water::buoyancy::pose tipped = water::buoyancy::pose{ .axis_x = std::math::vec3::make(std::math::cos(std::math::rad(tip)), std::math::sin(std::math::rad(tip)), 0.0),
+        .axis_y = std::math::vec3::make(-std::math::sin(std::math::rad(tip)), std::math::cos(std::math::rad(tip)), 0.0), .mass = 800.0 };
+    mut std::darray<f32> level_water = default;
+    mut std::darray<f32> no_rise = default;
+    level_water.resize(cast<usize>(raft_shape.columns) * cast<usize>(raft_shape.rows), -0.15);
+    no_rise.resize(level_water.length(), 0.0);
+    water::buoyancy::push righting = water::buoyancy::push_of(raft_shape, tipped, level_water.as_span(), no_rise.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (righting.torque.z < -200.0) else f"a tipped raft is turned back ({righting.torque.z} N m)";
+
+    // a long body is held little along its length and much across it
+    mut std::darray<water::stir::solid> hull = default;
+    hull.push(water::stir::solid{ .half = std::math::vec3::make(4.0, 0.5, 1.5) });
+    water::buoyancy::profile hull_shape = water::buoyancy::profile_of(hull.as_span(), no_faces.as_span(), 24);
+    mut std::darray<f32> hull_water = default;
+    mut std::darray<f32> hull_rise = default;
+    hull_water.resize(cast<usize>(hull_shape.columns) * cast<usize>(hull_shape.rows), 0.0);      // half of it under
+    hull_rise.resize(hull_water.length(), 0.0);
+    mut water::buoyancy::pose ahead = water::buoyancy::pose{ .linear = std::math::vec3::make(5.0, 0.0, 0.0), .mass = 8000.0 };
+    mut water::buoyancy::pose aside = water::buoyancy::pose{ .linear = std::math::vec3::make(0.0, 0.0, 5.0), .mass = 8000.0 };
+    water::buoyancy::push held_ahead = water::buoyancy::push_of(hull_shape, ahead, hull_water.as_span(), hull_rise.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    water::buoyancy::push held_aside = water::buoyancy::push_of(hull_shape, aside, hull_water.as_span(), hull_rise.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (held_ahead.force.x < -1000.0 && std::math::abs(held_ahead.force.z) < 1.0) else f"held back along its way ({held_ahead.force.x} N)";
+    run_time check (held_aside.force.z < held_ahead.force.x * 8.0) else f"much more across than along ({held_aside.force.z} against {held_ahead.force.x} N)";
+    // (turning on the spot is held too: its ends move sideways)
+    mut water::buoyancy::pose turning = water::buoyancy::pose{ .angular = std::math::vec3::make(0.0, 1.0, 0.0), .mass = 8000.0 };
+    water::buoyancy::push held_turning = water::buoyancy::push_of(hull_shape, turning, hull_water.as_span(), hull_rise.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (held_turning.torque.y < -1000.0) else f"turning is held ({held_turning.torque.y} N m)";
+
+    // a light board pushed under is not shot out
+    mut std::darray<water::stir::solid> board = default;
+    board.push(water::stir::solid{ .half = std::math::vec3::make(0.5, 0.025, 0.5) });
+    water::buoyancy::profile board_shape = water::buoyancy::profile_of(board.as_span(), no_faces.as_span(), 24);
+    mut std::darray<f32> deep_water = default;
+    deep_water.resize(16, 0.3);
+    water::buoyancy::push thrown = water::buoyancy::push_of(board_shape, water::buoyancy::pose{ .mass = 2.0 }, deep_water.as_span(), calm.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+    run_time check (thrown.force.y <= 2.0 * water::buoyancy::gravity * 7.01) else f"never more than seven times its weight ({thrown.force.y} N)";
+
+    // dropped from three meters, the cube goes under, comes back and lies still at its depth
+    mut f64 height = 3.0;                           // its middle over the water
+    mut f32 speed = 0.0;
+    mut f64 deepest = 0.0;
+    mut f32 hardest = 0.0;                          // the hardest it is slowed (m/s²)
+    mut f64 swing = 0.0;                            // how far from its depth in the last second
+    for (u32 step : 0..600) {
+        mut std::darray<f32> water_now = default;
+        water_now.resize(16, cast::round<f32>(-height));
+        water::buoyancy::pose falling = water::buoyancy::pose{ .linear = std::math::vec3::make(0.0, speed, 0.0), .mass = 500.0 };
+        water::buoyancy::push now = water::buoyancy::push_of(cube_shape, falling, water_now.as_span(), calm.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+        f32 pulled = now.force.y / 500.0 - water::buoyancy::gravity;
+        hardest = hardest.max(pulled);
+        speed += pulled / 60.0;
+        height += cast<f64>(speed) / 60.0;
+        deepest = deepest.min(height);
+        if (step >= 540)
+            swing = swing.max(std::math::abs(height - cast<f64>(0.5 - draft)));
+    }
+    run_time check (deepest > -0.9 && deepest < cast<f64>(0.5 - draft) - 0.1) else f"it dives under its depth and not to the bottom ({deepest} m)";
+    run_time check (swing < 0.02) else f"after ten seconds it lies still ({swing} m off)";
+
+    // the same with the stirred water under it: the water it throws aside pushes back, and it still comes to rest
+    mut water::stir::layer grid = water::stir::make(0.25);
+    water::stir::center_on(mut grid, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    mut f64 stirred_height = 3.0;
+    mut f32 stirred_speed = 0.0;
+    mut f64 stirred_deepest = 0.0;
+    mut f64 stirred_swing = 0.0;
+    for (u32 step : 0..900) {
+        mut std::darray<f32> water_now = default;
+        mut std::darray<f32> rising_now = default;
+        for (u32 row : 0..4) {
+            for (u32 column : 0..4) {
+                std::math::vec2<f64> over = std::math::vec2<f64>::make(-0.375 + 0.25 * cast<f64>(cast::round<f32>(column)), -0.375 + 0.25 * cast<f64>(cast::round<f32>(row)));
+                water_now.push(water::stir::height_at(grid, over) - cast::round<f32>(stirred_height));
+                rising_now.push(water::stir::rising_at(grid, over));
+            }
+        }
+        water::buoyancy::pose falling = water::buoyancy::pose{ .linear = std::math::vec3::make(0.0, stirred_speed, 0.0), .mass = 500.0 };
+        water::buoyancy::push now = water::buoyancy::push_of(cube_shape, falling, water_now.as_span(), rising_now.as_span(), water::buoyancy::floating{}, 1.0 / 60.0);
+        stirred_speed += (now.force.y / 500.0 - water::buoyancy::gravity) / 60.0;
+        stirred_height += cast<f64>(stirred_speed) / 60.0;
+        stirred_deepest = stirred_deepest.min(stirred_height);
+        mut std::darray<water::stir::solid> in_water = default;
+        in_water.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, stirred_height, 0.0), .half = std::math::vec3::make(0.5, 0.5, 0.5),
+            .velocity = std::math::vec3::make(0.0, stirred_speed, 0.0) });
+        water::stir::press(mut grid, in_water.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        water::stir::advance(mut grid, 1.0 / 60.0);
+        if (step >= 780)
+            stirred_swing = stirred_swing.max(std::math::abs(stirred_height - cast<f64>(0.5 - draft)));
+    }
+    run_time check (stirred_swing < 0.03) else f"with the stirred water under it, it lies still after fifteen seconds ({stirred_swing} m off)";
+    std::println(f"floating on stirred water: dives to {0.5 - stirred_deepest} m, {stirred_swing} m off its depth at the end");
+    std::println(f"floating: a 500 kg cube lies {draft} m deep; dropped from 3 m it dives to {0.5 - deepest} m, slowed by {hardest / water::buoyancy::gravity} g at most; a hull is held {held_aside.force.z / held_ahead.force.x} times harder across than along");
+}
+
+
+// The stirred water: the water a body takes the place of runs off as its wave, the waves spread and fade
+void stirred_water() {
+
+    // where a vertical line goes through a body
+    std::darray<std::math::vec4> no_faces = default;
+    water::stir::solid crate = water::stir::solid{ .kind = water::stir::solid_kind::box, .half = std::math::vec3::make(0.5, 0.5, 0.5) };
+    std::math::vec2 through_crate = water::stir::reach_at(crate, no_faces.as_span(), std::math::vec2<f64>::make(0.2, -0.3)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_crate.x + 0.5) < 1e-4 && std::math::abs(through_crate.y - 0.5) < 1e-4) else "through a box: its underside and its top";
+    run_time check (water::stir::reach_at(crate, no_faces.as_span(), std::math::vec2<f64>::make(0.7, 0.0)).is_none()) else "beside a box";
+    f32 tilt = std::math::sqrt(0.5);
+    water::stir::solid tipped = water::stir::solid{ .kind = water::stir::solid_kind::box, .half = std::math::vec3::make(0.5, 0.5, 0.5),
+        .axis_x = std::math::vec3::make(tilt, tilt, 0.0), .axis_y = std::math::vec3::make(-tilt, tilt, 0.0) };
+    std::math::vec2 through_tipped = water::stir::reach_at(tipped, no_faces.as_span(), std::math::vec2<f64>::make(0.0, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_tipped.x + tilt) < 1e-4) else "a box on its edge reaches deeper";
+    water::stir::solid ball = water::stir::solid{ .kind = water::stir::solid_kind::ball, .half = std::math::vec3::make(1.0, 1.0, 1.0) };
+    std::math::vec2 through_ball = water::stir::reach_at(ball, no_faces.as_span(), std::math::vec2<f64>::make(0.6, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_ball.x + 0.8) < 1e-4) else "through a ball";
+    water::stir::solid post = water::stir::solid{ .kind = water::stir::solid_kind::cylinder, .half = std::math::vec3::make(1.0, 2.0, 1.0) };
+    std::math::vec2 through_post = water::stir::reach_at(post, no_faces.as_span(), std::math::vec2<f64>::make(0.9, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_post.x + 2.0) < 1e-4) else "through a standing cylinder";
+    run_time check (water::stir::reach_at(post, no_faces.as_span(), std::math::vec2<f64>::make(0.9, 0.9)).is_none()) else "beside a cylinder";
+    water::stir::solid pill = water::stir::solid{ .kind = water::stir::solid_kind::capsule, .half = std::math::vec3::make(1.0, 2.0, 1.0) };
+    std::math::vec2 through_pill = water::stir::reach_at(pill, no_faces.as_span(), std::math::vec2<f64>::make(0.0, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_pill.x + 3.0) < 1e-4) else "a capsule's round end";
+
+    // a hull: a roof (two meters wide and long, one high), its corners from the middle of the box around it
+    mut std::darray<std::math::vec3> roof_corners = default;
+    std::array<f32, 2> roof_ends = [-1.0, 1.0];
+    for (f32 end : roof_ends) {
+        roof_corners.push(std::math::vec3::make(-1.0, -0.5, end));
+        roof_corners.push(std::math::vec3::make(1.0, -0.5, end));
+        roof_corners.push(std::math::vec3::make(0.0, 0.5, end));
+    }
+    std::darray<std::math::vec4> roof_faces = water::stir::faces_of(roof_corners.as_span());
+    run_time check (roof_faces.length() == 5) else f"a roof has five faces ({roof_faces.length()})";
+    water::stir::solid roof = water::stir::solid{ .kind = water::stir::solid_kind::hull, .half = std::math::vec3::make(1.0, 0.5, 1.0),
+        .first_face = 0, .faces = cast::truncate<u32>(roof_faces.length()) };
+    std::math::vec2 through_roof = water::stir::reach_at(roof, roof_faces.as_span(), std::math::vec2<f64>::make(0.5, 0.3)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_roof.x + 0.5) < 1e-4 && std::math::abs(through_roof.y) < 1e-4) else f"through a roof's slope ({through_roof.x} {through_roof.y})";
+    run_time check (water::stir::reach_at(roof, roof_faces.as_span(), std::math::vec2<f64>::make(0.5, 1.2)).is_none()) else "past a roof's end";
+    mut std::darray<std::math::vec3> flat_corners = default;
+    for (f32 end : roof_ends) {
+        flat_corners.push(std::math::vec3::make(-1.0, 0.0, end));
+        flat_corners.push(std::math::vec3::make(1.0, 0.0, end));
+    }
+    run_time check (water::stir::faces_of(flat_corners.as_span()).is_empty()) else "flat corners are no shape";
+    // a hull of many corners (a ball of 200, two meters across): the planes that touch it from all around
+    mut std::darray<std::math::vec3> ball_corners = default;
+    for (u32 corner : 0..200) {
+        f32 upwards = 1.0 - (cast::round<f32>(corner) + 0.5) / 100.0;
+        f32 level = std::math::sqrt(1.0 - upwards * upwards);
+        std::math::radians turned = std::math::rad(cast::round<f32>(corner) * 1.9);
+        ball_corners.push(std::math::vec3::make(level * std::math::cos(turned), upwards, level * std::math::sin(turned)));
+    }
+    std::darray<std::math::vec4> ball_faces = water::stir::faces_of(ball_corners.as_span());
+    run_time check (ball_faces.length() == 128) else f"a hull of many corners is touched from 128 sides ({ball_faces.length()})";
+    water::stir::solid round_hull = water::stir::solid{ .kind = water::stir::solid_kind::hull, .half = std::math::vec3::make(1.0, 1.0, 1.0),
+        .first_face = 0, .faces = cast::truncate<u32>(ball_faces.length()) };
+    std::math::vec2 through_round = water::stir::reach_at(round_hull, ball_faces.as_span(), std::math::vec2<f64>::make(0.0, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_round.x + 1.0) < 0.06 && std::math::abs(through_round.y - 1.0) < 0.06) else f"through its middle ({through_round.x} {through_round.y})";
+    std::math::vec2 through_side = water::stir::reach_at(round_hull, ball_faces.as_span(), std::math::vec2<f64>::make(0.8, 0.0)).value_or(std::math::vec2::make(9.0, 9.0));
+    run_time check (std::math::abs(through_side.x + 0.6) < 0.08) else f"near its side it is rounder than its box ({through_side.x})";
+    run_time check (water::stir::reach_at(round_hull, ball_faces.as_span(), std::math::vec2<f64>::make(0.8, 0.8)).is_none()) else "past its round side, inside its box";
+
+    // a crate dropped into still water
+    mut water::stir::layer grid = water::stir::make(0.25);
+    water::stir::center_on(mut grid, std::math::vec2<f64>::make(100.0, -40.0), 3.0);
+    mut std::darray<water::stir::solid> bodies = default;
+    bodies.push(water::stir::solid{ .kind = water::stir::solid_kind::box, .center = std::math::vec3<f64>::make(100.0, 5.0, -40.0),
+        .half = std::math::vec3::make(0.5, 0.5, 0.5), .owner_center = std::math::vec3<f64>::make(100.0, 5.0, -40.0),
+        .velocity = std::math::vec3::make(0.0, -6.0, 0.0) });
+    water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+    run_time check (grid.still && grid.splashes.is_empty()) else "over the water it stirs nothing";
+    bodies[0].center.y = 3.2;                       // its underside 0.3 m under
+    water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+    run_time check (!grid.still) else "pressed";
+    f32 under_crate = water::stir::height_at(grid, std::math::vec2<f64>::make(100.1, -40.1));
+    run_time check (under_crate > 0.1) else f"the water it took the place of is a heap under it ({under_crate})";
+    mut f32 volume = 0.0;
+    mut f32 white = 0.0;
+    for (usize index : 0..grid.height.length()) {
+        volume += grid.height[index] * 0.25 * 0.25;
+        white = white.max(grid.foam[index]);
+    }
+    // (a square meter 0.3 m under, of which 0.6 counts)
+    run_time check (std::math::abs(volume - 0.18) < 0.02) else f"as much as it took the place of ({volume} m³)";
+    std::image::rgba8 with_crate = water::stir::picture(grid);
+    usize crate_pixel = cast::truncate<usize>(cast::truncate<i64>((-40.1 - grid.corner.y) / 0.25)) * cast<usize>(water::stir::side) +
+        cast::truncate<usize>(cast::truncate<i64>((100.1 - grid.corner.x) / 0.25));
+    run_time check (with_crate.pixels[crate_pixel * 4] == 128) else "the heap under a body is not drawn";
+    run_time check (white > 0.3 && !grid.splashes.is_empty()) else "a hard hit whitens the water and throws some up";
+    run_time check (grid.splashes[0].velocity.y > 1.0) else "upwards";
+
+    // the wave spreads: nothing four meters away at first, something after two seconds
+    run_time check (water::stir::height_at(grid, std::math::vec2<f64>::make(104.0, -40.0)) == 0.0) else "not there yet";
+    mut f32 highest = 0.0;
+    for (u32 pass : 0..120) {
+        water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        water::stir::advance(mut grid, 1.0 / 60.0);
+        highest = highest.max(std::math::abs(water::stir::height_at(grid, std::math::vec2<f64>::make(104.0, -40.0))));
+    }
+    run_time check (highest > 0.002) else f"the wave reached four meters out ({highest})";
+
+    // the grid follows the camera, the water stays where it is
+    f32 there = water::stir::height_at(grid, std::math::vec2<f64>::make(101.1, -40.1));
+    water::stir::center_on(mut grid, std::math::vec2<f64>::make(109.0, -33.0), 3.0);
+    run_time check (water::stir::height_at(grid, std::math::vec2<f64>::make(101.1, -40.1)) == there) else "the same water after the grid moved";
+
+    // drawn: no height is 128, foam in alpha
+    std::image::rgba8 image = water::stir::picture(grid);
+    run_time check (image.width == water::stir::side && image.pixels.length() == cast<usize>(water::stir::side) * cast<usize>(water::stir::side) * 4) else "one pixel a cell";
+    run_time check (image.pixels[4 * (cast<usize>(water::stir::side) * 3 + 3)] == 128) else "still water is 128";
+
+    // left alone it comes to rest
+    bodies.clear();
+    for (u32 pass : 0..3600) {
+        water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 30.0);
+        water::stir::advance(mut grid, 1.0 / 30.0);
+    }
+    run_time check (grid.still) else "still again after two minutes";
+
+    // a body of pieces is filled between them: a bottom plate half a meter under the sea alone is under water (the
+    // sea closes over it), with a deck over it (the same owner) it is a hull
+    water::stir::solid bottom = water::stir::solid{ .kind = water::stir::solid_kind::box, .center = std::math::vec3<f64>::make(109.0, 2.5, -33.0),
+        .half = std::math::vec3::make(1.0, 0.025, 1.0), .owner = 1 };
+    mut water::stir::solid deck = bottom;
+    deck.center.y = 3.5;
+    bodies.push(bottom);
+    water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+    run_time check (grid.still) else "the sea closes over a plate under it";
+    bodies.push(deck);
+    water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+    f32 in_hull = water::stir::height_at(grid, std::math::vec2<f64>::make(109.1, -33.1));
+    run_time check (!grid.still && in_hull > 0.1) else f"plates of one body are a hull ({in_hull})";
+
+    // a hull driven along -z at 8 m/s for two and a half seconds: a wave beside its bow (it is faster than its waves:
+    // none is before it), a trough and white water behind it, and its waves run out to the sides
+    mut water::stir::layer sea = water::stir::make(0.25);
+    water::stir::center_on(mut sea, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    mut std::darray<water::stir::solid> boats = default;
+    boats.push(water::stir::solid{ .kind = water::stir::solid_kind::box, .center = std::math::vec3<f64>::make(0.0, 0.0, 12.0),
+        .half = std::math::vec3::make(1.0, 0.5, 3.0), .velocity = std::math::vec3::make(0.0, 0.0, -8.0) });
+    mut usize thrown = 0;
+    for (u32 pass : 0..150) {
+        boats[0].center.z -= 8.0 / 60.0;
+        boats[0].owner_center = boats[0].center;
+        water::stir::press(mut sea, boats.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        water::stir::advance(mut sea, 1.0 / 60.0);
+        thrown += sea.splashes.length();
+    }
+    f64 boat_z = boats[0].center.z;
+    mut f32 bow_wave = 0.0;
+    mut f32 trough = 0.0;
+    for (u32 step : 0..24) {
+        f64 along = cast<f64>(cast::round<f32>(step)) * 0.25;
+        bow_wave = bow_wave.max(water::stir::height_at(sea, std::math::vec2<f64>::make(1.4, boat_z - 3.0 + along)));
+        trough = trough.min(water::stir::height_at(sea, std::math::vec2<f64>::make(0.0, boat_z + 3.1 + along)));
+    }
+    run_time check (bow_wave > 0.02) else f"a wave beside the bow ({bow_wave})";
+    f32 before_bow = std::math::abs(water::stir::height_at(sea, std::math::vec2<f64>::make(0.0, boat_z - 6.0)));
+    run_time check (before_bow < 0.005) else f"none before it ({before_bow})";
+    run_time check (trough < -0.02) else f"a trough behind the stern ({trough})";
+    usize behind = cast::truncate<usize>(cast::truncate<i64>((boat_z + 6.0 - sea.corner.y) / 0.25)) * cast<usize>(water::stir::side) +
+        cast::truncate<usize>(cast::truncate<i64>((0.0 - sea.corner.x) / 0.25));
+    run_time check (sea.foam[behind] > 0.25) else f"white water behind it ({sea.foam[behind]})";
+    mut f32 beside = 0.0;
+    for (u32 step : 0..40)
+        beside = beside.max(std::math::abs(water::stir::height_at(sea, std::math::vec2<f64>::make(4.0, boat_z + 2.0 + cast<f64>(cast::round<f32>(step)) * 0.25))));
+    run_time check (beside > 0.02) else f"its waves run out to the sides ({beside})";
+    run_time check (thrown < 600) else f"driving is not a rain of spray ({thrown})";
+
+    // a propeller churns the water where it is
+    mut water::stir::layer harbour = water::stir::make(0.25);
+    water::stir::center_on(mut harbour, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
+    water::stir::churn(mut harbour, std::math::vec2<f64>::make(3.1, -2.1), 0.8, 1.0, 1.0 / 60.0);
+    usize at_propeller = cast::truncate<usize>(cast::truncate<i64>((-2.1 - harbour.corner.y) / 0.25)) * cast<usize>(water::stir::side) +
+        cast::truncate<usize>(cast::truncate<i64>((3.1 - harbour.corner.x) / 0.25));
+    run_time check (!harbour.still && harbour.foam[at_propeller] > 0.4) else f"churned water is white ({harbour.foam[at_propeller]})";
+    run_time check (harbour.foam[at_propeller + 8] == 0.0) else "only within its radius";
+    std::println(f"stirred water: pressed, spread, moved, drawn, at rest; a hull at 8 m/s: bow wave {bow_wave} m, trough {trough} m, {beside} m beside it, {thrown} splashes");
 }
 
 
@@ -399,6 +877,9 @@ i32 main() {
     surface();
     rings();
     material_values();
+    stirred_water();
+    floating_bodies();
+    walls_in_the_water();
     presets_and_look();
     volumes();
     breakers();
