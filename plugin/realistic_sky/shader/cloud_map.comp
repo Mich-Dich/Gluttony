@@ -1,0 +1,18 @@
+// Where the clouds are: r says at which cover of the sky a place gets its cloud (every value as often as the others, so a
+// share of r above 1 - cover is that share of the sky), g how high clouds grow there. Once
+
+const float MAP_MIDDLE = -0.026;         // the mean of what is spread, and how far it strays (measured)
+const float MAP_SPREAD = 0.217;
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    vec3 p = vec3((vec2(at) + 0.5) / vec2(imageSize(target)), 0.37);
+    float where = swells_of_swells(vec3(p.xy, 0.03), 9, 4, 3u) + 0.35 * (lumps_of_lumps(vec3(p.xy, 0.01), 16, 19u) - 0.45);
+    float spread = (where - MAP_MIDDLE) / MAP_SPREAD;
+    // (the share of a normal distribution under `spread`)
+    float evenly = 1.0 / (1.0 + exp(-1.702 * spread));
+    float grows = clamp(0.5 + 0.9 * swells_of_swells(vec3(p.xy, 0.61), 12, 2, 43u), 0.0, 1.0);
+    imageStore(target, at, vec4(evenly, grows, 0.0, 1.0));
+}

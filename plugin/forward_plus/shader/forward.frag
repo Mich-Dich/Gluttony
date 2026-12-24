@@ -60,21 +60,35 @@ vec3 water_caustics(frame_data f, vec3 p, float under, vec3 to_sun, float pixel)
         float bend = w.z * cos(dot(w.xy, at) + w.w) * kept;
         curved += bend * vec3(w.x * w.x, w.y * w.y, w.x * w.y);
     }
-    if (f.water_stirred.w > 0.5) {
-        // the stirred water: its slopes are in its texture, their change from one texel to the next is the curvature
-        vec2 uv = (at - f.water_stirred.xy) / f.water_stirred.z + 0.5;
-        float inside = 1.0 - smoothstep(0.42, 0.49, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
-        if (inside > 0.0) {
-            texture_slot stirred = texture_slot(f.water_stirred_image, f.water_stirred_sampling);
-            vec2 texel = 1.0 / texture_size(stirred);
-            float cell = f.water_stirred.z * texel.x;
-            vec2 east = sample_texture_level(stirred, uv + vec2(texel.x, 0.0), 0.0).gb;
-            vec2 west = sample_texture_level(stirred, uv - vec2(texel.x, 0.0), 0.0).gb;
-            vec2 south = sample_texture_level(stirred, uv + vec2(0.0, texel.y), 0.0).gb;
-            vec2 north = sample_texture_level(stirred, uv - vec2(0.0, texel.y), 0.0).gb;
-            float kept = inside * exp(-0.5 * smeared * smeared / (cell * cell));
-            curved -= kept * vec3(east.x - west.x, south.y - north.y, 0.5 * (south.x - north.x + east.y - west.y)) / cell;
+    // the stirred water: its slopes are in its rectangles' textures, their change from one texel to the next is the
+    // curvature. Where rectangles lie over each other the first (the finest) is the water, the next where that one
+    // gives way at its edge
+    float open = 1.0;
+    for (uint number = 0u; number < min(f.water_stirred_count, 4u) && open > 0.0; number++) {
+        vec4 square = f.water_stirred[number];
+        vec4 turn = f.water_stirred_turn[number];
+        // (as the rectangle lies: along its own x and z)
+        vec2 from = at - square.xy;
+        vec2 uv = vec2(dot(from, turn.xy), dot(from, vec2(-turn.y, turn.x))) / vec2(square.z, turn.z) + 0.5;
+        float inside = (1.0 - smoothstep(0.5 - square.w, 0.5 - square.w / 9.0, abs(uv.x - 0.5))) *
+            (1.0 - smoothstep(0.5 - turn.w, 0.5 - turn.w / 9.0, abs(uv.y - 0.5)));
+        if (inside <= 0.0) {
+            continue;
         }
+        texture_slot stirred = texture_slot(f.water_stirred_images[number], f.water_stirred_sampling);
+        vec2 texel = 1.0 / texture_size(stirred);
+        float cell = square.z * texel.x;
+        vec2 east = sample_texture_level(stirred, uv + vec2(texel.x, 0.0), 0.0).gb;
+        vec2 west = sample_texture_level(stirred, uv - vec2(texel.x, 0.0), 0.0).gb;
+        vec2 south = sample_texture_level(stirred, uv + vec2(0.0, texel.y), 0.0).gb;
+        vec2 north = sample_texture_level(stirred, uv - vec2(0.0, texel.y), 0.0).gb;
+        float kept = inside * open * exp(-0.5 * smeared * smeared / (cell * cell));
+        // (along the rectangle's own x and z, then along the world's)
+        vec3 bent = vec3(east.x - west.x, south.y - north.y, 0.5 * (south.x - north.x + east.y - west.y)) / cell;
+        curved -= kept * vec3(turn.x * turn.x * bent.x - 2.0 * turn.x * turn.y * bent.z + turn.y * turn.y * bent.y,
+            turn.y * turn.y * bent.x + 2.0 * turn.x * turn.y * bent.z + turn.x * turn.x * bent.y,
+            turn.x * turn.y * (bent.x - bent.y) + (turn.x * turn.x - turn.y * turn.y) * bent.z);
+        open *= 1.0 - inside;
     }
     // (red is bent a little less than blue: the bright lines have coloured edges)
     vec3 throws = thrown * vec3(0.97, 1.0, 1.035);
@@ -449,7 +463,7 @@ void main() {
         light l = f.lights.items[i];
         vec3 to_sun = -l.direction_kind.xyz;
         if (traced && (f.traced_flags & TRACED_SHADOWS) != 0u && float(i) == f.sun.z) {
-            vec3 arriving = l.color_intensity.rgb * traced_sun;
+            vec3 arriving = l.color_intensity.rgb * traced_sun * sun_through_shade(f, v_world);
             // under water where the traced caustics don't reach (or are off): this renderer's own pattern
             if (under > 0.0) {
                 vec2 off = abs(v_world.xz - f.camera_position.xz);
@@ -483,6 +497,9 @@ void main() {
         }
         if (lit > 0.0) {
             vec3 arriving = l.color_intensity.rgb * lit;
+            if (float(i) == f.sun.z) {
+                arriving *= sun_through_shade(f, v_world);
+            }
             if (under > 0.0) {
                 arriving *= exp(-f.water_absorption.rgb * down) * water_caustics(f, v_world, under, to_sun, pixel_across);
             }
@@ -541,6 +558,7 @@ void main() {
 #endif
         }
         if (!camera_under_water(f)) {
+            color = air_before(f, color, gl_FragCoord.xy, traced_distance);
             vec3 fog_rgb;
             float fogged = fog_amount(f, v_world - f.camera_position.xyz, fog_rgb);
             if (f.sky.y > 0.5) {

@@ -1,0 +1,50 @@
+
+import std;
+import engine::render::feature;
+import almanac;
+import weather;
+import sky;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The clouds of a renderer's sky (a part of the sky's render feature, src/feature): a layer between two heights filled with
+// noise as a map, the weather's cover and its kind of cloud say (shader/clouds.glsl), marched through on the GPU. Its passes:
+//
+//     once                the noise: the shape (128 texels a side), the edges' detail, the map of where clouds are
+//     every frame         a sixteenth of "sky:clouds", the clouds seen every way around: what the sky material adds to the
+//                         light all around, to reflections and, in a renderer that lays nothing over its picture, to the sky;
+//                         a sixteenth of the shade the clouds throw on the world (frame_builder::shade_sun)
+//     after the depth     a quarter of the texels of the clouds before the camera, at half the image's width and height or
+//                         less, then put together with what the frames before saw (frame_builder::lay_over)
+//
+// They drift with the prevailing wind at their height (sky::now::drift). Everything is anchored in the world, whose maps
+// repeat after 65 km
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // The clouds' maps repeat after so many meters (shader/clouds.glsl's CLOUD_MAP)
+    compile_time f64 cloud_map_size = 65536.0;
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The clouds of one renderer
+    class cloud_painter {
+
+        static sky::cloud_painter make();
+
+        // Main thread: takes what `n` says over; `eye` is the camera in the world
+        void extract(sky::now& n, std::math::vec3<f64> eye) mut;
+
+        // Whether there is a cloud to draw this frame (after extract)
+        bool shows();
+
+        // Render thread: the frame's passes, from the sky's tables of this frame. Publishes "sky:clouds"
+        void prepare(mut GLT::render::frame_builder& frame, GLT::render::feature_texture through, GLT::render::feature_texture seen,
+            GLT::render::feature_texture state, std::math::vec4 closed) mut;
+    }
+
+}

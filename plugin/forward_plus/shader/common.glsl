@@ -91,16 +91,25 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
                                 // they lift the surface above the level), how many water_ripples
     vec4 water_waves[16];       // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
     vec4 water_ripples[64];     // the same of the small waves that focus the light (the caustics), the longest first
-    vec4 water_stirred;         // the stirred water's square: its center relative to the camera (x, z), its side (m),
-                                // 1 when there is any
+    vec4 water_stirred[4];      // the stirred water's rectangles, the finest first (water_stirred_count of them): the
+                                // center relative to the camera (x, z), the side along its x (m), the share of that
+                                // side over which it gives way at its edge
+    vec4 water_stirred_turn[4]; // how each lies: its x along this of the world's x and z (1, 0: not turned), its side
+                                // along its z (m), the share of that side over which it gives way
+    uint water_stirred_images[4]; // each one's texture (how the water rises along x in green and along z in blue, 128
+                                // level, 127 more a slope of 1) in the bindless table
     traced_list traced;         // the path tracer's lighting of this frame's pixels (TRACED_* in traced_flags), then
                                 // with TRACED_REFLECTIONS one more each for the glass and water in front
     uint traced_flags;          // 0: none
     uint traced_width;          // its texels across (the image's pixels, or fewer: traced at a share of the resolution)
     float traced_reach;         // with traced caustics: how far from the camera (x or z, m) they reach
     uint traced_height;         // its texels down
-    uint water_stirred_image;   // the stirred water's texture (how it rises along x in green and along z in blue, 128 a
-    uint water_stirred_sampling; // level, 127 more a slope of 1) in the bindless table, and its sampler
+    uint water_stirred_count;   // how many squares of stirred water there are,
+    uint water_stirred_sampling; // and the sampler their textures are read with
+    vec4 air;                   // x: 1 when a render feature lays something over the picture, y: 1 when one shades the
+                                // first directional light, under z, not over w (m over the camera)
+    vec4 shade_across;          // where a point is in that shade's texture (it repeats): u, v
+    vec4 shade_down;
     wind_field wind;            // the world's wind (the contract's wind_at)
 };
 
@@ -357,6 +366,39 @@ float water_path(frame_data f, vec3 p) {
 #ifdef SKY_LIGHT_BOUND
 layout(set = 1, binding = 4) uniform samplerCube sky_blurred;
 layout(set = 1, binding = 5) uniform samplerCube sky_around;
+layout(set = 1, binding = 6) uniform sampler2D air_light;
+layout(set = 1, binding = 7) uniform sampler2D air_distance;
+layout(set = 1, binding = 8) uniform sampler2D sun_shade;
+
+// The share of the first directional light that a render feature's shade (clouds) lets through to `p` (camera relative)
+float sun_through_shade(frame_data f, vec3 p) {
+    if (f.air.y < 0.5) {
+        return 1.0;
+    }
+    float under = clamp((f.air.w - p.y) / max(f.air.w - f.air.z, 0.001), 0.0, 1.0);
+    vec2 at = fract(vec2(dot(f.shade_across.xyz, p) + f.shade_across.w, dot(f.shade_down.xyz, p) + f.shade_down.w));
+    return mix(1.0, textureLod(sun_shade, at, 0.0).r, under);
+}
+
+// `color`, `away` meters from the camera at the pixel `at` (gl_FragCoord.xy), with what a render feature lays over the picture
+// (clouds): all of what lies before it, a part when it is inside
+vec3 air_before(frame_data f, vec3 color, vec2 at, float away) {
+    if (f.air.x < 0.5) {
+        return color;
+    }
+    vec2 uv = at * f.screen.zw;
+    vec2 there = textureLod(air_distance, uv, 0.0).rg * 1000.0;
+    if (away <= there.x) {
+        return color;
+    }
+    vec4 air = textureLod(air_light, uv, 0.0);
+    float share = clamp((away - there.x) / max(2.0 * (there.y - there.x), 1.0), 0.0, 1.0);
+#ifdef MATERIAL_BLEND_ADDITIVE
+    return color * mix(1.0, air.a, share);
+#else
+    return color * mix(1.0, air.a, share) + air.rgb * share;
+#endif
+}
 #endif
 
 // The colour of deep water: as the ocean has it, for a clear day; under a sky material times the light there is over it

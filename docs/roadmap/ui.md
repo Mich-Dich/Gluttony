@@ -119,10 +119,9 @@ The numbers are the ones earlier notes use; the order worked in is the order of 
 
 **Open in U1** (also in `docs/todos.md`):
 
-- **Changing the world a renderer shows costs a hitch at Play and at Stop.** Forward+ keeps its GPU meshes per entity and makes all of them again when the shown session changes. The loading screen now covers that hitch; keeping the GPU's meshes by mesh, across sessions, would remove most of it.
 - **A renderer cannot report what it does on the render thread.** Edax does not let plugin code that runs on another thread touch the program's shared state (E4235), so `GLT::loading::pending` cannot be called from a renderer's `render()`. The long pass rule catches its work without a name. To name it ("compiling the shaders of boat.gmat"), the report has to travel in the frame's context instead.
 - Plugins do not report their own steps yet (terrain and shore bakes, regions streamed, acceleration structures).
-- In the editor the loading screen is drawn with the editor's frames, so it stands still while the main thread is busy. In a game and at the editor's start it has its own thread.
+- In the editor the loading screen is part of the editor's frame. A thread draws that frame again with the screen moving when a pass is late (`core/src/render/loading_painter`).
 - A game's world runs behind the loading screen during the renderer's first frames.
 
 ### U4 Widget editor (done, first version)

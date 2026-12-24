@@ -6,6 +6,8 @@ import engine::world::naming;
 import engine::world::space;
 import weather;
 
+@std::optimize{ .level = std::build::optimization::speed };
+
 
 
 namespace sky {
@@ -64,27 +66,22 @@ namespace sky {
     }
 
 
-    // The entity that shows falling things of `kind`; made or removed as it is `wanted`, at `eye`
-    private void keep_shown(mut std::ecs::world& world, u32 kind, bool wanted, std::math::vec3 eye) {
+    // The entity that shows falling things of `kind`, at `eye`: there as long as the world has a weather (`there`), so that
+    // the renderers make its material's shaders while the world loads and not with the first drop. Until something falls it
+    // has a single drop, afterwards it is hidden while nothing does
+    private void keep_shown(mut std::ecs::world& world, u32 kind, bool there, bool wanted, std::math::vec3 eye) {
 
         mut std::option<std::ecs::entity> found = std::none;
         world.each([mut &found, kind](std::ecs::entity e, sky::fall_shown& s) {
             if (s.kind == kind) { found = std::some(e); }
         });
-        match (found) {
-            std::some(e) => {
-                if (!wanted) {
-                    world.destroy(e);
-                    return;
-                }
-                world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::translation(eye);
-                // (a copied world has the entity without its mesh)
-                if (world.find<GLT::render::geometry>(e).is_none()) {
-                    world.add(e, GLT::render::geometry{ .data = sky::drops_mesh(sky::shown_counts[cast<usize>(kind)]) });
-                }
-            },
+        if (!there) {
+            if (found is std::some(e)) { world.destroy(e); }
+            return;
+        }
+        std::ecs::entity shown = match (found) {
+            std::some(e) => e,
             std::none => {
-                if (!wanted) { return; }
                 std::array<std::static_str, 4> names = ["Rain", "Snow", "Rain far off", "Rain splashes"];
                 world.spawn(
                     GLT::render::transform{ .world = std::math::mat4x3::translation(eye) },
@@ -92,14 +89,26 @@ namespace sky {
                     sky::fall_shown{ .kind = kind },
                     GLT::prefab::made_at_run_time{},
                     GLT::prefab::backdrop{},
-                    GLT::render::geometry{ .data = sky::drops_mesh(sky::shown_counts[cast<usize>(kind)]) },
+                    GLT::render::geometry{ .data = sky::drops_mesh(1) },
                     GLT::render::material{
                         .asset = std::string::from(if (kind == 3) { sky::splash_name } else { sky::falling_name }),
                         .overrides = std::darray<GLT::render::parameter_override>::from([
                             GLT::render::parameter_override{ .name = std::string::from("kind"), .value = GLT::render::parameter_value::number(cast::round<f32>(kind)) }])
-                    });
+                    })
             },
-        }
+        };
+        // (a copied world has the entity without its mesh)
+        usize corners = match (world.find<GLT::render::geometry>(shown)) {
+            std::some(g) => (*g.data).get_element_count(),
+            std::none => 0,
+        };
+        bool whole = corners > 4;
+        if (wanted && !whole) { world.add(shown, GLT::render::geometry{ .data = sky::drops_mesh(sky::shown_counts[cast<usize>(kind)]) }); }
+        else if (corners == 0) { world.add(shown, GLT::render::geometry{ .data = sky::drops_mesh(1) }); }
+        bool hide = whole && !wanted;
+        if (hide && !world.has<GLT::render::hidden>(shown)) { world.add(shown, GLT::render::hidden{}); }
+        if (!hide && world.has<GLT::render::hidden>(shown)) { world.remove<GLT::render::hidden>(shown); }
+        world.get_mut<GLT::render::transform>(shown).world = std::math::mat4x3::translation(eye);
     }
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -138,7 +147,7 @@ namespace sky {
     }
 
 
-    void show_fall(mut std::ecs::world& world, sky::falling& f) {
+    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there) {
 
         std::option<std::ecs::entity> camera = GLT::render::view_camera(mut world);
         std::math::vec3 eye = match (camera) {
@@ -149,10 +158,10 @@ namespace sky {
             std::none => std::math::vec3::zero(),
         };
         bool seen = camera.is_some();
-        sky::keep_shown(mut world, 0, seen && f.rain >= sky::least_fall, eye);
-        sky::keep_shown(mut world, 1, seen && f.snow >= sky::least_fall, eye);
-        sky::keep_shown(mut world, 2, seen && f.rain >= 1.0, eye);
-        sky::keep_shown(mut world, 3, seen && f.rain >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 0, there && seen, f.rain >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 1, there && seen, f.snow >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 2, there && seen, f.rain >= 1.0, eye);
+        sky::keep_shown(mut world, 3, there && seen, f.rain >= sky::least_fall, eye);
     }
 
 

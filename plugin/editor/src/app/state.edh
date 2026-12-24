@@ -1336,6 +1336,7 @@ namespace GLT::editor {
         f32                                         opacity = 0.0;                // 1 while a load runs, fading after it
         f32                                         seconds = 0.0;                // since the frame before
         f64                                         seen_at = 0.0;                // st.clock of the frame before
+        std::option<std::ui::rect>                  area = std::none;             // where this frame drew it (none: it didn't)
         bool                                        starting = true;              // the engine's start isn't over yet
         bool                                        playing = false;              // a play session's load runs
         u64                                         play_from = 0;                // the Scene image's frames when Play was pressed

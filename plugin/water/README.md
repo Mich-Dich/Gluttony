@@ -64,11 +64,63 @@ wall to it: its waves turn back from it and the sea whitens against it (next poi
 adds the one thing a collider cannot show: where the propeller is and how hard it works (`wash`), which churns the
 water behind it.
 
-- It is real water on a grid: a square of 64 m with cells of 25 cm, moved on by the wave equation every pass on the
-  CPU and drawn into a texture the material reads. It lies around the water the view's camera looks at
-  (`GLT::render::view_camera`, the camera that is drawn: with several active cameras the one with the lowest order,
-  as a steered boat's own), at most 20 m before that camera, so a camera that follows a boat has the boat in the
-  middle of it. The ocean under that point has it.
+- It is real water on a grid: a rectangle of it, moved on by the wave equation every pass on the CPU and drawn into a
+  texture the material reads.
+- **Where the grids are: `water::stir::area`** ("Stirred water area" in the Inspector) on any entity puts one
+  around that entity. Its values:
+
+  | Value | What it is |
+  |---|---|
+  | `size` | How long it is along the entity's x (m). 64 by default. |
+  | `cell` | The size of a cell of its grid (m), 0.25 by default. size / cell cells along it (32 to 1024). The smallest wave a grid carries is about two cells long. |
+  | `width` | How wide it is, along the entity's z (m). 0 (the default): as wide as it is long, a square. A boat's wake is long and narrow: 48 by 16 has a third of the cells of 48 by 48. |
+  | `levels` | 1 to 4. Each further level is a grid with the same number of cells whose cells are twice as large, so it reaches twice as far each way: detail at the entity, less of it further out. The levels are one water (below). 1 by default. |
+  | `turns` | On (the default): the grid lies along the entity, x along its x. Off: along the world's x and z, however the entity is turned. |
+
+  - **On a boat:** make a child entity of the boat and give it the component. As a plain child it goes with the
+    boat; moved back along the boat it lies behind it (little happens before a bow: a grid whose middle is behind
+    the boat has a longer wake for the same cells). `size` is along the child's x: Storm Keeper's ship drives along
+    its x, so there `size` is along the ship as the child is. For a boat that drives along its z, turn the child
+    a quarter about y.
+  - **It turns in steps.** A grid keeps the way it lies while its entity turns a little, and is laid anew along
+    the entity when that is more than 20 degrees off (`water::stir::turn_step`): its water is read over into the
+    new grid once (it stays where it is in the world; about 2 % of a wave's height is lost at each such step), the
+    bodies in it are taken as they are found (they push no water for it), and the walls are put up again. A
+    boat that turns hard does that 18 times a round. A square that never needs to lie along anything can have
+    `turns` off and is then never laid anew.
+  - **Levels are one water.** Under the fine grid the coarser one carries the same waves (every pass the fine one
+    hands its water down: a coarse cell becomes what the fine cells in it have together), and over its last cells
+    the fine one's water goes over into the coarser one's. So a wake that leaves the fine grid runs on in the
+    coarser one, and a wave that comes through the coarser one comes into the fine one; next to nothing comes back
+    from the fine grid's edge. What the coarser grid cannot carry (waves shorter than about two of its cells) ends
+    at the fine grid's edge. Only the last level's edge takes the waves away. Each level is one of the four grids
+    (below): an area with 3 levels uses three.
+  - **From a graph:** give the child **Ignore parent** (location) too, and it stays where a graph puts it
+    (*Find child with* "Stirred water area", *Get Stirred water area* for its cell size, *Get global location* of
+    the boat, a *Formula* such as `round($a / ($b * 8)) * ($b * 8)`, *Set global location*). Storm Keeper's
+    `player/player.gscript` does that every pass, with two parameters: `water_step` (the cells of a step) and
+    `water_behind` (how far behind the ship's middle the grid's middle is).
+  - **On cells, always:** a grid lies on whole cells counted from the world's origin (along the way it lies),
+    wherever its entity is (the entity's place is rounded to the cell). Moving a grid moves what is in it by whole
+    cells and works nothing out anew: a grid that follows a hull cell by cell has, to the last digit, the water of
+    one that stays (`test/water_test.ed` checks it). So a graph does not have to round for the water's sake; it
+    rounds to choose how often the grid moves. A step for an area with levels: a multiple of the last level's
+    cells (4 cells of the first with 3 levels) moves every level by whole cells at once.
+  - **Several areas, also over each other:** every body stirs each grid it is in. Where grids overlap, the
+    one with the smallest cells is the water (the surface, the foam, what floats on it, the light under water), and
+    over its last cells it gives way to the next one under it. Grids of different areas are one water, as an
+    area's levels are, when they lie the same way and the larger cells are a whole number of the smaller ones
+    (two areas with `turns` off, cells of 0.25 and 0.5 m); otherwise each has its own waves. Spray is thrown by
+    the finest grid at each place only.
+  - **At most four** grids are simulated (the material has four places for them: `stirred`, `stirred_b`,
+    `stirred_c`, `stirred_d`): with more (every level counts), the four with the smallest cells, and the log
+    says so once.
+  - **While no entity has one**, the ocean lays one itself (a square of 64 m, cells of 25 cm, along the world's x
+    and z) around the water the view's camera looks at (`GLT::render::view_camera`, the camera that is drawn: with
+    several active cameras the one with the lowest order, as a steered boat's own), at most 20 m before that
+    camera, in steps of 2 m. That one moves whenever the view turns, and a boat at its edge loses its wake: give
+    the boat its own.
+  - A grid belongs to the ocean its middle is in (and that ocean's `stirred` has to be on).
 - **Which colliders move the water:** boxes, spheres, capsules, cylinders, a hull around the entity's geometry, and
   compound colliders with their boxes and convex hulls (a procedural mesh's collider nodes: plates, or a hull cut
   into convex pieces as Storm Keeper's boats have). The pieces of one body are one shape, filled from its lowest
@@ -108,13 +160,29 @@ water behind it.
   drives into it, pushes it out of its way instead of letting it through. Without a physics plugin the spray flies
   as before.
 - It needs no physics plugin: how fast a body moves is taken from where its collider was a pass ago.
-- What it costs: nothing while nothing moves in the water. With something in it, about 1.7 ms a pass in a debug
-  build on the cloud's slow core (0.1 ms the bodies, with a boat of 400 plates; 0.9 ms the waves; 0.7 ms the
-  texture's pixels); not measured on a real machine yet. The walls are put up when the grid moves on (every 2 m of
-  the point it lies around) and when what stands in it changes, not every pass: on the same core 0.6 ms for ground
-  under all of the grid, 1.8 ms for a mesh of 100,000 triangles that lies in it (0.7 ms when it reaches into the
-  grid's surroundings only), 0.2 ms for the shore. The sea is looked at at 64 cells of the shore a pass.
-- **Not yet:** it ends 32 m from the point it lies around (so about 50 m before the camera and 12 m behind it), and
+- What it costs: nothing while nothing moves in the water. With a boat driving in it, in a release build on the
+  cloud's core (`test/water_test.ed` says it for the machine it runs on: `edaxc test --mode=release`), a pass and
+  the texture's pixels:
+
+  | Grids | Cells | A pass | Its pixels |
+  |---|---|---|---|
+  | one square of 64 m, cells of 0.25 m (the default) | 65,536 | 0.20 ms | 0.33 ms |
+  | one rectangle of 128 m by 64 m, cells of 0.25 m | 131,072 | 0.35 ms | 0.67 ms |
+  | three levels that reach as far: 32 m by 16 m at 0.25 m, 64 m by 32 m, 128 m by 64 m | 24,576 | 0.21 ms | 0.12 ms |
+
+  The square took 1.6 ms and 0.9 ms before: water that calms down halves again and again, and its numbers became
+  too small for the processor's fast arithmetic (a pass over such numbers takes several times as long); now a
+  height under a billionth of a millimeter is none. The loops go row by row (the compiler makes them work on
+  several cells at once), and whether a grid has become still is looked at every eighth pass. Not measured on a
+  real machine yet, and not in a session (there the bodies and the walls come on top: about 0.05 ms for a ship).
+  What stands in a grid is looked up for 8 to 16 cells more than the grid on every side, so its
+  walls are put up from that again while the grid moves, and looked up anew only when the grid
+  has moved 8 cells or more, is laid anew, or what stands in it changes: in a debug build 0.6 ms for ground
+  under all of a grid of 256 by 256 cells, 1.8 ms for a mesh of 100,000 triangles that lies in it (0.7 ms when it
+  reaches into the grid's surroundings only). The sea is looked at at 64 cells of the shore a pass. A body's rim
+  costs more than its inside (ten points a cell there).
+- **Not yet:** the last grid ends at its edge (waves that leave it are gone, and what comes into it is still water:
+  give an area more `levels` to move that edge away), and
   one speed carries all its waves (2.6 m/s: a wake's angle goes by the boat's speed alone). A wall stands where
   the still water level is. The sea's own waves run on over land (below); the stirred water does not follow them
   there: a boat's wake stops at the still waterline, and the sea's wash against a wall (the pile of water, the
@@ -159,9 +227,12 @@ square, and the sea's own waves follow it everywhere, also far from the camera:
   in the harbour lies calmer than one outside.
 - **Baked, not simulated:** the map is the land's alone. It is made when what stands in the ocean changes (half a
   second after the last change, so a terrain that is still being made or something dragged in the editor does not
-  bake every pass) and never while a game runs with a terrain that stays. Only an ocean's first shore is baked in the
-  pass; every later one, as when a region comes or goes, on the engine's workers (`water: bake shore` in a trace, about
-  0.6 s for 1024 cells a side), and the ocean keeps the shore it has until the new one is there. The sea's part changes freely: when the
+  bake every pass) and never while a game runs with a terrain that stays. It is always baked on the engine's workers
+  (`water: bake shore` in a trace, about 0.6 s for 1024 cells a side), and the ocean keeps the shore it has until the new
+  one is there. The plugin keeps the last three shores (`known_shore`): a play session, a copy of the edited world, has
+  the same things in its sea and starts with that shore; an ocean without any shows the newest of its square until its
+  own is ready. The first of all is waited for by the loading screen when what stands there comes during a load. The time
+  that has to pass is real time, so the edited world's shore follows its terrain too. The sea's part changes freely: when the
   wind or the swell turns or grows, only what the map means for the new sea is worked out (some milliseconds).
 - The map has cells of 2 m for an ocean up to 2048 m across (1024 cells a side at most: a bigger ocean has bigger
   cells). What is thinner than a cell is still found if it is a box, a hull or another solid; a wall made of
@@ -265,17 +336,29 @@ waves following between its arms, the dip and the foam of the churned water behi
 from the patches the wash: ragged white water that heaves. Its height moves the mesh where the cells are under two
 meters; its foam and its slopes are per pixel.
 
-**The stirred water** (`src/stir`, `stirred_at()` in the material): a grid of 256 × 256 heights, 25 cm apart, that
-follows the point the view looks at (above) in steps of eight cells (the water in it stays where it is in the world).
-Each pass:
+**The stirred water** (`src/stir`, `stirred_at()` in the material): grids of heights (`water::stir::layer`:
+`columns` × `rows` of them `cell` apart; 256 × 256, 25 cm apart, unless an area says otherwise), each placed by its
+entity (or around the point the view looks at). A grid has a frame (`lies`: the world turned about y) and lies on
+whole cells counted from the world's origin in that frame: `center_on` moves what is in a grid by whole cells, so the
+water stays where it is in the world; `turn_to` lays it anew in another frame, its heights, speeds and foam read over
+between the old cells (a Catmull-Rom spline, which keeps short waves' heights). Everything a grid is given is as it
+is in the world (bodies, what stands, the propellers) and counted into its frame where the function starts; what it
+gives back (splashes, `height_at`) is in the world again. The plugin keeps the grids finest first
+(`water::stirred`): that is the order the material's places, a floating body (`height_over`) and the renderer's
+caustics (`water_volume::stirred`) read them in. An area with levels is that many grids (`cell_of`: each level's
+cells twice as large). Each pass the grids go from the coarsest to the finest (steps 1 to 6 for each, then `follow`
+when a coarser grid lies the same way on the same cells: `cells_in_one`), then the finer ones hand down
+(`hand_down`), then each is drawn (7):
 
 1. The plugin makes the bodies (`water::stir::solid`) from the session's colliders: a shape per collider, made once
    and kept until the collider changes (a compound's convex hulls with their faces, `water::stir::faces_of`), placed
    where the entity is now, with its speed (from where it was a pass ago) and the sea's own surface under it
    (`water::sample`; under a body of many pieces every two meters). What stands still is kept apart, with a key of
    what stands where.
-2. The walls, only when the grid moved or that key is another: `clear_standing`, then everything that stands is
-   added (`stand_solids` for pieces, as `press` takes them; `stand_ground` for a height field, solid all the way
+2. The walls. What stands is rastered for 8 to 16 cells more than the grid on every side (on the cells every 8, so
+   the grid moves 8 cells at least before it leaves that raster), only when the grid left it or that key is another;
+   while the grid moves inside it, `wall_up` alone puts the walls up again from it. Rastering: everything that
+   stands is added (`stand_solids` for pieces, as `press` takes them; `stand_ground` for a height field, solid all the way
    down; `stand_triangles` for meshes), and `wall_up` makes a wall of every cell whose still water surface is inside
    one of them and lists the shore: the cells of water next to a wall, each with the way its wall is (from the walls
    two cells around, so a shore that runs askew has no steps). Triangles are counted over each cell's middle: those
@@ -286,7 +369,13 @@ Each pass:
    it first stands in the grid and kept.
 3. `press`: over every cell a body is over, how far the body's underside is under the sea (of all of a body's pieces:
    the lowest underside and the highest top, so plates are a hull; what is wholly under water is closed over by the
-   sea). Where a body went further under since the last pass, the water it took the place of is added to the grid;
+   sea). At the body's rim (a cell whose middle is under it while a neighbour's is not, or the other way round) the
+   cell counts by the share of it the body is over, looked up at ten points in the cell (each in a column, a row and
+   two diagonals of its own, so a straight edge passes them one at a time). Counted whole, a cell is under a
+   moving hull from one pass to the next all at once: the hull's water came in pulses (none in one pass, a column of
+   cells in the next; from 17 % to 94 % uneven, by its heading) and its waves jittered as they left it. By parts it
+   comes evenly (3 % to 11 %), as much as before, and the wake as the hull sees it changes two to three times less
+   from pass to pass. Where a body went further under since the last pass, the water it took the place of is added to the grid;
    where it came out, the water is taken away. That is all a wave needs: the heap runs off to all sides. Where a body
    met the water faster than the ocean's `splash_from` (1.8 m/s; all of its speed up and down, a quarter of its speed along the water: a bow
    cuts, an underside slams) the water turns white and some of it is thrown up (`splashes`: each starts at the
@@ -303,13 +392,26 @@ Each pass:
    which runs back as small waves; over 0.7 m/s some of it is thrown up the wall and back. Each look stands for the
    time until that cell's turn comes again, so a long shore gets as much as a short one.
 6. `advance`: the wave equation moves the heights on (2.6 m/s, in steps short enough to stay stable), the waves lose
-   35 % of their speed per second, foam 22 %, and the last cells before the edge take waves away instead of
-   throwing them back. A wall takes no water and counts as being as high as the water before it, so nothing flows
-   into it and the wave turns back. A grid in which nothing moves is skipped altogether.
-7. `picture`: the grid as a texture (height, slope along x and z, foam), written with the material library's
+   35 % of their speed per second, foam 22 %, and the last cells before the edge (`layer.edge_cells`: an eighth of
+   the grid's narrower side, 4 to 16) take waves away instead of throwing them back, unless the grid follows a
+   coarser one (`calm_edge`). A wall takes no water and counts as being as high as the water before it, so nothing
+   flows into it and the wave turns back. A grid in which nothing moves is skipped altogether (looked at every
+   eighth pass). A height, a speed or a share of foam under 10^-12 is set to 0: left alone, calming water becomes
+   numbers too small for the processor's fast arithmetic, and a pass over those took five times as long.
+   `follow` and `hand_down` (grids that are one water): over a finer grid's last cells its heights, speeds and
+   foam become the coarser grid's there, read between that one's four cells around, all of it at the very edge and
+   none where the edge ends (the square of the way there); then each cell of the coarser grid that lies wholly
+   inside the finer one's edge becomes the mean of the finer cells in it. The coarser grid is moved on before the
+   finer one, so the finer one's edge has this pass's water to follow.
+7. `picture`: the grid as a texture (height, slope along the grid's x and z, foam), written with the material library's
    `write_texture` (a live texture: the same GPU image gets new pixels). The material moves the mesh by the height
    where the cells are small enough, tilts the surface per pixel by the slopes and draws the foam with the wake's.
-   The heap under a body itself is not drawn, so the water does not come up through a hull.
+   The heap under a body itself is not drawn, so the water does not come up through a hull. For each place the
+   material gets where the rectangle is (`stirred_area`: its middle and its side along its x), how it lies
+   (`stirred_turn`: its x in the world, its side along its z, the share of that side over which it gives way) and
+   its texture; it looks a point up in the rectangle's own frame and turns the slopes it reads back into the world.
+   Forward+ gets the same for the light under water (`GLT::render::stirred_square`: `center`, `size`, `along`,
+   `edge`; `water_stirred` and `water_stirred_turn` in its frame data).
 
 The splashes become particles of the spray entity. The drawn wake of `water::wake` (above) gives way inside the grid
 when its boat is one of the bodies.
@@ -468,7 +570,7 @@ Its modules are exported as `water`: game code that makes oceans imports them (`
 | `src/shore.edh/.ed` | The ocean's shore: the map of what the land does to the sea (`bake`: depth, distance to land, shelter from eight ways, the waves' lag for eight ways and two lengths, the land that throws waves back), what that means for a sea (`calm_of`: the shares, the lag and its slope, the depth, the walls), the material's shore texture (`picture`) |
 | `src/clipmap.edh/.ed` | The rings' mesh, and the shader's choice of cells on the CPU (for the test) |
 | `shader/water.material` | The material: `vertex()` places the rings and moves them (waves, breakers, wake, stirred water), `surface()` shades |
-| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), the shore map (an island's shelter from every way and how it fills in, a beach's depth, the shares for a swell and a wind from different ways, the surface behind the island on the plugin's and on core's side, the texture), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
+| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture; areas: several grids and the material's places, a hull that pushes evenly, a graph that places a grid, rectangles and grids that lie turned, a grid laid anew, levels as one water, three levels with a turning boat for two minutes, and what a pass costs), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), the shore map (an island's shelter from every way and how it fills in, a beach's depth, the shares for a swell and a wind from different ways, the surface behind the island on the plugin's and on core's side, the texture), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
 
 In the engine: `core/src/render/water.edh` (the volumes, `water_height`, and the breakers' life: `breaker_at`,
 `breaker_lean`), and in forward_plus `shader/common.glsl`
@@ -487,7 +589,13 @@ run along -z past the origin (a boat that has gone at `speed` for six seconds, i
 and a hull drives in a circle at that speed in m/s (both are kinematic colliders the demo moves, so it needs no
 physics plugin; view 6 looks at them), around a quay (a box), a rock (a mesh collider) and a sandbank (a height
 field) that stand in the water: `GLT_WATER_DEMO=1 GLT_WATER_DEMO_VIEW=6 GLT_WATER_DEMO_STIR=7`, from above with
-`GLT_WATER_DEMO_EYE="5 16 2" GLT_WATER_DEMO_TARGET="4 0 -14"`. `GLT_WATER_DEMO_SLOW=<share>` lets the session's time
+`GLT_WATER_DEMO_EYE="5 16 2" GLT_WATER_DEMO_TARGET="4 0 -14"`. `GLT_WATER_DEMO_AREAS="size cell behind ..."` gives
+it areas of stirred water of its own in place of the one around the view: for every three numbers an entity with a
+Stirred water area of that size and cell size (m), kept that many meters behind the hull and turned as it heads
+(`"24 0.125 0 96 0.5 12"`: a fine square at the hull in a coarse one behind it).
+`GLT_WATER_DEMO_AREA_SHAPE="width levels"` gives each of them that width and that many levels (`"12 3"` with
+`GLT_WATER_DEMO_AREAS="24 0.25 6"`: a rectangle of 24 m by 12 m behind the hull, and two more levels out to 96 m by
+48 m; from above with `GLT_WATER_DEMO_EYE="2 40 -17.8" GLT_WATER_DEMO_TARGET="2 0 -18"`). `GLT_WATER_DEMO_SLOW=<share>` lets the session's time
 run that much slower (0.04: a second takes 25), so a machine that needs half a second for a frame still takes small
 steps: the crate's splash frame by frame with `GLT_WATER_DEMO_STIR=7 GLT_WATER_DEMO_SLOW=0.04
 GLT_WATER_DEMO_EYE="11 2.6 -3.5" GLT_WATER_DEMO_TARGET="5 0.9 -9"`. `GLT_WATER_DEMO_SHORE=1` puts an island with a flat

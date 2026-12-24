@@ -62,6 +62,8 @@ const uint INSTANCE_REFRACTS = 256u;    // its material may let light through (t
 const uint MASK_REFRACTS = 2u;          // the structures' instance mask of what may let light through (only this bit; the
                                         // others have every other bit, but for the next)
 const uint MASK_BLENDED = 4u;           // and of what is blended over the image (translucent, additive, particles; only this bit)
+const uint MASK_LOOKED_UP = 0x7fu;      // what a ray that asks for the surface it meets sees: all but the instances whose material isn't in the
+                                        // pipeline yet, which only throw shadows (bit 0x80 alone)
 const uint HIT_BACK_FACE = 512u;        // payload only: the ray hit the mesh's back (it leaves the inside)
 
 // Each triangle's light of an emitting part: rgb what it sends out, a 1 where the lights sample it
@@ -232,6 +234,9 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 caustics_area;         // the caustics map: its corner (x, z) relative to the camera, its side, the water's level
     vec4 previous_caustics_area;    // last frame's map, the same way (relative to this frame's camera)
     vec4 caustics_rays;         // the sun's rays: their square's corner (x, z), its side, the rays a cell gets on flat water
+    vec4 shade_across;          // where a point is in the texture of a render feature's shade on the sun (it repeats): u, v
+    vec4 shade_down;
+    vec4 shade;                 // y: 1 when there is one, under z, not over w (m over the camera)
     caustic_map caustics;       // this frame's: every cell's rays landed, then the sum of their heights (1/64 m)
     caustic_map previous_caustics;
     uint caustics_size;         // cells along a side (0: no map)

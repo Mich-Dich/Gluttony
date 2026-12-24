@@ -21,9 +21,9 @@ import feature;
 // The realistic sky as pictures, offscreen on a real device without a window (lavapipe in CI): one world with a sky
 // through Forward+ and through the path tracer, at noon, in the evening, at night and in the rain. Both have to agree on the sky's
 // colours at the zenith and at the horizon and on the light on a grey ball; noon has to be blue, sunset red towards the sun, the night
-// dark. Built where both renderers are beside the plugin. Without ray tracing it compares nothing and checks Forward+
+// dark, fair weather has white clouds whose edges hold still, and a covered sky no sun. Built where both renderers are beside the plugin. Without ray tracing it compares nothing and checks Forward+
 // alone. GLT_SKY_PNG=<prefix> saves the images, GLT_SKY_PNG_SIZE=<width> their width, GLT_SKY_PNG_ONLY=<name>
-// draws one view of the day alone
+// draws one view of the day alone and nothing else, GLT_SKY_PNG_FORWARD=1 leaves the path tracer out
 
 namespace vk = std::graphics::vulkan;
 
@@ -84,6 +84,14 @@ std::math::vec3 patch(std::image::rgba8& image, f32 x, f32 y, u32 side) {
 }
 
 
+// How bright a pixel is, as shown (0 to 255)
+f32 brightness_at(std::image::rgba8& image, u32 x, u32 y) {
+
+    u32 p = image.pixel(x, y);
+    return (cast<f32>(cast::truncate<u8>(p)) + cast<f32>(cast::truncate<u8>(p >> 8)) + cast<f32>(cast::truncate<u8>(p >> 16))) / 3.0;
+}
+
+
 // `count` frames of `world` through `renderer`, the last image read back (and saved as <prefix>.<name>.png). Without a name the
 // world's changes stay new for the renderer after it
 template<type R>
@@ -140,6 +148,7 @@ struct view_of_day {
     bool                                            compared = false;       // also when no images are saved
     u32                                             date = 80;
     bool                                            strange = false;        // another planet and star
+    f32                                             height = 2.0;           // m over the ground
 }
 
 
@@ -179,7 +188,7 @@ std::exit_code main() {
     GLT::wind::register_wind(mut world);
     sky::register_sky(mut world);
     // a plain, a ball and a row of blocks up to eight kilometers away, a camera at a man's height
-    std::math::vec3 eye_at = std::math::vec3::make(0.0, 2.0, 0.0);
+    mut std::math::vec3 eye_at = std::math::vec3::make(0.0, 2.0, 0.0);
     std::ecs::entity eye = world.spawn(GLT::render::camera{ .far = 20000.0 }, GLT::render::transform{},
         GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
             .bloom = 0.0, .ambient_occlusion = 0.0, .tonemapper = GLT::render::tonemapper::neutral });
@@ -203,7 +212,7 @@ std::exit_code main() {
     std::shared_ptr<GLT::api::offscreen_target> traced_target = GLT::api::offscreen_target::make(gpu.clone(), size);
     mut forward_plus::scene_renderer raster = forward_plus::scene_renderer{};
     raster.attach(GLT::api::attach_context{ .window = std::windowing::native_handle{}, .framebuffer = size, .offscreen = std::some(raster_target.clone()) }).expect("forward+");
-    bool traces = gpu.info().ray_tracing;
+    bool traces = gpu.info().ray_tracing && std::env::variable("GLT_SKY_PNG_FORWARD").is_none();
     mut path_tracer::tracer traced = path_tracer::tracer::make();
     if (traces) {
         traced.attach(GLT::api::attach_context{ .window = std::windowing::native_handle{}, .framebuffer = size, .offscreen = std::some(traced_target.clone()) }).expect("the path tracer");
@@ -214,7 +223,17 @@ std::exit_code main() {
     std::math::vec3 west = std::math::vec3::make(-1.0, 0.12, 0.0);
     std::math::vec3 east = std::math::vec3::make(1.0, 0.12, 0.0);
     std::math::vec3 south = std::math::vec3::make(0.0, 0.12, 1.0);
-    std::array<view_of_day, 13> views = [
+    std::array<view_of_day, 23> views = [
+        view_of_day{ .name = "fair", .time = 13.0, .weather = sky::weather_preset::fair, .towards = std::math::vec3::make(1.0, 0.3, -0.3), .compared = true },
+        view_of_day{ .name = "fair_sun", .time = 16.0, .weather = sky::weather_preset::fair, .towards = std::math::vec3::make(-1.0, 0.45, 0.35) },
+        view_of_day{ .name = "fair_up", .time = 13.0, .weather = sky::weather_preset::fair, .towards = std::math::vec3::make(0.3, 1.0, -0.2) },
+        view_of_day{ .name = "fair_sunset", .time = 17.6, .weather = sky::weather_preset::fair, .towards = std::math::vec3::make(-1.0, 0.25, 0.1), .exposure = 1.0 },
+        view_of_day{ .name = "cloudy", .time = 13.0, .weather = sky::weather_preset::cloudy, .towards = std::math::vec3::make(1.0, 0.3, -0.3) },
+        view_of_day{ .name = "overcast", .time = 13.0, .weather = sky::weather_preset::overcast, .towards = std::math::vec3::make(1.0, 0.3, -0.3), .exposure = 1.0, .compared = true },
+        view_of_day{ .name = "over_clouds", .time = 13.0, .weather = sky::weather_preset::fair, .towards = std::math::vec3::make(1.0, -0.1, -0.3), .height = 3200.0 },
+        view_of_day{ .name = "in_clouds", .time = 13.0, .weather = sky::weather_preset::cloudy, .towards = std::math::vec3::make(1.0, 0.0, -0.3), .height = 1500.0 },
+        view_of_day{ .name = "fair_night", .time = 23.0, .weather = sky::weather_preset::fair, .towards = south, .exposure = 7.0 },
+        view_of_day{ .name = "storm_wide", .time = 15.0, .weather = sky::weather_preset::storm, .towards = std::math::vec3::make(1.0, 0.4, -0.3), .exposure = 2.0 },
         view_of_day{ .name = "noon", .time = 12.0, .towards = east, .compared = true },
         view_of_day{ .name = "noon_up", .time = 12.0, .towards = std::math::vec3::make(0.3, 1.0, -0.2) },
         view_of_day{ .name = "afternoon_sun", .time = 16.0, .towards = std::math::vec3::make(-1.0, 0.3, 0.35) },
@@ -236,7 +255,7 @@ std::exit_code main() {
         if (std::env::variable("GLT_SKY_PNG_ONLY") is std::some(only)) { if (v.name != only.as_str()) { continue; } }
         world.get_mut<sky::day>(root).time = v.time;
         // (the spring full moon is up at 23: the year began a day after a new moon)
-        world.get_mut<sky::day>(root).moon_age = if (v.name == "night") { 24.5 } else { 1.0 };
+        world.get_mut<sky::day>(root).moon_age = if (v.name == "night" || v.name == "fair_night") { 24.5 } else { 1.0 };
         {
             mut sky::day& d = world.get_mut<sky::day>(root);
             sky::day earth = sky::day{};
@@ -253,12 +272,13 @@ std::exit_code main() {
         sky::update(mut world, 1.0, false, false);
         sky::update(mut world, 1.0, false, false);
         std::math::vec3 ahead = std::math::normalize(v.towards);
+        eye_at.y = v.height;
         std::math::vec3 beside = std::math::normalize(std::math::cross(ahead, std::math::vec3::unit_y()));
         world.get_mut<GLT::render::transform>(eye) = looking(eye_at, eye_at + ahead);
         world.get_mut<GLT::render::transform>(ball).world = std::math::mat4x3::translation(eye_at + ahead * 6.0 + beside * 2.6 - std::math::vec3::make(0.0, 0.9, 0.0));
         world.get_mut<GLT::render::post_process>(eye).manual_ev = v.exposure;
         if (traces) { frames_of(gpu, mut traced, mut world, mut services, traced_target, size, mut traced_frame, 1, ""); }
-        std::image::rgba8 first = frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, 3, std::format(f"{v.name}.forward").as_str());
+        std::image::rgba8 first = frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, if (saves) { 20 } else { 3 }, std::format(f"{v.name}.forward").as_str());
         std::math::vec3 high = patch(first, 0.4, 0.05, 6);
         std::math::vec3 low = patch(first, 0.4, 0.55, 4);
         std::println(f"{v.name}: high {high.x:.0} {high.y:.0} {high.z:.0}, low {low.x:.0} {low.y:.0} {low.z:.0}");
@@ -268,6 +288,28 @@ std::exit_code main() {
             run_time check (low.x > low.z * 1.5) else "an orange star's sky has little blue";
             run_time check (near_size(world.resource<sky::now>().heavens.sun_size, 5.32)) else "ten times as wide as our sun";
         }
+        // clouds: white in a blue sky, and a covered sky's shade on the world (its ball has no lit side)
+        f32 side = std::math::length(patch(first, 0.785, 0.6, 2) - patch(first, 0.65, 0.6, 2));
+        if (v.name == "fair") {
+            std::math::vec3 open = patch(first, 0.1, 0.1, 4);
+            run_time check ((high.x - high.z).abs() < 20.0 && high.x > 110.0 && open.z > open.x * 1.8) else f"a white cloud ({high.x:.0} {high.z:.0}) in a blue sky ({open.x:.0} {open.z:.0})";
+            run_time check (side > 60.0) else f"sunlight beside its shade ({side:.0})";
+            // the clouds' edges hold still: the pixels of the sky that jump from one frame to the next and back, on average
+            frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, 60, "");
+            mut std::array<std::image::rgba8, 3> shown = [default, default, default];
+            for (usize i : 0..3) { shown[i] = frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, 1, ""); }
+            mut f32 jumps = 0.0;
+            for (u32 y : 0..size.height / 2) {
+                for (u32 x : 0..size.width) {
+                    f32 before = brightness_at(shown[0], x, y);
+                    f32 now = brightness_at(shown[1], x, y);
+                    jumps += (before - 2.0 * now + brightness_at(shown[2], x, y)).abs() / cast::round<f32>(size.width * size.height);
+                }
+            }
+            std::println(f"  edges of clouds: {jumps:.4}");
+            run_time check (jumps < 0.1) else f"the edges of clouds flicker ({jumps:.4})";
+        }
+        if (v.name == "overcast") { run_time check (side < 45.0) else f"no sun under a covered sky ({side:.0})"; }
         if (v.name == "rain") { run_time check ((high.x - high.z).abs() < 12.0) else "rain is gray"; }
         if (!traces) { continue; }
         traced.restart_history();   // (another moment: nothing of the last one's image stays)
@@ -276,7 +318,8 @@ std::exit_code main() {
         std::math::vec3 low_traced = patch(second, 0.4, 0.55, 4);
         std::println(f"{v.name}, traced: high {high_traced.x:.0} {high_traced.y:.0} {high_traced.z:.0}, low {low_traced.x:.0} {low_traced.y:.0} {low_traced.z:.0}");
         if (v.compared) {
-            run_time check (std::math::length(high - high_traced) < 12.0) else f"{v.name}: both renderers have the same sky up high";
+            // (under a covered sky the two renderers' fog has the light of slightly different tables)
+            run_time check (std::math::length(high - high_traced) < (if (v.weather == sky::weather_preset::overcast) { 24.0 } else { 12.0 })) else f"{v.name}: both renderers have the same sky up high";
             run_time check (std::math::length(low - low_traced) < 45.0) else f"{v.name}: and near the horizon";
             // the ball in the sky's light: its middle (the path tracer's has noise)
             std::math::vec3 ball_raster = patch(first, 0.7, 0.6, width / 20);
@@ -285,6 +328,7 @@ std::exit_code main() {
             run_time check (std::math::length(ball_raster - ball_traced) < 40.0) else f"{v.name}: and as much light on the ball";
         }
     }
+    if (std::env::variable("GLT_SKY_PNG_ONLY").is_some()) { return std::exit_code::success; }
     // a slab on the ground's cover: a floor that is green where the rain gets to and red where it doesn't (cover.glsl's rain_reach), seen
     // from above, under a slab four meters up, in upright rain and in a wind that blows it sideways
     services.materials.add_material("test:reached", GLT::render::parse_material(std::format(f"{reached_head}{std::embed_text("../shader/state.glsl")}{std::embed_text("../shader/cover.glsl")}{reached_code}").as_str()).expect("the test's material"));

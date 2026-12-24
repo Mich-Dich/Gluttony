@@ -1,6 +1,7 @@
 
 # Planned plugins
-- realistic sky: begun 2026-12-23 (`plugin/realistic_sky`: time, weather, the atmosphere); clouds, rain and snow are left
+- realistic sky: begun 2026-12-23 (`plugin/realistic_sky`: time, weather, the atmosphere, rain and snow, clouds); weather that
+  moves, wet surfaces and thunderstorms are left
   (`docs/roadmap/realistic_sky.md`)
 - Space background
 - ballistics (bullet tragectory, penetration, receshe, ...)
@@ -8,6 +9,14 @@
 - mission design (objectives, descriptions, conditions, progress tracking, ...)
 
 # Engine structure
+- **The engine's files as YAML** (Edax has `std::serialize::yaml` and `std::serialize::binary` since 2026-12-24: one
+  object saves and loads with the same calls, a struct's fields by reflection, `@std::serialize::skip` on what is not
+  saved; `~/workspace/edax/docs/design/stdlib/io/serialize.md`). Nothing in the engine uses them yet. What is binary
+  today and can't be read or merged by hand: prefabs (`.gprefab`), a world's entities and regions (`std::ecs`'s save),
+  assets in `std::asset`'s container, baked data. Candidates for YAML are the files a person edits or git merges
+  (prefabs, a world's entity files, settings); baked and large data (meshes, textures, shore maps) stays binary.
+  Components would be written with `std::yaml::node_of` by their `@std::ecs::persist` name; decide per file kind,
+  and keep reading the binary files that exist.
 - The engine is one program that its plugins link (done 2026-12-23). Left of it: a tool or a second program that wants
   to load the engine's plugins (a player without the editor's parts, a headless server) cannot, since a plugin only
   loads into `engine`. If that is wanted, the shared library comes back for that case, or the tool is a mode of
@@ -25,10 +34,6 @@ Roadmap: `docs/roadmap/ui.md`. Done 2026-12-23: widgets that are kept (Edax `std
 (`GLT::loading`, `GLT::ui::loading_screen`), the compositor that draws a game's window. Done 2026-12-24: a load that
 ends when it has settled, the widget editor and the design editor (first versions), widget files placed in widget
 files.
-- **Changing the world a renderer shows costs a hitch** (Play, Stop): Forward+ keeps its GPU meshes per entity and
-  makes all of them again when the shown session changes (`ctx.first`: `reset`), and compiles a material's shaders
-  when it is first drawn. The loading screen covers it now (a load ends after five quiet passes). To remove it: keep
-  the GPU's meshes by mesh data, across sessions, and the variants by material; compile on a worker.
 - **A renderer cannot say what it does on the render thread:** `GLT::loading::pending` and `step` touch the engine's
   shared state, which Edax does not allow from plugin code on another thread (E4235). The loading screen notices the
   work by its long passes, without a name. To name it, the frame's context has to carry a report the renderer writes
@@ -39,10 +44,10 @@ files.
 - **Plugins report their own steps** (`GLT::loading::step`, `progress`, `pending`): the terrain's and the shore's
   bakes, regions streamed, acceleration structures built. Today the screen says "the world's first frame" for all of
   it. The world plugin should say "still streaming" with `pending` and so keep the screen up.
-- **The loading screen in the editor stands still while the main thread is busy** (it is drawn with the editor's
-  frames; Play and Stop start with two or three long ones). In a game and before the editor's first frame it has a
-  thread of its own. The editor could lend its presenter the same way, or be asked for a frame while the game loop
-  waits for the render thread.
+- **Compiled shaders are kept while the engine runs** (`GLT::render::compiled_shaders`: a second view compiles nothing the
+  first did, render features' passes included). Left: keeping them in a file, so that the engine's start and a new material
+  variant cost nothing the second time.
+- **Opening a graph's preview** makes a whole renderer on the main thread (its pipelines: about 100 ms on a real GPU).
 - **The world runs behind the loading screen** during the renderer's first frames: sessions should stand still until
   the start's load is over.
 - **A loading screen for a level the game loads itself:** `GLT::loading::begin` and `end` work from game code, and the
@@ -123,6 +128,34 @@ files.
   the code. To try again with the current edaxc, and an Edax bug to report if it is still there.
 
 # Water
+- **The stirred water's areas** (`water::stir::area`: rectangles, levels, grids that turn with their entity,
+  2026-12-24), what is left:
+  - **The mesh is lifted by the stirred water unfiltered:** the vertex stage reads a grid's texture as it is,
+    also where the mesh's cells are four and more times the texture's (the rings from about 15 m from the camera on,
+    all of them under a high camera, and every ring's last cells, where its vertices slide as the camera moves). The
+    sea's own waves that are too short for the mesh are left to the normals there; the stirred water's are not, so a
+    wake's shape can wobble at a distance. Wanted: the height read at the mesh's cell size (mip levels for a live
+    texture: core's `texture_data::make_live` has one level; or a few taps in the vertex stage). Not seen on a real
+    GPU yet: ask before doing it. With levels the coarser grids' textures are such a read already where the fine
+    grid has given way.
+  - **A grid that turns is laid anew every 20 degrees** (`turn_step`), and each time about 2 % of a wave's height is
+    lost and waves shorter than three cells more. A boat that turns hard for a long time loses its fine ripples
+    faster than one that goes straight. Not seen on a real GPU yet whether the step shows (the drawn water is read
+    from the new grid from one frame to the next). If it does: lay the new grid a few degrees ahead of the turn, or
+    keep both for some frames and fade.
+  - **Waves the coarser level cannot carry end at the fine grid's edge** (shorter than about two of its cells). And
+    a body is put into every level it is in, each on its own; the coarser one then takes the finer one's water
+    where that lies over it, so only outside the finer grid its own counts.
+  - **The costs are the cloud's** (`edaxc test --mode=release` in `plugin/water` prints them): measure on the tower,
+    in a session, with the ship (the bodies' and the walls' part is not in those numbers). The passes of several
+    grids run one after the other on the main thread; grids of different areas could run on the pool's threads.
+  - The last grid ends at its edge: waves that leave it are gone.
+  - The path tracer's own reading of the stirred water (through the material) is not looked at with several or
+    turned grids; Forward+'s caustics are (four in its frame data, each with how it lies).
+  - An area's settings changed while the game runs make new, still grids (the water in them is gone).
+  - One speed carries all waves, in every grid (2.6 m/s): a coarse grid's waves are no longer ones.
+  - Once, in the cloud, a run of the water demo drew every object black for its whole length (right after another
+    run had been killed); five more runs did not. Cause not found: watch for it on a real GPU.
 - **One reader for a geometry's positions:** `GLT::render::positions_of` (core, `render/mesh`) is new; the physics
   plugin (`positions_of` in `src/simulation.ed`), the mesh optimizer, the procedural meshes, the editor and Forward+
   still read the "position" field with their own pointer code. Move them over.

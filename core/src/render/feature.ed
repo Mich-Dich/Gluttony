@@ -83,6 +83,24 @@ namespace GLT::render {
         }
 
 
+        bool lays_over() { return can_lay_over; }
+
+
+        void lay_over(GLT::render::laid_over what) mut { over = std::some(what); }
+
+
+        void shade_sun(GLT::render::sun_shade what) mut { shade = std::some(what); }
+
+
+        void set_lays_over(bool yes) mut { can_lay_over = yes; }
+
+
+        std::option<GLT::render::laid_over> over_scene() { return over; }
+
+
+        std::option<GLT::render::sun_shade> shaded_sun() { return shade; }
+
+
         void begin_feature(std::str name) mut { owner = std::string::from(name); }
 
 
@@ -111,6 +129,9 @@ namespace GLT::render {
         std::darray<GLT::render::feature_pass>      declared_passes = default;
         std::darray<GLT::render::published_choice>  chosen = default;
         std::darray<GLT::render::wanted_view>       wanted_views = default;
+        bool                                        can_lay_over = false;
+        std::option<GLT::render::laid_over>         over = std::none;
+        std::option<GLT::render::sun_shade>         shade = std::none;
     }
 
 

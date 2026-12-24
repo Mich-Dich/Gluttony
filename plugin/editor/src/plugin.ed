@@ -7,6 +7,7 @@ import engine::platform::window_types;
 import engine::platform::window_system;
 import engine::application;
 import engine::loading::report;
+import engine::render::loading_painter;
 import app::keymap;
 import app::game_code;
 import app::state;
@@ -309,6 +310,7 @@ namespace GLT::editor {
 
         void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
 
+            take_window_back();
             // (its thread runs this plugin's code, and ends its file)
             st.spikes = std::none;
             if (hooks.screenshot.is_empty()) { save_layout_now(); }
@@ -343,6 +345,7 @@ namespace GLT::editor {
         void on_update(mut GLT::api::update_context& ctx) mut override {
 
             st.clock += cast<f64>(ctx.delta_time);
+            take_window_back();
             GLT::editor::collect_trace(mut st);                 // what the engine and the plugins recorded last pass
             st.frame_ms = st.frame_ms * 0.9 + ctx.delta_time * 100.0;
             GLT::editor::take_timings(mut st, *ctx.services.timings);
@@ -660,9 +663,67 @@ namespace GLT::editor {
             if (ws.changed()) { remember_procmesh_layouts(); }
             if (ws.changed() && st.clock - saved_at > 2.0) { save_layout_now(); }
             if (look_dirty && st.clock - look_changed_at > 0.5) { save_look_now(); }
+            if (!capture) { lend_window(ctx.windows, ctx.main_window); }
+        }
+
+
+        // Lets the loading screen in the Scene go on while this pass's other work (a session that starts, the renderer's
+        // first frame of it) keeps the main thread: the painter draws the main window until the next pass
+        void lend_window(GLT::platform::window_system& windows, GLT::platform::window_handle main) mut {
+
+            std::option<std::ui::rect> area = std::take(mut st.loading.area);
+            if (area.is_none() || !GLT::loading::is_active()) { return; }
+            match (mut gpu) {
+                std::some(g) => {
+                    if (g.vk.is_none() || st.loading.screen.is_none()) { return; }
+                    GLT::frame_with_loading shown = GLT::frame_with_loading{ .list = g.ui.draw_data().clone(), .area = area.expect("checked above"),
+                        .background = st.tokens.base, .units = windows.size(main), .pixels = windows.framebuffer_size(main) };
+                    std::ui::fonts spare = match (std::take(mut spare_faces)) {
+                        std::some(made) => move made,
+                        std::none => std::ui::fonts::make(),
+                    };
+                    GLT::lent_window window = GLT::lent_window{ .presenter = std::take(mut g.vk),
+                        .faces = std::some(std::replace(mut g.ui.faces, move spare)), .screen = std::take(mut st.loading.screen) };
+                    match (painter.lend(move window, move shown)) {
+                        std::some(kept) => return_window(move kept),
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+
+        void take_window_back() mut {
+
+            match (painter.take_back()) {
+                std::some(window) => return_window(move window),
+                std::none => {},
+            }
+        }
+
+
+        void return_window(GLT::lent_window given) mut {
+
+            mut GLT::lent_window window = move given;
+            // (the screen has moved on by itself meanwhile)
+            if (window.painted > 0.0) { st.loading.seen_at = st.clock; }
+            st.loading.screen = std::take(mut window.screen);
+            match (mut gpu) {
+                std::some(g) => {
+                    g.vk = std::take(mut window.presenter);
+                    match (std::take(mut window.faces)) {
+                        std::some(own) => { spare_faces = std::some(std::replace(mut g.ui.faces, move own)); },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
         }
 
         GLT::editor::state                                              st = default;
+        GLT::loading_painter                                            painter = GLT::loading_painter::make();
+        std::option<std::ui::fonts>                                     spare_faces = std::none;    // what `gpu` has while its own are lent
         std::ui::dock::workspace                                        ws = GLT::editor::fresh_workspace();
         std::option<GLT::editor::code_watch>                            code = std::none;     // the project's game code, built when it changes
         std::darray<GLT::editor::code_watch>                            project_plugins = default;  // <project>/plugin/*, built when they change

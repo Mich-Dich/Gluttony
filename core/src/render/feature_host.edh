@@ -2,6 +2,7 @@ import std;
 import platform::window_types;
 import render::feature;
 import render::material;
+import render::compiled_shaders;
 
 
 
@@ -14,6 +15,9 @@ import render::material;
 //     host.extract(mut ctx.world, mut ctx.services.features, mut ctx.services.materials, eye, delta, first);   // main thread
 //     host.record(gpu, f.commands, f.slot, frame_of(...));                                            // render thread
 //     match (host.find(texture.name())) { std::some(t) => ..., std::none => ... }                     // resolving materials
+//
+// Passes that asked for the scene's depth (feature_pass::after_depth) are recorded apart, by record_after_depth, in the middle of the
+// renderer's own frame.
 //
 // A pass whose GLSL doesn't compile is told in the log once and left out; the textures it would fill keep what they
 // had. A texture nobody asks for any more goes after a few frames.
@@ -43,6 +47,25 @@ namespace GLT::render {
         u32                                         width = 1;
         u32                                         height = 1;
         u32                                         depth = 1;
+    }
+
+
+    // What a feature lays over the picture, for the renderer: the views of its two textures (laid_over)
+    struct laid_views {
+
+        u64                                         light = 0;
+        u64                                         distance = 0;
+    }
+
+
+    // The shade on the first directional light, for the renderer (sun_shade)
+    struct shade_view {
+
+        u64                                         view = 0;
+        std::math::vec4                             across = default;
+        std::math::vec4                             down = default;
+        f32                                         full = 0.0;
+        f32                                         none = 1.0;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -81,6 +104,26 @@ namespace GLT::render {
         // publish. `slot` (below feature_slots) is the renderer's frame in flight, whose last use has finished
         std::result<void, std::string> record(vk::device<GLT::platform::vulkan>& gpu, u64 commands, u32 slot,
             GLT::render::feature_frame frame) mut;
+
+        // The shaders compiled for the renderer plugin's other views: the passes these share are compiled once (call it before
+        // the first record())
+        void share_shaders(std::shared_ptr<GLT::render::compiled_shaders> shaders) mut;
+
+        // For a renderer that lays things over its picture, once: from then on it calls record_after_depth when
+        // waits_for_depth, and shows over_scene()
+        void set_lays_over(bool yes) mut;
+
+        // Whether passes of this frame wait for the scene's depth (after record())
+        bool waits_for_depth();
+
+        // Render thread: those passes recorded into `commands`; `depth` is the view of the frame's depth image, in
+        // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL (0 near, 1 far)
+        std::result<void, std::string> record_after_depth(vk::device<GLT::platform::vulkan>& gpu, u64 commands, u64 depth) mut;
+
+        // What is laid over the picture of this frame, and what shades its first directional light (after record(); both are
+        // read like published textures)
+        std::option<GLT::render::laid_views> over_scene();
+        std::option<GLT::render::shade_view> shaded_sun();
 
         // The scene views the features want drawn this frame (after record()): the renderer draws each into image_of_view, from
         // and back to VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, before anything that reads a published texture

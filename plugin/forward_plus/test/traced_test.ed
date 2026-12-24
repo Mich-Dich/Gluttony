@@ -394,16 +394,23 @@ std::exit_code main() {
         GLT::render::material{ .asset = std::string::from("engine:standard"),
             .overrides = std::darray<GLT::render::parameter_override>::from([set("roughness", GLT::render::parameter_value::number(0.8))]) });
     world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(600.0, 3.6, 7.0), std::math::vec3::make(600.0, 2.5, 0.0));
-    std::image::rgba8 lifted_water = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
-        forward_plus::render_settings{ .shadows = false, .traced_reflections = true }, 3, "lifted");
     mut u32 reflecting = 0;
     mut u32 without = 0;
-    for (u32 y : 0..height) {
-        for (u32 x : 0..width) {
-            std::math::vec3 seen = rgb(lifted_water, x, y);
-            if (seen.x > 200.0 && seen.z > 200.0 && seen.y < 80.0) { reflecting += 1; }
-            if (seen.y > 200.0 && seen.x < 80.0 && seen.z < 80.0) { without += 1; }
+    // (the new material's rays are made ready beside the frames: until then the water reflects nothing)
+    for (u32 tries : 0..600) {
+        std::image::rgba8 lifted_water = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
+            forward_plus::render_settings{ .shadows = false, .traced_reflections = true }, 3, "lifted");
+        reflecting = 0;
+        without = 0;
+        for (u32 y : 0..height) {
+            for (u32 x : 0..width) {
+                std::math::vec3 seen = rgb(lifted_water, x, y);
+                if (seen.x > 200.0 && seen.z > 200.0 && seen.y < 80.0) { reflecting += 1; }
+                if (seen.y > 200.0 && seen.x < 80.0 && seen.z < 80.0) { without += 1; }
+            }
         }
+        if (reflecting > 0) { break; }
+        std::thread::sleep(std::time::duration::milliseconds(100));
     }
     std::println(f"water lifted by its mesh's colour: {reflecting} pixels show the wall's reflection, {without} none");
     run_time check (reflecting > 150) else "water that its mesh's colour lifts reflects what the path tracer traced for it";

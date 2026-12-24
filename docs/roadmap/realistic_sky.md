@@ -4,7 +4,7 @@
 >
 > **Place:** a new plugin `plugin/realistic_sky` (namespace `sky`). It draws through render features (`docs/roadmap/render_features.md`) and reads and sets the engine's wind (`docs/roadmap/wind.md`). No renderer names it.
 >
-> **State (2026-12-23):** RS0, RS1, RS6 and RS7 are done (the plugin, time and weather, the atmosphere, rain and snow that know what is covered). Next: RS2, cloud shapes, which needs RF6. Since 2026-12-24 the planet, its orbit and its star can be set, and the weather is there while editing. Left of that: the air itself (its colour, thickness, the planet's radius) is still the Earth's (`shader/air.glsl`), more than one star or moon. This file is `Gluttony/docs/roadmap/realistic_sky.md`.
+> **State (2026-12-24):** RS0 to RS4, RS6 and RS7 are done (the plugin, time and weather, the atmosphere, volumetric clouds with their light, shade and speed, rain and snow that know what is covered). Next: RS5 (weather that moves) or RS8 (wet surfaces, needs RF4). Since 2026-12-24 the planet, its orbit and its star can be set, and the weather is there while editing. Left of that: the air itself (its colour, thickness, the planet's radius) is still the Earth's (`shader/air.glsl`), more than one star or moon. This file is `Gluttony/docs/roadmap/realistic_sky.md`.
 
 ## Goal
 
@@ -109,9 +109,9 @@ Sizes compare the milestones with each other (S, M, L); they are not dates. "Nee
 |---|---|---|---|
 | RS0 Plugin, time of day, weather state | S | W0, RF1 | done 2026-12-23 |
 | RS1 Atmosphere | M | RF2, RF3 | done 2026-12-23 |
-| RS2 Cloud shapes | L | RF6 | planned |
-| RS3 Cloud light and cloud shadows | M | RF6 | planned |
-| RS4 Cloud speed | S | RF7 | planned |
+| RS2 Cloud shapes | L | RF6 | done 2026-12-24, but for high cirrus |
+| RS3 Cloud light and cloud shadows | M | RF6 | done 2026-12-24, without a path traced reference |
+| RS4 Cloud speed | S | RF7 | done 2026-12-24, times on real GPUs open |
 | RS5 Weather that moves | M | RS2 | planned |
 | RS6 Cover map | S | RF5 | done 2026-12-23 |
 | RS7 Falling rain and snow | L | RS6 | done 2026-12-23, but for sleet and the rain shafts |
@@ -149,6 +149,7 @@ Sizes compare the milestones with each other (S, M, L); they are not dates. "Nee
 - The weather map: a 2D texture (cover, kind, rain) that repeats and drifts with the prevailing wind.
 - `sky:clouds`, a `medium` material: a height profile per kind (stratus, stratocumulus, cumulus, the tower and anvil of a storm cloud), cover from the map, edges worn by the detail noise, sheared by the wind with height. Its bounds are the slab; its "most" comes from the weather map, so empty sky is skipped. High cirrus as a flat layer in the sky material.
 - **Done when:** a field of cumulus, a grey deck and a storm tower each read as that kind in a still frame; clouds pass behind terrain; a camera flying through a cloud sees no slices.
+- **As built (2026-12-24):** not a `medium` material but passes of the sky's feature (`src/clouds`, `shader/clouds.glsl`; render features' F2). One 128³ shape with mips, one 64³ detail, made at start by compute (not kept in `cache/`: it takes milliseconds on a GPU), and a map (cover, how high) of 65 km in 512 texels; no curl map. Both volumes are turned out of the world's axes by 3-4-5 triangles, so their texels don't show and still repeat with the map. The tops lean with the wind.
 
 ### RS3 Cloud light and cloud shadows
 
@@ -156,11 +157,13 @@ Sizes compare the milestones with each other (S, M, L); they are not dates. "Nee
 - The path traced clouds are the reference picture; the medium's numbers are tuned until Forward+'s volume pass agrees.
 - Clouds light the world through RF6's map of the sun through media (shadows on the sea and the land) and RF3's sky light (an overcast day turns flat and grey by itself). Light shafts come with volumetric light (RF9).
 - **Done when:** broken cloud at sunset shows lit rims and dark bases; cloud shadows move over the sea and the islands; Forward+'s cloud brightness is within a set share of the path traced reference on three views.
+- **As built (2026-12-24):** five steps towards the light (three on low), for every second sample; light scattered once and a few times by two lobes each, light scattered many times as in a thick slab. The haze under a covered sky has the brightness of the clouds from below, fitted to pictures of them. The shade is a map of 32 km around the camera laid along the light; what is inside the layer gets a part of it. No path traced reference: the numbers were judged by the slab's known transmission and by eye. Light shafts are left for RF9.
 
 ### RS4 Cloud speed
 
 - RF7 does the general part. Here: the quality levels (off, low, medium, high) as Game settings, the step counts per level, and a cheap mode for weak GPUs (far clouds drawn into a dome texture over many frames).
 - **Done when:** the targets in the budget table are met on the tower and the laptop; a fast camera turn and a fast-running clock show no ghosts and no crawling.
+- **As built (2026-12-24):** the levels differ in steps (40, 64, 96 at most), light steps (3, 4, 5) and the picture's size (a third, half, half of the image's width and height); the dome is always there for the light around. On the cloud's software GPU, 1920 x 1080 and medium-sized heaps, the marched part costs two to four times what the sky's own table does. The targets on the tower and the laptop are not measured.
 
 ### RS5 Weather that moves
 

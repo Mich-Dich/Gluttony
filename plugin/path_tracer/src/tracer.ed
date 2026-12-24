@@ -2,7 +2,9 @@
 import std;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
+import engine::render::compiled_shaders;
 import engine::render::scene;
+import engine::render::mesh_keeper;
 import engine::render::feature;
 import engine::render::material;
 import engine::render::shapes;
@@ -29,8 +31,11 @@ namespace path_tracer {
 
     // CONSTANTS =======================================================================================================
 
-    // Hosted, a geometry of this many vertices or more is read on the mesh thread
-    private compile_time usize read_beside_from = 8192;
+    // Hosted, a frame reads geometries of this many vertices at most itself; the others are read on the mesh threads
+    private compile_time usize read_a_frame = 8192;
+
+    // How long a frame uploads what the mesh threads have read (ms)
+    private compile_time f64 upload_for = 3.0;
 
     // The material previews' samples per pixel: tracing stops there until the preview changes
     private compile_time u32 preview_sample_limit = 256;
@@ -218,10 +223,27 @@ namespace path_tracer {
         static path_tracer::tracer make() { return path_tracer::tracer{}; }
 
 
+        static path_tracer::tracer make_knowing(std::shared_ptr<GLT::render::compiled_shaders> known) {
+
+            return path_tracer::tracer{ .known_shaders = move known };
+        }
+
+
         u64 frames_done() { return frames_drawn; }
 
 
         void restart_history() mut { restart = true; }
+
+
+        void wait_for_materials() mut {
+
+            match (mut state) {
+                std::some(s) => {
+                    if (path_tracer::finish_pipeline(mut s) is std::error(problem)) { std::log::warn(f"path tracer: {problem.as_str()}"); }
+                },
+                std::none => {},
+            }
+        }
 
 
         std::result<void, std::string> attach(GLT::api::attach_context& ctx) mut {
@@ -266,10 +288,13 @@ namespace path_tracer {
         }
 
 
-        void set_published(std::darray<GLT::render::published_texture> textures) mut {
+        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade) mut {
 
             match (mut state) {
-                std::some(s) => { s.published = move textures; },
+                std::some(s) => {
+                    s.published = move textures;
+                    s.shade = shade;
+                },
                 std::none => {},
             }
         }
@@ -507,6 +532,8 @@ namespace path_tracer {
                     std::log::warn(f"path tracer: {g.validation_messages()} validation messages");
                 }
             }
+            // (a pipeline being made reads the state's shaders)
+            if (mut state is std::some(s)) { _ = path_tracer::finish_pipeline(mut s); }
             // what was made from the device goes before it (a host's device stays: this is only a handle to it)
             graph = std::none;
             state = std::none;
@@ -540,7 +567,8 @@ namespace path_tracer {
         u64                                                     preview_generation = 0;
         u64                                                     preview_seen_hash = 0;          // what its accumulation shows
         u32                                                     preview_accumulated = 0;
-        std::option<shaders::compiler>                          shader_compiler = std::none;    // the materials' variants
+        std::shared_ptr<GLT::render::compiled_shaders>          known_shaders = GLT::render::compiled_shaders::make();  // shared with the plugin's others
+        std::option<GLT::render::shader_compiler>               shader_compiler = std::none;    // the materials' variants
         std::option<vk::uploader<GLT::platform::vulkan>>        texture_uploads = std::none;
         std::option<rg::vulkan_graph<GLT::platform::vulkan, path_tracer::render_state>> graph = std::none;
         std::option<path_tracer::render_state>                  state = std::none;
@@ -553,12 +581,14 @@ namespace path_tracer {
         bool                                                    reset = false;                  // drop every mesh first
         bool                                                    restart = false;                // the history starts again (restart_history)
         std::darray<path_tracer::upload>                        geometry_uploads = default;
-        // the mesh thread (made when it first has something to read), and which of its reads each entity waits for
+        // the mesh threads (made when they first have something to read), which of their reads each entity waits for, and what
+        // they have read that no frame had time for yet
         std::option<std::thread_pool>                           reader = std::none;
         std::option<std::channel_sender<path_tracer::mesh_read>> to_renderer = std::none;
         std::option<std::channel_receiver<path_tracer::mesh_read>> from_reader = std::none;
         std::hash_map<std::ecs::entity, u64>                    reading = default;
         u64                                                     reads = 0;
+        std::darray<path_tracer::mesh_read>                     waiting = default;
         std::darray<std::ecs::entity>                           removals = default;
         std::darray<path_tracer::placement>                     placements = default;
         std::darray<path_tracer::gpu_light>                     lights = default;
@@ -798,7 +828,8 @@ namespace path_tracer {
 
             // the shaders every material shares: GLSL embedded in the plugin, compiled for this driver now; the
             // materials' hit shaders are compiled when an instance first needs them
-            mut shaders::compiler compiler = shaders::compiler::make()?;
+            mut GLT::render::shader_compiler compiler = GLT::render::shader_compiler::make(known_shaders.clone())?;
+            features.share_shaders(known_shaders.clone());
             vk::shader<GLT::platform::vulkan> raygen = path_tracer::compile_plain(made, mut compiler,
                 if (hosted) { "#define HOSTED_LIGHTING\n" } else { "" }, true, std::embed_text("../shader/trace.rgen"),
                 if (hosted) { "path_tracer/trace.rgen (hosted)" } else { "path_tracer/trace.rgen" }, shaders::stage::ray_generation)?;
@@ -841,7 +872,8 @@ namespace path_tracer {
             // data by address; metering and finishing read the images
             mut vk::bindless<GLT::platform::vulkan> table = vk::bindless<GLT::platform::vulkan>::make(made,
                 vk::bindless_options{ .sampled_images = 4096, .storage_images = 16, .samplers = 16 })?;
-            std::array<vk::set_binding, 9> trace_bindings = [
+            std::array<vk::set_binding, 10> trace_bindings = [
+                vk::set_binding{ .binding = 9, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 2, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
@@ -1145,78 +1177,133 @@ namespace path_tracer {
         }
 
 
-        // The meshes the main thread found new, changed or gone since the last frame
+        // The meshes the main thread found new, changed or gone since the last frame. Another world takes over the meshes of the one
+        // shown before that are of the same geometry (a play session, a copy of the edited world, has nearly all of them)
         void sync_meshes(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s) mut {
 
-            bool shown_anew = reset;
+            mut std::hash_map<u64, std::ecs::entity> moved_to = default;            // by serial: the entity that took a mesh over
             if (reset) {
                 reading = std::hash_map<std::ecs::entity, u64>::with_capacity(16);
-                s.meshes = std::hash_map<std::ecs::entity, path_tracer::gpu_mesh>::with_capacity(64);
+                waiting.clear();
+                // (one whose structures were not built yet is made again)
+                for (std::ecs::entity e : s.unbuilt) { s.meshes.remove(e); }
                 s.unbuilt.clear();
+                mut std::darray<std::ecs::entity> all = default;
+                for (std::map_entry<std::ecs::entity, path_tracer::gpu_mesh> held : s.meshes.entries()) { all.push(held.key); }
+                for (std::ecs::entity e : all) {
+                    path_tracer::gpu_mesh mesh = s.meshes.remove(e).expect("listed above");
+                    usize made_of = path_tracer::identity_of(mesh);
+                    s.kept.keep(made_of, move mesh);
+                }
                 reset = false;
             }
             for (std::ecs::entity e : removals) {
                 reading.remove(e);
                 s.meshes.remove(e);
-                mut usize i = 0;
-                while (i < s.unbuilt.length()) {
-                    if (s.unbuilt[i] == e) { s.unbuilt.remove(i); } else { i += 1; }
-                }
+                s.unbuilt.retain([e](std::ecs::entity& other) { return other != e; });
             }
             removals.clear();
             mut u64 made_triangles = 0;
-            // what the mesh thread has read since the last frame, unless its entity is gone or got another geometry
-            mut std::darray<path_tracer::mesh_read> arrived = default;
             match (mut from_reader) {
                 std::some(r) => {
                     while (true) {
                         match (r.try_receive()) {
-                            std::ok(one) => arrived.push(move one),
+                            std::ok(one) => waiting.push(move one),
                             std::error(_) => break,
                         }
                     }
                 },
                 std::none => {},
             }
-            for (path_tracer::mesh_read& one : arrived) {
+            // what the mesh threads have read, unless its entity is gone or got another geometry: as many as fit into some
+            // milliseconds (the first always), the rest in the next frames
+            std::time::instant began = std::time::instant::now();
+            mut usize used = 0;
+            while (used < waiting.length() && (used == 0 || began.elapsed().as_seconds_f64() * 1000.0 < path_tracer::upload_for)) {
+                path_tracer::mesh_read& one = waiting[used];
+                used += 1;
                 bool wanted = match (reading.get(one.entity)) {
                     std::some(number) => number == one.number,
                     std::none => false,
                 };
                 if (!wanted) { continue; }
-                reading.remove(one.entity);
+                std::ecs::entity e = one.entity;
+                reading.remove(e);
                 s.mesh_serial += 1;
-                made_triangles += keep_mesh(mut s, one.entity, match (one.data) {
+                std::result<path_tracer::gpu_mesh, std::string> made = match (one.data) {
                     std::ok(data) => path_tracer::upload_mesh(g, data, s.mesh_serial),
                     std::error(why) => std::error(why.clone()),
-                });
+                };
+                made_triangles += keep_mesh(mut s, e, one.source.clone(), move made);
             }
+            if (used > 0) {
+                mut std::darray<path_tracer::mesh_read> later = default;
+                mut std::darray<path_tracer::mesh_read> had = std::take(mut waiting);
+                mut usize at = 0;
+                for (path_tracer::mesh_read one : had.drain()) {
+                    if (at >= used) { later.push(move one); }
+                    at += 1;
+                }
+                waiting = move later;
+            }
+            mut usize read_here = 0;            // vertices
             for (path_tracer::upload& u : geometry_uploads) {
-                // a big one beside another renderer's frames (a terrain tile that streams in) is read on the mesh thread:
-                // until it is there, the rays meet what the entity had
-                if (hosted && !shown_anew && (*u.data).get_element_count() >= path_tracer::read_beside_from) {
+                usize made_of = GLT::render::identity_of(*u.data);
+                // (a component written with the geometry it had)
+                if (s.meshes.get(u.entity) is std::some(has) && path_tracer::identity_of(has) == made_of) {
+                    reading.remove(u.entity);
+                    continue;
+                }
+                match (s.kept.take(made_of)) {
+                    std::some(mesh) => {
+                        std::ecs::entity taker = u.entity;
+                        reading.remove(taker);
+                        s.unbuilt.retain([taker](std::ecs::entity& other) { return other != taker; });
+                        moved_to.insert(mesh.serial, taker);
+                        s.meshes.insert(u.entity, move mesh);
+                        continue;
+                    },
+                    std::none => {},
+                }
+                // beside another renderer's frames a big one (a terrain tile that streams in), and what is left of many, is read
+                // on the mesh threads: until it is there, the rays meet what the entity had
+                usize count = (*u.data).get_element_count();
+                if (hosted && read_here + count > path_tracer::read_a_frame) {
                     read_beside(u);
                     continue;
                 }
+                read_here += count;
                 reading.remove(u.entity);
                 s.mesh_serial += 1;
-                made_triangles += keep_mesh(mut s, u.entity, path_tracer::make_mesh(g, *u.data, s.mesh_serial));
+                made_triangles += keep_mesh(mut s, u.entity, u.data.clone(), path_tracer::make_mesh(g, *u.data, s.mesh_serial));
             }
-            // many at once (a world shown anew, a lot of meshes changed in one frame): their structures are all built
-            // in this frame, which shows as a long one
-            if (geometry_uploads.length() >= 200 || made_triangles >= 4000000) {
+            // (the sizes of structures that are still measured belong to whoever has the mesh now)
+            if (moved_to.length() > 0) {
+                for (mut path_tracer::pending_compaction& measured : s.compactions) {
+                    for (usize i : 0..measured.meshes.length()) {
+                        if (moved_to.get(measured.serials[i]) is std::some(e)) { measured.meshes[i] = e; }
+                    }
+                }
+            }
+            // many at once (a lot of meshes changed in one frame): their structures are all built in this frame, which shows as
+            // a long one
+            if (made_triangles >= 4000000) {
                 std::log::info(f"path tracer: {geometry_uploads.length()} meshes with {made_triangles} triangles made for the rays in one frame");
             }
             geometry_uploads.clear();
+            s.kept.take_unused(32);
         }
 
 
-        // `made` as the mesh of `e` from now on, its structures to be built; its triangles. Without one `e` isn't traced
-        // (the log says why, once)
-        u64 keep_mesh(mut path_tracer::render_state& s, std::ecs::entity e, std::result<path_tracer::gpu_mesh, std::string> made) mut {
+        // `made` as the mesh of `e` from now on, made of `source`, its structures to be built; its triangles. Without one `e`
+        // isn't traced (the log says why, once)
+        u64 keep_mesh(mut path_tracer::render_state& s, std::ecs::entity e, std::shared_ptr<GLT::render::geometry_data> source,
+            std::result<path_tracer::gpu_mesh, std::string> made) mut {
 
             match (move made) {
-                std::ok(mesh) => {
+                std::ok(made_mesh) => {
+                    mut path_tracer::gpu_mesh mesh = move made_mesh;
+                    mesh.source = std::some(move source);
                     u64 triangles = mesh.triangles;
                     s.meshes.insert(e, move mesh);
                     if (!s.unbuilt.contains(e)) { s.unbuilt.push(e); }
@@ -1236,11 +1323,11 @@ namespace path_tracer {
         }
 
 
-        // Has the mesh thread read the geometry of `u` (made when the first one comes)
+        // Has a mesh thread read the geometry of `u` (they are made when the first one comes)
         void read_beside(path_tracer::upload& u) mut {
 
             if (reader.is_none()) {
-                reader = std::some(std::thread_pool::make(std::thread_pool::options{ .threads = 1, .name = "ray meshes" }));
+                reader = std::some(std::thread_pool::make(std::thread_pool::options{ .threads = 3, .name = "ray meshes" }));
                 std::channel<path_tracer::mesh_read> channel = std::channel<path_tracer::mesh_read>::unbounded();
                 to_renderer = std::some(channel.sender());
                 from_reader = std::some(channel.receiver());
@@ -1258,7 +1345,7 @@ namespace path_tracer {
                 std::some(pool) => {
                     pool.spawn([move data, move to, e, number]() {
                         std::trace::zone traced = std::trace::begin("tracer: read mesh");
-                        _ = to.send(path_tracer::mesh_read{ .entity = e, .number = number, .data = path_tracer::read_mesh(*data) });
+                        _ = to.send(path_tracer::mesh_read{ .entity = e, .number = number, .source = data.clone(), .data = path_tracer::read_mesh(*data) });
                     }).detach();
                 },
                 std::none => {},
@@ -1415,7 +1502,7 @@ namespace path_tracer {
             usize finish = if (hosted) { 0 } else { path_tracer::finish_for(g, mut s, f.format)? };
 
             // the render features (hosted: the host's, set_published)
-            if (!hosted) { path_tracer::ready_spares(g, mut s, f.commands)?; }
+            path_tracer::ready_spares(g, mut s, f.commands)?;
             if (!hosted && !features.is_empty()) {
                 f32 near = view_camera.near.max(0.001);
                 mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov,
@@ -1431,7 +1518,10 @@ namespace path_tracer {
                 features.record(g, f.commands, f.slot, GLT::render::feature_frame_of(rotation, projection, eye_world, sun, f.width, f.height, elapsed,
                     frame_delta, frames_drawn))?;
             }
-            if (!hosted) { s.published = features.published(); }
+            if (!hosted) {
+                s.published = features.published();
+                s.shade = features.shaded_sun();
+            }
 
             // a new sky
             match (std::take(mut new_sky)) {
@@ -1453,7 +1543,7 @@ namespace path_tracer {
             // the structures: compacted ones swapped in, new meshes built, then the instances (which point at them)
             if (path_tracer::record_compactions(g, mut s, f.commands)?) { s.scene_version += 1; }
             path_tracer::record_builds(g, mut s, f.commands)?;
-            mut shaders::compiler compiler = match (std::take(mut shader_compiler)) {
+            mut GLT::render::shader_compiler compiler = match (std::take(mut shader_compiler)) {
                 std::some(c) => move c,
                 std::none => return std::error(std::string::from("no shader compiler")),
             };
@@ -1487,7 +1577,7 @@ namespace path_tracer {
                             std::some(job) => {
                                 if (done.is_ok()) {
                                     match (path_tracer::prepare_preview(g, mut s, mut ictx, job)) {
-                                        std::ok(instance) => { preview_instance = std::some(instance); },
+                                        std::ok(instance) => { preview_instance = instance; },
                                         std::error(e) => { done = std::error(move e); },
                                     }
                                 }
@@ -1729,6 +1819,16 @@ namespace path_tracer {
                 .reuse = (if (settings.reuse_lights) { path_tracer::reuse_temporal | path_tracer::reuse_spatial } else { 0 })
                     | (if (settings.reuse_bounces) { path_tracer::reuse_bounces } else { 0 }),
             };
+
+            // the render features' shade on the sun
+            match (s.shade) {
+                std::some(shaded_by) => {
+                    data.shade_across = shaded_by.across;
+                    data.shade_down = shaded_by.down;
+                    data.shade = std::math::vec4::make(0.0, 1.0, shaded_by.full, shaded_by.none);
+                },
+                std::none => {},
+            }
 
             // the environment's fog, and the water the camera may be under (its paths start in it)
             if (environment.is_some() && env.fog_density > 0.0) {

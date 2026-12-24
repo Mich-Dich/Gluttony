@@ -1,0 +1,75 @@
+import std;
+import platform::window_types;
+import ui::loading_screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a window with a loading screen in it is drawn with: lent to a loading_painter and given back (options, so that
+    // each can be taken out)
+    struct lent_window {
+
+        std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> presenter = std::none;
+        std::option<std::ui::fonts>                 faces = std::none;
+        std::option<GLT::ui::loading_screen>        screen = std::none;
+        f64                                         painted = 0.0;          // for how many seconds it was painted (given back)
+    }
+
+    // The frame a window shows while its thread is busy: what it drew last, the loading screen in it at `area`, drawn under
+    // the clip loading_clip(area), its background and its sizes in screen units and in pixels
+    struct frame_with_loading {
+
+        std::ui::draw_list                          list = default;
+        std::ui::rect                               area = default;
+        std::ui::color                              background = default;
+        std::windowing::size                        units = default;
+        std::windowing::size                        pixels = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The clip a loading screen in `area` is drawn under: `area` but for a sliver, and nothing else's, so that the painter
+    // finds the screen in the frame
+    std::ui::rect loading_clip(std::ui::rect area);
+
+    // Every painter stops, and has drawn its last frame when this returns: for whoever is about to free images a window
+    // shows (an offscreen target that closes). Their windows stand still until they are taken back
+    void stop_loading_painters();
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Keeps a loading screen moving inside a window that a plugin draws (an editor's Scene), as the compositor does for a
+    // window of its own: between two passes the plugin lends what it draws the window with, and when the next pass is
+    // late, a thread draws the last frame again and again with the loading screen as it is by then
+    //
+    //     painter.lend(...);                    // at the end of the pass, while a load is shown
+    //     match (painter.take_back()) { ... }   // before anything is done with the window again
+    class loading_painter {
+
+        static GLT::loading_painter make();
+
+
+        // Lends `window`, which shows `frame`. It comes straight back when there is no loading screen in the frame
+        std::option<GLT::lent_window> lend(GLT::lent_window window, GLT::frame_with_loading frame) mut;
+
+
+        // What was lent, once the thread is done with it (it may be drawing a frame); none when nothing was
+        std::option<GLT::lent_window> take_back() mut;
+
+
+        ~loading_painter();
+    }
+}

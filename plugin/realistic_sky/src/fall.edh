@@ -65,7 +65,8 @@ namespace sky {
     // `f` moved on by `seconds` in the weather `w` with the prevailing wind `wind` (m/s)
     void fall_on(mut sky::falling& f, sky::conditions& w, std::math::vec3 wind, f64 seconds);
 
-    // Makes, moves (to the camera) and removes the entities that show `f`
-    void show_fall(mut std::ecs::world& world, sky::falling& f);
+    // Makes and moves (to the camera) the entities that show `f`; removes them when they aren't to be `there` (a world
+    // without a weather)
+    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there);
 
 }

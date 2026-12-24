@@ -1,5 +1,183 @@
 # Gluttony changes (2026-12-24)
 
+## The clouds' edges hold still (night)
+Written straight into `~/workspace/Gluttony`. Nothing was committed. Only `plugin/realistic_sky` changed.
+
+- **Flickering edges, two causes:** with a GPU budget Forward+ changes its resolution in small steps, and every step that gave the
+  clouds' picture another size threw away what the last frames had collected: raw noise for a moment, again and again. Now the
+  last picture is read at the size it was drawn with. And what the last frames had seen was cut at once to what this frame's few samples
+  saw, which miss a thin edge now and then: now it fades out over some frames, and the mean is taken over more samples.
+- What appears from behind a wall or a hill still starts anew, so nothing trails behind it.
+- **Measured** on a software GPU, still camera: the changes from frame to frame are 3 (wind) to 6 times (no wind) smaller at a fixed resolution, 5 times
+  with one that changes every 8 frames. No ghosts at 1.5 degrees of turn a frame. The picture test checks it (it fails with the old version).
+  Not checked on a real GPU.
+
+## Clouds, and no hitch at the first change of the weather (evening)
+Written straight into `~/workspace/Gluttony`. Nothing was committed. Build the engine again (edaxc is unchanged).
+
+- **The hitch at the first preset with rain or snow (2.5 and 2.8 s in the trace):** a material that a world shows for the first
+  time joins the ray tracing pipeline, and the driver then builds the whole pipeline again, on the frame's thread. Now only the
+  first pipeline is made there. Every later one is made on a thread of its own while the rays go on with the old one; what has the
+  new material stays out of the rays until then (it still casts its shadow if it is opaque). Rain and snow also no longer wait for
+  the first drop: their entities exist as long as the world has a Weather, so their shaders are compiled while the world loads.
+- **Volumetric clouds** (`plugin/realistic_sky`: `src/clouds`, `shader/cloud*`): a layer between the weather's cloud base and top, shaped
+  by its cover and kind (flat, heaps, towers), drifting with the wind at its height. The sun, the moon and the sky light them, the
+  camera can fly through and over them, mountains stand in them, and they shade the world: sea, land and everything on it.
+  Water and other smooth surfaces mirror them, and a covered sky's light is grey by itself.
+- **What they cost:** every frame a quarter of the texels of a picture of half the image's width and height is marched, only after
+  the scene's depth is known (a view that ends at a wall costs nothing), and put together with what the frames before saw.
+  *Game settings, Sky, Clouds*: off, low, medium, high (high is the default; low for the laptop).
+- **The interface between plugins and renderers grew for it** (`core/src/render/feature.edh`), without a renderer knowing about clouds: a
+  pass that runs after the scene's depth (`after_depth`), a picture laid over the scene by its distance (`lay_over`), a shade on
+  the first directional light (`shade_sun`). A sky material is told whether clouds come on top by themselves (`sky_input`'s
+  `laid_over`). This replaces the general march through "media" the roadmap had planned: a march that knows it
+  draws clouds is several times cheaper (`docs/roadmap/render_features.md`, F2 and RF6).
+- **In the path tracer** the clouds are part of the sky (from their table, 512 x 256), with the same light and the same
+  shade: right from the ground, but nothing can stand in them and the camera can't be over them.
+- **The sky's table is no longer drawn every frame**, only when the sun, the haze or the height changed enough to see. Views share
+  the compiled shaders of render features too.
+- **Checked** on a software GPU: pictures of ten weathers and hours, turning the camera two degrees a frame (no ghosts), both
+  renderers against each other by numbers in fair and in covered weather, a copy of Storm Keeper's world, all tests of core and the plugins.
+  **Not checked:** a real GPU. The budget for the clouds is 1.5 ms on the RTX 4070 Ti; the GPU lane in the profiler shows
+  "feature: sky: the clouds in view" and the passes around it.
+
+## Stirred water: rectangles along the boat, less detail further out, a pass several times as fast (evening)
+Written straight into `~/workspace/Gluttony`. Nothing was committed. Build the engine again (edaxc is unchanged).
+Storm Keeper's files were not touched.
+
+- **Three new values on "Stirred water area"** (`water::stir::area`): `width` (m along the entity's z; 0, the
+  default, is a square as before), `levels` (1 to 4; 1 by default) and `turns` (on by default).
+- **Rectangles.** `size` is the length along the entity's x, `width` the one along its z: a wake is long and narrow,
+  and 48 m by 16 m has a third of the cells of 48 m by 48 m.
+- **The grid lies along its entity, in steps.** It keeps the way it lies while the entity turns a little and is laid
+  anew along it when that is more than 20 degrees off: the water is read over into the new grid once and stays where
+  it is in the world (about 2 % of a wave's height is lost at each such step), the bodies in it push no water for
+  it. `turns` off: along the world's x and z, as every grid was until now. **An area that is already in a prefab has
+  `turns` on now**: its square lies along the entity. For a square that changes little; switch it off for the old
+  behaviour.
+- **Less detail further out: `levels`.** Each further level is a grid with as many cells whose cells are twice as
+  large, so it reaches twice as far each way. The levels are one water: a wake that leaves the fine grid runs on in
+  the coarser one, a wave from outside comes into the fine one, and next to nothing comes back from the fine grid's
+  edge (a ring that was 7.3 cm high in the fine grid leaves 0.06 cm there once it has gone). Three levels of 32 m by
+  16 m reach 128 m by 64 m with 24,576 cells; one grid of that reach with the fine cells has 131,072. Every level
+  is one of the four grids that can be simulated at once. Grids of different areas are one water too when they lie
+  the same way and the larger cells are a whole number of the smaller ones.
+- **A pass is several times as fast, with or without levels.** Measured in a release build on the cloud's core
+  (`edaxc test --mode=release` in `plugin/water` says it for the machine it runs on), a pass and the texture's pixels:
+  the default square of 64 m took 1.58 ms and 0.91 ms and takes 0.20 ms and 0.33 ms; three levels that reach twice
+  as far along take 0.21 ms and 0.12 ms. Most of that was one thing: water that calms down halves again and again,
+  and its numbers became too small for the processor's fast arithmetic, on which a pass takes several times as
+  long. A height under 10^-12 m is none now. The rest: the loops go row by row over spans (the compiler then works
+  on several cells at once), moving a grid copies rows, and whether a grid has become still is looked at every
+  eighth pass. The water itself is the same to the eighth digit (the tests' numbers).
+- **For code:** `water::stir::make(cell, columns, rows)` (was `make(cell, side)`), `make_raster(corner, cell, columns,
+  rows, level)`, `layer.columns` and `layer.rows` (were `side`), `layer.lies` and `raster.lies` (`water::stir::frame`:
+  how it is turned; `into`, `out_of`, `turned_into`, `turned_out_of`), `turn_to`, `middle_of`, `cells_in_one`,
+  `calm_edge`, `follow`, `hand_down`, `cell_of(area, level)`, `columns_of`, `rows_of`; `edge_share` gives a share for
+  each side. Everything given to a grid is as it is in the world. `GLT::render::stirred_square` has `size` and
+  `edge` for both sides and `along` (the rectangle's x in the world); the water material has `stirred_turn`,
+  `stirred_turn_b`, `_c`, `_d` (a material of your own that reads the stirred water needs them: copy
+  `stirred_cover` and `stirred_texel` from `plugin/water/shader/water.material`); Forward+'s frame data has
+  `water_stirred_turn` (2272 bytes now).
+- Put together with the afternoon's work on Play and Stop, which changed `plugin/water/src/plugin.ed` and Forward+'s
+  `plugin.ed` and `frame/state.edh` too: a grid's walls are put up again when what stands in it changes, as that work
+  has it, and also when the grid is laid another way.
+- Files: `plugin/water/src/stir.edh`, `stir.ed`, `plugin.ed`, `shore.ed`, `shader/water.material`, `README.md`,
+  `test/water_test.ed`; `core/src/render/water.edh`; `plugin/forward_plus/src/plugin.ed`, `src/frame/state.edh`,
+  `shader/common.glsl`, `shader/forward.frag`; `docs/todos.md`.
+- Checked in the cloud (software Vulkan): the water plugin's tests in debug and release (new: a rectangle's cells,
+  cover and picture; a hull askew in a grid turned its way leaves the water of one along x in a grid that is not
+  turned, to 2 mm of 20 cm and more; walls stand where the body stands in a turned grid; a grid laid anew keeps its
+  ring to 2.3 % and pushes nothing; two levels pass a ring out and in; three levels with a boat in a circle for two
+  minutes stay bounded and calm down), the engine's debug build with that afternoon's work in it (0 errors, 0
+  warnings), Forward+'s three tests, the
+  water demo from above with a rectangle and three levels behind the turning hull (the wake lies on the hull's arc,
+  no seam between the levels shows), Play of a copy of Storm Keeper in the editor with the player prefab from the
+  PC (no errors; the cloud's copy cannot build the game code, so its ship has no colliders and stirs nothing there).
+  **Not checked:** a real GPU, the path tracer with turned rectangles, a release build of the engine, the time on
+  the tower. One run of the demo showed every object black for its whole length right after another run had been
+  killed; five more runs, one of three minutes, did not show it again and its cause was not found.
+## Play and Stop without the long frames, a loading screen that keeps moving, faster text (afternoon)
+Written straight into `~/workspace/Gluttony` and `~/workspace/edax`. Nothing was committed. **Build edaxc first** (the
+standard library changed), then the engine.
+
+From 803 frames the new *Catch spikes* kept while Storm Keeper was played on an RTX 4070 Ti:
+
+- **Play, Stop, closing a graph (800 to 920 ms each):** both renderers keep their GPU meshes per entity and made all 1033
+  again whenever another world was shown. A play session is a copy with the same geometries: the meshes are kept for ten
+  seconds and handed to whoever shows the same geometry (new: `core/src/render/mesh_keeper.*`). In a test 145 of 146 were
+  taken over and three made.
+- **A second after Play (660 to 740 ms):** the ocean's first shore was baked on the main thread. Every shore is baked on
+  the workers now, and Play starts with the edited world's. The edited world's shore follows its terrain (it waited
+  for the game's clock, which stands still there). The shore's textures belong to a session and an ocean: Play's no
+  longer overwrite the edited world's.
+- **Terrain that streams in (54 to 62 ms):** many small meshes were read for the rays in one frame. A frame reads 8192
+  vertices itself, three threads the rest, and uploads take 3 ms at most. A square of stirred water has its walls put
+  up again only for changes in the square, no longer for every tile in the ocean.
+- **Near the shore (15 to 24 ms in every frame):** the spray's drops ask the physics where they hit, up to 12 000 a frame,
+  one after the other. More than 256 points are spread over six threads.
+- **A graph window open (58 to 70 ms a frame), and all of the editor's text:** for every letter drawn or measured the font
+  file's tables were searched again. `std::ui::fonts` reads ASCII's widths and kerning once: a line of 43 letters is
+  measured in 0.2 instead of 5.9 us, to the same width.
+- **Opening a graph's preview (3 x about 1 s):** each view's renderer compiled every shader again. A renderer plugin
+  keeps what it has compiled for all its views (new: `core/src/render/compiled_shaders.*`; *compile a shader* in a trace).
+- **The loading screen in the editor keeps moving** while the main thread is busy: a thread draws the editor's last frame
+  with the screen moving in it when a pass is more than 40 ms late (new: `core/src/render/loading_painter.*`). With a
+  renderer that was made to stall, it drew 25 frames in the 1.1 s in which the main thread drew none.
+- **Checked** on a software GPU with a copy of Storm Keeper's world: Play, the shore, the loading screen (filmed), the tests of
+  core and all plugins. New tests: `mesh_keeper` in `core/test/meshes_test.ed`, 5000 points at once in the physics test.
+  **Not checked:** a real GPU, and so none of the times above after the change.
+
+## Stirred water that goes with a boat, several squares at once, a hull that pushes its water evenly (afternoon)
+Written straight into `~/workspace/Gluttony` and `~/workspace/game_idea/storm_keeper`. Nothing was committed. Build the
+engine again (edaxc is unchanged).
+
+- **Why the wake jittered.** It was not the grid following the camera: that already moved by whole cells, and a
+  test now shows that a grid which follows a hull has, to the last digit, the water of one that stays. It was how a
+  body is put into the grid: a cell counted as under the hull, or not, by its middle alone. A moving hull came over
+  whole cells from one pass to the next, so the water it pushed came in pulses (none in one pass, a column of cells
+  in the next: 17 % to 94 % uneven from pass to pass, by its heading), and its waves left it ragged. **Now a cell at
+  a body's rim counts by the share of it the body is over** (looked up at ten points in the cell). The water comes
+  evenly (3 % to 11 %), exactly as much as before, and the wake as the hull sees it changes two to three times less
+  from pass to pass (`plugin/water/src/stir.ed`, `press` and `rim_cover`). Foam and spray are as much as they were.
+- **A square of stirred water where an entity is: `water::stir::area`** ("Stirred water area" in the Inspector) on any
+  entity, with `size` (the square's side, m) and `cell` (a cell's size, m). A child of a boat goes with the boat, so
+  the wake no longer depends on where the camera looks. While no entity has one, the ocean still lays one around
+  the view, as before.
+- **A grid is on the world's cells, wherever it is put** (its entity's place is rounded to the cell; cells are counted
+  from the world's origin), and it can have any size (32 to 1024 cells along a side).
+- **Several squares, also over each other** (up to four): every body stirs each one it is in; where they overlap, the
+  one with the smallest cells is the water, and it gives way to the next at its edge. Squares whose cell sizes are
+  multiples of each other lie cell on cell. A floating body, the spray and the light under water follow the same rule.
+- **Storm Keeper's player graph moves its square** (`content/player/player.gscript`, the box at the bottom): every
+  pass the child with a Stirred water area is put where the ship is, in whole steps of its cells. Two new parameters
+  of the script: `water_step` (cells of a step, 8) and `water_behind` (how far behind the ship's middle the square's
+  middle is, 0: more behind means more wake in the square). **The child itself is not there yet** (the prefab is a
+  binary file): in the player prefab add a child entity, give it *Stirred water area* and *Ignore parent* with
+  Location on. Until then the graph finds no such child and does nothing, and the ocean's own square is used.
+- **For code:** `water::stir::make(cell, side)` (was `make(cell)`), `layer.side` (the constant `water::stir::side` is
+  only the default now), `center_on` places to the cell, `wall_up` takes a raster larger than the grid, `add_values`
+  takes the material's place, `height_over` / `rising_over` / `shown_by` read several grids as one water.
+  `GLT::render::water_volume::stirred` is a list of `stirred_square` (was one texture, center and size). Forward+'s
+  frame data has four squares (`water_stirred[4]`, `water_stirred_images[4]`, `water_stirred_count`), and a
+  compile-time check that it still fits its slot. The ocean's material has `stirred_b`, `stirred_c`, `stirred_d`
+  with their `_area` and `_tile`.
+- **Smaller things:** what stands in a square is rastered for a few cells more than the square, so a square that moves
+  cell by cell puts its walls up again cheaply; a grid's spare buffer no longer keeps what a body left two passes ago;
+  the water thrown up is as much from a square meter with any cell size. New test hook
+  `GLT_WATER_DEMO_AREAS="size cell behind ..."`.
+
+Checked on a software GPU: `edaxc test` in `plugin/water` (new: squares of any size on the world's cells, a following
+grid against a staying one, walls from a larger raster, overlapping squares, a moving hull's even push, and the
+player graph's nodes moving a child in whole steps and behind the ship); the engine's debug build, 0 errors and
+0 warnings; pictures of the stir demo with the ocean's own square and with two squares of its own; the editor's Play
+with the new player graph. **Not checked:** Storm Keeper with the child in its prefab, a real GPU and a real frame
+rate (whether the jitter you saw is gone is yours to judge), the path tracer with several squares, the release build.
+**One more thing that can still make the wake's shape unsteady** (not changed): the mesh is lifted by the stirred
+water as it is in its texture, also where the mesh's cells are much larger than the texture's (from about 15 m from
+the camera on); the sea's own waves are left out there when they are too short for the mesh, the stirred water's are
+not. If the wake still wobbles at a distance, that is the next thing to do (`docs/todos.md`).
+
 ## Screens in a running game: a HUD and menus (noon)
 Written straight into `~/workspace/Gluttony` and `~/workspace/game_idea/storm_keeper`. Nothing was committed. Build the
 engine and the editor again (edaxc is unchanged). New plugin: `plugin/screens` (the engine's build finds it).

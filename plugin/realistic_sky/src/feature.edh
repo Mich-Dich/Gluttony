@@ -10,7 +10,8 @@ import engine::util::plugin_use;
 
 // The sky on the GPU: the tables the material "sky:atmosphere" reads (Hillaire 2020), made by compute passes in every
 // renderer (engine::render::feature). `sky:through` (light through the air) and the table of light scattered more than
-// once are drawn when the haze changes, `sky:view` (the sky from the camera's height) and `sky:state` every frame. While
+// once are drawn when the haze changes, `sky:view` (the sky from the camera's height) when it or a light changed, `sky:state` every frame. The clouds are
+// src/clouds' (`sky:clouds`). While
 // rain or snow falls the scene is seen along the way it falls too: `sky:cover` and `sky:cover_far`, how far it gets (a scene
 // view, GLT::render::scene_view). A world without a sky::day costs nothing
 

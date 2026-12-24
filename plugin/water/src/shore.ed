@@ -283,14 +283,14 @@ namespace water::shore {
 
     water::shore::map bake(water::stir::raster& standing) {
 
-        usize side = cast<usize>(standing.side);
+        usize side = cast<usize>(standing.columns);
         usize cells = side * side;
-        f32 half = standing.cell * cast::round<f32>(standing.side) * 0.5;
+        f32 half = standing.cell * cast::round<f32>(standing.columns) * 0.5;
         mut water::shore::map shore = water::shore::map{
             .center = standing.corner + std::math::vec2<f64>::splat(cast<f64>(half)),
             .half_size = half,
             .cell = standing.cell,
-            .side = standing.side
+            .side = standing.columns
         };
         shore.depth.resize(cells, water::shore::deep);
         shore.distance.resize(cells, water::shore::far);

@@ -3,13 +3,14 @@ import std;
 import render::scene;
 import render::shapes;
 import render::mesh;
+import render::mesh_keeper;
 import render::material;
 
 
 
 // Mesh assets without a window: a mesh of parts saved and loaded again (parts, slots, bounds), a version 1 file (one
 // part, one slot, bounds computed), a mesh with levels of detail and clusters (and a detail that doesn't fit, refused),
-// the engine's meshes' bounds, a coloured mesh (its colours saved and loaded, a count that doesn't fit refused) and the
+// the engine's meshes' bounds, the meshes a renderer keeps between two worlds (mesh_keeper), a coloured mesh (its colours saved and loaded, a count that doesn't fit refused) and the
 // material of each slot. `edaxc test` in core
 // runs it
 
@@ -165,6 +166,23 @@ i32 main() {
     run_time check (m.for_slot(0) == "material/rock.gmat" && m.for_slot(1) == "material/moss.gmat"
         && m.for_slot(5) == "material/rock.gmat") else "the material of each slot";
 
+    {
+        // two meshes of one geometry and one of another: each is taken once, what nobody takes goes when its time is over
+        std::shared_ptr<GLT::render::geometry_data> ball = GLT::render::shapes::sphere(1.0, 8, 4);
+        std::shared_ptr<GLT::render::geometry_data> crate = GLT::render::shapes::box(std::math::vec3::make(1.0, 1.0, 1.0));
+        usize of_ball = GLT::render::identity_of(*ball);
+        usize of_crate = GLT::render::identity_of(*crate);
+        run_time check (of_ball != of_crate && of_ball == GLT::render::identity_of(*ball.clone())) else "a geometry is told by its data, not by who holds it";
+        mut GLT::render::mesh_keeper<u32> kept = GLT::render::mesh_keeper<u32>::make(0.05);
+        kept.keep(of_ball, 1);
+        kept.keep(of_ball, 2);
+        kept.keep(of_crate, 3);
+        run_time check (kept.length() == 3 && kept.take(of_ball).is_some() && kept.take(of_ball).is_some() && kept.take(of_ball).is_none()) else "each mesh once";
+        run_time check (kept.take_unused(8).is_empty() && kept.length() == 1) else "kept until its time is over";
+        std::thread::sleep(std::time::duration::milliseconds(80));
+        std::darray<u32> over = kept.take_unused(8);
+        run_time check (over.length() == 1 && over[0] == 3 && kept.length() == 0 && kept.take(of_crate).is_none()) else "then given back";
+    }
     std::println("meshes: every check passed");
     return 0;
 }

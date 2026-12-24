@@ -64,7 +64,8 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
   meets it at once and is told where it gets out by the shortest way and how far that is; a triangle mesh or a height
   field has no inside and stops a point only from its front. Core's particles use it
   (`GLT::render::particle_emitter.collide`): 0.1 millionth of a second for a point that meets nothing, 0.5 for one
-  that hits, 1 for one that starts inside (the cloud's core).
+  that hits, 1 for one that starts inside (the cloud's core). More than 256 points are spread over six threads of the
+  simulation's own.
 - **Step hooks:** forces that depend on where a body is (buoyancy, thrusters, springs) go into a
   `GLT::physics::step_hook`, which runs before every fixed step with the bodies where they are then:
 

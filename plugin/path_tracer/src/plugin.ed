@@ -1,5 +1,6 @@
 
 import std;
+import engine::render::compiled_shaders;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import tracer;
@@ -83,8 +84,10 @@ namespace path_tracer {
 
         std::unique_ptr<GLT::api::renderer> make_renderer() mut override {
 
-            return std::unique_ptr<path_tracer::trace_renderer>::make(path_tracer::trace_renderer{});
+            return std::unique_ptr<path_tracer::trace_renderer>::make(path_tracer::trace_renderer{ .traced = path_tracer::tracer::make_knowing(shaders.clone()) });
         }
+
+        std::shared_ptr<GLT::render::compiled_shaders>          shaders = GLT::render::compiled_shaders::make();    // of all its renderers
     }
 
 }

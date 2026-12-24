@@ -1,0 +1,9 @@
+// The small lumps that wear the clouds' edges. Once
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    ivec3 at = ivec3(gl_GlobalInvocationID);
+    vec3 p = (vec3(at) + 0.5) / vec3(imageSize(target));
+    imageStore(target, at, vec4(clamp((lumps_of_lumps(p, 3, 91u) - 0.28) / 0.42, 0.0, 1.0)));
+}

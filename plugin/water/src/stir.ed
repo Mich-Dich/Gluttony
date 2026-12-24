@@ -9,6 +9,10 @@ namespace water::stir {
 
     // How fast the grid's waves run (m/s): one speed for every length, about that of a wave a few meters long
     private compile_time f32 wave_speed = 2.6;
+    // A height (m), a speed (m/s) or a share of foam under this is none. Water that calms down halves again and again;
+    // set to 0 here, it never becomes one of the numbers too small for the processor's fast arithmetic (with those a
+    // pass takes several times as long)
+    private compile_time f32 nothing = 1.0e-12;
 
     // The share of their speed the waves lose per second, and of the foam that goes
     private compile_time f32 fading = 0.35;
@@ -26,6 +30,12 @@ namespace water::stir {
 
     // At most this many splashes a pass
     private compile_time usize most_splashes = 96;
+
+    // At a body's rim, how much of a cell it is over is looked up at this many points in the cell: point k (from 1)
+    // at k and k * rim_stride modulo one more than their number, in parts of that. Each is in a column, a row and two
+    // diagonals of its own, so a straight edge that crosses the cell along x, along z or askew passes them one at a time
+    private compile_time u32 rim_points = 10;
+    private compile_time u32 rim_stride = 3;
     // water a body lands on gets out from under it at its rim: how many cells around a cell under the body are looked
     // at for open water
     private compile_time i64 rim_reach = 24;
@@ -57,7 +67,48 @@ namespace water::stir {
     private compile_time usize most_hull_points = 24;
     private compile_time usize touching_sides = 128;
 
+    // `body` as a grid that lies as `lies` says counts it: where it is, its axes, its speed and how the sea rises under it
+    private water::stir::solid framed(water::stir::frame lies, water::stir::solid& body) {
+
+        mut water::stir::solid counted = body;
+        std::math::vec2<f64> at = water::stir::into(lies, std::math::vec2<f64>::make(body.center.x, body.center.z));
+        counted.center = std::math::vec3<f64>::make(at.x, body.center.y, at.y);
+        counted.axis_x = water::stir::turned_into(lies, body.axis_x);
+        counted.axis_y = water::stir::turned_into(lies, body.axis_y);
+        counted.axis_z = water::stir::turned_into(lies, body.axis_z);
+        counted.velocity = water::stir::turned_into(lies, body.velocity);
+        std::math::vec3 slope = water::stir::turned_into(lies, std::math::vec3::make(body.sea_slope.x, 0.0, body.sea_slope.y));
+        counted.sea_slope = std::math::vec2::make(slope.x, slope.z);
+        return counted;
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::math::vec2<f64> into(water::stir::frame lies, std::math::vec2<f64> world) {
+
+        return std::math::vec2<f64>::make(cast<f64>(lies.along_x) * world.x + cast<f64>(lies.along_z) * world.y,
+            cast<f64>(lies.along_x) * world.y - cast<f64>(lies.along_z) * world.x);
+    }
+
+
+    std::math::vec2<f64> out_of(water::stir::frame lies, std::math::vec2<f64> counted) {
+
+        return std::math::vec2<f64>::make(cast<f64>(lies.along_x) * counted.x - cast<f64>(lies.along_z) * counted.y,
+            cast<f64>(lies.along_z) * counted.x + cast<f64>(lies.along_x) * counted.y);
+    }
+
+
+    std::math::vec3 turned_into(water::stir::frame lies, std::math::vec3 way) {
+
+        return std::math::vec3::make(lies.along_x * way.x + lies.along_z * way.z, way.y, lies.along_x * way.z - lies.along_z * way.x);
+    }
+
+
+    std::math::vec3 turned_out_of(water::stir::frame lies, std::math::vec3 way) {
+
+        return std::math::vec3::make(lies.along_x * way.x - lies.along_z * way.z, way.y, lies.along_z * way.x + lies.along_x * way.z);
+    }
+
 
     // Narrows the stretch [enters, leaves] of a line (from `from` along `along`, one coordinate of each) to where it is
     // within `half` of 0; false when it never is
@@ -115,7 +166,8 @@ namespace water::stir {
     // The cells `body` may be over (none when it is beside the grid), and whether it comes down to the sea at all
     private water::stir::cell_range range_under(water::stir::layer& grid, water::stir::solid& body, mut bool& at_the_sea) {
 
-        i64 cells = cast<i64>(water::stir::side);
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
         f64 cell = cast<f64>(grid.cell);
         std::math::vec3 reach = water::stir::reach_of(body);
         f32 along_x = reach.x;
@@ -125,21 +177,26 @@ namespace water::stir {
         return water::stir::cell_range{
             .first_column = cast::truncate<i64>(std::math::floor((body.center.x - cast<f64>(along_x) - cell - grid.corner.x) / cell)).max(0),
             .first_row = cast::truncate<i64>(std::math::floor((body.center.z - cast<f64>(along_z) - cell - grid.corner.y) / cell)).max(0),
-            .last_column = cast::truncate<i64>(std::math::floor((body.center.x + cast<f64>(along_x) + cell - grid.corner.x) / cell)).min(cells - 1),
-            .last_row = cast::truncate<i64>(std::math::floor((body.center.z + cast<f64>(along_z) + cell - grid.corner.y) / cell)).min(cells - 1)
+            .last_column = cast::truncate<i64>(std::math::floor((body.center.x + cast<f64>(along_x) + cell - grid.corner.x) / cell)).min(columns - 1),
+            .last_row = cast::truncate<i64>(std::math::floor((body.center.z + cast<f64>(along_z) + cell - grid.corner.y) / cell)).min(rows - 1)
         };
     }
 
 
-    water::stir::layer make(f32 cell) {
+    water::stir::layer make(f32 cell, u32 columns, u32 rows) {
 
-        usize cells = cast<usize>(water::stir::side) * cast<usize>(water::stir::side);
-        mut water::stir::layer grid = water::stir::layer{ .cell = cell.max(0.05) };
+        mut water::stir::layer grid = water::stir::layer{
+            .columns = columns.clamp(water::stir::fewest_cells, water::stir::most_cells),
+            .rows = rows.clamp(water::stir::fewest_cells, water::stir::most_cells),
+            .cell = cell.clamp(water::stir::finest_cell, water::stir::coarsest_cell) };
+        usize cells = cast<usize>(grid.columns) * cast<usize>(grid.rows);
         grid.height.resize(cells, 0.0);
         grid.speed.resize(cells, 0.0);
         grid.foam.resize(cells, 0.0);
         grid.held.resize(cells, 0.0);
         grid.held_before.resize(cells, 0.0);
+        grid.cover.resize(cells, 0.0);
+        grid.cover_before.resize(cells, 0.0);
         grid.closing.resize(cells, 0.0);
         grid.churning.resize(cells, 0.0);
         grid.pusher.resize(cells, 0);
@@ -147,73 +204,356 @@ namespace water::stir {
         grid.highest.resize(cells, 0.0);
         grid.sea_over.resize(cells, 0.0);
         grid.wall.resize(cells, 0);
-        // the last sixteen cells before the edge take the waves away, so none comes back from it
-        for (u32 at : 0..water::stir::side) {
-            u32 from_edge = at.min(water::stir::side - 1 - at);
-            f32 share = (cast::round<f32>(from_edge) / 16.0).min(1.0);
-            grid.ramp.push(0.9 + 0.1 * share * share * (3.0 - 2.0 * share));
-        }
+        grid.ramp_columns.resize(cast<usize>(grid.columns), 1.0);
+        grid.ramp_rows.resize(cast<usize>(grid.rows), 1.0);
+        grid.edge_cells = (grid.columns.min(grid.rows) / 8).clamp(4, water::stir::calming_cells);
+        grid.edge_absorbs = false;
+        water::stir::calm_edge(mut grid, true);
         return grid;
+    }
+
+
+    void calm_edge(mut water::stir::layer& grid, bool absorbing) {
+
+        if (grid.edge_absorbs == absorbing)
+            return;
+        grid.edge_absorbs = absorbing;
+        for (u32 at : 0..grid.columns) {
+            f32 share = (cast::round<f32>(at.min(grid.columns - 1 - at)) / cast::round<f32>(grid.edge_cells)).min(1.0);
+            grid.ramp_columns[cast<usize>(at)] = if (absorbing) { 0.9 + 0.1 * share * share * (3.0 - 2.0 * share) } else { 1.0 };
+        }
+        for (u32 at : 0..grid.rows) {
+            f32 share = (cast::round<f32>(at.min(grid.rows - 1 - at)) / cast::round<f32>(grid.edge_cells)).min(1.0);
+            grid.ramp_rows[cast<usize>(at)] = if (absorbing) { 0.9 + 0.1 * share * share * (3.0 - 2.0 * share) } else { 1.0 };
+        }
+    }
+
+
+    u32 cells_in_one(water::stir::layer& finer, water::stir::layer& coarser) {
+
+        if (!(finer.lies == coarser.lies) || coarser.cell <= finer.cell)
+            return 0;
+        f32 times = coarser.cell / finer.cell;
+        f32 whole = std::math::round(times);
+        return if (std::math::abs(times - whole) < 1.0e-3 && whole >= 2.0 && whole <= 16.0) { cast::truncate<u32>(whole) } else { 0 };
+    }
+
+
+    void follow(mut water::stir::layer& finer, water::stir::layer& coarser) {
+
+        i64 per = cast<i64>(water::stir::cells_in_one(finer, coarser));
+        if (per == 0 || (finer.still && coarser.still))
+            return;
+        usize columns = cast<usize>(finer.columns);
+        usize rows = cast<usize>(finer.rows);
+        usize coarse_columns = cast<usize>(coarser.columns);
+        usize band = cast<usize>(finer.edge_cells);
+        // where the finer grid's first cell is in the coarser one, in the finer one's cells (cell lies on cell)
+        i64 before_column = cast::truncate<i64>(std::math::round((finer.corner.x - coarser.corner.x) / cast<f64>(finer.cell)));
+        i64 before_row = cast::truncate<i64>(std::math::round((finer.corner.y - coarser.corner.y) / cast<f64>(finer.cell)));
+        // each of the finer one's columns lies between two of the coarser one's: which they are, and how much of each
+        // (its middle is `2 * (before + column) + 1 - per` half cells of its own after the middle of the coarser one's
+        // first; a column outside the coarser grid counts as still water. Counted from 2^20 of the coarser one's cells
+        // before that, so that the division has nothing negative to round the wrong way)
+        i64 far_before = 1048576;
+        mut std::darray<usize> column_before = default;
+        mut std::darray<usize> column_after = default;
+        mut std::darray<f32> share_before = default;
+        mut std::darray<f32> share_after = default;
+        for (usize column : 0..columns) {
+            i64 halves = 2 * (before_column + cast::truncate<i64>(column)) + 1 - per;
+            i64 coarse_column = (halves + far_before * 2 * per) / (2 * per) - far_before;
+            f32 along = cast::round<f32>(halves - coarse_column * 2 * per) / cast::round<f32>(2 * per);
+            bool has_before = coarse_column >= 0 && coarse_column < cast<i64>(coarser.columns);
+            bool has_after = coarse_column + 1 >= 0 && coarse_column + 1 < cast<i64>(coarser.columns);
+            column_before.push(if (has_before) { cast::truncate<usize>(coarse_column) } else { 0 });
+            column_after.push(if (has_after) { cast::truncate<usize>(coarse_column + 1) } else { 0 });
+            share_before.push(if (has_before) { 1.0 - along } else { 0.0 });
+            share_after.push(if (has_after) { along } else { 0.0 });
+        }
+        // how much of the coarser one's water a cell takes, by how many cells it is from the edge: all of it at the
+        // very edge, none of it where the edge ends
+        mut std::darray<f32> share_at = default;
+        for (usize from_edge : 0..band) {
+            f32 near_edge = 1.0 - cast::round<f32>(from_edge) / cast::round<f32>(band);
+            share_at.push(near_edge * near_edge);
+        }
+        mut bool any = false;
+        for (usize row : 0..rows) {
+            usize row_from_edge = row.min(rows - 1 - row);
+            // (the same for its row)
+            i64 halves = 2 * (before_row + cast::truncate<i64>(row)) + 1 - per;
+            i64 coarse_row = (halves + far_before * 2 * per) / (2 * per) - far_before;
+            f32 across = cast::round<f32>(halves - coarse_row * 2 * per) / cast::round<f32>(2 * per);
+            bool has_before = coarse_row >= 0 && coarse_row < cast<i64>(coarser.rows);
+            bool has_after = coarse_row + 1 >= 0 && coarse_row + 1 < cast<i64>(coarser.rows);
+            usize first_row = if (has_before) { cast::truncate<usize>(coarse_row) * coarse_columns } else { 0 };
+            usize second_row = if (has_after) { cast::truncate<usize>(coarse_row + 1) * coarse_columns } else { 0 };
+            f32 share_first = if (has_before && !coarser.still) { 1.0 - across } else { 0.0 };
+            f32 share_second = if (has_after && !coarser.still) { across } else { 0.0 };
+            std::span<f32> height_first = coarser.height.as_span().slice(first_row, first_row + coarse_columns);
+            std::span<f32> height_second = coarser.height.as_span().slice(second_row, second_row + coarse_columns);
+            std::span<f32> speed_first = coarser.speed.as_span().slice(first_row, first_row + coarse_columns);
+            std::span<f32> speed_second = coarser.speed.as_span().slice(second_row, second_row + coarse_columns);
+            std::span<f32> foam_first = coarser.foam.as_span().slice(first_row, first_row + coarse_columns);
+            std::span<f32> foam_second = coarser.foam.as_span().slice(second_row, second_row + coarse_columns);
+            std::span<u8> walls = finer.wall.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<mut f32> heights = finer.height.as_mut_span().slice(row * columns, (row + 1) * columns);
+            std::span<mut f32> speeds = finer.speed.as_mut_span().slice(row * columns, (row + 1) * columns);
+            std::span<mut f32> foams = finer.foam.as_mut_span().slice(row * columns, (row + 1) * columns);
+            // (a row in the edge: all of it; one inside: its first and its last cells)
+            usize parts = if (row_from_edge < band) { 1 } else { 2 };
+            for (usize part : 0..parts) {
+                usize from_column = if (part == 0) { 0 } else { columns - band };
+                usize to_column = if (parts == 1) { columns } else { from_column + band };
+                for (usize column : from_column..to_column) {
+                    if (walls[column] != 0)
+                        continue;
+                    f32 share = share_at[row_from_edge.min(column.min(columns - 1 - column))];
+                    usize before = column_before[column];
+                    usize after = column_after[column];
+                    f32 height = (height_first[before] * share_before[column] + height_first[after] * share_after[column]) * share_first +
+                        (height_second[before] * share_before[column] + height_second[after] * share_after[column]) * share_second;
+                    f32 speed = (speed_first[before] * share_before[column] + speed_first[after] * share_after[column]) * share_first +
+                        (speed_second[before] * share_before[column] + speed_second[after] * share_after[column]) * share_second;
+                    f32 foam = (foam_first[before] * share_before[column] + foam_first[after] * share_after[column]) * share_first +
+                        (foam_second[before] * share_before[column] + foam_second[after] * share_after[column]) * share_second;
+                    f32 height_now = heights[column] + (height - heights[column]) * share;
+                    f32 speed_now = speeds[column] + (speed - speeds[column]) * share;
+                    f32 foam_now = foams[column] + (foam - foams[column]) * share;
+                    heights[column] = if (std::math::abs(height_now) < water::stir::nothing) { 0.0 } else { height_now };
+                    speeds[column] = if (std::math::abs(speed_now) < water::stir::nothing) { 0.0 } else { speed_now };
+                    foams[column] = if (foam_now < water::stir::nothing) { 0.0 } else { foam_now };
+                    any = any || height != 0.0 || speed != 0.0 || foam > 0.02;
+                }
+            }
+        }
+        if (any)
+            finer.still = false;
+    }
+
+
+    void hand_down(water::stir::layer& finer, mut water::stir::layer& coarser) {
+
+        i64 per = cast<i64>(water::stir::cells_in_one(finer, coarser));
+        if (per == 0 || finer.still)
+            return;
+        i64 columns = cast<i64>(finer.columns);
+        i64 rows = cast<i64>(finer.rows);
+        i64 coarse_columns = cast<i64>(coarser.columns);
+        i64 coarse_rows = cast<i64>(coarser.rows);
+        i64 band = cast<i64>(finer.edge_cells);
+        // where the finer grid's first cell is in the coarser one, in the finer one's cells (cell lies on cell)
+        i64 before_column = cast::truncate<i64>(std::math::round((finer.corner.x - coarser.corner.x) / cast<f64>(finer.cell)));
+        i64 before_row = cast::truncate<i64>(std::math::round((finer.corner.y - coarser.corner.y) / cast<f64>(finer.cell)));
+        // the coarser one's cells that are wholly inside the finer one's edge
+        f64 cells_each = cast::round<f64>(per);
+        i64 first_column = cast::truncate<i64>(std::math::ceil(cast::round<f64>(before_column + band) / cells_each)).max(1);
+        i64 last_column = (cast::truncate<i64>(std::math::floor(cast::round<f64>(before_column + columns - band) / cells_each)) - 1).min(coarse_columns - 2);
+        i64 first_row = cast::truncate<i64>(std::math::ceil(cast::round<f64>(before_row + band) / cells_each)).max(1);
+        i64 last_row = (cast::truncate<i64>(std::math::floor(cast::round<f64>(before_row + rows - band) / cells_each)) - 1).min(coarse_rows - 2);
+        mut bool any = false;
+        for (i64 row : first_row..(last_row + 1)) {
+            for (i64 column : first_column..(last_column + 1)) {
+                usize index = cast::truncate<usize>(row * coarse_columns + column);
+                if (coarser.wall[index] != 0)
+                    continue;
+                mut f32 height = 0.0;
+                mut f32 speed = 0.0;
+                mut f32 foam = 0.0;
+                mut f32 counted = 0.0;
+                for (i64 in_row : 0..per) {
+                    i64 fine_row = row * per - before_row + in_row;
+                    for (i64 in_column : 0..per) {
+                        usize fine = cast::truncate<usize>(fine_row * columns + column * per - before_column + in_column);
+                        if (finer.wall[fine] != 0)
+                            continue;
+                        height += finer.height[fine];
+                        speed += finer.speed[fine];
+                        foam += finer.foam[fine];
+                        counted += 1.0;
+                    }
+                }
+                if (counted == 0.0)
+                    continue;
+                coarser.height[index] = height / counted;
+                coarser.speed[index] = speed / counted;
+                coarser.foam[index] = foam / counted;
+                any = true;
+            }
+        }
+        if (any)
+            coarser.still = false;
+    }
+
+
+    // Every cell of `values` (a grid of `columns` x `rows`) takes what the cell `by_columns` and `by_rows` further had,
+    // and 0 where that is outside. Written into `spare` row by row, which then is `values` (and `values` the spare)
+    private void shift(mut std::darray<f32>& values, mut std::darray<f32>& spare, i64 columns, i64 rows, i64 by_columns, i64 by_rows) {
+
+        spare.resize(values.length(), 0.0);
+        usize across = cast::truncate<usize>(columns);
+        // the columns that have a cell to take from, and how many they are
+        i64 first = (-by_columns).clamp(0, columns);
+        usize taken_columns = cast::truncate<usize>((columns - by_columns).clamp(first, columns) - first);
+        for (i64 row : 0..rows) {
+            i64 from_row = row + by_rows;
+            usize row_from = cast::truncate<usize>(row) * across;
+            std::span<mut f32> into = spare.as_mut_span().slice(row_from, row_from + across);
+            if (from_row < 0 || from_row >= rows || taken_columns == 0) {
+                for (usize column : 0..across)
+                    into[column] = 0.0;
+                continue;
+            }
+            usize taken_from = cast::truncate<usize>(from_row * columns + first + by_columns);
+            std::span<f32> taken = values.as_span().slice(taken_from, taken_from + taken_columns);
+            (std::span<mut f32> outside_before, std::span<mut f32> rest) = into.split_at(cast::truncate<usize>(first));
+            (std::span<mut f32> given, std::span<mut f32> outside_after) = rest.split_at(taken_columns);
+            for (usize column : 0..outside_before.length())
+                outside_before[column] = 0.0;
+            for (usize column : 0..given.length())
+                given[column] = taken[column];
+            for (usize column : 0..outside_after.length())
+                outside_after[column] = 0.0;
+        }
+        std::swap(mut values, mut spare);
     }
 
 
     bool center_on(mut water::stir::layer& grid, std::math::vec2<f64> middle, f64 level) {
 
         grid.level = level;
-        i64 cells = cast<i64>(water::stir::side);
-        f64 step = cast<f64>(grid.cell) * 8.0;
-        f64 half = cast<f64>(grid.cell) * cast::round<f64>(water::stir::side) * 0.5;
-        std::math::vec2<f64> wanted = std::math::vec2<f64>::make(std::math::round((middle.x - half) / step) * step,
-            std::math::round((middle.y - half) / step) * step);
-        i64 by_columns = cast::truncate<i64>(std::math::round((wanted.x - grid.corner.x) / cast<f64>(grid.cell)));
-        i64 by_rows = cast::truncate<i64>(std::math::round((wanted.y - grid.corner.y) / cast<f64>(grid.cell)));
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
+        f64 cell = cast<f64>(grid.cell);
+        std::math::vec2<f64> counted = water::stir::into(grid.lies, middle);
+        std::math::vec2<f64> wanted = std::math::vec2<f64>::make(
+            std::math::round((counted.x - cell * cast::round<f64>(grid.columns) * 0.5) / cell) * cell,
+            std::math::round((counted.y - cell * cast::round<f64>(grid.rows) * 0.5) / cell) * cell);
+        i64 by_columns = cast::truncate<i64>(std::math::round((wanted.x - grid.corner.x) / cell));
+        i64 by_rows = cast::truncate<i64>(std::math::round((wanted.y - grid.corner.y) / cell));
         if (by_columns == 0 && by_rows == 0)
             return false;
         grid.corner = wanted;
-        // every cell takes what the cell that is now at its place in the world had
-        mut std::darray<f32> height = default;
-        mut std::darray<f32> speed = default;
-        mut std::darray<f32> foam = default;
-        mut std::darray<f32> held = default;
-        height.resize(grid.height.length(), 0.0);
-        speed.resize(grid.height.length(), 0.0);
-        foam.resize(grid.height.length(), 0.0);
-        held.resize(grid.height.length(), 0.0);
-        for (i64 row : 0..cells) {
-            i64 from_row = row + by_rows;
-            if (from_row < 0 || from_row >= cells)
-                continue;
-            for (i64 column : 0..cells) {
-                i64 from_column = column + by_columns;
-                if (from_column < 0 || from_column >= cells)
-                    continue;
-                usize to = cast::truncate<usize>(row * cells + column);
-                usize from = cast::truncate<usize>(from_row * cells + from_column);
-                height[to] = grid.height[from];
-                speed[to] = grid.speed[from];
-                foam[to] = grid.foam[from];
-                held[to] = grid.held[from];
-            }
-        }
-        grid.height = move height;
-        grid.speed = move speed;
-        grid.foam = move foam;
-        grid.held = move held;
-        // (the cells bodies were over moved too: all of the grid is looked at once)
-        grid.touched = water::stir::cell_range{ .last_column = cells - 1, .last_row = cells - 1 };
+        // every cell takes what the cell that is now at its place in the world had (what a body left where it was
+        // goes by how fast it moved there: that moves with it)
+        water::stir::shift(mut grid.height, mut grid.spare, columns, rows, by_columns, by_rows);
+        water::stir::shift(mut grid.speed, mut grid.spare, columns, rows, by_columns, by_rows);
+        water::stir::shift(mut grid.foam, mut grid.spare, columns, rows, by_columns, by_rows);
+        water::stir::shift(mut grid.held, mut grid.spare, columns, rows, by_columns, by_rows);
+        water::stir::shift(mut grid.cover, mut grid.spare, columns, rows, by_columns, by_rows);
+        water::stir::shift(mut grid.churning, mut grid.spare, columns, rows, by_columns, by_rows);
+        // the cells bodies were over moved too
+        grid.touched = water::stir::cell_range{
+            .first_column = (grid.touched.first_column - by_columns).max(0),
+            .first_row = (grid.touched.first_row - by_rows).max(0),
+            .last_column = (grid.touched.last_column - by_columns).min(columns - 1),
+            .last_row = (grid.touched.last_row - by_rows).min(rows - 1)
+        };
+        if (grid.touched.last_column < grid.touched.first_column || grid.touched.last_row < grid.touched.first_row)
+            grid.touched = water::stir::cell_range{};
         // (the walls are where they were in the world, not in the grid: none until they are put up again)
         for (usize index : 0..grid.wall.length())
             grid.wall[index] = 0;
         grid.shore.clear();
         grid.shore_towards.clear();
+        grid.shore_wall.clear();
         return true;
     }
 
 
-    water::stir::raster make_raster(std::math::vec2<f64> corner, f32 cell, u32 side, f64 level) {
+    // What `values` (a grid of `columns` x `rows`) has at `column_at` and `row_at` (in cells from the grid's corner: a
+    // cell's middle is at its number and a half), read from the sixteen cells around so that waves a few cells long
+    // keep their height (a Catmull-Rom spline along each way); cells outside the grid count as 0
+    private f32 read_smoothly(std::darray<f32>& values, i64 columns, i64 rows, f64 column_at, f64 row_at) {
 
-        usize cells = cast<usize>(side) * cast<usize>(side);
-        mut water::stir::raster standing = water::stir::raster{ .corner = corner, .cell = cell.max(0.01), .side = side, .level = level };
+        f64 from_column = std::math::floor(column_at - 0.5);
+        f64 from_row = std::math::floor(row_at - 0.5);
+        f32 along = cast::round<f32>(column_at - 0.5 - from_column);
+        f32 across = cast::round<f32>(row_at - 0.5 - from_row);
+        std::array<f32, 4> shares_along = [
+            (-along * along * along + 2.0 * along * along - along) * 0.5, (3.0 * along * along * along - 5.0 * along * along + 2.0) * 0.5,
+            (-3.0 * along * along * along + 4.0 * along * along + along) * 0.5, (along * along * along - along * along) * 0.5];
+        std::array<f32, 4> shares_across = [
+            (-across * across * across + 2.0 * across * across - across) * 0.5, (3.0 * across * across * across - 5.0 * across * across + 2.0) * 0.5,
+            (-3.0 * across * across * across + 4.0 * across * across + across) * 0.5, (across * across * across - across * across) * 0.5];
+        mut f32 read = 0.0;
+        for (i64 step_row : 0..4) {
+            i64 row = cast::truncate<i64>(from_row) + step_row - 1;
+            if (row < 0 || row >= rows)
+                continue;
+            for (i64 step_column : 0..4) {
+                i64 column = cast::truncate<i64>(from_column) + step_column - 1;
+                if (column < 0 || column >= columns)
+                    continue;
+                read += values[cast::truncate<usize>(row * columns + column)] * shares_along[cast::truncate<usize>(step_column)] * shares_across[cast::truncate<usize>(step_row)];
+            }
+        }
+        return read;
+    }
+
+
+    void turn_to(mut water::stir::layer& grid, water::stir::frame lies) {
+
+        if (grid.lies == lies)
+            return;
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
+        f64 cell = cast<f64>(grid.cell);
+        // its middle stays where it is in the world, to the cell of the new lie
+        std::math::vec2<f64> middle = water::stir::into(lies, water::stir::middle_of(grid));
+        std::math::vec2<f64> corner = std::math::vec2<f64>::make(
+            std::math::round((middle.x - cell * cast::round<f64>(grid.columns) * 0.5) / cell) * cell,
+            std::math::round((middle.y - cell * cast::round<f64>(grid.rows) * 0.5) / cell) * cell);
+        mut std::darray<f32> height = default;
+        mut std::darray<f32> speed = default;
+        mut std::darray<f32> foam = default;
+        height.resize(grid.height.length(), 0.0);
+        speed.resize(grid.height.length(), 0.0);
+        foam.resize(grid.height.length(), 0.0);
+        if (!grid.still) {
+            for (i64 row : 0..rows) {
+                for (i64 column : 0..columns) {
+                    // where this cell's middle was in the grid as it lay
+                    std::math::vec2<f64> was = water::stir::into(grid.lies, water::stir::out_of(lies,
+                        corner + std::math::vec2<f64>::make((cast::round<f64>(column) + 0.5) * cell, (cast::round<f64>(row) + 0.5) * cell)));
+                    f64 column_at = (was.x - grid.corner.x) / cell;
+                    f64 row_at = (was.y - grid.corner.y) / cell;
+                    if (column_at < -1.0 || row_at < -1.0 || column_at > cast::round<f64>(columns) + 1.0 || row_at > cast::round<f64>(rows) + 1.0)
+                        continue;
+                    usize index = cast::truncate<usize>(row * columns + column);
+                    height[index] = water::stir::read_smoothly(grid.height, columns, rows, column_at, row_at).clamp(-water::stir::most_height, water::stir::most_height);
+                    speed[index] = water::stir::read_smoothly(grid.speed, columns, rows, column_at, row_at);
+                    foam[index] = water::stir::read_smoothly(grid.foam, columns, rows, column_at, row_at).clamp(0.0, 1.0);
+                }
+            }
+        }
+        grid.height = move height;
+        grid.speed = move speed;
+        grid.foam = move foam;
+        // (where the bodies are in it is found anew by the next press, which pushes nothing for it; its walls are gone)
+        for (usize index : 0..grid.held.length()) {
+            grid.held[index] = 0.0;
+            grid.held_before[index] = 0.0;
+            grid.cover[index] = 0.0;
+            grid.cover_before[index] = 0.0;
+            grid.churning[index] = 0.0;
+            grid.wall[index] = 0;
+        }
+        grid.shore.clear();
+        grid.shore_towards.clear();
+        grid.shore_wall.clear();
+        grid.touched = water::stir::cell_range{};
+        grid.settling = true;
+        grid.lies = lies;
+        grid.corner = corner;
+    }
+
+
+    water::stir::raster make_raster(std::math::vec2<f64> corner, f32 cell, u32 columns, u32 rows, f64 level) {
+
+        usize cells = cast<usize>(columns) * cast<usize>(rows);
+        mut water::stir::raster standing = water::stir::raster{ .corner = corner, .cell = cell.max(0.01), .columns = columns, .rows = rows, .level = level };
         standing.lowest.resize(cells, 1.0e9);
         standing.highest.resize(cells, -1.0e9);
         standing.through.resize(cells, 0);
@@ -223,21 +563,23 @@ namespace water::stir {
 
     void stand_solids(mut water::stir::raster& standing, std::span<water::stir::solid> bodies, std::span<std::math::vec4> faces) {
 
-        i64 cells = cast<i64>(standing.side);
+        i64 columns = cast<i64>(standing.columns);
+        i64 rows = cast<i64>(standing.rows);
         f64 cell = cast<f64>(standing.cell);
         // (a cell wider than a meter is looked at at several points, a meter apart at most: a quay narrower than a cell
         // of a coarse raster still stands in it)
         i64 across = cast::truncate<i64>(std::math::ceil(cell)).clamp(1, 8);
-        for (water::stir::solid& body : bodies) {
+        for (water::stir::solid& in_the_world : bodies) {
+            water::stir::solid body = water::stir::framed(standing.lies, in_the_world);
             std::math::vec3 reach_of_body = water::stir::reach_of(body);
             i64 first_column = cast::truncate<i64>(std::math::floor((body.center.x - cast<f64>(reach_of_body.x) - standing.corner.x) / cell)).max(0);
-            i64 last_column = cast::truncate<i64>(std::math::floor((body.center.x + cast<f64>(reach_of_body.x) - standing.corner.x) / cell)).min(cells - 1);
+            i64 last_column = cast::truncate<i64>(std::math::floor((body.center.x + cast<f64>(reach_of_body.x) - standing.corner.x) / cell)).min(columns - 1);
             i64 first_row = cast::truncate<i64>(std::math::floor((body.center.z - cast<f64>(reach_of_body.z) - standing.corner.y) / cell)).max(0);
-            i64 last_row = cast::truncate<i64>(std::math::floor((body.center.z + cast<f64>(reach_of_body.z) - standing.corner.y) / cell)).min(cells - 1);
+            i64 last_row = cast::truncate<i64>(std::math::floor((body.center.z + cast<f64>(reach_of_body.z) - standing.corner.y) / cell)).min(rows - 1);
             f32 middle = cast::round<f32>(body.center.y - standing.level);
             for (i64 row : first_row..(last_row + 1)) {
                 for (i64 column : first_column..(last_column + 1)) {
-                    usize index = cast::truncate<usize>(row * cells + column);
+                    usize index = cast::truncate<usize>(row * columns + column);
                     for (i64 part_z : 0..across) {
                         f64 world_z = standing.corner.y + (cast::round<f64>(row) + (cast::round<f64>(part_z) + 0.5) / cast::round<f64>(across)) * cell;
                         for (i64 part_x : 0..across) {
@@ -257,10 +599,18 @@ namespace water::stir {
     }
 
 
-    void stand_ground(mut water::stir::raster& standing, std::math::vec3<f64> origin, std::math::vec2 along_x, std::math::vec2 along_z, f32 rise,
+    void stand_ground(mut water::stir::raster& standing, std::math::vec3<f64> world_origin, std::math::vec2 world_along_x, std::math::vec2 world_along_z, f32 rise,
         u32 side, std::span<f32> heights) {
 
-        i64 cells = cast<i64>(standing.side);
+        // (as the raster counts them)
+        std::math::vec2<f64> origin_on_it = water::stir::into(standing.lies, std::math::vec2<f64>::make(world_origin.x, world_origin.z));
+        std::math::vec3<f64> origin = std::math::vec3<f64>::make(origin_on_it.x, world_origin.y, origin_on_it.y);
+        std::math::vec3 turned_x = water::stir::turned_into(standing.lies, std::math::vec3::make(world_along_x.x, 0.0, world_along_x.y));
+        std::math::vec3 turned_z = water::stir::turned_into(standing.lies, std::math::vec3::make(world_along_z.x, 0.0, world_along_z.y));
+        std::math::vec2 along_x = std::math::vec2::make(turned_x.x, turned_x.z);
+        std::math::vec2 along_z = std::math::vec2::make(turned_z.x, turned_z.z);
+        i64 columns = cast<i64>(standing.columns);
+        i64 rows = cast<i64>(standing.rows);
         f64 cell = cast<f64>(standing.cell);
         f32 step_x = std::math::dot(along_x, along_x);
         f32 step_z = std::math::dot(along_z, along_z);
@@ -275,9 +625,9 @@ namespace water::stir {
         f64 low_z = origin.z + cast<f64>(far_x.y.min(0.0) + far_z.y.min(0.0));
         f64 high_z = origin.z + cast<f64>(far_x.y.max(0.0) + far_z.y.max(0.0));
         i64 first_column = cast::truncate<i64>(std::math::ceil((low_x - standing.corner.x) / cell - 0.5)).max(0);
-        i64 last_column = cast::truncate<i64>(std::math::floor((high_x - standing.corner.x) / cell - 0.5)).min(cells - 1);
+        i64 last_column = cast::truncate<i64>(std::math::floor((high_x - standing.corner.x) / cell - 0.5)).min(columns - 1);
         i64 first_row = cast::truncate<i64>(std::math::ceil((low_z - standing.corner.y) / cell - 0.5)).max(0);
-        i64 last_row = cast::truncate<i64>(std::math::floor((high_z - standing.corner.y) / cell - 0.5)).min(cells - 1);
+        i64 last_row = cast::truncate<i64>(std::math::floor((high_z - standing.corner.y) / cell - 0.5)).min(rows - 1);
         f32 from_level = cast::round<f32>(origin.y - standing.level);
         for (i64 row : first_row..(last_row + 1)) {
             f32 from_z = cast::round<f32>(standing.corner.y + (cast::round<f64>(row) + 0.5) * cell - origin.z);
@@ -295,7 +645,7 @@ namespace water::stir {
                 usize corner = cast<usize>(sample_z) * cast<usize>(side) + cast<usize>(sample_x);
                 f32 near_row = std::math::lerp(heights[corner], heights[corner + 1], share_x);
                 f32 far_row = std::math::lerp(heights[corner + cast<usize>(side)], heights[corner + cast<usize>(side) + 1], share_x);
-                usize index = cast::truncate<usize>(row * cells + column);
+                usize index = cast::truncate<usize>(row * columns + column);
                 standing.lowest[index] = -1.0e9;
                 standing.highest[index] = standing.highest[index].max(from_level + std::math::lerp(near_row, far_row, share_z) * rise);
             }
@@ -303,15 +653,23 @@ namespace water::stir {
     }
 
 
-    void stand_triangles(mut water::stir::raster& standing, std::math::vec3<f64> origin, std::math::vec3 axis_x, std::math::vec3 axis_y,
-        std::math::vec3 axis_z, std::span<std::math::vec3> points, std::span<u32> indices) {
+    void stand_triangles(mut water::stir::raster& standing, std::math::vec3<f64> world_origin, std::math::vec3 world_axis_x, std::math::vec3 world_axis_y,
+        std::math::vec3 world_axis_z, std::span<std::math::vec3> points, std::span<u32> indices) {
 
-        i64 cells = cast<i64>(standing.side);
+        // (as the raster counts them)
+        std::math::vec2<f64> origin_on_it = water::stir::into(standing.lies, std::math::vec2<f64>::make(world_origin.x, world_origin.z));
+        std::math::vec3<f64> origin = std::math::vec3<f64>::make(origin_on_it.x, world_origin.y, origin_on_it.y);
+        std::math::vec3 axis_x = water::stir::turned_into(standing.lies, world_axis_x);
+        std::math::vec3 axis_y = water::stir::turned_into(standing.lies, world_axis_y);
+        std::math::vec3 axis_z = water::stir::turned_into(standing.lies, world_axis_z);
+        i64 columns = cast<i64>(standing.columns);
+        i64 rows = cast<i64>(standing.rows);
         f32 cell = standing.cell;
         // (the grid's corner at the water level, from the triangles' origin: the rest is in f32)
         std::math::vec3 corner = std::math::vec3::make(cast::round<f32>(standing.corner.x - origin.x), cast::round<f32>(standing.level - origin.y),
             cast::round<f32>(standing.corner.y - origin.z));
-        f32 reach = cell * cast::round<f32>(standing.side);
+        f32 reach_x = cell * cast::round<f32>(standing.columns);
+        f32 reach_z = cell * cast::round<f32>(standing.rows);
         usize count = if (indices.is_empty()) { points.length() } else { indices.length() };
         for (usize triangle : 0..(count / 3)) {
             usize index_a = if (indices.is_empty()) { triangle * 3 } else { cast<usize>(indices[triangle * 3]) };
@@ -329,7 +687,7 @@ namespace water::stir {
             f32 high_x = corner_a.x.max(corner_b.x).max(corner_c.x);
             f32 low_z = corner_a.z.min(corner_b.z).min(corner_c.z);
             f32 high_z = corner_a.z.max(corner_b.z).max(corner_c.z);
-            if (high_x < 0.0 || high_z < 0.0 || low_x > reach || low_z > reach)
+            if (high_x < 0.0 || high_z < 0.0 || low_x > reach_x || low_z > reach_z)
                 continue;
             // seen from above: twice its area, the sign says whether it looks up or down; on edge it is over no cell
             mut f32 doubled = (corner_b.x - corner_a.x) * (corner_c.z - corner_a.z) - (corner_c.x - corner_a.x) * (corner_b.z - corner_a.z);
@@ -358,9 +716,9 @@ namespace water::stir {
                 edge_way[edge] = if (turned) { -1.0 } else { 1.0 };
             }
             i64 first_column = cast::truncate<i64>(std::math::ceil(low_x / cell - 0.5)).max(0);
-            i64 last_column = cast::truncate<i64>(std::math::floor(high_x / cell - 0.5)).min(cells - 1);
+            i64 last_column = cast::truncate<i64>(std::math::floor(high_x / cell - 0.5)).min(columns - 1);
             i64 first_row = cast::truncate<i64>(std::math::ceil(low_z / cell - 0.5)).max(0);
-            i64 last_row = cast::truncate<i64>(std::math::floor(high_z / cell - 0.5)).min(cells - 1);
+            i64 last_row = cast::truncate<i64>(std::math::floor(high_z / cell - 0.5)).min(rows - 1);
             for (i64 row : first_row..(last_row + 1)) {
                 f32 at_z = (cast::round<f32>(row) + 0.5) * cell;
                 for (i64 column : first_column..(last_column + 1)) {
@@ -377,7 +735,7 @@ namespace water::stir {
                     f32 share_b = ((corner_a.x - corner_c.x) * (at_z - corner_c.z) - (corner_a.z - corner_c.z) * (at_x - corner_c.x)) / doubled;
                     f32 share_c = ((corner_b.x - corner_a.x) * (at_z - corner_a.z) - (corner_b.z - corner_a.z) * (at_x - corner_a.x)) / doubled;
                     if (corner_a.y + (corner_b.y - corner_a.y) * share_b + (corner_c.y - corner_a.y) * share_c > 0.0)
-                        standing.through[cast::truncate<usize>(row * cells + column)] += looks;
+                        standing.through[cast::truncate<usize>(row * columns + column)] += looks;
                 }
             }
         }
@@ -392,31 +750,43 @@ namespace water::stir {
 
     void wall_up(mut water::stir::layer& grid, water::stir::raster& standing) {
 
-        usize cells = cast<usize>(water::stir::side);
+        usize columns = cast<usize>(grid.columns);
+        usize rows = cast<usize>(grid.rows);
         grid.shore.clear();
         grid.shore_towards.clear();
         grid.shore_wall.clear();
-        for (usize index : 0..grid.wall.length()) {
-            grid.wall[index] = if (index < standing.lowest.length() && water::stir::stands_at(standing, index)) { 1 } else { 0 };
-            if (grid.wall[index] != 0) {
-                grid.height[index] = 0.0;
-                grid.speed[index] = 0.0;
-                grid.foam[index] = 0.0;
+        // where the grid's first cell is in `standing` (which may be larger than the grid, and start before it)
+        i64 standing_columns = cast<i64>(standing.columns);
+        i64 standing_rows = cast<i64>(standing.rows);
+        i64 first_column = cast::truncate<i64>(std::math::round((grid.corner.x - standing.corner.x) / cast<f64>(grid.cell)));
+        i64 first_row = cast::truncate<i64>(std::math::round((grid.corner.y - standing.corner.y) / cast<f64>(grid.cell)));
+        for (usize row : 0..rows) {
+            i64 standing_row = first_row + cast::truncate<i64>(row);
+            for (usize column : 0..columns) {
+                i64 standing_column = first_column + cast::truncate<i64>(column);
+                usize index = row * columns + column;
+                bool inside = standing_row >= 0 && standing_row < standing_rows && standing_column >= 0 && standing_column < standing_columns;
+                grid.wall[index] = if (inside && water::stir::stands_at(standing, cast::truncate<usize>(standing_row * standing_columns + standing_column))) { 1 } else { 0 };
+                if (grid.wall[index] != 0) {
+                    grid.height[index] = 0.0;
+                    grid.speed[index] = 0.0;
+                    grid.foam[index] = 0.0;
+                }
             }
         }
-        for (usize row : 2..(cells - 2)) {
-            for (usize column : 2..(cells - 2)) {
-                usize index = row * cells + column;
+        for (usize row : 2..(rows - 2)) {
+            for (usize column : 2..(columns - 2)) {
+                usize index = row * columns + column;
                 if (grid.wall[index] != 0)
                     continue;
-                if (grid.wall[index + 1] == 0 && grid.wall[index - 1] == 0 && grid.wall[index + cells] == 0 && grid.wall[index - cells] == 0)
+                if (grid.wall[index + 1] == 0 && grid.wall[index - 1] == 0 && grid.wall[index + columns] == 0 && grid.wall[index - columns] == 0)
                     continue;
                 // which way the wall is: from the walls two cells around (the four next to it alone make steps of a
                 // shore that runs askew)
                 mut std::math::vec2 towards = std::math::vec2::make(0.0, 0.0);
                 for (usize near_row : (row - 2)..(row + 3)) {
                     for (usize near_column : (column - 2)..(column + 3)) {
-                        if (grid.wall[near_row * cells + near_column] != 0)
+                        if (grid.wall[near_row * columns + near_column] != 0)
                             towards += std::math::vec2::make(cast::round<f32>(near_column) - cast::round<f32>(column), cast::round<f32>(near_row) - cast::round<f32>(row));
                     }
                 }
@@ -428,11 +798,14 @@ namespace water::stir {
                 // over the two cells behind its edge (under water::stir::gentle a beach, over water::stir::steep a wall)
                 mut f32 wall_share = 1.0;
                 if (length > 0.5) {
-                    usize behind = cast::truncate<usize>(cast::truncate<i64>(row) + cast::truncate<i64>(std::math::round(towards.y / length * 2.0))) * cells
-                        + cast::truncate<usize>(cast::truncate<i64>(column) + cast::truncate<i64>(std::math::round(towards.x / length * 2.0)));
-                    if (behind < standing.lowest.length() && standing.lowest[behind] < -1.0e8) {
-                        f32 rises = standing.highest[behind].max(0.0) / (2.0 * grid.cell);
-                        wall_share = ((rises - water::stir::gentle) / (water::stir::steep - water::stir::gentle)).clamp(0.0, 1.0);
+                    i64 behind_row = first_row + cast::truncate<i64>(row) + cast::truncate<i64>(std::math::round(towards.y / length * 2.0));
+                    i64 behind_column = first_column + cast::truncate<i64>(column) + cast::truncate<i64>(std::math::round(towards.x / length * 2.0));
+                    if (behind_row >= 0 && behind_row < standing_rows && behind_column >= 0 && behind_column < standing_columns) {
+                        usize behind = cast::truncate<usize>(behind_row * standing_columns + behind_column);
+                        if (standing.lowest[behind] < -1.0e8) {
+                            f32 rises = standing.highest[behind].max(0.0) / (2.0 * grid.cell);
+                            wall_share = ((rises - water::stir::gentle) / (water::stir::steep - water::stir::gentle)).clamp(0.0, 1.0);
+                        }
                     }
                 }
                 grid.shore_wall.push(wall_share);
@@ -443,7 +816,8 @@ namespace water::stir {
 
     void wash(mut water::stir::layer& grid, std::span<water::stir::shore_hit> hits, f32 seconds) {
 
-        i64 cells = cast<i64>(water::stir::side);
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
         for (water::stir::shore_hit& hit : hits) {
             if (cast<usize>(hit.shore) >= grid.shore.length())
                 continue;
@@ -455,10 +829,10 @@ namespace water::stir {
             f32 hard = speed - water::stir::whitens_from;
             // (all white from 0.6 m/s over; the two cells before it, away from the wall, less and less)
             f32 white = (hard * 1.6).min(1.0) * (0.6 + 0.4 * water::stir::chance(mut grid));
-            i64 back = -cast::truncate<i64>(std::math::round(towards.x)) - cast::truncate<i64>(std::math::round(towards.y)) * cells;
+            i64 back = -cast::truncate<i64>(std::math::round(towards.x)) - cast::truncate<i64>(std::math::round(towards.y)) * columns;
             for (i64 step : 0..3) {
                 i64 whitened = index + back * step;
-                if (whitened < 0 || whitened >= cells * cells || grid.wall[cast::truncate<usize>(whitened)] != 0)
+                if (whitened < 0 || whitened >= columns * rows || grid.wall[cast::truncate<usize>(whitened)] != 0)
                     break;
                 grid.foam[cast::truncate<usize>(whitened)] = grid.foam[cast::truncate<usize>(whitened)].max(white * (1.0 - 0.3 * cast::round<f32>(step)));
             }
@@ -469,17 +843,21 @@ namespace water::stir {
             if (speed <= water::stir::thrown_from || grid.splashes.length() >= water::stir::most_splashes)
                 continue;
             f32 thrown = speed - water::stir::thrown_from;
-            if (water::stir::chance(mut grid) > thrown * water::stir::throws * seconds * grid.amounts.wall_splashing)
+            // (as much along a meter of shore, whatever the cells' size)
+            if (water::stir::chance(mut grid) > thrown * water::stir::throws * seconds * grid.amounts.wall_splashing * grid.cell / water::stir::usual_cell)
                 continue;
-            f64 world_x = grid.corner.x + (cast::round<f64>(index % cells) + 0.5) * cast<f64>(grid.cell);
-            f64 world_z = grid.corner.y + (cast::round<f64>(index / cells) + 0.5) * cast<f64>(grid.cell);
+            f64 world_x = grid.corner.x + (cast::round<f64>(index % columns) + 0.5) * cast<f64>(grid.cell);
+            f64 world_z = grid.corner.y + (cast::round<f64>(index / columns) + 0.5) * cast<f64>(grid.cell);
             // up the wall and back from it
+            // (in the world: the grid may lie turned in it)
+            std::math::vec2<f64> thrown_at = water::stir::out_of(grid.lies, std::math::vec2<f64>::make(world_x + cast<f64>(towards.x * grid.cell * 0.4),
+                world_z + cast<f64>(towards.y * grid.cell * 0.4)));
             grid.splashes.push(water::stir::splash{
-                .at = std::math::vec3<f64>::make(world_x + cast<f64>(towards.x * grid.cell * 0.4), grid.level + 0.1, world_z + cast<f64>(towards.y * grid.cell * 0.4)),
-                .velocity = std::math::vec3::make(
+                .at = std::math::vec3<f64>::make(thrown_at.x, grid.level + 0.1, thrown_at.y),
+                .velocity = water::stir::turned_out_of(grid.lies, std::math::vec3::make(
                     -towards.x * speed * (0.2 + 0.3 * water::stir::chance(mut grid)),
                     1.5 + speed * (0.8 + 0.6 * water::stir::chance(mut grid)),
-                    -towards.y * speed * (0.2 + 0.3 * water::stir::chance(mut grid))),
+                    -towards.y * speed * (0.2 + 0.3 * water::stir::chance(mut grid)))),
                 .strength = thrown
             });
         }
@@ -630,19 +1008,88 @@ namespace water::stir {
     }
 
 
-    void press(mut water::stir::layer& grid, std::span<water::stir::solid> bodies, std::span<std::math::vec4> faces, f32 seconds) {
+    // How the body made of `bodies` from `first_piece` to before `next_body` (`under_pieces`: the cells each of those may
+    // be over) is over the cell in `column` and `row`, looked up at `rim_points` points in it: the share
+    // of the cell it is over, how far its underside is under the sea where it is (as press counts it: no deeper than
+    // `deepest`, less where the sea closes over it), and the sea there (over the water level, at the cell's middle when
+    // the body is over none of the points)
+    private (f32, f32, f32) rim_cover(water::stir::layer& grid, std::span<water::stir::solid> bodies, usize first_piece, usize next_body,
+        std::span<water::stir::cell_range> under_pieces, std::span<std::math::vec4> faces, i64 column, i64 row) {
 
-        i64 cells = cast<i64>(water::stir::side);
         f64 cell = cast<f64>(grid.cell);
+        mut u32 over = 0;
+        mut f32 under = 0.0;
+        mut f32 sea = 0.0;
+        f64 parts = cast::round<f64>(water::stir::rim_points + 1);
+        for (u32 point : 1..(water::stir::rim_points + 1)) {
+            f64 world_x = grid.corner.x + (cast::round<f64>(column) + cast::round<f64>(point) / parts) * cell;
+            f64 world_z = grid.corner.y + (cast::round<f64>(row) + cast::round<f64>(point * water::stir::rim_stride % (water::stir::rim_points + 1)) / parts) * cell;
+            mut f32 lowest = 1.0e9;
+            mut f32 highest = -1.0e9;
+            mut f32 sea_here = 0.0;
+            for (usize piece : first_piece..next_body) {
+                water::stir::cell_range reach_of_piece = under_pieces[piece - first_piece];
+                if (column < reach_of_piece.first_column || column > reach_of_piece.last_column || row < reach_of_piece.first_row || row > reach_of_piece.last_row)
+                    continue;
+                water::stir::solid& part = bodies[piece];
+                match (water::stir::reach_at(part, faces, std::math::vec2<f64>::make(world_x, world_z))) {
+                    std::some(reach) => {
+                        f32 middle = cast::round<f32>(part.center.y - grid.level);
+                        if (middle + reach.x < lowest) {
+                            lowest = middle + reach.x;
+                            sea_here = part.sea + part.sea_slope.x * cast::round<f32>(world_x - part.center.x) + part.sea_slope.y * cast::round<f32>(world_z - part.center.z);
+                        }
+                        highest = highest.max(middle + reach.y);
+                    },
+                    std::none => {},
+                }
+            }
+            if (lowest > 1.0e8)
+                continue;
+            over += 1;
+            sea += sea_here;
+            under += (sea_here - lowest).clamp(0.0, water::stir::deepest) * (1.0 - std::math::smoothstep(0.0, 0.4, sea_here - highest));
+        }
+        if (over == 0)
+            return (0.0, 0.0, 0.0);
+        return (cast::round<f32>(over) / cast::round<f32>(water::stir::rim_points), under / cast::round<f32>(over), sea / cast::round<f32>(over));
+    }
+
+
+    // After a press: how far bodies reached under the sea a pass ago, and how much of each cell they were over, is not
+    // needed any more. Emptied over the cells that were looked at (all it had were among them), so the next press,
+    // which fills it, finds nothing left in it
+    private void empty_before(mut water::stir::layer& grid, water::stir::cell_range looked) {
+
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
+        for (i64 row : looked.first_row..(looked.last_row + 1)) {
+            for (i64 column : looked.first_column..(looked.last_column + 1)) {
+                grid.held_before[cast::truncate<usize>(row * columns + column)] = 0.0;
+                grid.cover_before[cast::truncate<usize>(row * columns + column)] = 0.0;
+            }
+        }
+    }
+
+
+    void press(mut water::stir::layer& grid, std::span<water::stir::solid> in_the_world, std::span<std::math::vec4> faces, f32 seconds) {
+
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
+        f64 cell = cast<f64>(grid.cell);
+        // (as the grid counts them: it may lie turned in the world)
+        mut std::darray<water::stir::solid> counted = default;
+        for (water::stir::solid& body : in_the_world)
+            counted.push(water::stir::framed(grid.lies, body));
+        std::span<water::stir::solid> bodies = counted.as_span();
         grid.splashes.clear();
+        // (`held_before` and `cover_before` were left empty by the last press: after the swap `held` and `cover` are,
+        // and are filled anew)
         std::swap(mut grid.held, mut grid.held_before);
+        std::swap(mut grid.cover, mut grid.cover_before);
         // the cells to look at: where bodies were a pass ago and where they are now
         mut water::stir::cell_range looked = grid.touched;
-        for (i64 row : looked.first_row..(looked.last_row + 1)) {
-            for (i64 column : looked.first_column..(looked.last_column + 1))
-                grid.held[cast::truncate<usize>(row * cells + column)] = 0.0;
-        }
-        mut water::stir::cell_range now = water::stir::cell_range{ .first_column = cells, .first_row = cells };
+        mut water::stir::cell_range now = water::stir::cell_range{ .first_column = columns, .first_row = rows };
         mut std::darray<water::stir::cell_range> under_pieces = default;
         mut usize next_body = 0;
         while (next_body < bodies.length()) {
@@ -655,7 +1102,7 @@ namespace water::stir {
             if (body.waves <= 0.0 && body.spray <= 0.0)
                 continue;
             // (the cells its pieces at the sea may be over; with all of them over the water there is nothing to do)
-            mut water::stir::cell_range under_body = water::stir::cell_range{ .first_column = cells, .first_row = cells };
+            mut water::stir::cell_range under_body = water::stir::cell_range{ .first_column = columns, .first_row = rows };
             under_pieces.clear();
             for (usize piece : first_piece..next_body) {
                 mut bool at_the_sea = false;
@@ -673,7 +1120,7 @@ namespace water::stir {
             // its underside and its top over each cell, from all of its pieces: it is filled between them
             for (i64 row : under_body.first_row..(under_body.last_row + 1)) {
                 for (i64 column : under_body.first_column..(under_body.last_column + 1))
-                    grid.lowest[cast::truncate<usize>(row * cells + column)] = 1.0e9;
+                    grid.lowest[cast::truncate<usize>(row * columns + column)] = 1.0e9;
             }
             for (usize piece : first_piece..next_body) {
                 water::stir::solid& part = bodies[piece];
@@ -686,7 +1133,7 @@ namespace water::stir {
                         f64 world_x = grid.corner.x + (cast::round<f64>(column) + 0.5) * cell;
                         match (water::stir::reach_at(part, faces, std::math::vec2<f64>::make(world_x, world_z))) {
                             std::some(reach) => {
-                                usize index = cast::truncate<usize>(row * cells + column);
+                                usize index = cast::truncate<usize>(row * columns + column);
                                 if (grid.lowest[index] > 1.0e8)
                                     grid.highest[index] = middle + reach.y;
                                 if (middle + reach.x < grid.lowest[index]) {
@@ -707,14 +1154,36 @@ namespace water::stir {
             f32 stirs = (body.waves * grid.amounts.waves).max(0.01);
             for (i64 row : under_body.first_row..(under_body.last_row + 1)) {
                 for (i64 column : under_body.first_column..(under_body.last_column + 1)) {
-                    usize index = cast::truncate<usize>(row * cells + column);
-                    if (grid.lowest[index] > 1.0e8 || grid.wall[index] != 0)
+                    usize index = cast::truncate<usize>(row * columns + column);
+                    if (grid.wall[index] != 0)
+                        continue;
+                    // at the body's rim (the cell's middle is under it and a neighbour's is not, or the other way
+                    // round) it is over a part of the cell: how much is looked up at points in the cell, so the
+                    // water a moving body pushes comes evenly and not a whole cell at a time
+                    bool middle_under = grid.lowest[index] <= 1.0e8;
+                    bool at_the_rim =
+                        (column > under_body.first_column && grid.lowest[index - 1] <= 1.0e8) != middle_under ||
+                        (column < under_body.last_column && grid.lowest[index + 1] <= 1.0e8) != middle_under ||
+                        (row > under_body.first_row && grid.lowest[index - cast::truncate<usize>(columns)] <= 1.0e8) != middle_under ||
+                        (row < under_body.last_row && grid.lowest[index + cast::truncate<usize>(columns)] <= 1.0e8) != middle_under;
+                    if (!middle_under && !at_the_rim)
                         continue;
                     // how far its underside is under the sea; the sea closes over what is wholly under it
-                    mut f32 under = (grid.sea_over[index] - grid.lowest[index]).clamp(0.0, water::stir::deepest);
-                    under *= 1.0 - std::math::smoothstep(0.0, 0.4, grid.sea_over[index] - grid.highest[index]);
-                    if (under > 0.0 && under * stirs >= grid.held[index]) {
-                        grid.held[index] = under * stirs;
+                    mut f32 under = 0.0;
+                    mut f32 share = 1.0;
+                    if (at_the_rim) {
+                        (f32 rim_share, f32 rim_under, f32 rim_sea) = water::stir::rim_cover(grid, bodies, first_piece, next_body, under_pieces.as_span(), faces, column, row);
+                        share = rim_share;
+                        under = rim_under;
+                        if (!middle_under)
+                            grid.sea_over[index] = rim_sea;
+                    } else {
+                        under = (grid.sea_over[index] - grid.lowest[index]).clamp(0.0, water::stir::deepest);
+                        under *= 1.0 - std::math::smoothstep(0.0, 0.4, grid.sea_over[index] - grid.highest[index]);
+                    }
+                    if (under > 0.0 && share > 0.0 && under * share * stirs >= grid.held[index]) {
+                        grid.held[index] = under * share * stirs;
+                        grid.cover[index] = share;
                         grid.closing[index] = meets;
                         grid.churning[index] = along_water;
                         grid.pusher[index] = cast::truncate<u32>(first_piece);
@@ -733,8 +1202,16 @@ namespace water::stir {
         looked.first_row = looked.first_row.min(now.first_row);
         looked.last_column = looked.last_column.max(now.last_column);
         looked.last_row = looked.last_row.max(now.last_row);
-        if (looked.last_column < looked.first_column || looked.last_row < looked.first_row)
+        if (looked.last_column < looked.first_column || looked.last_row < looked.first_row) {
+            grid.settling = false;
             return;
+        }
+        // (a grid that was just laid takes the bodies as it finds them: they did not come down into it)
+        if (grid.settling) {
+            grid.settling = false;
+            water::stir::empty_before(mut grid, looked);
+            return;
+        }
 
         // the water a body took the place of since the last pass is added where it went under (and taken away where
         // it came out): a heap under it that runs off to all sides as its wave
@@ -742,27 +1219,40 @@ namespace water::stir {
         mut bool any = false;
         for (i64 row : looked.first_row..(looked.last_row + 1)) {
             for (i64 column : looked.first_column..(looked.last_column + 1)) {
-                usize index = cast::truncate<usize>(row * cells + column);
+                usize index = cast::truncate<usize>(row * columns + column);
+                if (grid.held[index] == grid.held_before[index])
+                    continue;
                 f32 rushed = 1.0 + (grid.churning[index] / water::stir::rush * (grid.churning[index] / water::stir::rush)).min(1.0);
-                f32 displaced = ((grid.held[index] - grid.held_before[index]) * water::stir::push * rushed).clamp(-water::stir::most_push, water::stir::most_push);
+                // the water of the part of the cell a body came over (or left: as deep as the body is there), and of
+                // the part it stayed over, going deeper or coming up. Each at most `most_push` for the whole cell
+                f32 over_now = grid.cover[index];
+                f32 over_before = grid.cover_before[index];
+                f32 deep_now = if (over_now > 0.0) { grid.held[index] / over_now } else { 0.0 };
+                f32 deep_before = if (over_before > 0.0) { grid.held_before[index] / over_before } else { 0.0 };
+                f32 came = (over_now - over_before) * ((if (over_now > over_before) { deep_now } else { deep_before }) * water::stir::push * rushed).min(water::stir::most_push);
+                f32 stayed = over_now.min(over_before) * ((deep_now - deep_before) * water::stir::push * rushed).clamp(-water::stir::most_push, water::stir::most_push);
+                f32 displaced = came + stayed;
                 if (displaced == 0.0)
                     continue;
                 grid.height[index] = (grid.height[index] + displaced).clamp(-water::stir::most_height, water::stir::most_height);
                 any = true;
             }
         }
-        if (!any)
+        if (!any) {
+            water::stir::empty_before(mut grid, looked);
             return;
+        }
         grid.still = false;
 
         // where a body went under fast the water turns white and some of it is thrown up; where a moving body came
         // out (behind it) it is left white
+        f32 per_cell = grid.cell * grid.cell / (water::stir::usual_cell * water::stir::usual_cell);
         std::array<(f32, f32), 16> rim_ways = [
             (1.0, 0.0), (0.924, 0.383), (0.707, 0.707), (0.383, 0.924), (0.0, 1.0), (-0.383, 0.924), (-0.707, 0.707), (-0.924, 0.383),
             (-1.0, 0.0), (-0.924, -0.383), (-0.707, -0.707), (-0.383, -0.924), (0.0, -1.0), (0.383, -0.924), (0.707, -0.707), (0.924, -0.383)];
         for (i64 row : looked.first_row..(looked.last_row + 1)) {
             for (i64 column : looked.first_column..(looked.last_column + 1)) {
-                usize index = cast::truncate<usize>(row * cells + column);
+                usize index = cast::truncate<usize>(row * columns + column);
                 f32 sinking = (grid.held[index] - grid.held_before[index]) / over;
                 if (sinking < -0.25) {
                     // (not the same everywhere: churned water is streaky)
@@ -772,17 +1262,24 @@ namespace water::stir {
                 }
                 if (sinking <= 0.25)
                     continue;
+                // (a cell counts as much as a body came over it this pass, or went deeper where it was already: a
+                // hull's rim takes several passes to cross a cell, and whitens it and throws water up once for all of them)
+                f32 over_now = grid.cover[index];
+                f32 over_before = grid.cover_before[index];
+                bool deeper = over_now > 0.0 && over_before > 0.0 && grid.held[index] / over_now > grid.held_before[index] / over_before + 0.01;
+                f32 counts = ((over_now - over_before).max(0.0) + (if (deeper) { over_now.min(over_before) } else { 0.0 })).min(1.0);
                 f32 hit = sinking.min(grid.closing[index]) - grid.amounts.splash_from;
                 if (hit <= 0.0) {
-                    grid.foam[index] = (grid.foam[index] + 0.02 * sinking.min(grid.closing[index]) * grid.amounts.foam).min(1.0);
+                    grid.foam[index] = (grid.foam[index] + 0.02 * sinking.min(grid.closing[index]) * grid.amounts.foam * counts).min(1.0);
                     continue;
                 }
-                grid.foam[index] = (grid.foam[index] + (0.3 + 0.2 * hit) * grid.amounts.foam).min(1.0);
+                grid.foam[index] = (grid.foam[index] + (0.3 + 0.2 * hit) * grid.amounts.foam * counts).min(1.0);
                 usize number = cast<usize>(grid.pusher[index]);
                 if (number >= bodies.length() || grid.splashes.length() >= water::stir::most_splashes)
                     continue;
                 water::stir::solid& body = bodies[number];
-                if (water::stir::chance(mut grid) > (0.12 * hit * body.spray * grid.amounts.splashing).min(1.0))
+                // (as much from a square meter under a body, whatever the cells' size)
+                if (water::stir::chance(mut grid) > (0.12 * hit * body.spray * grid.amounts.splashing * per_cell * counts).min(1.0))
                     continue;
                 // the water under a body can't go up through it: it is squeezed out to the nearest open water around it
                 // and leaves there, at the body's rim, up and away from it (where several ways are as short, any of them)
@@ -795,9 +1292,9 @@ namespace water::stir {
                         (f32 way_x, f32 way_z) = rim_ways[(first_way + tried) % 16];
                         i64 near_column = column + cast::truncate<i64>(std::math::round(way_x * cast::round<f32>(cells_out)));
                         i64 near_row = row + cast::truncate<i64>(std::math::round(way_z * cast::round<f32>(cells_out)));
-                        if (near_column < 0 || near_row < 0 || near_column >= cells || near_row >= cells)
+                        if (near_column < 0 || near_row < 0 || near_column >= columns || near_row >= rows)
                             continue;
-                        usize near = cast::truncate<usize>(near_row * cells + near_column);
+                        usize near = cast::truncate<usize>(near_row * columns + near_column);
                         if (grid.held[near] > 0.0 || grid.wall[near] != 0)
                             continue;
                         out_column = near_column;
@@ -811,31 +1308,36 @@ namespace water::stir {
                 if (away.x == 0.0 && away.y == 0.0)
                     continue;
                 f32 fling = hit + grid.amounts.splash_from;
+                // (in the world: the grid may lie turned in it)
+                std::math::vec2<f64> thrown_at = water::stir::out_of(grid.lies, std::math::vec2<f64>::make(
+                    grid.corner.x + (cast::round<f64>(out_column) + 0.5) * cell, grid.corner.y + (cast::round<f64>(out_row) + 0.5) * cell));
                 grid.splashes.push(water::stir::splash{
-                    .at = std::math::vec3<f64>::make(grid.corner.x + (cast::round<f64>(out_column) + 0.5) * cell,
-                        grid.level + cast<f64>(grid.sea_over[index]) + 0.05, grid.corner.y + (cast::round<f64>(out_row) + 0.5) * cell),
-                    .velocity = std::math::vec3::make(
+                    .at = std::math::vec3<f64>::make(thrown_at.x, grid.level + cast<f64>(grid.sea_over[index]) + 0.05, thrown_at.y),
+                    .velocity = water::stir::turned_out_of(grid.lies, std::math::vec3::make(
                         away.x * fling * (0.3 + 0.3 * water::stir::chance(mut grid)) + body.velocity.x * 0.35,
                         0.6 + fling * (0.3 + 0.3 * water::stir::chance(mut grid)),
-                        away.y * fling * (0.3 + 0.3 * water::stir::chance(mut grid)) + body.velocity.z * 0.35),
+                        away.y * fling * (0.3 + 0.3 * water::stir::chance(mut grid)) + body.velocity.z * 0.35)),
                     .strength = hit
                 });
             }
         }
+        water::stir::empty_before(mut grid, looked);
     }
 
 
-    void churn(mut water::stir::layer& grid, std::math::vec2<f64> at, f32 radius, f32 strength, f32 seconds) {
+    void churn(mut water::stir::layer& grid, std::math::vec2<f64> where, f32 radius, f32 strength, f32 seconds) {
 
-        i64 cells = cast<i64>(water::stir::side);
+        std::math::vec2<f64> at = water::stir::into(grid.lies, where);
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
         f64 cell = cast<f64>(grid.cell);
         f32 hard = strength.clamp(0.0, 1.0);
         if (hard <= 0.0 || radius <= 0.0)
             return;
         i64 first_column = cast::truncate<i64>(std::math::floor((at.x - cast<f64>(radius) - grid.corner.x) / cell)).max(1);
-        i64 last_column = cast::truncate<i64>(std::math::floor((at.x + cast<f64>(radius) - grid.corner.x) / cell)).min(cells - 2);
+        i64 last_column = cast::truncate<i64>(std::math::floor((at.x + cast<f64>(radius) - grid.corner.x) / cell)).min(columns - 2);
         i64 first_row = cast::truncate<i64>(std::math::floor((at.y - cast<f64>(radius) - grid.corner.y) / cell)).max(1);
-        i64 last_row = cast::truncate<i64>(std::math::floor((at.y + cast<f64>(radius) - grid.corner.y) / cell)).min(cells - 2);
+        i64 last_row = cast::truncate<i64>(std::math::floor((at.y + cast<f64>(radius) - grid.corner.y) / cell)).min(rows - 2);
         for (i64 row : first_row..(last_row + 1)) {
             f32 off_z = cast::round<f32>(grid.corner.y + (cast::round<f64>(row) + 0.5) * cell - at.y) / radius;
             for (i64 column : first_column..(last_column + 1)) {
@@ -843,7 +1345,7 @@ namespace water::stir {
                 f32 share = (1.0 - off_x * off_x - off_z * off_z) * hard;
                 if (share <= 0.0)
                     continue;
-                usize index = cast::truncate<usize>(row * cells + column);
+                usize index = cast::truncate<usize>(row * columns + column);
                 // white, thicker in places, and thrown up and down
                 grid.foam[index] = grid.foam[index].max(share * (0.6 + 0.4 * water::stir::chance(mut grid)));
                 grid.speed[index] += (water::stir::chance(mut grid) - 0.5) * 40.0 * share * seconds;
@@ -857,7 +1359,8 @@ namespace water::stir {
 
         if (grid.still || seconds <= 0.0)
             return;
-        usize cells = cast<usize>(water::stir::side);
+        usize columns = cast<usize>(grid.columns);
+        usize rows = cast<usize>(grid.rows);
         // steps short enough for the waves to stay stable (a wave crosses about half a cell a step)
         f32 longest = 0.55 * grid.cell / water::stir::wave_speed;
         u32 steps = cast::truncate<u32>(std::math::ceil(seconds / longest)).clamp(1, 6);
@@ -865,114 +1368,281 @@ namespace water::stir {
         f32 pull = water::stir::wave_speed * water::stir::wave_speed / (grid.cell * grid.cell) * step;
         f32 kept = std::math::exp(-water::stir::fading * step);
         bool walled = !grid.shore.is_empty();
+        std::darray<u8>& walls = grid.wall;
+        mut std::darray<f32>& heights = grid.height;
+        mut std::darray<f32>& speeds = grid.speed;
+        mut std::darray<f32>& foams = grid.foam;
+        std::span<f32> ramp = grid.ramp_columns.as_span().slice(0, columns);
         for (u32 pass : 0..steps) {
-            for (usize row : 1..(cells - 1)) {
-                f32 calmed = grid.ramp[row] * kept;
+            // (row by row, each row and the ones before and after it as spans of their own: the loop along a row
+            // then runs without a look at where the arrays end)
+            for (usize row : 1..(rows - 1)) {
+                f32 calmed = grid.ramp_rows[row] * kept;
+                std::span<f32> before = heights.as_span().slice((row - 1) * columns, row * columns);
+                std::span<f32> here = heights.as_span().slice(row * columns, (row + 1) * columns);
+                std::span<f32> after = heights.as_span().slice((row + 1) * columns, (row + 2) * columns);
+                std::span<mut f32> speed = speeds.as_mut_span().slice(row * columns, (row + 1) * columns);
                 if (!walled) {
-                    for (usize column : 1..(cells - 1)) {
-                        usize index = row * cells + column;
-                        f32 bent = grid.height[index - 1] + grid.height[index + 1] + grid.height[index - cells] + grid.height[index + cells] -
-                            4.0 * grid.height[index];
-                        grid.speed[index] = (grid.speed[index] + pull * bent) * calmed * grid.ramp[column];
+                    for (usize column : 1..(columns - 1)) {
+                        f32 bent = here[column - 1] + here[column + 1] + before[column] + after[column] - 4.0 * here[column];
+                        f32 rising = (speed[column] + pull * bent) * calmed * ramp[column];
+                        speed[column] = if (std::math::abs(rising) < water::stir::nothing) { 0.0 } else { rising };
                     }
                     continue;
                 }
                 // with walls: a wall is as high as the water before it (nothing flows into it, the wave turns back)
-                for (usize column : 1..(cells - 1)) {
-                    usize index = row * cells + column;
-                    if (grid.wall[index] != 0)
+                std::span<u8> wall_before = walls.as_span().slice((row - 1) * columns, row * columns);
+                std::span<u8> wall_here = walls.as_span().slice(row * columns, (row + 1) * columns);
+                std::span<u8> wall_after = walls.as_span().slice((row + 1) * columns, (row + 2) * columns);
+                for (usize column : 1..(columns - 1)) {
+                    if (wall_here[column] != 0)
                         continue;
-                    f32 here = grid.height[index];
-                    f32 bent = (if (grid.wall[index - 1] != 0) { here } else { grid.height[index - 1] }) +
-                        (if (grid.wall[index + 1] != 0) { here } else { grid.height[index + 1] }) +
-                        (if (grid.wall[index - cells] != 0) { here } else { grid.height[index - cells] }) +
-                        (if (grid.wall[index + cells] != 0) { here } else { grid.height[index + cells] }) - 4.0 * here;
-                    grid.speed[index] = (grid.speed[index] + pull * bent) * calmed * grid.ramp[column];
+                    f32 level = here[column];
+                    f32 bent = (if (wall_here[column - 1] != 0) { level } else { here[column - 1] }) +
+                        (if (wall_here[column + 1] != 0) { level } else { here[column + 1] }) +
+                        (if (wall_before[column] != 0) { level } else { before[column] }) +
+                        (if (wall_after[column] != 0) { level } else { after[column] }) - 4.0 * level;
+                    f32 rising = (speed[column] + pull * bent) * calmed * ramp[column];
+                    speed[column] = if (std::math::abs(rising) < water::stir::nothing) { 0.0 } else { rising };
                 }
             }
-            for (usize row : 1..(cells - 1)) {
-                for (usize column : 1..(cells - 1)) {
-                    usize index = row * cells + column;
-                    grid.height[index] = (grid.height[index] + step * grid.speed[index]) * grid.ramp[row] * grid.ramp[column];
+            for (usize row : 1..(rows - 1)) {
+                f32 calmed = grid.ramp_rows[row];
+                std::span<f32> speed = speeds.as_span().slice(row * columns, (row + 1) * columns);
+                std::span<mut f32> here = heights.as_mut_span().slice(row * columns, (row + 1) * columns);
+                for (usize column : 1..(columns - 1)) {
+                    f32 risen = (here[column] + step * speed[column]) * calmed * ramp[column];
+                    here[column] = if (std::math::abs(risen) < water::stir::nothing) { 0.0 } else { risen };
                 }
             }
         }
         // foam goes with time; water that moves hard whitens a little
         f32 foam_kept = std::math::exp(-water::stir::foam_fading * seconds);
-        mut f32 most = 0.0;
-        for (usize index : 0..grid.height.length()) {
-            f32 moving = std::math::abs(grid.speed[index]);
-            grid.foam[index] = (grid.foam[index] * foam_kept + (moving - 1.5).max(0.0) * 0.25 * seconds).min(1.0);
-            most = most.max(std::math::abs(grid.height[index]) * 20.0).max(moving * 5.0).max(grid.foam[index]);
+        for (usize row : 0..rows) {
+            std::span<f32> speed = speeds.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<mut f32> foam = foams.as_mut_span().slice(row * columns, (row + 1) * columns);
+            for (usize column : 0..columns) {
+                f32 white = (foam[column] * foam_kept + (std::math::abs(speed[column]) - 1.5).max(0.0) * 0.25 * seconds).min(1.0);
+                foam[column] = if (white < water::stir::nothing) { 0.0 } else { white };
+            }
         }
-        grid.still = most < 0.02;
+        // whether anything still moves or is white: looked at every eighth pass (the looking takes longer than the
+        // pass does)
+        if (grid.looks_in > 0) {
+            grid.looks_in -= 1;
+            return;
+        }
+        grid.looks_in = 7;
+        mut f32 highest = 0.0;
+        mut f32 fastest = 0.0;
+        mut f32 whitest = 0.0;
+        for (usize row : 0..rows) {
+            std::span<f32> here = heights.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<f32> speed = speeds.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<f32> foam = foams.as_span().slice(row * columns, (row + 1) * columns);
+            for (usize column : 0..columns) {
+                highest = highest.max(std::math::abs(here[column]));
+                fastest = fastest.max(std::math::abs(speed[column]));
+                whitest = whitest.max(foam[column]);
+            }
+        }
+        grid.still = (highest * 20.0).max(fastest * 5.0).max(whitest) < 0.02;
     }
 
 
     std::image::rgba8 picture(water::stir::layer& grid) {
 
-        usize cells = cast<usize>(water::stir::side);
-        mut std::image::rgba8 image = std::image::rgba8::filled(water::stir::side, water::stir::side, 128, 128, 128, 0);
+        usize columns = cast<usize>(grid.columns);
+        usize rows = cast<usize>(grid.rows);
+        mut std::image::rgba8 image = std::image::rgba8::filled(grid.columns, grid.rows, 128, 128, 128, 0);
         f32 across = 0.5 / grid.cell;
-        for (usize row : 1..(cells - 1)) {
-            for (usize column : 1..(cells - 1)) {
-                usize index = row * cells + column;
-                if (grid.wall[index] != 0)
+        f32 height_to_byte = 0.5 / water::stir::most_height * 255.0;
+        f32 slope_to_byte = 0.5 / water::stir::most_slope * 255.0;
+        bool walled = !grid.shore.is_empty();
+        for (usize row : 1..(rows - 1)) {
+            std::span<f32> before = grid.height.as_span().slice((row - 1) * columns, row * columns);
+            std::span<f32> here = grid.height.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<f32> after = grid.height.as_span().slice((row + 1) * columns, (row + 2) * columns);
+            std::span<f32> held = grid.held.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<f32> foam = grid.foam.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<mut u8> pixels = image.pixels.as_mut_span().slice(row * columns * 4, (row + 1) * columns * 4);
+            if (!walled) {
+                for (usize column : 1..(columns - 1)) {
+                    f32 level = here[column];
+                    // (the heap under a body is not drawn: the water does not come up through it)
+                    f32 drawn = if (held[column] > 0.0) { level.min(0.0) } else { level };
+                    pixels[column * 4] = cast::truncate<u8>(cast::truncate<u32>((drawn * height_to_byte + 128.0).clamp(0.0, 255.0)));
+                    pixels[column * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>(((here[column + 1] - here[column - 1]) * across * slope_to_byte + 128.0).clamp(0.0, 255.0)));
+                    pixels[column * 4 + 2] = cast::truncate<u8>(cast::truncate<u32>(((after[column] - before[column]) * across * slope_to_byte + 128.0).clamp(0.0, 255.0)));
+                    pixels[column * 4 + 3] = cast::truncate<u8>(cast::truncate<u32>((foam[column] * 255.0 + 0.5).clamp(0.0, 255.0)));
+                }
+                continue;
+            }
+            std::span<u8> wall_before = grid.wall.as_span().slice((row - 1) * columns, row * columns);
+            std::span<u8> wall_here = grid.wall.as_span().slice(row * columns, (row + 1) * columns);
+            std::span<u8> wall_after = grid.wall.as_span().slice((row + 1) * columns, (row + 2) * columns);
+            for (usize column : 1..(columns - 1)) {
+                if (wall_here[column] != 0)
                     continue;
                 // (a wall has no height of its own: the water runs level into it)
-                f32 here = grid.height[index];
-                f32 along_x = ((if (grid.wall[index + 1] != 0) { here } else { grid.height[index + 1] }) -
-                    (if (grid.wall[index - 1] != 0) { here } else { grid.height[index - 1] })) * across;
-                f32 along_z = ((if (grid.wall[index + cells] != 0) { here } else { grid.height[index + cells] }) -
-                    (if (grid.wall[index - cells] != 0) { here } else { grid.height[index - cells] })) * across;
-                // (the heap under a body is not drawn: the water does not come up through it)
-                f32 drawn = if (grid.held[index] > 0.0) { grid.height[index].min(0.0) } else { grid.height[index] };
-                image.pixels[index * 4] = cast::truncate<u8>(cast::truncate<u32>(((drawn / water::stir::most_height * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0)));
-                image.pixels[index * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>(((along_x / water::stir::most_slope * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0)));
-                image.pixels[index * 4 + 2] = cast::truncate<u8>(cast::truncate<u32>(((along_z / water::stir::most_slope * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0)));
-                image.pixels[index * 4 + 3] = cast::truncate<u8>(cast::truncate<u32>((grid.foam[index] * 255.0 + 0.5).clamp(0.0, 255.0)));
+                f32 level = here[column];
+                f32 along_x = ((if (wall_here[column + 1] != 0) { level } else { here[column + 1] }) -
+                    (if (wall_here[column - 1] != 0) { level } else { here[column - 1] })) * across;
+                f32 along_z = ((if (wall_after[column] != 0) { level } else { after[column] }) -
+                    (if (wall_before[column] != 0) { level } else { before[column] })) * across;
+                f32 drawn = if (held[column] > 0.0) { level.min(0.0) } else { level };
+                pixels[column * 4] = cast::truncate<u8>(cast::truncate<u32>((drawn * height_to_byte + 128.0).clamp(0.0, 255.0)));
+                pixels[column * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>((along_x * slope_to_byte + 128.0).clamp(0.0, 255.0)));
+                pixels[column * 4 + 2] = cast::truncate<u8>(cast::truncate<u32>((along_z * slope_to_byte + 128.0).clamp(0.0, 255.0)));
+                pixels[column * 4 + 3] = cast::truncate<u8>(cast::truncate<u32>((foam[column] * 255.0 + 0.5).clamp(0.0, 255.0)));
             }
         }
         return image;
     }
 
 
-    f32 height_at(water::stir::layer& grid, std::math::vec2<f64> point) {
+    f32 height_at(water::stir::layer& grid, std::math::vec2<f64> where) {
 
-        i64 cells = cast<i64>(water::stir::side);
+        std::math::vec2<f64> point = water::stir::into(grid.lies, where);
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
         i64 column = cast::truncate<i64>(std::math::floor((point.x - grid.corner.x) / cast<f64>(grid.cell)));
         i64 row = cast::truncate<i64>(std::math::floor((point.y - grid.corner.y) / cast<f64>(grid.cell)));
-        if (column < 0 || row < 0 || column >= cells || row >= cells)
+        if (column < 0 || row < 0 || column >= columns || row >= rows)
             return 0.0;
-        return grid.height[cast::truncate<usize>(row * cells + column)];
+        return grid.height[cast::truncate<usize>(row * columns + column)];
     }
 
 
-    f32 rising_at(water::stir::layer& grid, std::math::vec2<f64> point) {
+    f32 rising_at(water::stir::layer& grid, std::math::vec2<f64> where) {
 
-        i64 cells = cast<i64>(water::stir::side);
+        std::math::vec2<f64> point = water::stir::into(grid.lies, where);
+        i64 columns = cast<i64>(grid.columns);
+        i64 rows = cast<i64>(grid.rows);
         i64 column = cast::truncate<i64>(std::math::floor((point.x - grid.corner.x) / cast<f64>(grid.cell)));
         i64 row = cast::truncate<i64>(std::math::floor((point.y - grid.corner.y) / cast<f64>(grid.cell)));
-        if (column < 0 || row < 0 || column >= cells || row >= cells)
+        if (column < 0 || row < 0 || column >= columns || row >= rows)
             return 0.0;
-        return grid.speed[cast::truncate<usize>(row * cells + column)];
+        return grid.speed[cast::truncate<usize>(row * columns + column)];
     }
 
 
-    void add_values(mut std::darray<GLT::render::parameter_override>& out, water::stir::layer& grid, bool on, bool wake_in_it) {
+    std::static_str texture_of(usize place) {
 
+        return if (place == 0) { "water:stirred" } else if (place == 1) { "water:stirred:b" } else if (place == 2) { "water:stirred:c" } else { "water:stirred:d" };
+    }
+
+
+    f32 cell_of(water::stir::area& wanted, u32 level) {
+
+        mut f32 cell = wanted.cell.clamp(water::stir::finest_cell, water::stir::coarsest_cell);
+        for (u32 coarser : 0..level)
+            cell *= 2.0;
+        return cell.min(water::stir::coarsest_cell);
+    }
+
+
+    u32 columns_of(water::stir::area& wanted) {
+
+        f32 cell = wanted.cell.clamp(water::stir::finest_cell, water::stir::coarsest_cell);
+        return cast::truncate<u32>(std::math::round(wanted.size.max(cell) / cell)).clamp(water::stir::fewest_cells, water::stir::most_cells);
+    }
+
+
+    u32 rows_of(water::stir::area& wanted) {
+
+        f32 cell = wanted.cell.clamp(water::stir::finest_cell, water::stir::coarsest_cell);
+        f32 across = if (wanted.width > 0.0) { wanted.width } else { wanted.size };
+        return cast::truncate<u32>(std::math::round(across.max(cell) / cell)).clamp(water::stir::fewest_cells, water::stir::most_cells);
+    }
+
+
+    std::math::vec2 edge_share(water::stir::layer& grid) {
+
+        return std::math::vec2::make(cast::round<f32>(grid.edge_cells + 2) / cast::round<f32>(grid.columns),
+            cast::round<f32>(grid.edge_cells + 2) / cast::round<f32>(grid.rows));
+    }
+
+
+    std::math::vec2<f64> middle_of(water::stir::layer& grid) {
+
+        return water::stir::out_of(grid.lies, grid.corner + std::math::vec2<f64>::make(
+            cast<f64>(grid.cell) * cast::round<f64>(grid.columns) * 0.5, cast<f64>(grid.cell) * cast::round<f64>(grid.rows) * 0.5));
+    }
+
+
+    f32 cover_at(water::stir::layer& grid, std::math::vec2<f64> where) {
+
+        std::math::vec2<f64> point = water::stir::into(grid.lies, where);
+        f32 along = cast::round<f32>(std::math::abs((point.x - grid.corner.x) / (cast<f64>(grid.cell) * cast::round<f64>(grid.columns)) - 0.5));
+        f32 across = cast::round<f32>(std::math::abs((point.y - grid.corner.y) / (cast<f64>(grid.cell) * cast::round<f64>(grid.rows)) - 0.5));
+        std::math::vec2 band = water::stir::edge_share(grid);
+        return (1.0 - std::math::smoothstep(0.5 - band.x, 0.5 - band.x / 9.0, along)) * (1.0 - std::math::smoothstep(0.5 - band.y, 0.5 - band.y / 9.0, across));
+    }
+
+
+    f32 height_over(std::span<water::stir::layer> grids, std::math::vec2<f64> point) {
+
+        mut f32 height = 0.0;
+        mut f32 open = 1.0;
+        for (water::stir::layer& grid : grids) {
+            f32 cover = if (grid.still) { 0.0 } else { water::stir::cover_at(grid, point) };
+            if (cover <= 0.0)
+                continue;
+            height += water::stir::height_at(grid, point) * cover * open;
+            open *= 1.0 - cover;
+            if (open <= 0.0)
+                break;
+        }
+        return height;
+    }
+
+
+    f32 rising_over(std::span<water::stir::layer> grids, std::math::vec2<f64> point) {
+
+        mut f32 rising = 0.0;
+        mut f32 open = 1.0;
+        for (water::stir::layer& grid : grids) {
+            f32 cover = if (grid.still) { 0.0 } else { water::stir::cover_at(grid, point) };
+            if (cover <= 0.0)
+                continue;
+            rising += water::stir::rising_at(grid, point) * cover * open;
+            open *= 1.0 - cover;
+            if (open <= 0.0)
+                break;
+        }
+        return rising;
+    }
+
+
+    bool shown_by(std::span<water::stir::layer> grids, usize place, std::math::vec2<f64> point) {
+
+        for (usize finer : 0..place.min(grids.length())) {
+            if (water::stir::cover_at(grids[finer], point) >= 0.5)
+                return false;
+        }
+        return true;
+    }
+
+
+    void add_values(mut std::darray<GLT::render::parameter_override>& out, water::stir::layer& grid, usize place, bool on, bool wake_in_it) {
+
+        std::static_str after = if (place == 0) { "" } else if (place == 1) { "_b" } else if (place == 2) { "_c" } else { "_d" };
         f64 tile = 4096.0;
-        f64 size = cast<f64>(grid.cell) * cast::round<f64>(water::stir::side);
-        std::math::vec2<f64> middle = grid.corner + std::math::vec2<f64>::splat(size * 0.5);
+        std::math::vec2<f64> middle = water::stir::middle_of(grid);
         std::math::vec2<f64> in_tiles = std::math::vec2<f64>::make(std::math::floor(middle.x / tile), std::math::floor(middle.y / tile));
         std::math::vec2<f64> inside = middle - in_tiles * tile;
-        out.push(GLT::render::parameter_override{ .name = std::string::from("stirred_area"), .value = GLT::render::parameter_value::vector(
-            std::math::vec4::make(cast::round<f32>(inside.x), cast::round<f32>(inside.y), cast::round<f32>(size), if (on && !grid.still) { 1.0 } else { 0.0 })) });
-        out.push(GLT::render::parameter_override{ .name = std::string::from("stirred_tile"), .value = GLT::render::parameter_value::vector(
+        std::math::vec2 band = water::stir::edge_share(grid);
+        out.push(GLT::render::parameter_override{ .name = std::format(f"stirred_area{after}"), .value = GLT::render::parameter_value::vector(
+            std::math::vec4::make(cast::round<f32>(inside.x), cast::round<f32>(inside.y), grid.cell * cast::round<f32>(grid.columns),
+                if (on && !grid.still) { band.x } else { 0.0 })) });
+        out.push(GLT::render::parameter_override{ .name = std::format(f"stirred_tile{after}"), .value = GLT::render::parameter_value::vector(
             std::math::vec4::make(cast::round<f32>(in_tiles.x), cast::round<f32>(in_tiles.y), if (wake_in_it) { 1.0 } else { 0.0 },
                 water::stir::most_height)) });
-        out.push(GLT::render::parameter_override{ .name = std::string::from("stirred"),
-            .value = GLT::render::parameter_value::texture(std::string::from(water::stir::texture)) });
+        out.push(GLT::render::parameter_override{ .name = std::format(f"stirred_turn{after}"), .value = GLT::render::parameter_value::vector(
+            std::math::vec4::make(grid.lies.along_x, grid.lies.along_z, grid.cell * cast::round<f32>(grid.rows), band.y)) });
+        out.push(GLT::render::parameter_override{ .name = std::format(f"stirred{after}"),
+            .value = GLT::render::parameter_value::texture(std::string::from(water::stir::texture_of(place))) });
     }
 
     // CLASS IMPLEMENTATION ============================================================================================

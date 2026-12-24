@@ -108,7 +108,8 @@ namespace sky {
 
         // (the moon takes over while the sun is far enough down that its light is gone)
         f32 night = 1.0 - std::math::smoothstep(-0.10, -0.02, n.heavens.to_sun.y);
-        f32 clear = 1.0 - sky::air::closed(n.weather.cover);
+        // (drawn clouds shade the light themselves)
+        f32 clear = if (n.clouds == sky::cloud_quality::off) { 1.0 - sky::air::closed(n.weather.cover) } else { 1.0 };
         if (night > 0.0) {
             return (n.heavens.to_moon, sky::air::light_through(n.haze, 0.002, n.heavens.to_moon) * n.star_color * (n.moonlight * night * clear));
         }
@@ -123,7 +124,7 @@ namespace sky {
                 mut sky::now n = move known;
                 sky::release_wind(mut world, mut n);
                 sky::release_surroundings(mut world, mut n);
-                sky::show_fall(mut world, sky::falling{});
+                sky::show_fall(mut world, sky::falling{}, false);
             },
             std::none => {},
         }
@@ -172,6 +173,7 @@ namespace sky {
         n.moon_size = s.moon_size.max(0.0);
         n.moonlight = n.sunlight * sky::moon_share * s.moonlight.max(0.0) * n.heavens.moon_lit;
         n.stars = s.stars.max(0.0);
+        n.clouds = if (world.has_resource<sky::clouds_wanted>()) { world.resource<sky::clouds_wanted>().quality } else { sky::cloud_quality::medium };
 
         // the weather, and its wind (while editing it may be kept out of the Scene: then the world is as without one)
         std::option<std::ecs::entity> with_weather = match (sky::weather_of(mut world)) {
@@ -207,6 +209,10 @@ namespace sky {
             },
         }
         n.haze = sky::air::haze_of(n.weather);
+        // the clouds go with the wind at their middle, their shapes change as they rise through them
+        std::math::vec3 aloft = GLT::wind::prevailing(world, cast<f64>(s.ground + 0.5 * (n.weather.cloud_base + n.weather.cloud_top)));
+        n.drift += std::math::vec3<f64>::make(cast<f64>(aloft.x), 0.6, cast<f64>(aloft.z)) * moves;
+        n.aloft = std::math::normalize_or_zero(aloft);
 
         if (s.turns_light) {
             (std::math::vec3 to_light, std::math::vec3 light) = sky::light_of(n);
@@ -240,7 +246,7 @@ namespace sky {
             sky::release_surroundings(mut world, mut n);
         }
         sky::fall_on(mut n.fall, n.weather, GLT::wind::prevailing(world, cast<f64>(s.ground) + 10.0), moves);
-        sky::show_fall(mut world, n.fall);
+        sky::show_fall(mut world, n.fall, sky::weather_of(mut world).is_some());
         world.set_resource(move n);
     }
 

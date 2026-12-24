@@ -4,6 +4,7 @@ import plugin_system::i_plugin;
 import platform::window_types;
 import render::scene;
 import render::material;
+import render::loading_painter;
 
 
 
@@ -233,6 +234,7 @@ namespace GLT::api {
 
         void close() {
 
+            GLT::stop_loading_painters();
             mut std::mutex_guard<GLT::api::offscreen_shared> s = shared.lock();
             (*s).closed = true;
             (*s).latest = std::none;

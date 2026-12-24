@@ -146,6 +146,22 @@ namespace GLT::render {
         f32                                         ashore = 0.0;           // how much the point is on land, 0 (water) to 1
     }
 
+
+    // A rectangle of water that what moves in it stirs: the live texture (material_library::write_texture's name) that
+    // has, over the rectangle around `center` (world x, z) that is `size` meters along its own x and z, its x along
+    // `along` of the world's x and z (one long: 1, 0 when it is not turned), how the stirred water rises along its x in
+    // green and along its z in blue (a byte each, 128 level, 127 more a slope of 1). Over the last `edge` of its sides
+    // (shares of them) it gives way to what is under it
+    struct stirred_square {
+
+        std::string                                 texture = default;
+        std::math::vec2<f64>                        center = default;
+        std::math::vec2                             size = default;
+        std::math::vec2                             along = std::math::vec2::make(1.0, 0.0);
+        std::math::vec2                             edge = std::math::vec2::make(0.07, 0.07);
+    }
+
+
     // A body of water: a square of side 2 * half_size centred on `center`, its level at center.y
     struct water_volume {
 
@@ -161,13 +177,9 @@ namespace GLT::render {
         std::darray<std::math::vec4>                ripples = default;
         std::darray<GLT::render::water_breaker>     breakers = default;     // the trains among them that break
         std::option<std::shared_ptr<GLT::render::water_calm>> calm = std::none;    // where its waves are lower (none: nowhere)
-        // what moves in it stirs the water: the live texture (material_library::write_texture's name, empty: none)
-        // that has, over the square of `stirred_size` meters around `stirred_center` (world x, z), how the stirred
-        // water rises along x in green and along z in blue (a byte each, 128 level, 127 more a slope of 1), for a
-        // renderer's caustics
-        std::string                                 stirred = default;
-        std::math::vec2<f64>                        stirred_center = default;
-        f32                                         stirred_size = 0.0;
+        // what moves in it stirs the water: the squares that carry such waves now, for a renderer's caustics (the
+        // finest first: where they lie over each other the first is the water)
+        std::darray<GLT::render::stirred_square>    stirred = default;
     }
 
     // The surface over a world point: its height relative to the level and its normal

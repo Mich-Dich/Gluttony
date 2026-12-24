@@ -43,6 +43,12 @@ namespace sky::air {
     // How much of the light a deck of clouds `thickness` km thick lets through (0 to 1)
     f32 through_clouds(f32 thickness);
 
+    // How much light a meter of drawn cloud takes at most, in clouds `thickness` km thick (thick ones are thinner stuff)
+    f32 cloud_density(f32 thickness);
+
+    // through_clouds for drawn clouds: how bright they are from below (measured in pictures of them: shader/clouds.glsl decides)
+    f32 through_drawn(f32 thickness);
+
     // How much of the sky a cover of `cover` hides behind a closed deck: broken clouds hide nothing yet
     f32 closed(f32 cover);
 

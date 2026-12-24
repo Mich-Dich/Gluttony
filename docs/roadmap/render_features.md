@@ -4,7 +4,7 @@
 >
 > **Place:** core (`core/src/render/feature`, `core/material/`), then `forward_plus` and `path_tracer`.
 >
-> **State (2026-12-23):** RF0 to RF3 and RF5 are done; RF6 (clouds) or RF4 (wet surfaces) is next. "As built" under each milestone says what differs from the plan. Decided the same day: the sky's render code does not go into the renderers as the water's did; the engine gets a clean interface first, even though that is more work now.
+> **State (2026-12-24):** RF0 to RF3 and RF5 are done, RF6 and RF7 in another shape than planned (F2: a feature marches its own medium). RF4 (wet surfaces) is next. "As built" under each milestone says what differs from the plan. Decided the same day: the sky's render code does not go into the renderers as the water's did; the engine gets a clean interface first, even though that is more work now.
 
 ## Goal
 
@@ -76,7 +76,7 @@ interface feature : std::sendable {
 | | Decision | Recommended |
 |---|---|---|
 | F1 | Contract points as material domains, or as GLSL text a feature hands over | Material domains: the library, hot reload and error reports already exist |
-| F2 | The volume integrator lives in the renderers and is general, or each medium brings its own march | In the renderers. One march serves clouds, fog volumes and smoke, and the path tracer needs the bare medium anyway |
+| F2 | The volume integrator lives in the renderers and is general, or each medium brings its own march | **Decided 2026-12-24 with the clouds: each medium brings its own march**, for speed. Recommended before was one march in the renderers. A march that knows it draws clouds skips empty sky by their map, takes long steps far away and short ones inside, spends its light steps where they show, and fits its history to them; a general one would do none of that. What a renderer offers instead is small and knows no medium: the scene's depth, a picture laid over the scene by its distance, a shade on the sun |
 | F3 | The engine's fog and the water's underwater look move onto features | Yes, after the sky works (RF9). It is the proof that the interface is general, and it removes the special cases |
 | F4 | A changed set of layers compiles every material again | Accepted. The set changes when a plugin starts or stops, not while a game runs |
 
@@ -90,8 +90,8 @@ interface feature : std::sendable {
 | RF3 Sky domain and sky light | M | done 2026-12-23 |
 | RF4 Layers | M | planned |
 | RF5 Scene views | M | done 2026-12-23 |
-| RF6 Media | XL | planned |
-| RF7 History for media | M | planned |
+| RF6 Media | XL | done 2026-12-24 in another shape: `after_depth`, `lay_over`, `shade_sun` |
+| RF7 History for media | M | done 2026-12-24, in the feature that needs it |
 | RF8 Light filters | S | planned |
 | RF9 The engine's own special cases | L | planned |
 
@@ -146,11 +146,15 @@ interface feature : std::sendable {
 - Path tracer: free flight sampling against the medium's most (delta tracking), shadow rays that take the media's share (ratio tracking). Its existing fog and water media stay as they are until RF9.
 - **Done when:** a box of thin fog and a slab of noisy cloud agree in brightness between the two renderers within a set share on three views; a camera inside a medium sees no slices; a medium throws a shadow on the ground.
 
+- **As built (2026-12-24):** no `medium` domain and no march in the renderers (F2). `frame_builder` has `lays_over()`, `lay_over(light, distance)`, `shade_sun(texture, where it lies)`, and a pass can ask for `after_depth`, with `scene_distance(uv)` in its GLSL. Forward+ records those passes after its depth passes, lays the picture over every surface and the sky by its distance (a surface inside the medium gets a part of it), and dims the first directional light with the shade. The path tracer takes the shade only: it lays nothing over its picture, and a sky material is asked for all there is to see (`sky_input.laid_over` false). Checked: a feature of core's tests, the clouds in both renderers by numbers, a camera inside a cloud. A true medium in the path tracer (delta tracking) as a reference is still open; so is a second feature that lays something over the picture (one a frame today).
+
 ### RF7 History for media
 
 - The volume pass at a quarter of the pixels a frame, the rest from earlier frames moved with the camera (last frame's camera, a history texture; the first piece of renderer R6). History dropped where it does not fit.
 - Edges against geometry scaled up with depth in mind; rays skipped where the depth pyramid shows the medium is hidden.
 - **Done when:** the pass costs a quarter or less of RF6's on the tower with no ghosts on a fast camera turn.
+
+- **As built (2026-12-24):** the clouds' own passes do it (`plugin/realistic_sky/shader/cloud_settle.comp`): a quarter of the texels of a picture of half the size a frame, the rest moved with last frame's camera and the wind and held to what this frame sees around it. Rays end at the furthest surface of their neighbourhood, so silhouettes need no second look. Two degrees of turn a frame leave no ghosts. A feature keeps last frame's textures by asking for two in turn; the builder needed nothing new.
 
 ### RF8 Light filters
 

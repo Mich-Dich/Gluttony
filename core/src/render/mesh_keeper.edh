@@ -1,0 +1,56 @@
+
+import std;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // What tells one geometry from another while both are held
+    usize identity_of(GLT::render::geometry_data& data);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // A renderer's GPU meshes between two worlds, by the geometry they were made of. A play session is a copy of the edited
+    // world and shows the same geometries, but they come to its entities frames after it is first shown: the renderer puts
+    // what it had in here when it is shown another world, takes from it before it makes a mesh, and lets go of what nobody
+    // asked for in a while
+    //
+    //     keeper.keep(GLT::render::identity_of(*mesh.source), move mesh);
+    //     if (keeper.take(GLT::render::identity_of(*upload.data)) is std::some(mesh)) { ... }
+    //
+    // `T` has to hold its geometry: an identity is only unique while the geometry is there
+    template<type T>
+    class mesh_keeper {
+
+        // `seconds`: how long the meshes are kept after the last one was put in
+        static GLT::render::mesh_keeper<T> make(f64 seconds);
+
+
+        void keep(usize identity, T mesh) mut;
+
+
+        std::option<T> take(usize identity) mut;
+
+
+        // At most `most` meshes whose time is over, for the renderer to let go of
+        std::darray<T> take_unused(usize most) mut;
+
+
+        usize length();
+    }
+}

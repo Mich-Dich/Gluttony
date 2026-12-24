@@ -1,0 +1,87 @@
+// The clouds' picture: this frame's quarter of its texels (cloud_view.comp) put together with what the frames before saw, moved
+// as the camera and the wind moved since. A sample is noisy where a cloud is thin, so the picture is the mean of many of them:
+// target_where has, after where the clouds begin and their middle (km), whether the view was open to the sky and how many
+// samples the texel is the mean of
+
+const float MOST_SAMPLES = 16.0;                // the mean follows the clouds over about so many of a texel's own samples
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The last picture at `uv` through a filter that keeps edges sharp however often it is moved (Catmull-Rom, in five reads)
+vec4 history_at(vec2 uv) {
+    vec2 size = vec2(textureSize(history, 0));
+    vec2 at = uv * size;
+    vec2 middle = floor(at - 0.5) + 0.5;
+    vec2 f = at - middle;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 p0 = (middle - 1.0) / size;
+    vec2 p12 = (middle + w2 / w12) / size;
+    vec2 p3 = (middle + 2.0) / size;
+    vec4 sum = textureLod(history, p12, 0.0) * w12.x * w12.y
+        + textureLod(history, vec2(p12.x, p0.y), 0.0) * w12.x * w0.y + textureLod(history, vec2(p0.x, p12.y), 0.0) * w0.x * w12.y
+        + textureLod(history, vec2(p3.x, p12.y), 0.0) * w3.x * w12.y + textureLod(history, vec2(p12.x, p3.y), 0.0) * w12.x * w3.y;
+    return sum / (w12.x * w12.y + w12.x * w0.y + w0.x * w12.y + w3.x * w12.y + w12.x * w3.y);
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(target);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    vec2 uv = (vec2(at) + 0.5) / vec2(size);
+    ivec2 of = at / 2;
+    ivec2 last = textureSize(fresh, 0) - 1;
+    bool own = all(equal(at - of * 2, ivec2(params.turn.xy)));
+
+    // what this frame saw here and around
+    vec2 fresh_uv = (vec2(at - ivec2(params.turn.xy)) * 0.5 + 0.5) / vec2(last + 1);
+    vec4 now = own ? texelFetch(fresh, min(of, last), 0) : textureLod(fresh, fresh_uv, 0.0);
+    vec3 where = own ? texelFetch(fresh_where, min(of, last), 0).rgb : textureLod(fresh_where, fresh_uv, 0.0).rgb;
+    vec4 low = now;
+    vec4 high = now;
+    float nearest = where.y;
+    ivec2 middle = ivec2(floor(fresh_uv * vec2(last + 1)));
+    for (int i = 0; i < 9; i++) {
+        ivec2 q = clamp(middle + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), last);
+        vec4 c = texelFetch(fresh, q, 0);
+        low = min(low, c);
+        high = max(high, c);
+        nearest = min(nearest, texelFetch(fresh_where, q, 0).g);
+    }
+
+    vec4 kept = now;
+    vec4 kept_where = vec4(where, own ? 1.0 : 0.25);
+    if (params.turn.w < 0.5) {
+        // where the cloud here was in the last frame's picture
+        vec4 ahead = frame.inverse_view_projection * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+        vec3 p = normalize(ahead.xyz / ahead.w) * nearest * 1000.0 + params.moved.xyz;
+        vec4 then = params.before * vec4(p, 1.0);
+        vec2 old = then.xy / then.w * 0.5 + 0.5;
+        if (then.w > 0.0 && all(greaterThanEqual(old, vec2(0.0))) && all(lessThanEqual(old, vec2(1.0)))) {
+            vec4 before_where = textureLod(history_where, old, 0.0);
+            // (a surface that was before the sky and is gone, or came: what it had here says nothing)
+            if (abs(before_where.b - where.b) < 0.75) {
+                vec4 before = history_at(old);
+                before = vec4(max(before.rgb, vec3(0.0)), clamp(before.a, 0.0, 1.0));
+                // what this frame sees nowhere near goes, but bit by bit: it may only have missed a thin edge. Sooner when the
+                // camera passes the clouds closely
+                vec4 slack = (high - low) * 0.5 + 0.01 * high + 1e-4;
+                float passing = clamp(length(params.moved.xyz) / max(nearest * 1000.0, 1.0) * 100.0, 0.0, 1.0);
+                before = mix(before, clamp(before, low - slack, high + slack), mix(0.06, 0.5, passing));
+                // the mean of the samples so far and this one; what lies between this frame's samples counts for little
+                float counts = own ? 1.0 : 0.05;
+                float samples = min(before_where.a, MOST_SAMPLES) + counts;
+                float share = counts / samples;
+                kept = mix(before, now, share);
+                kept_where = vec4(mix(before_where.rgb, where, share), samples);
+            }
+        }
+    }
+    imageStore(target, at, vec4(max(kept.rgb, vec3(0.0)), clamp(kept.a, 0.0, 1.0)));
+    imageStore(target_where, at, kept_where);
+}

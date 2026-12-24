@@ -2,6 +2,7 @@
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::mesh_keeper;
 import engine::render::material;
 import engine::render::feature_host;
 import engine::wind::wind;
@@ -94,11 +95,15 @@ namespace forward_plus {
     compile_time u32                                                shadow_culling = 1;
 
     compile_time u32                                                traced_caustics_flag = 4;                               // frame_globals.traced_flags: the traced sun holds the caustics (TRACED_CAUSTICS)
-    compile_time u64                                                shadow_globals_stride = 2304;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+    compile_time u64                                                shadow_globals_stride = 2560;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
 
     compile_time usize                                              water_ripples = 64;                                    // frame_globals.water_ripples: the water's ripples (for its caustics)
+    compile_time usize                                              water_squares = 4;                                     // frame_globals.water_stirred: the rectangles of stirred water the caustics read
 
     compile_time usize                                              water_waves = 16;                                      // frame_globals.water_waves: the largest waves of the water nearest the camera
+
+    // The graph's pass that records what render features do after the scene's depth
+    compile_time std::static_str                                    late_features_pass = "render features";
 
     compile_time u32                                                sky_cube_size = 64;                                    // the cube a sky material's light is taken from, texels a side
     compile_time u32                                                sky_blurred_size = 32;                                 // its blurred copy, and how many mips that has (the last as rough as it gets)
@@ -111,7 +116,7 @@ namespace forward_plus {
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 2144 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 2320 bytes, laid out as std430
     @std::layout{ .no_implicit_padding = true }
     @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct frame_globals {
@@ -156,15 +161,23 @@ namespace forward_plus {
                                                                                                 // how many water_ripples
         std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
         std::array<std::math::vec4, forward_plus::water_ripples>    water_ripples = default;    // the same of its ripples
-        std::math::vec4                                             water_stirred = default;    // the stirred water's square: its center relative to the camera (x, z),
-                                                                                                // its side (m), 1 when there is any
+        // the stirred water's rectangles, the finest first (water_stirred_count of them): the center relative to the
+        // camera (x, z), the side along its x (m), the share of that side over which it gives way at its edge; how it
+        // lies (its x along this of the world's x and z, its side along its z, the share of that one); and each one's
+        // texture in the table
+        std::array<std::math::vec4, forward_plus::water_squares>    water_stirred = default;
+        std::array<std::math::vec4, forward_plus::water_squares>    water_stirred_turn = default;
+        std::array<u32, forward_plus::water_squares>                water_stirred_images = default;
         u64                                                         traced = 0;                 // the path tracer's lighting texels, traced_width x traced_height (path_tracer::lighting_request)
         u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
         u32                                                         traced_width = 0;           // its texels across (the drawn width, or a share of it: traced_resolution)
         f32                                                         traced_reach = 0.0;         // with traced caustics: how far from the camera (x or z, m) they reach
         u32                                                         traced_height = 0;          // its texels down
-        u32                                                         water_stirred_image = 0;    // the stirred water's texture in the table, and its sampler
+        u32                                                         water_stirred_count = 0;    // how many squares of stirred water, and their textures' sampler
         u32                                                         water_stirred_sampling = 0;
+        std::math::vec4                                             air = default;              // x: 1 when a render feature lays something over the picture, y: 1 when one shades the sun: under z, not over w (m over the camera)
+        std::math::vec4                                             shade_across = default;     // where a point is in that shade's texture (GLT::render::sun_shade)
+        std::math::vec4                                             shade_down = default;
         GLT::wind::shader_field                                     wind = default;             // the world's wind (the contract's wind_at)
     }
 
@@ -606,6 +619,9 @@ namespace forward_plus {
         std::option<usize>                                          tangent_stream = std::none;
         std::option<usize>                                          joints_stream = std::none;
         std::option<usize>                                          weights_stream = std::none;
+        // the geometry it was made of: a world shown in place of another (a play session, a copy of the edited world) mostly
+        // has the same ones, and takes their meshes over
+        std::option<std::shared_ptr<GLT::render::geometry_data>>    source = std::none;
     }
 
 
@@ -887,6 +903,10 @@ namespace forward_plus {
         std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views, then the features' scene views
         u32                                                         atlas_count = 0;                    // how many of them are the atlas's
         std::darray<forward_plus::drawn_view>                       scene_views = default;
+        GLT::render::feature_host                                   features = GLT::render::feature_host::make();   // the renderer's, while its frame is recorded
+        std::option<GLT::render::laid_views>                        laid = std::none;                   // what a feature lays over this frame's picture,
+        bool                                                        waiting_features = false;           // it has passes for after the scene's depth
+        std::option<GLT::render::shade_view>                        shade = std::none;                  // and its shade on the first directional light
         bool                                                        indirect_count = false;             // vkCmdDrawIndexedIndirectCount
         bool                                                        multi_draw = false;                 // several commands per indirect call
         // two-phase occlusion culling (with indirect counts): what was seen last frame is drawn first, a depth
@@ -915,6 +935,8 @@ namespace forward_plus {
         std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_on_top = default;
         std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>     meshes =
             std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
+        // of the world shown before this one
+        GLT::render::mesh_keeper<forward_plus::gpu_mesh>            kept = GLT::render::mesh_keeper<forward_plus::gpu_mesh>::make(10.0);
         std::darray<forward_plus::gpu_mesh>                         shapes = default;                   // the previews' sphere, cube and plane
         // what the render features published this frame, and the table's entries of it
         std::darray<GLT::render::published_texture> published = default;

@@ -23,6 +23,10 @@ namespace forward_plus {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // The identity of the geometry a mesh was made of (GLT::render::identity_of; 0: none)
+    usize identity_of(forward_plus::gpu_mesh& mesh);
+
+
     // A geometry on the GPU: its streams in a pool chunk's vertex buffers (the pool of its vertex input), its indices
     // with its levels' and clusters' after them in the chunk's index buffer, its clusters in a buffer of their own,
     // and which attributes it has ("position", and "normal", "color", "uv", "tangent" when they are there). Triangles

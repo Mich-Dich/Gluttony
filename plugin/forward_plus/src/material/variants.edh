@@ -1,6 +1,7 @@
 
 import std;
 import engine::platform::window_types;
+import engine::render::compiled_shaders;
 import engine::render::scene;
 import engine::render::material;
 import frame::state;
@@ -25,7 +26,7 @@ namespace forward_plus {
     // textures' last use)
     view struct draw_context {
 
-        mut shaders::compiler&                                      compiler;
+        mut GLT::render::shader_compiler&                           compiler;
         mut vk::uploader<GLT::platform::vulkan>&                    uploads;
         GLT::render::material_reports&                              reports;
         std::shared_ptr<GLT::render::material_instance>             fallback;
@@ -49,12 +50,12 @@ namespace forward_plus {
     // A shader of the renderer that isn't a draw (culling, tonemapping), compiled: the header, the
     // contract, common.glsl and `body`
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
-        mut shaders::compiler& c, std::str body,
+        mut GLT::render::shader_compiler& c, std::str body,
         std::str name, shaders::stage stage);
 
     // The prepass's fragment shader of opaque materials (no material code), compiled
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_shared_depth(
-        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c);
+        vk::device<GLT::platform::vulkan>& g, mut GLT::render::shader_compiler& c);
 
     // The draws of this frame into s.draws (surfaces, then blended ones back to front from `eye`), and the preview's
     // into s.preview.draws: per placement whose mesh is uploaded, its material's variant and pipelines (compiled and

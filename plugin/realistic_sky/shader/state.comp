@@ -12,7 +12,8 @@ void main() {
         case 2: value = vec4(params.pole.xyz, params.haze.z); break;
         case 3: value = vec4(params.zero.xyz, params.pole.w); break;
         case 4: value = params.clouds; break;
-        case 5: {
+        case 5:
+        case 22: {
             float r = GROUND_RADIUS + params.haze.z;
             vec3 sum = vec3(0.0);
             const int COUNT = 128;
@@ -25,6 +26,10 @@ void main() {
                 sum += textureLod(seen, vec2(place.x, texel_middles(place, size).y), 0.0).rgb;
             }
             vec3 light = sum / float(COUNT);
+            if (at == 22) {
+                value = vec4(light, 1.0);
+                break;
+            }
             light += light_to(through, r, params.sun.y) * params.sun.w * max(params.sun.y, 0.0) / PI * params.star.rgb;
             light += light_to(through, r, params.moon.y) * params.moon.w * max(params.moon.y, 0.0) / PI * params.star.rgb;
             value = vec4(light, 1.0);

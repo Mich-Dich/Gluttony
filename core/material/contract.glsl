@@ -97,6 +97,7 @@ struct sky_input {
     vec3  camera_tile;
     vec3  to_sun;
     vec3  sunlight;
+    bool  laid_over;            // true: what a render feature lays over the picture (clouds) comes on top of this by itself
 };
 
 // What sky() decides: linear HDR light, black before it is called, and how much of the sun's own disc is seen there (1; 0

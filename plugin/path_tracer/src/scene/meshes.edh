@@ -35,6 +35,10 @@ namespace path_tracer {
         u64 serial);
 
 
+    // The identity of the geometry a mesh was made of (GLT::render::identity_of; 0: none)
+    usize identity_of(path_tracer::gpu_mesh& mesh);
+
+
     // Records building the structures of the meshes in s.unbuilt into `command_buffer` (scratch from the slot's buffer,
     // grown when needed), a barrier after them, and the query of their compacted sizes
     std::result<void, std::string> record_builds(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s,

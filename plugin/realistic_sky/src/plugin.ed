@@ -34,7 +34,7 @@ namespace sky {
     compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
         .name = "realistic_sky",
         .display_name = "Realistic sky",
-        .description = "Sun, moon and stars by date and place, the air's light, weather",
+        .description = "Sun, moon and stars by date and place, the air's light, clouds, weather",
         .category = "rendering",
         .version = std::version{ .major = 0, .minor = 1 },
         .load_phase = GLT::api::phase::application_init,
@@ -42,6 +42,16 @@ namespace sky {
         .dependencies = [],
         .target = "",
     };
+
+    // TYPES ===========================================================================================================
+
+    // What the game settings window shows of the sky
+    @std::settings::page{ .title = "Sky", .note = "How well the realistic sky is drawn", .window = "game" }
+    struct render_settings {
+
+        @std::ui::tooltip{ .text = "The clouds. Low: fewer steps through them, at a third of the image's width and height. Medium and high: at half of it, high with the most steps. Off: an even grey where the weather closes the sky" }
+        sky::cloud_quality                          clouds = sky::cloud_quality::high;
+    }
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
@@ -104,6 +114,7 @@ namespace sky {
             GLT::inspect::register_component<sky::weather>(mut ctx.services.inspectors);
             if (sky::add_materials(mut ctx.services.materials) is std::error(problem)) { std::log::error(f"sky: {problem.as_str()}"); }
             ctx.services.features.add(sky::sky_source(ctx.library.clone()));
+            std::settings::add<sky::render_settings>(mut ctx.services.settings);
             demo = std::env::variable("GLT_SKY_DEMO");
         }
 
@@ -129,6 +140,7 @@ namespace sky {
             }
             // an editor's world has no game time: its weather goes on by the pass's own
             bool edited = ctx.world.has_resource<GLT::game::session_clock>() && !ctx.world.resource<GLT::game::session_clock>().simulating;
+            ctx.world.set_resource(sky::clouds_wanted{ .quality = ctx.services.settings.get<sky::render_settings>().clouds });
             sky::update(mut ctx.world, if (edited) { ctx.pass_time } else { ctx.delta_time }, ctx.running, edited);
             sky::draw_cover(mut ctx.world);
         }

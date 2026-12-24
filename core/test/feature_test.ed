@@ -9,7 +9,8 @@ import render::feature_host;
 // Render features without a renderer, on a software device (lavapipe): the registry keeps its sources in order, a
 // feature is made and dropped with its source, its passes fill a flat texture, a volume, a cube and a mip, one reads
 // what another wrote, a texture made once keeps what it holds, what is published is found under its name (black before),
-// a pass that doesn't compile is left out and a texture nobody asks for goes. `edaxc test feature_test` runs it
+// a pass that doesn't compile is left out and a texture nobody asks for goes; passes that wait for the scene's depth read it,
+// and what is laid over the picture and shades the sun reaches the renderer. `edaxc test feature_test` runs it
 
 namespace rg = std::graphics::graph;
 namespace vk = std::graphics::vulkan;
@@ -81,6 +82,40 @@ class test_feature : GLT::render::feature {
     i32                                             firsts = 0;
     std::math::vec3<f64>                            eye = default;
 }
+
+
+// Writes how far the scene is into what it lays over the picture, in a renderer that does that, and shades the sun with its
+// depth (which this test takes for the scene's: 0.5 on the left, nothing on the right)
+class air_feature : GLT::render::feature {
+
+    void extract(mut GLT::render::feature_extract& ctx) mut override { }
+
+
+    void prepare(mut GLT::render::frame_builder& frame) mut override {
+
+        GLT::render::feature_texture depth = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("depth"),
+            .format = rg::pixel_format::r32_float, .width = 8, .height = 8 });
+        frame.compute(GLT::render::feature_pass{ .name = "test depth",
+            .code = "layout(local_size_x = 8, local_size_y = 8) in;\nvoid main() {\n    imageStore(target, ivec2(gl_GlobalInvocationID.xy), vec4(gl_GlobalInvocationID.x < 4u ? 0.5 : 1.0));\n}\n",
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = depth }]) });
+        frame.publish("air:depth", depth);
+        frame.shade_sun(GLT::render::sun_shade{ .texture = depth, .across = std::math::vec4::make(0.5, 0.0, 0.0, 0.25), .full = 3.0, .none = 5.0 });
+        if (!frame.lays_over()) { return; }
+        GLT::render::feature_texture over = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("over"),
+            .format = rg::pixel_format::rgba32_float, .width = 2, .height = 1 });
+        frame.compute(GLT::render::feature_pass{ .name = "test over",
+            .shared = "float once(float x) { return x; }\n",
+            .shared_too = "float again(float x) { return once(x); }\n",
+            .code = "layout(local_size_x = 2) in;\nvoid main() {\n    float x = float(gl_GlobalInvocationID.x);\n    imageStore(target, ivec2(gl_GlobalInvocationID.xy), vec4(again(scene_distance(vec2(0.25 + 0.5 * x, 0.5)))));\n}\n",
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = over }]),
+            .after_depth = true });
+        frame.publish("air:over", over);
+        frame.lay_over(GLT::render::laid_over{ .light = over, .distance = over });
+    }
+}
+
+
+std::unique_ptr<GLT::render::feature> make_air_feature() { return std::unique_ptr<air_feature>::make(air_feature{}); }
 
 
 std::unique_ptr<GLT::render::feature> make_test_feature() {
@@ -202,6 +237,28 @@ i32 main() {
     run_time check (dropped.load(std::memory_order::relaxed) == 2 && host.is_empty() && host.textures().is_empty()) else "and gone with its source, its textures too";
     run_time check (host.find("test:volume").expect("black").generation == 0 && host.find("test:volume").expect("black").shape == rg::texture_shape::volume)
         else "a material that names it still reads a black volume";
+
+    // a renderer that lays nothing over its picture gets the shade alone; one that does, the passes that wait for its depth
+    registry.add(GLT::render::feature_source{ .name = std::string::from("air"), .publishes = std::darray<GLT::render::feature_publication>::from([
+        GLT::render::feature_publication{ .name = std::string::from("air:depth") }, GLT::render::feature_publication{ .name = std::string::from("air:over") }]),
+        .make = make_air_feature });
+    for (u32 i : 0..4) {
+        host.set_lays_over(i >= 2);
+        host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(0.0, 0.0, 0.0), 0.016, i == 0);
+        vk::frame f = frames.begin();
+        host.record(gpu, f.commands, f.slot, GLT::render::feature_frame{ .inverse_view_projection = std::math::mat4::identity() }).expect("recorded");
+        GLT::render::shade_view shade = host.shaded_sun().expect("the sun's shade");
+        run_time check (shade.view == host.find("air:depth").expect("published").view && shade.across.x == 0.5 && shade.full == 3.0 && shade.none == 5.0) else "the shade as asked for";
+        run_time check (host.waits_for_depth() == (i >= 2) && host.over_scene().is_some() == (i >= 2)) else "only where it is laid over";
+        host.record_after_depth(gpu, f.commands, host.find("air:depth").expect("published").view).expect("recorded");
+        run_time check (!host.waits_for_depth()) else "they ran";
+        frames.end(f).expect("submit");
+    }
+    frames.wait_all();
+    run_time check (host.over_scene().expect("laid over").light == host.find("air:over").expect("published").view) else "its picture";
+    std::darray<f32> seen = texels_of(gpu, host.image_of("air:over"), 2, 1, 1, 0);
+    run_time check ((seen[0] - 0.70710678).abs() < 1.0e-5 && seen[4] == 1.0e9) else f"how far the scene is ({seen[0]}, {seen[4]})";
+
     frames.wait_all();
     run_time check (gpu.validation_messages() == 0) else f"{gpu.validation_messages()} messages of the validation layer";
     std::println("render features: all checks passed");

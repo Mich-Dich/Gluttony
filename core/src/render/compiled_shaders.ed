@@ -1,0 +1,83 @@
+import std;
+
+
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // How many texts are kept: past that all are forgotten (someone who writes a material compiles a new one every second)
+    private compile_time usize                      most_kept_shaders = 1000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class compiled_shaders {
+
+        static std::shared_ptr<GLT::render::compiled_shaders> make() {
+
+            return std::shared_ptr<GLT::render::compiled_shaders>::make(GLT::render::compiled_shaders{});
+        }
+
+
+        std::option<std::shared_ptr<std::graphics::spirv::module>> find(std::string& key) {
+
+            std::mutex_guard<std::hash_map<std::string, std::shared_ptr<std::graphics::spirv::module>>> had = kept.lock();
+            return match ((*had).get(key)) {
+                std::some(code) => std::some(code.clone()),
+                std::none => std::none,
+            };
+        }
+
+
+        void keep(std::string key, std::shared_ptr<std::graphics::spirv::module> code) {
+
+            mut std::mutex_guard<std::hash_map<std::string, std::shared_ptr<std::graphics::spirv::module>>> had = kept.lock();
+            if ((*had).length() >= most_kept_shaders) { (*had).clear(); }
+            (*had).insert(move key, move code);
+        }
+
+
+        std::mutex<std::hash_map<std::string, std::shared_ptr<std::graphics::spirv::module>>> kept =
+            std::mutex<std::hash_map<std::string, std::shared_ptr<std::graphics::spirv::module>>>::make(default);
+    }
+
+
+    class shader_compiler {
+
+        static std::result<GLT::render::shader_compiler, std::string> make(std::shared_ptr<GLT::render::compiled_shaders> known) {
+
+            return std::ok(GLT::render::shader_compiler{ .compiler = std::graphics::shaders::compiler::make()?, .before = move known });
+        }
+
+
+        std::result<std::shared_ptr<std::graphics::spirv::module>, std::string> compile(std::str source, std::str name,
+            std::graphics::shaders::stage stage) mut {
+
+            std::string key = std::format(f"{stage}\n{source}");
+            if ((*before).find(key) is std::some(found)) { return std::ok(found.clone()); }
+            std::trace::zone traced = std::trace::begin("compile a shader");
+            std::shared_ptr<std::graphics::spirv::module> made = std::shared_ptr<std::graphics::spirv::module>::make(
+                compiler.compile(source, name, std::graphics::shaders::options{ .stage = stage })?);
+            (*before).keep(move key, made.clone());
+            return std::ok(move made);
+        }
+
+
+        std::graphics::shaders::compiler            compiler;
+        std::shared_ptr<GLT::render::compiled_shaders> before;
+    }
+}

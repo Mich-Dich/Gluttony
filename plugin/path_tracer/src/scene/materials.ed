@@ -1,6 +1,7 @@
 
 import std;
 import engine::platform::window_types;
+import engine::render::compiled_shaders;
 import engine::render::scene;
 import engine::render::material;
 import frame::state;
@@ -89,16 +90,16 @@ namespace path_tracer {
 
 
     private std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_text(
-        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c, std::str source,
+        vk::device<GLT::platform::vulkan>& g, mut GLT::render::shader_compiler& c, std::str source,
         std::str name, shaders::stage stage) {
 
-        std::graphics::spirv::module code = c.compile(source, name, shaders::options{ .stage = stage })?;
-        return vk::shader<GLT::platform::vulkan>::make(g, code.bytes());
+        std::shared_ptr<std::graphics::spirv::module> code = c.compile(source, name, stage)?;
+        return vk::shader<GLT::platform::vulkan>::make(g, (*code).bytes());
     }
 
 
     private std::result<path_tracer::variant_shaders, std::string> compile_variant(
-        vk::device<GLT::platform::vulkan>& g, mut shaders::compiler& c, std::str defines,
+        vk::device<GLT::platform::vulkan>& g, mut GLT::render::shader_compiler& c, std::str defines,
         std::str material, std::str name, bool any_hit, std::option<u64> deform_layout, std::option<u64> emission_layout) {
 
         std::string closest_text = path_tracer::compose_hit(defines, material,
@@ -360,6 +361,92 @@ namespace path_tracer {
         return std::ok();
     }
 
+
+    // The stages and groups of the pipeline of every variant, and which of them its binding table holds
+    private (vk::ray_tracing_pipeline_desc, vk::table_layout) describe_pipeline(path_tracer::render_state& s) {
+
+        mut vk::ray_tracing_pipeline_desc desc = vk::ray_tracing_pipeline_desc{ .layout = s.trace_layout.handle(), .max_recursion = 1 };
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.raygen.handle(), .stage = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR });
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.radiance_miss.handle(), .stage = vk::VK_SHADER_STAGE_MISS_BIT_KHR });
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.shadow_miss.handle(), .stage = vk::VK_SHADER_STAGE_MISS_BIT_KHR });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 0 });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 1 });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 2 });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles });
+        // the particles' groups: the intersection with the closest hit (radiance rays), with the any hit (shadow rays)
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_intersection.handle(), .stage = vk::VK_SHADER_STAGE_INTERSECTION_BIT_KHR });
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_hit.handle(), .stage = vk::VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR });
+        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_shadow.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::procedural, .intersection = 3, .closest_hit = 4 });
+        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::procedural, .intersection = 3, .any_hit = 5 });
+        mut vk::table_layout table = vk::table_layout{ .ray_generation = path_tracer::raygen_group };
+        table.miss.push(path_tracer::radiance_miss_group);
+        table.miss.push(path_tracer::shadow_miss_group);
+        table.hit.push(path_tracer::particle_group);
+        table.hit.push(path_tracer::particle_shadow_group);
+        table.hit.push(path_tracer::opaque_shadow_group);       // waiting_hit
+        table.hit.push(path_tracer::opaque_shadow_group);
+        for (path_tracer::variant_shaders& v : s.variants) {
+            u32 closest = cast::truncate<u32>(desc.stages.length());
+            desc.stages.push(vk::ray_tracing_stage{ .module = v.closest.handle(), .stage = vk::VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR });
+            mut u32 any = vk::VK_SHADER_UNUSED_KHR;
+            if (v.any_hit is std::some(sh)) {
+                any = cast::truncate<u32>(desc.stages.length());
+                desc.stages.push(vk::ray_tracing_stage{ .module = sh.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
+            }
+            u32 radiance_group = cast::truncate<u32>(desc.groups.length());
+            desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles, .closest_hit = closest, .any_hit = any });
+            table.hit.push(radiance_group);
+            match (v.shadow_hit) {
+                std::some(sh) => {
+                    u32 stage = cast::truncate<u32>(desc.stages.length());
+                    desc.stages.push(vk::ray_tracing_stage{ .module = sh.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
+                    u32 shadow_group = cast::truncate<u32>(desc.groups.length());
+                    desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles, .any_hit = stage });
+                    table.hit.push(shadow_group);
+                },
+                std::none => { table.hit.push(path_tracer::opaque_shadow_group); },
+            }
+        }
+        return (move desc, move table);
+    }
+
+
+    private std::result<path_tracer::built_pipeline, std::string> make_pipeline(vk::device<GLT::platform::vulkan>& g,
+        vk::ray_tracing_pipeline_desc& desc, vk::table_layout& table, usize variants) {
+
+        vk::pipeline<GLT::platform::vulkan> made = vk::pipeline<GLT::platform::vulkan>::make_ray_tracing(g, desc, 0)?;
+        vk::shader_binding_table<GLT::platform::vulkan> groups = vk::shader_binding_table<GLT::platform::vulkan>::make(g, made.handle(), table)?;
+        return std::ok(path_tracer::built_pipeline{ .pipeline = move made, .table = move groups, .variants = variants });
+    }
+
+
+    // `made` is the rays' pipeline from now on; the one before it stays until no frame uses it
+    private void use_pipeline(mut path_tracer::render_state& s, path_tracer::built_pipeline made) {
+
+        if (std::take(mut s.pipeline) is std::some(old)) {
+            s.retired_pipelines.push(path_tracer::retired_pipeline{ .old = move old, .frames_left = path_tracer::frames_in_flight + 1 });
+        }
+        s.pipeline = std::some(move made);
+    }
+
+
+    // The thread of the pipeline being made is over: `made` is used, or the error handed on
+    private std::result<void, std::string> end_build(mut path_tracer::render_state& s, std::result<path_tracer::built_pipeline, std::string> made) {
+
+        mut std::option<std::thread::handle<void>> thread = match (mut s.next_pipeline) {
+            std::some(b) => std::take(mut b.thread),
+            std::none => std::none,
+        };
+        match (std::take(mut thread)) {
+            std::some(over) => { (move over).join(); },
+            std::none => {},
+        }
+        s.next_pipeline = std::none;
+        path_tracer::use_pipeline(mut s, (move made)?);
+        return std::ok();
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -475,7 +562,7 @@ namespace path_tracer {
 
 
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
-        mut shaders::compiler& c, std::str defines, bool traced, std::str body, std::str name, shaders::stage stage) {
+        mut GLT::render::shader_compiler& c, std::str defines, bool traced, std::str body, std::str name, shaders::stage stage) {
 
         mut std::string source = std::string::from(path_tracer::shader_header);
         if (path_tracer::is_ray_stage(stage)) { source.push_str(path_tracer::ray_tracing_extension); }
@@ -496,6 +583,12 @@ namespace path_tracer {
         mut std::darray<u8> arena = default;
         mut std::darray<u64> offsets = default;            // per instance: its block in the arena
         mut bool uploaded = false;
+        path_tracer::take_pipeline(mut s)?;
+        // the variants the rays can run this frame (without a pipeline one is made at the end, with all of them)
+        usize traceable = match (s.pipeline) {
+            std::some(now) => now.variants,
+            std::none => usize::max,
+        };
         s.instances.clear();
         s.structure_instances.clear();
         s.triangles = 0;
@@ -723,11 +816,15 @@ namespace path_tracer {
                       else { vk::VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR });
                 // (the caustics map's rays from the sun see only what may let light through, another renderer's lighting
                 // only the rest, a render feature's scene view nothing blended either: the masks' bits)
-                u8 mask = cast::truncate<u8>(if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts }
+                // one whose material isn't in the pipeline yet throws its shadow, or nothing when rays may pass through it
+                bool waiting = v >= traceable;
+                u8 mask = cast::truncate<u8>(if (waiting) { if (s.variant_any_hit[v]) { 0 } else { path_tracer::instance_mask_waiting } }
+                    else if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts }
                     else if ((flags & path_tracer::instance_blended) != 0) { path_tracer::instance_mask_blended }
                     else { path_tracer::instance_mask_opaque });
                 s.structure_instances.push(vk::structure_instance::make(placed_rows, structure, index, mask,
-                    path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types, instance_flags));
+                    if (waiting) { path_tracer::waiting_hit } else { path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types },
+                    instance_flags));
                 s.triangles += cast<u64>(triangles);
             }
             block_hashes.insert(p.entity, move part_hashes);
@@ -812,7 +909,7 @@ namespace path_tracer {
     }
 
 
-    std::result<vk::structure_instance, std::string> prepare_preview(vk::device<GLT::platform::vulkan>& g,
+    std::result<std::option<vk::structure_instance>, std::string> prepare_preview(vk::device<GLT::platform::vulkan>& g,
         mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx, path_tracer::preview_job& job) {
 
         mut std::shared_ptr<GLT::render::material_instance> chosen = job.material.clone();
@@ -825,6 +922,12 @@ namespace path_tracer {
             std::some(i) => i,
             std::none => { return std::error(std::string::from("no material for the preview compiles")); },
         };
+        path_tracer::ensure_pipeline(g, mut s)?;
+        bool waiting = match (s.pipeline) {
+            std::some(now) => v >= now.variants,
+            std::none => true,
+        };
+        if (waiting) { return std::ok(std::none); }
         GLT::render::material_instance& m = *chosen;
         GLT::render::material_settings settings = m.settings();
         mut std::darray<u8> arena = default;
@@ -868,60 +971,62 @@ namespace path_tracer {
         std::array<u64, 3> what = [cast<u64>(v), cast<u64>(job.shape), cast<u64>(job.size)];
         s.preview_hash = std::hash_combine(std::hash_combine(path_tracer::hash_items(arena.as_span()), path_tracer::hash_items(placed.as_span())),
             path_tracer::hash_items(what.as_span()));
-        path_tracer::ensure_pipeline(g, mut s)?;
-        return std::ok(instance);
+        return std::ok(std::some(instance));
     }
 
 
     std::result<void, std::string> ensure_pipeline(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s) {
 
-        if (s.pipeline.is_some() && s.pipeline_variants == s.variants.length()) { return std::ok(); }
-        mut vk::ray_tracing_pipeline_desc desc = vk::ray_tracing_pipeline_desc{ .layout = s.trace_layout.handle(), .max_recursion = 1 };
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.raygen.handle(), .stage = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR });
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.radiance_miss.handle(), .stage = vk::VK_SHADER_STAGE_MISS_BIT_KHR });
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.shadow_miss.handle(), .stage = vk::VK_SHADER_STAGE_MISS_BIT_KHR });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 0 });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 1 });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 2 });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles });
-        // the particles' groups: the intersection with the closest hit (radiance rays), with the any hit (shadow rays)
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_intersection.handle(), .stage = vk::VK_SHADER_STAGE_INTERSECTION_BIT_KHR });
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_hit.handle(), .stage = vk::VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR });
-        desc.stages.push(vk::ray_tracing_stage{ .module = s.particle_shadow.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::procedural, .intersection = 3, .closest_hit = 4 });
-        desc.groups.push(vk::shader_group{ .kind = vk::group_kind::procedural, .intersection = 3, .any_hit = 5 });
-        mut vk::table_layout table = vk::table_layout{ .ray_generation = path_tracer::raygen_group };
-        table.miss.push(path_tracer::radiance_miss_group);
-        table.miss.push(path_tracer::shadow_miss_group);
-        table.hit.push(path_tracer::particle_group);
-        table.hit.push(path_tracer::particle_shadow_group);
-        for (path_tracer::variant_shaders& v : s.variants) {
-            u32 closest = cast::truncate<u32>(desc.stages.length());
-            desc.stages.push(vk::ray_tracing_stage{ .module = v.closest.handle(), .stage = vk::VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR });
-            mut u32 any = vk::VK_SHADER_UNUSED_KHR;
-            if (v.any_hit is std::some(sh)) {
-                any = cast::truncate<u32>(desc.stages.length());
-                desc.stages.push(vk::ray_tracing_stage{ .module = sh.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
-            }
-            u32 radiance_group = cast::truncate<u32>(desc.groups.length());
-            desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles, .closest_hit = closest, .any_hit = any });
-            table.hit.push(radiance_group);
-            match (v.shadow_hit) {
-                std::some(sh) => {
-                    u32 stage = cast::truncate<u32>(desc.stages.length());
-                    desc.stages.push(vk::ray_tracing_stage{ .module = sh.handle(), .stage = vk::VK_SHADER_STAGE_ANY_HIT_BIT_KHR });
-                    u32 shadow_group = cast::truncate<u32>(desc.groups.length());
-                    desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles, .any_hit = stage });
-                    table.hit.push(shadow_group);
-                },
-                std::none => { table.hit.push(path_tracer::opaque_shadow_group); },
-            }
+        if (s.pipeline is std::some(now) && now.variants == s.variants.length()) { return std::ok(); }
+        if (s.next_pipeline.is_some()) { return std::ok(); }
+        (vk::ray_tracing_pipeline_desc desc, vk::table_layout table) = path_tracer::describe_pipeline(s);
+        usize variants = s.variants.length();
+        if (s.pipeline.is_none()) {
+            path_tracer::use_pipeline(mut s, path_tracer::make_pipeline(g, desc, table, variants)?);
+            return std::ok();
         }
-        vk::pipeline<GLT::platform::vulkan> made = vk::pipeline<GLT::platform::vulkan>::make_ray_tracing(g, desc, 0)?;
-        s.table_of_groups = std::some(vk::shader_binding_table<GLT::platform::vulkan>::make(g, made.handle(), table)?);
-        s.pipeline = std::some(move made);
-        s.pipeline_variants = s.variants.length();
+        std::channel<std::result<path_tracer::built_pipeline, std::string>> channel = std::channel<std::result<path_tracer::built_pipeline, std::string>>::unbounded();
+        std::channel_sender<std::result<path_tracer::built_pipeline, std::string>> sender = channel.sender();
+        vk::device<GLT::platform::vulkan> device = g.clone();
+        s.next_pipeline = std::some(path_tracer::pipeline_build{
+            .thread = std::some(std::thread::spawn(std::thread::options{ .name = "ray pipeline" }, [move device, move desc, move table, variants, move sender]() -> void {
+                std::trace::zone traced = std::trace::begin("tracer: make the pipeline");
+                _ = sender.send(path_tracer::make_pipeline(device, desc, table, variants));
+            })),
+            .done = channel.receiver(),
+        });
         return std::ok();
+    }
+
+
+    std::result<void, std::string> take_pipeline(mut path_tracer::render_state& s) {
+
+        for (mut path_tracer::retired_pipeline& r : s.retired_pipelines) { if (r.frames_left > 0) { r.frames_left -= 1; } }
+        s.retired_pipelines.retain([](path_tracer::retired_pipeline& r) { return r.frames_left > 0; });
+        std::option<std::result<path_tracer::built_pipeline, std::string>> done = match (s.next_pipeline) {
+            std::some(b) => match (b.done.try_receive()) {
+                std::ok(made) => std::some(move made),
+                std::error(_) => std::none,
+            },
+            std::none => std::none,
+        };
+        return match (move done) {
+            std::some(made) => path_tracer::end_build(mut s, move made),
+            std::none => std::ok(),
+        };
+    }
+
+
+    std::result<void, std::string> finish_pipeline(mut path_tracer::render_state& s) {
+
+        std::option<std::result<path_tracer::built_pipeline, std::string>> done = match (s.next_pipeline) {
+            std::some(b) => b.done.receive(),
+            std::none => std::none,
+        };
+        return match (move done) {
+            std::some(made) => path_tracer::end_build(mut s, move made),
+            std::none => std::ok(),
+        };
     }
 
 

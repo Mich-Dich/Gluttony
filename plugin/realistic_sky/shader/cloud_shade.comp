@@ -1,0 +1,39 @@
+// How much of the light of the sun (or the moon) gets through the clouds to each place under them, laid along the light on the
+// clouds' base. The texture repeats over the world (SHADE meters), so a texel is always the place nearest the camera with its
+// number. A sixteenth of the texels a frame
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const float SHADE = CLOUD_MAP / 2.0;
+
+void main() {
+    ivec2 size = imageSize(target);
+    ivec2 at = params.turn.w > 0.5 ? ivec2(gl_GlobalInvocationID.xy) : ivec2(gl_GlobalInvocationID.xy) * 4 + ivec2(params.turn.xy);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    vec3 to_light = params.shade.xyz;
+    float lit = 1.0;
+    if (to_light.y > 0.0 && params.layer.z > 0.0) {
+        // the place relative to the camera, on the base (params.shade_at.xy: where the camera is in the texture's square)
+        vec2 off = (vec2(at) + 0.5) / vec2(size) * SHADE - params.shade_at.xy;
+        off -= round(off / SHADE) * SHADE;
+        float way = (params.layer.y - params.layer.x) / to_light.y;
+        float sum = 0.0;
+        const int STEPS = 12;
+        for (int i = 0; i < STEPS; i++) {
+            float t = way * (float(i) + 0.5) / float(STEPS);
+            vec3 p = vec3(off.x, params.layer.x, off.y) + to_light * t;
+            cloud_column c = column_over(p.xz);
+            if (c.cover > 0.0) {
+                sum += cloud_at(p, c, 1.0, 0.0) * way / float(STEPS);
+            }
+        }
+        // (what is scattered a little onwards still comes from the sun's side)
+        lit = exp(-0.4 * sum);
+    }
+    if (params.turn.w < 0.5) {
+        lit = mix(imageLoad(target, at).r, lit, 0.6);
+    }
+    imageStore(target, at, vec4(lit));
+}

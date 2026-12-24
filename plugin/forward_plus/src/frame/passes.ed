@@ -431,6 +431,18 @@ namespace forward_plus {
             std::none => st.sky_cube.view(),
         };
         st.slots[at].sets.write_image(set, 5, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, around, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // (the occlusion's texel stands in for what isn't there: the frame's data says so)
+        (u64 light, u64 distance) = match (st.laid) {
+            std::some(l) => (l.light, l.distance),
+            std::none => (ctx.view(inputs.occlusion), ctx.view(inputs.occlusion)),
+        };
+        u64 shade = match (st.shade) {
+            std::some(s) => s.view,
+            std::none => ctx.view(inputs.occlusion),
+        };
+        st.slots[at].sets.write_image(set, 6, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, light, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        st.slots[at].sets.write_image(set, 7, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, distance, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        st.slots[at].sets.write_image(set, 8, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, shade, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         unsafe {
             ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, std::raw::address_of(set), 0, nullptr);
         }
@@ -953,6 +965,17 @@ namespace forward_plus {
             }
         } else {
             forward_plus::depth_pass_direct(mut graph, depth);
+        }
+        // what the render features do with the scene's depth
+        if (s.waiting_features) {
+            mut auto pass = graph.compute_pass(forward_plus::late_features_pass);
+            pass.use_texture(depth.all(), rg::access_kind::sampled);
+            pass.side_effects();
+            pass.run([depth](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                if (st.features.record_after_depth(ctx.gpu(), ctx.commands(), ctx.view(depth)) is std::error(problem)) {
+                    std::log::warn(f"forward+: render features after the depth: {problem.as_str()}");
+                }
+            });
         }
         // the shadow atlas (a texel when no light casts a shadow, so the forward pass always has one to read)
         bool any_shadow = s.atlas_count > 0;

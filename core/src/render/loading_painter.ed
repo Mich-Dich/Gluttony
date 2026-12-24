@@ -1,0 +1,209 @@
+import std;
+import platform::window_types;
+import loading::report;
+import ui::loading_screen;
+
+
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // How late a pass is before the painter draws (ms): passes that come in time draw their window themselves
+    private compile_time u64                        late_from = 40;
+
+    // How long it sleeps after a frame, and after one that wasn't drawn (the window is minimized; ms)
+    private compile_time u64                        painter_pause = 6;
+    private compile_time u64                        hidden_painter_pause = 50;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    private struct painter_flags {
+
+        bool                                        stop = false;
+        bool                                        finished = false;
+    }
+
+    // What a painter's thread and the others share
+    private struct painter_link {
+
+        std::mutex<GLT::painter_flags>              flags = std::mutex<GLT::painter_flags>::make(GLT::painter_flags{});
+        std::condition                              changed = default;
+    }
+
+    // The painters that draw now
+    private struct painter_board {
+
+        std::mutex<std::darray<std::shared_ptr<GLT::painter_link>>> running =
+            std::mutex<std::darray<std::shared_ptr<GLT::painter_link>>>::make(std::darray<std::shared_ptr<GLT::painter_link>>{});
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    private singleton GLT::painter_board            painters;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Waits `milliseconds` at most; whether the painter is to stop
+    private bool told_to_stop(GLT::painter_link& link, u64 milliseconds) {
+
+        mut std::mutex_guard<GLT::painter_flags> flags = link.flags.lock();
+        return link.changed.wait_for(mut flags, [](GLT::painter_flags& f) { return f.stop; }, std::time::duration::milliseconds(milliseconds));
+    }
+
+
+    // Which of the frame's commands are its loading screen's: the first, and the one after the last (0, 0: it has none)
+    private (usize, usize) loading_commands(GLT::frame_with_loading& frame) {
+
+        std::ui::rect clip = GLT::loading_clip(frame.area);
+        mut usize first = 0;
+        mut usize end = 0;
+        for (usize i : 0..frame.list.commands.length()) {
+            if (!(frame.list.commands[i].clip == clip)) { continue; }
+            if (end == 0) { first = i; }
+            end = i + 1;
+        }
+        return (first, end);
+    }
+
+
+    // The painter's thread: draws `lent_frame` with its loading screen as it is now until it is told to stop, then gives
+    // back what it drew with
+    private GLT::lent_window paint(GLT::lent_window lent, GLT::frame_with_loading lent_frame, std::shared_ptr<GLT::painter_link> link) {
+
+        mut GLT::lent_window window = move lent;
+        mut std::ui::vulkan::presenter<GLT::platform::vulkan> presenter = std::take(mut window.presenter).expect("lend looked");
+        mut std::ui::fonts faces = std::take(mut window.faces).expect("lend looked");
+        mut GLT::ui::loading_screen widgets = std::take(mut window.screen).expect("lend looked");
+        mut GLT::frame_with_loading frame = move lent_frame;
+        std::time::instant began = std::time::instant::now();
+        mut std::time::instant last_frame = std::time::instant::now();
+        mut bool drew = false;
+        (usize first, usize end) = GLT::loading_commands(frame);
+        std::darray<std::ui::draw_command> before = std::darray<std::ui::draw_command>::from(frame.list.commands.as_span().slice(0, first));
+        std::darray<std::ui::draw_command> after = std::darray<std::ui::draw_command>::from(frame.list.commands.as_span().slice(end, frame.list.commands.length()));
+        usize vertices = frame.list.vertices.length();
+        usize indices = frame.list.indices.length();
+        mut std::ui::draw_list screen = default;
+        mut u64 pause = late_from;
+        while (!GLT::told_to_stop(*link, pause)) {
+            GLT::loading::report told = GLT::loading::read();
+            f32 seconds = cast::round<f32>(last_frame.elapsed().as_seconds_f64());
+            last_frame = std::time::instant::now();
+            screen.begin(std::ui::vec2{ .x = cast::round<f32>(frame.units.width), .y = cast::round<f32>(frame.units.height) });
+            screen.push_clip(GLT::loading_clip(frame.area));
+            widgets.update(told, frame.area, seconds, 1.0, mut faces);
+            widgets.draw(mut screen, mut faces);
+            screen.pop_clip();
+            // the frame's triangles stay; the screen's new ones come after them, its commands where the old ones were
+            frame.list.vertices.truncate(vertices);
+            frame.list.indices.truncate(indices);
+            frame.list.commands = before.clone();
+            frame.list.append(screen);
+            for (std::ui::draw_command command : after) { frame.list.commands.push(command); }
+            drew = true;
+            bool drawn = match (presenter.draw(frame.list, faces, frame.background, frame.units, frame.pixels)) {
+                std::ok(shown) => shown,
+                std::error(_) => false,             // (the pass that comes draws again and says why it can't)
+            };
+            pause = if (drawn) { painter_pause } else { hidden_painter_pause };
+        }
+        if (drew) { window.painted = began.elapsed().as_seconds_f64(); }
+        window.presenter = std::some(move presenter);
+        window.faces = std::some(move faces);
+        window.screen = std::some(move widgets);
+        {
+            mut std::mutex_guard<GLT::painter_flags> flags = (*link).flags.lock();
+            (*flags).finished = true;
+        }
+        (*link).changed.notify_all();
+        return move window;
+    }
+
+
+    // Tells the painter of `link` to stop and waits until it has
+    private void stop_painter(GLT::painter_link& link) {
+
+        mut std::mutex_guard<GLT::painter_flags> flags = link.flags.lock();
+        (*flags).stop = true;
+        link.changed.notify_all();
+        link.changed.wait(mut flags, [](GLT::painter_flags& f) { return f.finished; });
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::ui::rect loading_clip(std::ui::rect area) {
+
+        return std::ui::rect{ .x = area.x, .y = area.y, .width = area.width - 0.03125, .height = area.height - 0.03125 };
+    }
+
+
+    void stop_loading_painters() {
+
+        std::darray<std::shared_ptr<GLT::painter_link>> now = {
+            std::mutex_guard<std::darray<std::shared_ptr<GLT::painter_link>>> running = painters.running.lock();
+            (*running).clone()
+        };
+        for (std::shared_ptr<GLT::painter_link>& link : now) { GLT::stop_painter(*link); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class loading_painter {
+
+    // CLASS PUBLIC ====================================================================================================
+
+        static GLT::loading_painter make() { return GLT::loading_painter{}; }
+
+
+        std::option<GLT::lent_window> lend(GLT::lent_window window, GLT::frame_with_loading frame) mut {
+
+            (usize first, usize end) = GLT::loading_commands(frame);
+            bool whole = window.presenter.is_some() && window.faces.is_some() && window.screen.is_some();
+            if (first == end || !whole || thread.is_some()) { return std::some(move window); }
+            std::shared_ptr<GLT::painter_link> shared = std::shared_ptr<GLT::painter_link>::make(GLT::painter_link{});
+            {
+                mut std::mutex_guard<std::darray<std::shared_ptr<GLT::painter_link>>> running = painters.running.lock();
+                (*running).push(shared.clone());
+            }
+            link = std::some(shared.clone());
+            mut std::option<GLT::lent_window> lent = std::some(move window);
+            mut std::option<GLT::frame_with_loading> shown = std::some(move frame);
+            thread = std::some(std::thread::spawn(std::thread::options{ .name = "loading" }, [mut move lent, mut move shown, move shared]() -> GLT::lent_window {
+                return GLT::paint(std::take(mut lent).expect("the window"), std::take(mut shown).expect("its frame"), shared.clone());
+            }));
+            return std::none;
+        }
+
+
+        std::option<GLT::lent_window> take_back() mut {
+
+            std::shared_ptr<GLT::painter_link> own = match (std::take(mut link)) {
+                std::some(there) => move there,
+                std::none => return std::none,
+            };
+            GLT::stop_painter(*own);
+            {
+                mut std::mutex_guard<std::darray<std::shared_ptr<GLT::painter_link>>> running = painters.running.lock();
+                usize gone = unsafe { cast::reinterpret<usize>(std::raw::address_of(*own)) };
+                (*running).retain([gone](std::shared_ptr<GLT::painter_link>& other) {
+                    return unsafe { cast::reinterpret<usize>(std::raw::address_of(*other)) } != gone;
+                });
+            }
+            return match (std::take(mut thread)) {
+                std::some(running) => std::some(running.join()),
+                std::none => std::none,
+            };
+        }
+
+
+        ~loading_painter() { this.take_back(); }
+
+    // CLASS PRIVATE ===================================================================================================
+
+        std::option<std::thread::handle<GLT::lent_window>> thread = std::none;
+        std::option<std::shared_ptr<GLT::painter_link>> link = std::none;
+    }
+}

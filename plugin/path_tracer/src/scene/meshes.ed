@@ -2,6 +2,7 @@
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::mesh_keeper;
 import frame::state;
 
 
@@ -271,6 +272,16 @@ namespace path_tracer {
         }
         return std::ok(move read);
     }
+
+
+    usize identity_of(path_tracer::gpu_mesh& mesh) {
+
+        return match (mesh.source) {
+            std::some(held) => GLT::render::identity_of(*held),
+            std::none => 0,
+        };
+    }
+
 
 
     std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,

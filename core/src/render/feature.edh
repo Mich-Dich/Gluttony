@@ -110,13 +110,14 @@ namespace GLT::render {
     }
 
 
-    // A compute pass. Its GLSL is `shared` and then `code`, which has the `layout(local_size_...) in;` and main(); before
+    // A compute pass. Its GLSL is `shared`, `shared_too` and then `code`, which has the `layout(local_size_...) in;` and main(); before
     // them come PI, WORLD_TILE, the frame as `frame`, the pass's textures under their names, and its parameters as
     // `params` when it has any (`parameters_glsl` lists the block's members, `parameters` holds their bytes, std430)
     struct feature_pass {
 
         std::static_str                             name = "";              // in the GPU's timing lane and in messages
         std::static_str                             shared = "";
+        std::static_str                             shared_too = "";
         std::static_str                             code = "";
         std::static_str                             parameters_glsl = "";
         std::darray<u8>                             parameters = default;
@@ -125,6 +126,32 @@ namespace GLT::render {
         u32                                         groups_x = 1;
         u32                                         groups_y = 1;
         u32                                         groups_z = 1;
+        // It runs once the renderer knows how far the scene is, after all passes that don't ask for this, and has
+        // `float scene_distance(vec2 uv)`: the meters from the camera to the first opaque surface at `uv` of the image (0 to 1),
+        // 1e9 where there is none. Only for a frame that lays_over()
+        bool                                        after_depth = false;
+    }
+
+
+    // What a feature lays over the picture (frame_builder::lay_over): something in the air between the camera and the
+    // scene, as two textures as large as the feature likes that cover the image
+    struct laid_over {
+
+        GLT::render::feature_texture                light = default;        // rgb: the light it adds, a: the share it lets through of what is behind it
+        GLT::render::feature_texture                distance = default;     // where it is, km from the camera: r where it begins, g its middle
+    }
+
+
+    // How much of the first directional light gets through to a point (frame_builder::shade_sun): a texture (r, 0 to 1)
+    // that repeats, laid along the light over the world. A point relative to the camera is at
+    // u = dot(across.xyz, p) + across.w, v = dot(down.xyz, p) + down.w. Everything under `full` is in its shade, nothing over `none`
+    struct sun_shade {
+
+        GLT::render::feature_texture                texture = default;
+        std::math::vec4                             across = default;
+        std::math::vec4                             down = default;
+        f32                                         full = 0.0;             // m over the camera
+        f32                                         none = 1.0;
     }
 
 
@@ -222,6 +249,22 @@ namespace GLT::render {
         // Materials that name the texture `name` read `t` from this frame on, also in frames that don't publish it again.
         // `name` has to be one of the source's publications
         void publish(std::str name, GLT::render::feature_texture t) mut;
+
+        // Whether this renderer lays things over its picture. One that doesn't shows only what materials read: a sky material
+        // then has to bring all there is to see
+        bool lays_over();
+
+        // Lays `what` over the picture, by its distance in front of or behind each surface (one a frame: the last). A sky
+        // material is told so for the directions the camera sees (sky_input's laid_over)
+        void lay_over(GLT::render::laid_over what) mut;
+
+        // Shades the first directional light with `what`, everywhere it shines (one a frame: the last)
+        void shade_sun(GLT::render::sun_shade what) mut;
+
+        // For the host: whether the renderer lays things over, and what was asked for
+        void set_lays_over(bool yes) mut;
+        std::option<GLT::render::laid_over> over_scene();
+        std::option<GLT::render::sun_shade> shaded_sun();
 
         // For the host: which feature declares now, and the textures (feature's name / its own name) there are from the
         // frames before; then what was declared

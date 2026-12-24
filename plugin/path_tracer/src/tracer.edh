@@ -1,5 +1,6 @@
 
 import std;
+import engine::render::compiled_shaders;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
 import engine::render::feature_host;
@@ -129,11 +130,18 @@ namespace path_tracer {
 
         static path_tracer::tracer make();
 
+        // One that takes the shaders in `known` as they were compiled before, and adds those it compiles
+        static path_tracer::tracer make_knowing(std::shared_ptr<GLT::render::compiled_shaders> known);
+
         // Frames drawn so far
         u64 frames_done();
 
         // The history starts again with the next frame (as when the look changes)
         void restart_history() mut;
+
+        // Between two frames: waits until every material met so far is ready for the rays (a new one is made ready beside the
+        // frames and shows some frames later). For pictures that have to be the same every time, as a test's
+        void wait_for_materials() mut;
 
         // GLT::api::renderer's: the device and what draws with it (offscreen: on the host's device); an error says why
         // it can't trace (no ray tracing on the GPU)
@@ -146,8 +154,9 @@ namespace path_tracer {
         // Main thread: what the next frame traces, copied out of the world
         void extract(mut GLT::api::extract_context& ctx) mut;
 
-        // Render thread, hosted: what the host's render features published this frame (the tracer has none of its own then)
-        void set_published(std::darray<GLT::render::published_texture> textures) mut;
+        // Render thread, hosted: what the host's render features published this frame and their shade on the sun (the tracer has
+        // none of its own then)
+        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade) mut;
 
         // Render thread, hosted: the scene's structures and the lighting `request` asks for recorded into the host's frame
         // `f` (its slot and command buffer), with a barrier after it for the host's fragment and compute shaders. The

@@ -4,6 +4,7 @@ import app::keymap;
 import app::state;
 import ui::icons;
 import ui::skin;
+import engine::render::loading_painter;
 import engine::platform::window_types;
 import engine::game::services;
 import engine::ui::layer;
@@ -1115,10 +1116,15 @@ namespace GLT::editor {
             if (main && st.loading.opacity > 0.0) {
                 match (mut st.loading.screen) {
                     std::some(screen) => {
-                        p.list.push_clip(r);
+                        // (an unseen pixel before and after it: the painter finds the whole screen by its clip)
+                        std::ui::rect pixel = std::ui::rect{ .x = r.x, .y = r.y, .width = 1.0, .height = 1.0 };
+                        p.list.push_clip(GLT::loading_clip(r));
+                        p.list.fill(pixel, std::ui::color::black().with_alpha(0.0), 0.0);
                         screen.update(st.loading.told, r, st.loading.seconds, st.loading.opacity, mut p.faces);
                         screen.draw(mut p.list, mut p.faces);
+                        p.list.fill(pixel, std::ui::color::black().with_alpha(0.0), 0.0);
                         p.list.pop_clip();
+                        st.loading.area = std::some(r);
                     },
                     std::none => {},
                 }

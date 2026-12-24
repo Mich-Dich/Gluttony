@@ -1,0 +1,89 @@
+
+import std;
+import render::scene;
+
+
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    usize identity_of(GLT::render::geometry_data& data) { return unsafe { cast::reinterpret<usize>(std::raw::address_of(data)) }; }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    template<type T>
+    class mesh_keeper {
+
+        static GLT::render::mesh_keeper<T> make(f64 seconds) {
+
+            return GLT::render::mesh_keeper<T>{ .seconds = seconds, .last = std::time::instant::now() };
+        }
+
+
+        void keep(usize identity, T mesh) mut {
+
+            if (!meshes.contains(identity)) { meshes.insert(identity, std::darray<T>{}); }
+            meshes.get_mut(identity).expect("inserted above").push(move mesh);
+            count += 1;
+            last = std::time::instant::now();
+        }
+
+
+        std::option<T> take(usize identity) mut {
+
+            mut std::darray<T> same = match (meshes.remove(identity)) {
+                std::some(found) => move found,
+                std::none => return std::none,
+            };
+            std::option<T> one = same.pop();
+            if (one.is_some()) { count -= 1; }
+            if (!same.is_empty()) { meshes.insert(identity, move same); }
+            return move one;
+        }
+
+
+        std::darray<T> take_unused(usize most) mut {
+
+            mut std::darray<T> out = default;
+            if (count == 0 || last.elapsed().as_seconds_f64() < seconds) { return move out; }
+            mut std::darray<usize> over = default;
+            for (std::map_entry<usize, std::darray<T>> of : meshes.entries()) {
+                if (over.length() >= most) { break; }
+                over.push(of.key);
+            }
+            for (usize identity : over) {
+                while (out.length() < most) {
+                    match (take(identity)) {
+                        std::some(mesh) => out.push(move mesh),
+                        std::none => break,
+                    }
+                }
+            }
+            return move out;
+        }
+
+
+        usize length() { return count; }
+
+
+        std::hash_map<usize, std::darray<T>>        meshes = default;
+        usize                                       count = 0;
+        f64                                         seconds = 0.0;
+        std::time::instant                          last;               // when a mesh was put in last
+    }
+}

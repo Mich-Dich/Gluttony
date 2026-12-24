@@ -15,6 +15,7 @@ import engine::prefab::prefab;
 import engine::world::naming;
 import engine::wind::wind;
 import engine::application;
+import engine::loading::report;
 import ocean;
 import clipmap;
 import stir;
@@ -43,7 +44,10 @@ import follow;
 // stops the waves at that second, GLT_WATER_DEMO_BREAKING="share height" sets the ocean's breakers,
 // GLT_WATER_DEMO_WAKE="speed wash" lets a boat's wake run past the origin along -z and GLT_WATER_DEMO_STIR=<speed>
 // drops a crate into the sea every six seconds and drives a hull in a circle at that speed (m/s) around a quay, a rock
-// and a sandbank that stand in the water, for the stirred water (view 6 looks at them), GLT_WATER_DEMO_SHORE=1 puts an
+// and a sandbank that stand in the water, for the stirred water (view 6 looks at them; GLT_WATER_DEMO_AREAS="size cell
+// behind ..." gives it stirred water of its own: entities with a Stirred water area of that size and cell size (m),
+// kept `behind` meters behind the hull and turned as it heads; GLT_WATER_DEMO_AREA_SHAPE="width levels" gives each of
+// them that width (m, 0: a square) and that many levels), GLT_WATER_DEMO_SHORE=1 puts an
 // island with a beach and a mole 260 m along -z, for the ocean's shore map (2: the island's shore is steep, 1 m in 4),
 // GLT_WATER_DEMO_SIZE=<m> sets the ocean's side (a big ocean's shore map has big cells), GLT_WATER_DEMO_WIND="speed
 // direction turn" gives the world a wind with its arrows, which blows `turn` degrees further after ten seconds,
@@ -67,8 +71,19 @@ namespace water {
         .target = "",
     };
 
+    // How many baked shores the plugin keeps for oceans to come (known_shore)
+    private compile_time usize shores_kept = 3;
+
     // The name of the plugin's physics step hook (GLT::physics::add_step_hook): what floats
     private compile_time std::static_str float_hook_name = "water: floating";
+
+    // How many cells more than its grid a square of stirred water's raster of what stands still has on every side at
+    // least, and the step (cells) its corner is on: the grid moves this far before the raster is made anew
+    private compile_time i64 standing_margin = 8;
+
+    // The square of stirred water laid around the view (no entity has a water::stir::area) moves in steps of this
+    // many meters: a view that turns a little does not move it
+    private compile_time f64 view_step = 2.0;
 
     // TYPES ===========================================================================================================
 
@@ -142,10 +157,26 @@ namespace water {
     }
 
 
+    // A shore that was baked, for the next ocean the same things stand in the same way (key_of): the edited world's for a
+    // play session, which is a copy of it. An ocean in the same square that has none yet starts with it whatever stands there
+    private struct known_shore {
+
+        u64                                         land = 0;
+        std::math::vec2<f64>                        corner = default;       // of its square, how wide its cells are and
+        f32                                         cell = 0.0;             // where the water stands
+        f64                                         level = 0.0;
+        water::baked                                made;
+    }
+
+
     // One being made on the engine's workers, while the ocean goes on with the shore it has
     private struct baking {
 
         u64                                         shore_of = 0;           // the standing_key it is for
+        u64                                         land = 0;               // the key_of what stands there, and its square
+        std::math::vec2<f64>                        corner = default;       // (known_shore)
+        f32                                         cell = 0.0;
+        f64                                         level = 0.0;
         std::option<std::thread_pool::task<void>>   task = std::none;
         std::channel_receiver<water::baked>         done;
     }
@@ -155,6 +186,7 @@ namespace water {
     private struct drawn {
 
         water::ocean                                made = default;
+        std::string                                 own = default;          // what the names of its textures end with
         water::clipmap::layout                      layout = default;
         water::sea                                  sea = default;
         water::ocean                                blown = default;        // the ocean in the wind `wanted` was made for
@@ -165,7 +197,10 @@ namespace water {
         std::darray<GLT::render::parameter_override> written = default;    // the material's values the plugin gave it last
         std::darray<water::placed_body>             standing = default;     // what stands still in its square (looked for every
         u64                                         standing_key = 0;       // fifteenth pass), and what tells that from anything else
-        f64                                         standing_since = 0.0;   // when that last became another (the clock's seconds)
+        // when that last became another: real time, as an edited world's clock stands still
+        std::time::instant                          standing_since = std::time::instant::now();
+        u64                                         asked_for = 0;          // the last standing_key a shore was looked for in the known ones,
+        std::option<water::land>                    asked_with = std::none; // and what stood there: a new one is baked from it
         std::shared_ptr<water::shore::map>          shore = std::shared_ptr<water::shore::map>::make(water::shore::map{});    // its shore (src/shore), baked from what stands in it
         u64                                         shore_of = 0;           // the standing_key it was baked for (0: there is none)
         // how much of its waves the shore leaves, worked out for where its swell and its wind's waves run (x, y and
@@ -236,20 +271,55 @@ namespace water {
     }
 
 
-    // A session's stirred water (src/stir): the ocean the view looks at has it. `places`: where each body's collider
-    // was a pass ago (how fast it moves is taken from that, so it needs no physics plugin)
+    // What is kept for one square of stirred water, next to its grid (stirred::layers)
+    private struct kept_square {
+
+        std::ecs::entity                            placed_by = default;    // the entity whose water::stir::area it is,
+        u32                                         level = 0;              // and which of the area's levels (0: the finest)
+        bool                                        at_the_view = false;    // the one laid around the view (no entity has an area)
+        bool                                        in_an_ocean = false;    // an ocean had it this pass
+        std::option<usize>                          coarser = std::none;    // the grid it is one water with: its edge follows
+                                                                            // that one and it hands its water down to it
+        // what stands still around the grid, some cells more than the grid on every side (standing_margin): the
+        // grid's walls are put up from it again while the grid moves inside it, and it is made anew only when the
+        // grid leaves it or something else stands there (`walls_of`: drawn::standing_key when that was last looked at,
+        // `walls_key`: what of it stands in the raster)
+        water::stir::raster                         standing = default;
+        u64                                         walls_of = 0;
+        u64                                         walls_key = 0;
+        u32                                         standing_in_it = 0;     // how many of what stands in the ocean stand in it
+        usize                                       shore_next = 0;         // where along the shore the sea is looked at next
+        u32                                         said_bodies = 0;        // the bodies in it the log was last told of,
+        u64                                         said_in_pass = 0;       // and in which pass
+    }
+
+
+    // A session's stirred water (src/stir): grids of it, the finest first (where they lie over each other the finest
+    // is the water), each with what is kept for it. `places`: where each body's collider was a pass ago (how fast it
+    // moves is taken from that, so it needs no physics plugin)
     @std::ecs::resource
     private struct stirred {
 
-        water::stir::layer                          layer = default;
-        bool                                        made = false;
+        std::darray<water::stir::layer>             layers = default;
+        std::darray<water::kept_square>             kept = default;
         std::hash_map<std::ecs::entity, std::math::vec3<f64>> places = default;
-        u32                                         said_bodies = 0;        // the bodies in it the log was last told of,
-        u64                                         said_in_pass = 0;       // and in which pass
-        u64                                         walls_of = 0;           // what stood in the ocean when its walls were put up
-                                                                            // (drawn::standing_key),
-        u32                                         standing_in_it = 0;     // and how many of those stand in the grid
-        usize                                       shore_next = 0;         // where along the shore the sea is looked at next
+        bool                                        said_too_many = false;  // the log was told that not every area is simulated
+    }
+
+
+    // A grid of stirred water that is wanted this pass: a level of an entity's water::stir::area where the entity is,
+    // or the square around the view (the ocean it is in says where that is)
+    private struct wanted_square {
+
+        std::ecs::entity                            placed_by = default;
+        u32                                         level = 0;
+        bool                                        at_the_view = false;
+        std::math::vec2<f64>                        middle = default;       // world x, z
+        f32                                         cell = water::stir::usual_cell;
+        u32                                         columns = water::stir::side;
+        u32                                         rows = water::stir::side;
+        bool                                        turns = false;          // it lies along its entity,
+        water::stir::frame                          heading = default;      // which is turned so now
     }
 
 
@@ -451,6 +521,7 @@ namespace water {
         };
         if (made)
             return;
+        std::trace::zone traced = std::trace::begin("water: a body's shape");
         mut water::body_shape shape = water::shape_of(world, e, collider, scale);
         bodies.made_shapes += 1;
         shape.made = bodies.made_shapes;
@@ -473,21 +544,22 @@ namespace water {
     }
 
 
-    // The session's bodies as the stirred water of the sea `sea` (its waves after `waves_at` seconds) sees them: every
+    // The session's bodies as the square `grid` of the stirred water of the sea `sea` (its waves after `waves_at`
+    // seconds) sees them (`places_before`: where they were a pass ago; where they are now is added to `places_now`): every
     // collider that moves (what the physics takes as standing still, no rigid body or a still one, stands in the water
     // instead: standing_in) and shape_of has pieces for, unless it is a sensor, its `stirring` is off, or it is far
     // from the grid or over the highest wave. `seconds`: since the last pass
-    private water::bodies_near solids_near(mut std::ecs::world& world, mut water::stirred& stirring, mut water::carried& bodies,
-        water::sea& sea, f64 waves_at, f32 seconds) {
+    private water::bodies_near solids_near(mut std::ecs::world& world, water::stir::layer& grid, std::hash_map<std::ecs::entity, std::math::vec3<f64>>& places_before,
+        mut std::hash_map<std::ecs::entity, std::math::vec3<f64>>& places_now, mut water::carried& bodies, water::sea& sea, f64 waves_at, f32 seconds) {
 
         mut water::bodies_near near = water::bodies_near{};
         mut std::darray<std::ecs::entity> colliding = default;
         world.each([mut &colliding](std::ecs::entity e, GLT::physics::collider& c, GLT::render::transform& t) { colliding.push(e); });
 
-        f64 size = cast<f64>(stirring.layer.cell) * cast::round<f64>(water::stir::side);
-        std::math::vec2<f64> grid_middle = stirring.layer.corner + std::math::vec2<f64>::splat(size * 0.5);
-        f64 highest_sea = stirring.layer.level + cast<f64>(sea.heights) + 1.0;
-        mut std::hash_map<std::ecs::entity, std::math::vec3<f64>> places_now = default;
+        // (the grid may lie turned: what is within its corners' distance from its middle is looked at)
+        std::math::vec2<f64> grid_middle = water::stir::middle_of(grid);
+        f64 size = cast<f64>(grid.cell) * std::math::sqrt(cast::round<f64>(grid.columns) * cast::round<f64>(grid.columns) + cast::round<f64>(grid.rows) * cast::round<f64>(grid.rows));
+        f64 highest_sea = grid.level + cast<f64>(sea.heights) + 1.0;
         // (the sea under a body of many pieces is looked up every two meters, not under every piece)
         f64 lattice = 2.0;
         mut std::hash_map<u64, water::surface_point> sea_near = default;
@@ -518,7 +590,7 @@ namespace water {
             if (std::math::abs(origin.x - grid_middle.x) > size * 0.5 + reach || std::math::abs(origin.z - grid_middle.y) > size * 0.5 + reach)
                 continue;
             mut std::math::vec3 velocity = std::math::vec3::zero();
-            if (stirring.places.get(e) is std::some(before) && seconds > 0.0) {
+            if (places_before.get(e) is std::some(before) && seconds > 0.0) {
                 velocity = ((origin - before) / cast<f64>(seconds)).to<f32>();
                 // (a body that was put somewhere else did not fly there)
                 if (std::math::length(velocity) > 80.0)
@@ -567,7 +639,6 @@ namespace water {
                 near.pressing.push(part);
             }
         }
-        stirring.places = move places_now;
         return near;
     }
 
@@ -690,6 +761,57 @@ namespace water {
     }
 
 
+    // What tells `found`, over cells of `cell` meters from `corner` on in water that stands at `level`, from what stands
+    // anywhere else: by what it is and where, not by whose entities it is or in which order they come. Of many points it
+    // looks at some
+    private u64 key_of(water::land& found, std::math::vec2<f64> corner, f32 cell, f64 level) {
+
+        usize looked_at = 1024;
+        mut u64 all = 0;
+        for (water::land_piece& piece : found.pieces) {
+            mut u64 key = std::stable_hash::start;
+            std::array<f64, 3> place = [piece.from.x, piece.from.y, piece.from.z];
+            for (f64 along : place) { key = std::stable_hash::step(key, unsafe { cast::reinterpret<u64>(along) }); }
+            std::array<std::math::vec3, 3> axes = [piece.along_x, piece.along_y, piece.along_z];
+            for (std::math::vec3 axis : axes) { key = water::key_with(key, axis); }
+            key = water::key_with(key, std::math::vec3::make(piece.rise, cast::round<f32>(piece.side), 0.0));
+            std::array<usize, 3> counts = [(*piece.points).length(), piece.indices.length(), piece.heights.length()];
+            for (usize count : counts) { key = std::stable_hash::step(key, cast<u64>(count)); }
+            for (usize i : 0..counts[0].min(looked_at)) { key = water::key_with(key, (*piece.points)[i * counts[0] / counts[0].min(looked_at)]); }
+            for (usize i : 0..counts[1].min(looked_at)) { key = std::stable_hash::step(key, cast<u64>(piece.indices[i * counts[1] / counts[1].min(looked_at)])); }
+            for (usize i : 0..counts[2].min(looked_at)) {
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(piece.heights[i * counts[2] / counts[2].min(looked_at)]) }));
+            }
+            all = all +% key;
+        }
+        for (water::stir::solid& part : found.solids) {
+            mut u64 key = std::stable_hash::step(std::stable_hash::start, cast<u64>(cast<u32>(part.kind)));
+            std::array<f64, 3> place = [part.center.x, part.center.y, part.center.z];
+            for (f64 along : place) { key = std::stable_hash::step(key, unsafe { cast::reinterpret<u64>(along) }); }
+            std::array<std::math::vec3, 4> shape = [part.axis_x, part.axis_y, part.axis_z, part.half];
+            for (std::math::vec3 v : shape) { key = water::key_with(key, v); }
+            for (u32 i : 0..part.faces) {
+                std::math::vec4 face = found.faces[cast<usize>(part.first_face + i)];
+                key = std::stable_hash::step(water::key_with(key, face.xyz()), cast<u64>(unsafe { cast::reinterpret<u32>(face.w) }));
+            }
+            all = all +% key;
+        }
+        std::array<f64, 4> square = [corner.x, corner.y, cast<f64>(cell), level];
+        for (f64 along : square) { all = std::stable_hash::step(all, unsafe { cast::reinterpret<u64>(along) }); }
+        return all;
+    }
+
+
+    // `key` with `v`
+    private u64 key_with(u64 key, std::math::vec3 v) {
+
+        mut u64 out = key;
+        std::array<f32, 3> parts = [v.x, v.y, v.z];
+        for (f32 part : parts) { out = std::stable_hash::step(out, cast<u64>(unsafe { cast::reinterpret<u32>(part) })); }
+        return out;
+    }
+
+
     // Adds `found` to `raster`. For the stirred water's walls and for the ocean's shore map
     private void stand_land(mut water::stir::raster& raster, water::land& found) {
 
@@ -710,12 +832,22 @@ namespace water {
     private water::baked bake_shore(std::math::vec2<f64> corner, f32 cell, u32 side, f64 level, water::land& found, water::sea_told wanted) {
 
         std::time::instant started = std::time::instant::now();
-        mut water::stir::raster standing = water::stir::make_raster(corner, cell, side, level);
+        mut water::stir::raster standing = water::stir::make_raster(corner, cell, side, side, level);
         water::stand_land(mut standing, found);
         std::shared_ptr<water::shore::map> shore = std::shared_ptr<water::shore::map>::make(water::shore::bake(standing));
         f64 took = started.elapsed().as_seconds_f64() * 1000.0;
         water::worked_out left = water::work_out(*shore, wanted.usual, wanted.swell_waves, wanted.ways, wanted.lengths, wanted.run_up);
         return water::baked{ .shore = move shore, .left = move left, .took = took };
+    }
+
+
+    // `made` again, for another ocean (the map is the same one, the pictures are copies)
+    private water::baked copy_of(water::baked& made) {
+
+        water::worked_out& left = made.left;
+        return water::baked{ .shore = made.shore.clone(), .took = made.took, .left = water::worked_out{ .calm = left.calm.clone(),
+            .picture = left.picture.clone(), .lag = left.lag.clone(), .turn = left.turn.clone(), .wall = left.wall.clone(), .ways = left.ways,
+            .heights = left.heights, .lengths = left.lengths, .run_up = left.run_up } };
     }
 
 
@@ -735,47 +867,90 @@ namespace water {
     }
 
 
-    // The stirred water's pass for the ocean the camera is over (its waves `sea` after `waves_at` seconds, its water at
-    // `level`): the grid is laid around `looking_at`, what of `standing` (what stands in the ocean, with its key)
-    // stands in it becomes its walls (put up again when the grid moved or the key is another), the session's moving
-    // bodies press on it, the propellers churn it, the sea washes against its shore (a part of it every pass), its
-    // waves move on, and what was thrown up becomes the spray entity's particles. `settings`: the ocean's own (its
-    // Splashes: how much of all that, how hard and how big); `seconds`: since the last pass; `pass`: its number
-    private void stir_pass(mut std::ecs::world& world, mut water::stirred& stirring, mut water::carried& bodies, water::sea& sea, f64 waves_at,
-        std::math::vec3<f64> looking_at, f64 level, f32 seconds, u64 pass, std::span<water::placed_body> standing, u64 standing_key,
-        water::ocean& settings) {
+    // The pass of the grid `place` of the stirred water (`stirring.layers`), in an ocean whose waves are `sea` after
+    // `waves_at` seconds and whose water is at `level`: the grid is laid around `middle` (world x, z), turned as
+    // `wanted_lie` says (laid anew when it lay another way), what of
+    // `standing` (what stands in the ocean, with its key) stands in it becomes its walls (rastered for some cells more
+    // than the grid, so walls are put up again from that while the grid moves; anew when the grid leaves it or the key
+    // is another), the session's moving bodies press on it (`places_now`: where they are, for the next pass), the
+    // propellers churn it, the sea washes against its shore (a part of it every pass) and its waves move on. What it
+    // threw up that is seen (no finer square is the water there) is added to `thrown`. `settings`: the ocean's own
+    // (its Splashes: how much of all that); `seconds`: since the last pass; `pass`: its number
+    private void stir_pass(mut std::ecs::world& world, mut water::stirred& stirring, usize place, mut water::carried& bodies, water::sea& sea, f64 waves_at,
+        std::math::vec2<f64> middle, water::stir::frame wanted_lie, f64 level, f32 seconds, u64 pass, std::span<water::placed_body> standing, u64 standing_key,
+        water::ocean& settings, mut std::hash_map<std::ecs::entity, std::math::vec3<f64>>& places_now, mut std::darray<water::stir::splash>& thrown) {
 
-        if (!stirring.made) {
-            stirring.layer = water::stir::make(0.25);
-            stirring.made = true;
-        }
-        stirring.layer.amounts = water::stir::amounts{
+        // (laid anew when it is to lie another way: its water is carried over, its walls are put up again below)
+        water::stir::turn_to(mut stirring.layers[place], wanted_lie);
+        // (its edge: with a coarser grid to follow the waves are left to that, on its own they are taken away)
+        water::stir::calm_edge(mut stirring.layers[place], stirring.kept[place].coarser.is_none());
+        stirring.layers[place].amounts = water::stir::amounts{
             .waves = settings.body_waves.max(0.0),
             .foam = settings.body_foam.max(0.0),
             .splashing = settings.splashing.max(0.0),
             .splash_from = settings.splash_from.max(0.2),
             .wall_splashing = settings.wall_splashing.max(0.0)
         };
-        bool moved = water::stir::center_on(mut stirring.layer, std::math::vec2<f64>::make(looking_at.x, looking_at.z), level);
-        water::bodies_near near = water::solids_near(mut world, mut stirring, mut bodies, sea, waves_at, seconds);
-        // (a grid that moved has no walls: nothing to do when nothing stands in the ocean)
-        if ((moved && !standing.is_empty()) || standing_key != stirring.walls_of) {
-            f64 half = cast<f64>(stirring.layer.cell) * cast::round<f64>(water::stir::side) * 0.5;
+        bool moved = water::stir::center_on(mut stirring.layers[place], middle, level);
+        water::bodies_near near = water::solids_near(mut world, stirring.layers[place], stirring.places, mut places_now, mut bodies, sea, waves_at, seconds);
+        // its walls: from the raster kept for it while the grid is inside that, lies as it does, and the same things
+        // stand in the ocean
+        i64 columns = cast<i64>(stirring.layers[place].columns);
+        i64 rows = cast<i64>(stirring.layers[place].rows);
+        f64 cell = cast<f64>(stirring.layers[place].cell);
+        water::stir::frame lies = stirring.layers[place].lies;
+        std::math::vec2<f64> corner = stirring.layers[place].corner;
+        i64 before_column = cast::truncate<i64>(std::math::round((corner.x - stirring.kept[place].standing.corner.x) / cell));
+        i64 before_row = cast::truncate<i64>(std::math::round((corner.y - stirring.kept[place].standing.corner.y) / cell));
+        bool inside = stirring.kept[place].standing.columns > 0 && stirring.kept[place].standing.lies == lies && before_column >= 0 && before_row >= 0 &&
+            before_column + columns <= cast<i64>(stirring.kept[place].standing.columns) && before_row + rows <= cast<i64>(stirring.kept[place].standing.rows);
+        if (standing_key != stirring.kept[place].walls_of || (!inside && !standing.is_empty())) {
+            // (on the cells every `standing_margin`: between one and two margins before the grid, as many after it)
+            f64 step = cell * cast::round<f64>(water::standing_margin);
+            std::math::vec2<f64> raster_corner = std::math::vec2<f64>::make((std::math::floor(corner.x / step) - 1.0) * step, (std::math::floor(corner.y / step) - 1.0) * step);
+            u32 raster_columns = cast::truncate<u32>(columns + 3 * water::standing_margin);
+            u32 raster_rows = cast::truncate<u32>(rows + 3 * water::standing_margin);
+            // (what stands within its corners' distance from its middle: it may lie turned)
+            std::math::vec2<f64> raster_middle = water::stir::out_of(lies, raster_corner + std::math::vec2<f64>::make(cell * cast::round<f64>(raster_columns) * 0.5,
+                cell * cast::round<f64>(raster_rows) * 0.5));
+            f64 half = cell * 0.5 * std::math::sqrt(cast::round<f64>(raster_columns) * cast::round<f64>(raster_columns) + cast::round<f64>(raster_rows) * cast::round<f64>(raster_rows));
             mut std::darray<water::placed_body> in_the_grid = default;
             for (water::placed_body& where : standing) {
                 f64 reach = match (bodies.shapes.get(where.entity)) {
                     std::some(shape) => cast<f64>(shape.reach),
                     std::none => -1.0,
                 };
-                if (reach > 0.0 && std::math::abs(where.origin.x - stirring.layer.corner.x - half) <= half + reach &&
-                    std::math::abs(where.origin.z - stirring.layer.corner.y - half) <= half + reach)
+                if (reach > 0.0 && std::math::abs(where.origin.x - raster_middle.x) <= half + reach && std::math::abs(where.origin.z - raster_middle.y) <= half + reach)
                     in_the_grid.push(where);
             }
-            mut water::stir::raster raster = water::stir::make_raster(stirring.layer.corner, stirring.layer.cell, water::stir::side, level);
-            water::stand_land(mut raster, water::land_of(world, mut bodies, in_the_grid.as_span()));
-            water::stir::wall_up(mut stirring.layer, raster);
-            stirring.walls_of = standing_key;
-            stirring.standing_in_it = cast::truncate<u32>(in_the_grid.length());
+            // (terrain that streams in elsewhere in the ocean changes nothing here; a grid laid another way has other
+            // cells)
+            mut u64 grid_key = std::stable_hash::step(std::stable_hash::step(std::stable_hash::start,
+                unsafe { cast::reinterpret<u64>(raster_corner.x) }), unsafe { cast::reinterpret<u64>(raster_corner.y) });
+            grid_key = water::key_with(grid_key, std::math::vec3::make(lies.along_x, lies.along_z, 0.0));
+            for (water::placed_body& where : in_the_grid) {
+                u32 made = match (bodies.shapes.get(where.entity)) {
+                    std::some(shape) => shape.made,
+                    std::none => 0,
+                };
+                grid_key = std::stable_hash::step(std::stable_hash::step(grid_key, where.entity.hash()), cast<u64>(made));
+                grid_key = water::key_with(water::key_with(grid_key, where.origin.to<f32>()), where.axis_x + where.axis_y * 2.0);
+            }
+            stirring.kept[place].walls_of = standing_key;
+            stirring.kept[place].standing_in_it = cast::truncate<u32>(in_the_grid.length());
+            if (grid_key != stirring.kept[place].walls_key) {
+                std::trace::zone traced = std::trace::begin("water: walls of the stirred water");
+                mut water::stir::raster raster = water::stir::make_raster(raster_corner, stirring.layers[place].cell, raster_columns, raster_rows, level);
+                raster.lies = lies;
+                water::stand_land(mut raster, water::land_of(world, mut bodies, in_the_grid.as_span()));
+                water::stir::wall_up(mut stirring.layers[place], raster);
+                stirring.kept[place].standing = move raster;
+                stirring.kept[place].walls_key = grid_key;
+            } else if (moved && !in_the_grid.is_empty()) {
+                water::stir::wall_up(mut stirring.layers[place], stirring.kept[place].standing);
+            }
+        } else if (moved && stirring.kept[place].standing_in_it > 0) {
+            water::stir::wall_up(mut stirring.layers[place], stirring.kept[place].standing);
         }
         if (seconds <= 0.0)
             return;
@@ -783,12 +958,12 @@ namespace water {
         // (said in the log when the bodies in it become more or fewer, every two hundred passes at most: where the
         // water is and what it has in it is the first thing to know when nothing shows)
         u32 in_it = if (pressing.is_empty()) { 0 } else { pressing[pressing.length() - 1].owner };
-        if (in_it != stirring.said_bodies && (stirring.said_in_pass == 0 || pass >= stirring.said_in_pass + 200)) {
-            std::log::debug(f"water: the stirred water around ({looking_at.x:.0}, {looking_at.z:.0}) has [{in_it}] bodies in it ([{pressing.length()}] pieces), [{stirring.standing_in_it}] stand in it ([{stirring.layer.shore.length()}] cells of shore)");
-            stirring.said_bodies = in_it;
-            stirring.said_in_pass = pass.max(1);
+        if (in_it != stirring.kept[place].said_bodies && (stirring.kept[place].said_in_pass == 0 || pass >= stirring.kept[place].said_in_pass + 200)) {
+            std::log::debug(f"water: the stirred water around ({middle.x:.0}, {middle.y:.0}) ([{columns}] x [{rows}] cells of {cell:.3} m) has [{in_it}] bodies in it ([{pressing.length()}] pieces), [{stirring.kept[place].standing_in_it}] stand in it ([{stirring.layers[place].shore.length()}] cells of shore)");
+            stirring.kept[place].said_bodies = in_it;
+            stirring.kept[place].said_in_pass = pass.max(1);
         }
-        water::stir::press(mut stirring.layer, pressing.as_span(), near.faces.as_span(), seconds);
+        water::stir::press(mut stirring.layers[place], pressing.as_span(), near.faces.as_span(), seconds);
         // the propellers that work under water churn it (water::wake: where a boat's propeller is, and its wash)
         mut std::darray<std::ecs::entity> boats = default;
         world.each([mut &boats](std::ecs::entity e, water::wake& w, GLT::render::transform& t) { boats.push(e); });
@@ -800,37 +975,57 @@ namespace water {
                 std::math::transform_point(world.get<GLT::render::transform>(boat).world, driven.propeller)).at;
             if (propeller.y > level + water::sample(sea, propeller.x, propeller.z, waves_at).height + 0.3)
                 continue;
-            water::stir::churn(mut stirring.layer, std::math::vec2<f64>::make(propeller.x, propeller.z), (driven.beam * 0.3).clamp(0.3, 1.5),
+            water::stir::churn(mut stirring.layers[place], std::math::vec2<f64>::make(propeller.x, propeller.z), (driven.beam * 0.3).clamp(0.3, 1.5),
                 driven.wash, seconds);
         }
         // the sea against the shore, at sixty-four cells a pass, each standing for the time until its turn comes again:
         // how fast its water runs at the wall there, times how high the wave stands there (a crest of 0.4 m counts
         // whole, one of 0.8 m and more double; ripples run fast too, but there is no water behind them)
-        usize shore = stirring.layer.shore.length();
+        usize shore = stirring.layers[place].shore.length();
         if (shore > 0) {
             usize looked_at = shore.min(64);
             mut std::darray<water::stir::shore_hit> hits = default;
             for (usize number : 0..looked_at) {
-                usize place = (stirring.shore_next + number) % shore;
-                usize index = cast<usize>(stirring.layer.shore[place]);
-                std::math::vec2 towards = stirring.layer.shore_towards[place];
-                f64 cell_x = stirring.layer.corner.x + (cast::round<f64>(index % cast<usize>(water::stir::side)) + 0.5) * cast<f64>(stirring.layer.cell);
-                f64 cell_z = stirring.layer.corner.y + (cast::round<f64>(index / cast<usize>(water::stir::side)) + 0.5) * cast<f64>(stirring.layer.cell);
+                usize along_shore = (stirring.kept[place].shore_next + number) % shore;
+                usize index = cast<usize>(stirring.layers[place].shore[along_shore]);
+                // (in the world: the grid may lie turned in it)
+                std::math::vec3 towards = water::stir::turned_out_of(lies, std::math::vec3::make(stirring.layers[place].shore_towards[along_shore].x, 0.0,
+                    stirring.layers[place].shore_towards[along_shore].y));
+                std::math::vec2<f64> cell_at = water::stir::out_of(lies, corner + std::math::vec2<f64>::make(
+                    (cast::round<f64>(index % cast::truncate<usize>(columns)) + 0.5) * cell, (cast::round<f64>(index / cast::truncate<usize>(columns)) + 0.5) * cell));
                 // (as much as the land there is a wall: the sea runs on up a beach, nothing piles up or is thrown at
                 // its waterline)
-                f32 wall_share = stirring.layer.shore_wall[place];
+                f32 wall_share = stirring.layers[place].shore_wall[along_shore];
                 if (wall_share <= 0.0)
                     continue;
-                water::surface_point surface = water::sample(sea, cell_x, cell_z, waves_at);
-                hits.push(water::stir::shore_hit{ .shore = cast::truncate<u32>(place),
-                    .speed = (surface.velocity.x * towards.x + surface.velocity.z * towards.y).max(0.0) * (cast::round<f32>(surface.height) / 0.4).clamp(0.0, 2.0)
+                water::surface_point surface = water::sample(sea, cell_at.x, cell_at.y, waves_at);
+                hits.push(water::stir::shore_hit{ .shore = cast::truncate<u32>(along_shore),
+                    .speed = (surface.velocity.x * towards.x + surface.velocity.z * towards.z).max(0.0) * (cast::round<f32>(surface.height) / 0.4).clamp(0.0, 2.0)
                         * wall_share });
             }
-            stirring.shore_next = (stirring.shore_next + looked_at) % shore;
-            water::stir::wash(mut stirring.layer, hits.as_span(), seconds * cast::round<f32>(shore) / cast::round<f32>(looked_at));
+            stirring.kept[place].shore_next = (stirring.kept[place].shore_next + looked_at) % shore;
+            water::stir::wash(mut stirring.layers[place], hits.as_span(), seconds * cast::round<f32>(shore) / cast::round<f32>(looked_at));
         }
-        water::stir::advance(mut stirring.layer, seconds);
-        if (stirring.layer.splashes.is_empty())
+        water::stir::advance(mut stirring.layers[place], seconds);
+        // its edge goes over into the coarser grid's water (which was moved on before it)
+        if (stirring.kept[place].coarser is std::some(coarser)) {
+            mut water::stir::layer finer = std::take(mut stirring.layers[place]);
+            water::stir::follow(mut finer, stirring.layers[coarser]);
+            stirring.layers[place] = move finer;
+        }
+        // (what a square throws up under a finer one is that one's to throw: there the finer one is the water)
+        for (water::stir::splash& up : stirring.layers[place].splashes) {
+            if (water::stir::shown_by(stirring.layers.as_span(), place, std::math::vec2<f64>::make(up.at.x, up.at.z)))
+                thrown.push(up);
+        }
+    }
+
+
+    // The water the stirred water threw up this pass (`thrown`) becomes the spray entities' particles. `settings`:
+    // the ocean's own (its Splashes: how hard and how big); `pass`: its number
+    private void throw_up(mut std::ecs::world& world, std::span<water::stir::splash> all_thrown, water::ocean& settings, u64 pass) {
+
+        if (all_thrown.is_empty())
             return;
         // what was thrown up: white mist that spreads and thins out, and drops among it that fly further (two
         // emitters: an emitter's particles have one look)
@@ -844,7 +1039,7 @@ namespace water {
             GLT::world::frame spray_frame = GLT::world::frame_of(world, spray);
             mut GLT::render::particle_state& flying = world.get_mut_unmarked<GLT::render::particle_state>(spray);
             mut u32 drop = cast::truncate<u32>(pass) + if (drops) { 7919 } else { 0 };
-            for (water::stir::splash& thrown : stirring.layer.splashes) {
+            for (water::stir::splash& thrown : all_thrown) {
                 // a few of each a splash, more the harder the hit, each a little off the splash's own way
                 u32 count = if (drops) { 4 + cast::truncate<u32>(thrown.strength.min(4.0) * 3.0) } else { 3 + cast::truncate<u32>(thrown.strength.min(3.0) * 2.0) };
                 for (u32 number : 0..count) {
@@ -937,16 +1132,15 @@ namespace water {
     }
 
 
-    // `left` is what the land does to the sea of `d` (the ocean `e`) from now on: its surface reads it, the material as
+    // `left` is what the land does to the sea of `d` from now on: its surface reads it, the material as
     // textures (the land that throws waves back is the shore's alone: written once for a shore)
-    private void take_calm(mut water::drawn& d, mut GLT::render::material_library& materials, std::ecs::entity e,
-        mut water::worked_out& left) {
+    private void take_calm(mut water::drawn& d, mut GLT::render::material_library& materials, mut water::worked_out& left) {
 
-        materials.write_texture(std::format(f"{water::shore::texture}:{e.index}").as_str(), std::take(mut left.picture));
-        materials.write_texture(std::format(f"{water::shore::lag_texture}:{e.index}").as_str(), std::take(mut left.lag));
-        materials.write_texture(std::format(f"{water::shore::turn_texture}:{e.index}").as_str(), std::take(mut left.turn));
+        materials.write_texture(std::format(f"{water::shore::texture}:{d.own.as_str()}").as_str(), std::take(mut left.picture));
+        materials.write_texture(std::format(f"{water::shore::lag_texture}:{d.own.as_str()}").as_str(), std::take(mut left.lag));
+        materials.write_texture(std::format(f"{water::shore::turn_texture}:{d.own.as_str()}").as_str(), std::take(mut left.turn));
         if (d.wall_of != d.shore_of) {
-            materials.write_texture(std::format(f"{water::shore::wall_texture}:{e.index}").as_str(), std::take(mut left.wall));
+            materials.write_texture(std::format(f"{water::shore::wall_texture}:{d.own.as_str()}").as_str(), std::take(mut left.wall));
             d.wall_of = d.shore_of;
         }
         d.calm_ways = left.ways;
@@ -998,8 +1192,8 @@ namespace water {
         };
         water::finish_baking(mut d);
         d.shore = made.shore.clone();
-        std::log::debug(f"water: the shore of ocean [{e.index}] is baked from [{d.standing.length()}] standing bodies ([{(*d.shore).side}] cells of [{(*d.shore).cell}] m across) in [{made.took:.0}] ms");
-        water::take_calm(mut d, mut materials, e, mut made.left);
+        std::log::debug(f"water: ocean [{e.index}] has the shore of [{d.standing.length()}] standing bodies ([{(*d.shore).side}] cells of [{(*d.shore).cell}] m across, baked in [{made.took:.0}] ms)");
+        water::take_calm(mut d, mut materials, mut made.left);
     }
 
 
@@ -1245,8 +1439,8 @@ namespace water {
                 }
                 shape.sea.since += seconds;
                 // the water over each of its columns: the sea, and the stirred water where that is
-                bool stirred_here = world.has_resource<water::stirred>() && world.resource<water::stirred>().made &&
-                    !world.resource<water::stirred>().layer.still;
+                bool stirred_here = world.has_resource<water::stirred>() &&
+                    world.resource<water::stirred>().layers.any([](water::stir::layer& grid) { return !grid.still; });
                 f32 level = cast::round<f32>(sea.center.y - state.position.y);
                 surface.clear();
                 rising.clear();
@@ -1258,9 +1452,9 @@ namespace water {
                         mut f32 rising_here = water::sea_between(shape.sea.rising.as_span(), shape.sea.across, along_x, along_z);
                         if (stirred_here) {
                             std::math::vec3<f64> over = water::buoyancy::column_place(shape.profile, body, column, row);
-                            water::stir::layer& grid = world.resource<water::stirred>().layer;
-                            water_here += water::stir::height_at(grid, std::math::vec2<f64>::make(over.x, over.z));
-                            rising_here += water::stir::rising_at(grid, std::math::vec2<f64>::make(over.x, over.z));
+                            std::span<water::stir::layer> grids = world.resource<water::stirred>().layers.as_span();
+                            water_here += water::stir::height_over(grids, std::math::vec2<f64>::make(over.x, over.z));
+                            rising_here += water::stir::rising_over(grids, std::math::vec2<f64>::make(over.x, over.z));
                         }
                         surface.push(water_here);
                         rising.push(rising_here);
@@ -1288,14 +1482,16 @@ namespace water {
             GLT::inspect::register_component<water::ocean>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::wake>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::stir::stirring>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<water::stir::area>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::buoyancy::floating>(mut ctx.services.inspectors);
             match (GLT::render::parse_material(std::embed_text("../shader/water.material"))) {
                 std::ok(source) => ctx.services.materials.add_material(water::material_name, move source),
                 std::error(problem) => std::log::error(f"water: shader/water.material line {problem.line}: {problem.message.as_str()}"),
             }
             // the stirred water's texture: still water until a pass draws into it
-            ctx.services.materials.write_texture(water::stir::texture,
-                std::image::rgba8::filled(water::stir::side, water::stir::side, 128, 128, 128, 0));
+            for (usize place : 0..water::stir::most_areas)
+                ctx.services.materials.write_texture(water::stir::texture_of(place),
+                    std::image::rgba8::filled(water::stir::fewest_cells, water::stir::fewest_cells, 128, 128, 128, 0));
             demo = match (std::env::variable("GLT_WATER_DEMO")) {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,
@@ -1329,6 +1525,7 @@ namespace water {
             ctx.world.register_component<water::wake>();
             ctx.world.register_component<water::wake_trail>();
             ctx.world.register_component<water::stir::stirring>();
+            ctx.world.register_component<water::stir::area>();
             ctx.world.register_component<water::stir::spray>();
             ctx.world.register_component<water::buoyancy::floating>();
             ctx.world.set_resource(water::clock{});
@@ -1364,6 +1561,14 @@ namespace water {
                         // (it goes along its +z: the propeller under its stern, working)
                         water::wake{ .beam = 2.4, .bow = std::math::vec3::make(0.0, 0.0, 3.5), .propeller = std::math::vec3::make(0.0, -0.5, -3.7),
                             .forward = std::math::vec3::make(0.0, 0.0, 1.0), .wash = (demo_stir[0] / 12.0).clamp(0.0, 1.0) }));
+                    // GLT_WATER_DEMO_AREAS: squares of stirred water that go with the hull (on_session_update places them)
+                    demo_squares = water::numbers_of("GLT_WATER_DEMO_AREAS");
+                    std::darray<f32> shape = water::numbers_of("GLT_WATER_DEMO_AREA_SHAPE");
+                    for (usize number : 0..(demo_squares.length() / 3))
+                        demo_areas.push(ctx.world.spawn(GLT::render::transform{},
+                            water::stir::area{ .size = demo_squares[number * 3], .cell = demo_squares[number * 3 + 1],
+                                .width = if (shape.length() >= 1) { shape[0] } else { 0.0 },
+                                .levels = if (shape.length() >= 2) { cast::truncate<u32>(shape[1]).max(1) } else { 1 } }));
                     ctx.world.spawn(
                         GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 0.2, -14.0)) },
                         GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(5.0, 1.0, 1.0)) },
@@ -1444,6 +1649,15 @@ namespace water {
                 ctx.world.get_mut<GLT::render::transform>(hull).world = std::math::mat4x3::trs(
                     std::math::vec3::make(2.0 + 14.0 * std::math::cos(std::math::rad(turned)), -0.1, -18.0 + 14.0 * std::math::sin(std::math::rad(turned))),
                     std::math::quat::rotation_y(std::math::rad(-turned)), std::math::vec3::make(1.0, 1.0, 1.0));
+                // (its squares of stirred water: each as far behind it as asked, on the circle's tangent)
+                for (usize number : 0..demo_areas.length()) {
+                    f32 behind = demo_squares[number * 3 + 2];
+                    // (its x along the way the hull goes, which is the hull's z)
+                    ctx.world.get_mut<GLT::render::transform>(demo_areas[number]).world = std::math::mat4x3::trs(std::math::vec3::make(
+                        2.0 + 14.0 * std::math::cos(std::math::rad(turned)) + behind * std::math::sin(std::math::rad(turned)), 0.0,
+                        -18.0 + 14.0 * std::math::sin(std::math::rad(turned)) - behind * std::math::cos(std::math::rad(turned))),
+                        std::math::quat::rotation_y(std::math::rad(-turned - 1.5707963)), std::math::vec3::make(1.0, 1.0, 1.0));
+                }
             }
             mut water::drawn_oceans state = ctx.world.take_resource<water::drawn_oceans>().expect("the oceans");
 
@@ -1457,7 +1671,7 @@ namespace water {
             }
             for (std::ecs::entity e : gone) {
                 water::finish_work(mut state.oceans.get_mut(e).expect("found above"));
-                water::finish_baking(mut state.oceans.get_mut(e).expect("found above"));
+                stop_baking(mut state.oceans.get_mut(e).expect("found above"));
                 state.oceans.remove(e);
                 if (ctx.world.alive(e)) {
                     ctx.world.remove<GLT::render::geometry>(e);
@@ -1548,7 +1762,91 @@ namespace water {
             }
             for (std::ecs::entity changed : outdated)
                 carried_bodies.shapes.remove(changed);
-            mut bool stirred_one = false;                   // an ocean has the stirred water this pass
+            // the grids of stirred water wanted this pass: for every entity with an area one for each of its levels, the
+            // finest first (as many as the material has places for); with none, a square around the view
+            mut std::darray<water::wanted_square> wanted_squares = default;
+            mut std::darray<std::ecs::entity> placing = default;
+            ctx.world.each([mut &placing](std::ecs::entity e, water::stir::area& asked, GLT::render::transform& placed) { placing.push(e); });
+            for (std::ecs::entity e : placing) {
+                water::stir::area asked = ctx.world.get<water::stir::area>(e);
+                std::math::mat4x3 placed = ctx.world.get<GLT::render::transform>(e).world;
+                GLT::world::frame entity_frame = GLT::world::frame_of(ctx.world, e);
+                std::math::vec3<f64> at = entity_frame.to_world(placed.c3).at;
+                // (which way its x points over the water; straight up or down: as the world's x)
+                std::math::vec3 bow = entity_frame.direction_to_world(placed.c0).to<f32>();
+                f32 level_bow = std::math::length(std::math::vec2::make(bow.x, bow.z));
+                water::stir::frame heading = if (asked.turns && level_bow > 1.0e-4) { water::stir::frame{ .along_x = bow.x / level_bow, .along_z = bow.z / level_bow } }
+                    else { water::stir::frame{} };
+                for (u32 level : 0..asked.levels.clamp(1, cast::truncate<u32>(water::stir::most_areas)))
+                    wanted_squares.push(water::wanted_square{ .placed_by = e, .level = level, .middle = std::math::vec2<f64>::make(at.x, at.z),
+                        .cell = water::stir::cell_of(asked, level), .columns = water::stir::columns_of(asked), .rows = water::stir::rows_of(asked),
+                        .turns = asked.turns, .heading = heading });
+            }
+            if (wanted_squares.is_empty())
+                wanted_squares.push(water::wanted_square{ .at_the_view = true });
+            wanted_squares.sort_by([](water::wanted_square& first, water::wanted_square& second) {
+                return first.cell < second.cell || (first.cell == second.cell && first.columns * first.rows < second.columns * second.rows);
+            });
+            if (wanted_squares.length() > water::stir::most_areas) {
+                if (!stirring.said_too_many)
+                    std::log::warn(f"water: the Stirred water areas ask for [{wanted_squares.length()}] grids (every level is one), the [{water::stir::most_areas}] with the smallest cells are simulated");
+                stirring.said_too_many = true;
+                wanted_squares.truncate(water::stir::most_areas);
+            }
+            // each keeps its grid while its entity wants the same cells; a new one starts as still water, lying as its
+            // entity is turned now, and takes the bodies in it as it finds them
+            mut std::darray<water::stir::layer> layers_now = default;
+            mut std::darray<water::kept_square> kept_now = default;
+            mut std::darray<water::stir::frame> lies_now = default;        // how each is to lie this pass
+            for (water::wanted_square& wanted : wanted_squares) {
+                mut std::option<usize> known = std::none;
+                for (usize index : 0..stirring.kept.length()) {
+                    if (stirring.kept[index].placed_by == wanted.placed_by && stirring.kept[index].level == wanted.level &&
+                        stirring.kept[index].at_the_view == wanted.at_the_view && stirring.layers[index].columns == wanted.columns &&
+                        stirring.layers[index].rows == wanted.rows && stirring.layers[index].cell == wanted.cell)
+                        known = std::some(index);
+                }
+                match (known) {
+                    std::some(index) => {
+                        layers_now.push(std::take(mut stirring.layers[index]));
+                        kept_now.push(std::take(mut stirring.kept[index]));
+                    },
+                    std::none => {
+                        mut water::stir::layer made = water::stir::make(wanted.cell, wanted.columns, wanted.rows);
+                        made.lies = wanted.heading;
+                        made.settling = true;
+                        layers_now.push(move made);
+                        kept_now.push(water::kept_square{ .placed_by = wanted.placed_by, .level = wanted.level, .at_the_view = wanted.at_the_view });
+                    },
+                }
+                kept_now[kept_now.length() - 1].in_an_ocean = false;
+                kept_now[kept_now.length() - 1].coarser = std::none;
+                // (a grid keeps its direction while its entity turns a little: laid anew along the entity when that is
+                // off by more than a step, or when it is not to turn with it any more)
+                water::stir::frame lies = layers_now[layers_now.length() - 1].lies;
+                bool off = lies.along_x * wanted.heading.along_x + lies.along_z * wanted.heading.along_z < std::math::cos(std::math::deg(water::stir::turn_step));
+                lies_now.push(if (off || (!wanted.turns && !(lies == wanted.heading))) { wanted.heading } else { lies });
+            }
+            // (the levels of one area lie alike: when one of them is laid anew, all are)
+            for (usize index : 0..kept_now.length()) {
+                for (usize other : 0..kept_now.length()) {
+                    if (other != index && kept_now[other].placed_by == kept_now[index].placed_by && !kept_now[index].at_the_view &&
+                        !(lies_now[other] == layers_now[other].lies))
+                        lies_now[index] = lies_now[other];
+                }
+            }
+            // which grids are one water: a grid and the next coarser one that lies the same way, on the same cells
+            for (usize finer : 0..layers_now.length()) {
+                for (usize coarser : (finer + 1)..layers_now.length()) {
+                    if (kept_now[finer].coarser.is_none() && lies_now[finer] == lies_now[coarser] && layers_now[coarser].cell > layers_now[finer].cell &&
+                        std::math::abs(layers_now[coarser].cell / layers_now[finer].cell - std::math::round(layers_now[coarser].cell / layers_now[finer].cell)) < 1.0e-3)
+                        kept_now[finer].coarser = std::some(coarser);
+                }
+            }
+            stirring.layers = move layers_now;
+            stirring.kept = move kept_now;
+            mut std::hash_map<std::ecs::entity, std::math::vec3<f64>> places_now = default;     // where the bodies in the squares are
+            mut std::darray<water::stir::splash> thrown = default;                              // what the squares threw up
             for (std::ecs::entity e : found) {
                 mut water::ocean o = ctx.world.get<water::ocean>(e);
 
@@ -1609,7 +1907,8 @@ namespace water {
                         known.layout = wanted;
                         known.sea = move waves;
                     } else {
-                        state.oceans.insert(e, water::drawn{ .made = o, .layout = wanted, .sea = move waves });
+                        state.oceans.insert(e, water::drawn{ .made = o, .own = std::format(f"{ctx.session.index}:{e.index}"), .layout = wanted,
+                            .sea = move waves });
                     }
                 } else {
                     state.oceans.get_mut(e).expect("drawn").made = o;
@@ -1640,15 +1939,16 @@ namespace water {
                 f64 half_side = cast<f64>(o.size) * 0.5;
 
                 // The shore. What stands still in the ocean's square is looked for every fifteenth pass; when that is
-                // another set (and has been the same for half a second: a terrain that is still being made, something
-                // dragged in the editor), the shore is baked from it. An ocean's first is baked here, as it can't be
-                // drawn without. Every later one (a region that came or went as the player moves on) takes the workers
-                // most of a second, and the ocean goes on with the shore it has until then
+                // another set, the ocean needs another shore: one that is known already (the edited world's, for a play
+                // session) after a moment, else, when the set has been the same for half a second (a terrain that is
+                // still being made, something dragged in the editor), a new one. That takes the workers most of a
+                // second: until then the ocean goes on with the shore it has, or without one, and a load waits for it
                 if (d.standing_key == 0 || ctx.frame % 15 == 0) {
+                    std::trace::zone traced = std::trace::begin("water: what stands in the ocean");
                     (std::darray<water::placed_body> found_standing, u64 found_key) = water::standing_in(mut ctx.world, mut carried_bodies,
                         std::math::vec2<f64>::make(center.x, center.z), half_side, center.y, cast<f64>(d.sea.heights) + 1.0);
                     if (found_key != d.standing_key)
-                        d.standing_since = seconds;
+                        d.standing_since = std::time::instant::now();
                     d.standing = move found_standing;
                     d.standing_key = found_key;
                 }
@@ -1661,6 +1961,14 @@ namespace water {
                 };
                 match (move new_shore) {
                     std::some(made) => {
+                        if (d.next_shore is std::some(b)) {
+                            u64 made_of = b.land;
+                            in_making.retain([made_of](u64& land) { return land != made_of; });
+                            shores.retain([made_of](water::known_shore& known) { return known.land != made_of; });
+                            if (shores.length() >= water::shores_kept) { shores.remove(0); }
+                            shores.push(water::known_shore{ .land = made_of, .corner = b.corner, .cell = b.cell, .level = b.level,
+                                .made = water::copy_of(made) });
+                        }
                         // (nothing stands there any more: a shore of nothing)
                         if (d.standing.is_empty()) { water::finish_baking(mut d); }
                         else { water::take_shore(mut d, mut ctx.services.materials, e, move made); }
@@ -1672,28 +1980,66 @@ namespace water {
                     d.shore_of = 0;
                     d.calm = std::none;
                     d.sea.calm = std::none;
-                } else if (!d.standing.is_empty() && d.shore_of != d.standing_key && d.next_shore.is_none() &&
-                    (d.shore_of == 0 || seconds - d.standing_since >= 0.5)) {
+                } else if (!d.standing.is_empty() && d.shore_of != d.standing_key && d.next_shore.is_none()) {
                     // cells of two meters, a thousand and twenty-four across at most (a bigger ocean has bigger cells)
                     u32 across = cast::truncate<u32>((o.size / 2.0).clamp(64.0, 1024.0));
                     std::math::vec2<f64> corner = std::math::vec2<f64>::make(center.x - half_side, center.z - half_side);
                     f32 cell = o.size / cast::round<f32>(across);
-                    water::land found_land = water::land_of(ctx.world, mut carried_bodies, d.standing.as_span());
-                    water::sea_told told = water::told_of(d.sea, o.run_up);
-                    std::channel<water::baked> channel = std::channel<water::baked>::unbounded();
-                    std::channel_sender<water::baked> sender = channel.sender();
-                    mut water::baking next = water::baking{ .shore_of = d.standing_key, .done = channel.receiver() };
+                    f64 still_for = d.standing_since.elapsed().as_seconds_f64();
+                    u32 swells = d.sea.swell_waves;
                     if (d.shore_of == 0) {
-                        water::baked first = water::bake_shore(corner, cell, across, level, found_land, told);
-                        d.next_shore = std::some(move next);
-                        water::take_shore(mut d, mut ctx.services.materials, e, move first);
-                    } else {
-                        next.task = std::some(GLT::application::workers().spawn([corner, cell, across, level, move found_land, told, move sender]() {
-                            std::trace::zone traced = std::trace::begin("water: bake shore");
-                            _ = sender.send(water::bake_shore(corner, cell, across, level, found_land, told));
-                        }));
-                        d.next_shore = std::some(move next);
+                        // the newest of the same square, until its own is there (another key than any that stands: it is made)
+                        for (usize i : 0..shores.length()) {
+                            water::known_shore& known = shores[shores.length() - 1 - i];
+                            if (known.corner == corner && known.cell == cell && known.level == level && (*known.made.left.calm).second_from == swells) {
+                                water::take_shore(mut d, mut ctx.services.materials, e, water::copy_of(known.made));
+                                d.shore_of = 1;
+                                d.wall_of = 1;
+                                break;
+                            }
+                        }
                     }
+                    if (d.shore_of == 0) { GLT::loading::pending("the sea's shore"); }
+                    if (still_for >= 0.5 || (d.asked_for != d.standing_key && still_for >= 0.1)) {
+                        std::trace::zone looked = std::trace::begin("water: what the shore is made of");
+                        water::land found_land = match (std::take(mut d.asked_with)) {
+                            std::some(land) => if (d.asked_for == d.standing_key) { move land } else {
+                                water::land_of(ctx.world, mut carried_bodies, d.standing.as_span())
+                            },
+                            std::none => water::land_of(ctx.world, mut carried_bodies, d.standing.as_span()),
+                        };
+                        d.asked_for = d.standing_key;
+                        u64 land_key = water::key_of(found_land, corner, cell, level);
+                        mut std::option<water::baked> had = std::none;
+                        for (water::known_shore& known : shores) {
+                            if (known.land == land_key && (*known.made.left.calm).second_from == swells) { had = std::some(water::copy_of(known.made)); }
+                        }
+                        match (move had) {
+                            std::some(made) => water::take_shore(mut d, mut ctx.services.materials, e, move made),
+                            std::none => {
+                                if (in_making.contains(land_key)) {
+                                    // (another session's ocean has it made: the edited world goes on under a play session)
+                                    d.standing_since = std::time::instant::now();
+                                } else if (still_for >= 0.5) {
+                                    in_making.push(land_key);
+                                    water::sea_told told = water::told_of(d.sea, o.run_up);
+                                    std::channel<water::baked> channel = std::channel<water::baked>::unbounded();
+                                    std::channel_sender<water::baked> sender = channel.sender();
+                                    mut water::baking next = water::baking{ .shore_of = d.standing_key, .land = land_key, .corner = corner,
+                                        .cell = cell, .level = level, .done = channel.receiver() };
+                                    next.task = std::some(GLT::application::workers().spawn([corner, cell, across, level, move found_land, told, move sender]() {
+                                        std::trace::zone traced = std::trace::begin("water: bake shore");
+                                        _ = sender.send(water::bake_shore(corner, cell, across, level, found_land, told));
+                                    }));
+                                    d.next_shore = std::some(move next);
+                                } else {
+                                    d.asked_with = std::some(move found_land);
+                                }
+                            },
+                        }
+                    }
+                } else if (d.shore_of == 0 && d.next_shore.is_some()) {
+                    GLT::loading::pending("the sea's shore");
                 }
                 // What the shore does to the waves: worked out again when the sea's ways, heights or lengths are
                 // others (some degrees, a twentieth, a tenth), and handed to the sea, whose surface everything asks
@@ -1711,12 +2057,8 @@ namespace water {
                         std::none => false,
                     };
                     if (!fits) {
-                        // without any the sea can't be drawn yet, so it is worked out here; for a sea that only
-                        // changes (the wind turns) it is worked out beside the pass, one at a time
-                        if (d.calm.is_none()) {
-                            mut water::worked_out now = water::work_out(*d.shore, d.sea.usual, d.sea.swell_waves, ways, lengths, o.run_up);
-                            water::take_calm(mut d, mut ctx.services.materials, e, mut now);
-                        } else if (d.working.is_none()) {
+                        // (beside the pass, one at a time: a shore comes with the first)
+                        if (d.working.is_none()) {
                             std::channel<water::worked_out> channel = std::channel<water::worked_out>::unbounded();
                             std::channel_sender<water::worked_out> sender = channel.sender();
                             std::shared_ptr<water::shore::map> land = d.shore.clone();
@@ -1747,7 +2089,7 @@ namespace water {
                                 std::none => false,
                             };
                             water::finish_work(mut d);
-                            if (of_this_shore && (*made.calm).second_from == d.sea.swell_waves) { water::take_calm(mut d, mut ctx.services.materials, e, mut made); }
+                            if (of_this_shore && (*made.calm).second_from == d.sea.swell_waves) { water::take_calm(mut d, mut ctx.services.materials, mut made); }
                         },
                         std::none => {},
                     }
@@ -1761,17 +2103,17 @@ namespace water {
                 values.push(GLT::render::parameter_override{ .name = std::string::from("rain"), .value = GLT::render::parameter_value::number(raining) });
                 if (d.shore_of != 0) {
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore"),
-                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::texture}:{e.index}")) });
+                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::texture}:{d.own.as_str()}")) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_shape"), .value = GLT::render::parameter_value::vector(
                         std::math::vec4::make(1.0, cast::round<f32>(d.sea.swell_waves), water::shore::deep, water::shore::far)) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_room"), .value = GLT::render::parameter_value::vector(
                         std::math::vec4::make(water::shore_room, d.sea.usual, cast::round<f32>((*d.shore).lag_side), (*d.shore).cell)) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_lag"),
-                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::lag_texture}:{e.index}")) });
+                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::lag_texture}:{d.own.as_str()}")) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_turn"),
-                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::turn_texture}:{e.index}")) });
+                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::turn_texture}:{d.own.as_str()}")) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_wall"),
-                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::wall_texture}:{e.index}")) });
+                        .value = GLT::render::parameter_value::texture(std::format(f"{water::shore::wall_texture}:{d.own.as_str()}")) });
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_turns"), .value = GLT::render::parameter_value::vector(
                         std::math::vec4::make(cast::round<f32>(GLT::render::lag_steps), cast::round<f32>(GLT::render::most_turn), water::shore::thrown_reach,
                             cast::round<f32>(GLT::render::thrown_shortest))) });
@@ -1779,9 +2121,10 @@ namespace water {
                         std::math::vec4::make(cast::round<f32>(GLT::render::breaker_stands), cast::round<f32>(GLT::render::breaker_ashore),
                             cast::round<f32>(GLT::render::breaker_open), 0.0)) });
                 }
-                // the stirred water, for the ocean the camera is over: its pass, and the material gets it as a texture
-                // (it is laid around the water the view looks at, at most 20 m before the camera: a camera that
-                // follows a boat from behind has the boat in the middle of it, not at its edge)
+                // the stirred water: the squares whose middle is in this ocean have their pass, and the material gets
+                // each as a texture. (The one around the view is laid around the water the view looks at, at most 20 m
+                // before the camera: a camera that follows a boat from behind has the boat in the middle of it, not
+                // at its edge)
                 mut std::math::vec3<f64> looking_at = eye.value_or(center);
                 f32 level_gaze = std::math::length(std::math::vec2::make(gaze.x, gaze.z));
                 if (eye.is_some() && level_gaze > 1.0e-3) {
@@ -1790,23 +2133,47 @@ namespace water {
                     looking_at.x += cast<f64>(gaze.x / level_gaze) * ahead;
                     looking_at.z += cast<f64>(gaze.z / level_gaze) * ahead;
                 }
-                mut bool stirred_here = false;
-                if (!stirred_one && o.stirred && std::math::abs(looking_at.x - center.x) <= half_side && std::math::abs(looking_at.z - center.z) <= half_side) {
-                    stirred_one = true;
-                    stirred_here = true;
-                    water::stir_pass(mut ctx.world, mut stirring, mut carried_bodies, d.sea, waves_at, looking_at, center.y, ctx.delta_time, ctx.frame,
-                        d.standing.as_span(), d.standing_key, o);
-                    if (!stirring.layer.still)
-                        ctx.services.materials.write_texture(water::stir::texture, water::stir::picture(stirring.layer));
-                    // (the boat whose wake is drawn from its trail: in the stirred water it has its wake there)
-                    bool wake_in_it = match (drawn_wake) {
-                        std::some(boat) => match (carried_bodies.shapes.get(boat)) {
-                            std::some(shape) => !shape.pieces.is_empty() && stirring.places.contains(boat),
-                            std::none => false,
-                        },
+                mut std::darray<usize> squares_here = default;
+                if (o.stirred) {
+                    // (the coarsest first: a finer grid's edge follows the coarser one's water of this pass)
+                    for (usize backwards : 0..stirring.layers.length()) {
+                        usize place = stirring.layers.length() - 1 - backwards;
+                        if (stirring.kept[place].in_an_ocean)
+                            continue;
+                        std::math::vec2<f64> middle = if (stirring.kept[place].at_the_view) {
+                            std::math::vec2<f64>::make(std::math::round(looking_at.x / water::view_step) * water::view_step,
+                                std::math::round(looking_at.z / water::view_step) * water::view_step)
+                        } else { wanted_squares[place].middle };
+                        if (std::math::abs(middle.x - center.x) > half_side || std::math::abs(middle.y - center.z) > half_side)
+                            continue;
+                        stirring.kept[place].in_an_ocean = true;
+                        squares_here.insert(0, place);
+                        water::stir_pass(mut ctx.world, mut stirring, place, mut carried_bodies, d.sea, waves_at, middle, lies_now[place], center.y, ctx.delta_time,
+                            ctx.frame, d.standing.as_span(), d.standing_key, o, mut places_now, mut thrown);
+                    }
+                    // (the finest first: under a fine grid the coarser one carries what the fine one has)
+                    for (usize place : squares_here) {
+                        if (stirring.kept[place].coarser is std::some(coarser)) {
+                            mut water::stir::layer below = std::take(mut stirring.layers[coarser]);
+                            water::stir::hand_down(stirring.layers[place], mut below);
+                            stirring.layers[coarser] = move below;
+                        }
+                    }
+                    water::throw_up(mut ctx.world, thrown.as_span(), o, ctx.frame);
+                    thrown.clear();
+                }
+                // (the boat whose wake is drawn from its trail: in the stirred water it has its wake there)
+                bool wake_in_it = match (drawn_wake) {
+                    std::some(boat) => match (carried_bodies.shapes.get(boat)) {
+                        std::some(shape) => !shape.pieces.is_empty() && places_now.contains(boat),
                         std::none => false,
-                    };
-                    water::stir::add_values(mut values, stirring.layer, true, wake_in_it);
+                    },
+                    std::none => false,
+                };
+                for (usize place : squares_here) {
+                    if (!stirring.layers[place].still)
+                        ctx.services.materials.write_texture(water::stir::texture_of(place), water::stir::picture(stirring.layers[place]));
+                    water::stir::add_values(mut values, stirring.layers[place], place, true, wake_in_it);
                 }
                 match (drawn_wake) {
                     std::some(boat) => {
@@ -1819,16 +2186,23 @@ namespace water {
                 }
                 d.written = values.clone();
                 mut GLT::render::water_volume body = water::volume_of(o, d.sea, center, waves_at);
-                if (stirred_here && !stirring.layer.still) {
-                    f64 across = cast<f64>(stirring.layer.cell) * cast::round<f64>(water::stir::side);
-                    body.stirred = std::string::from(water::stir::texture);
-                    body.stirred_center = stirring.layer.corner + std::math::vec2<f64>::splat(across * 0.5);
-                    body.stirred_size = cast::round<f32>(across);
+                for (usize place : squares_here) {
+                    if (stirring.layers[place].still)
+                        continue;
+                    body.stirred.push(GLT::render::stirred_square{
+                        .texture = std::string::from(water::stir::texture_of(place)),
+                        .center = water::stir::middle_of(stirring.layers[place]),
+                        .size = std::math::vec2::make(stirring.layers[place].cell * cast::round<f32>(stirring.layers[place].columns),
+                            stirring.layers[place].cell * cast::round<f32>(stirring.layers[place].rows)),
+                        .along = std::math::vec2::make(stirring.layers[place].lies.along_x, stirring.layers[place].lies.along_z),
+                        .edge = water::stir::edge_share(stirring.layers[place])
+                    });
                 }
                 bodies.volumes.push(move body);
                 ctx.world.add(e, GLT::render::material{ .asset = std::string::from(water::material_name), .overrides = move values });
             }
             ctx.world.set_resource(move state);
+            stirring.places = move places_now;
             ctx.world.set_resource(move stirring);
             ctx.world.set_resource(move carried_bodies);
             // for the renderer: what is under the water, and whether a camera is
@@ -1858,7 +2232,7 @@ namespace water {
                     for (std::map_entry<std::ecs::entity, water::drawn> entry : ending.oceans.entries()) { known.push(entry.key); }
                     for (std::ecs::entity e : known) {
                         water::finish_work(mut ending.oceans.get_mut(e).expect("listed above"));
-                        water::finish_baking(mut ending.oceans.get_mut(e).expect("listed above"));
+                        stop_baking(mut ending.oceans.get_mut(e).expect("listed above"));
                     }
                 },
                 std::none => {},
@@ -1868,6 +2242,20 @@ namespace water {
             ctx.world.take_resource<GLT::render::water_volumes>();
         }
 
+
+        // Waits for the shore being made for `d`, which nobody needs any more
+        void stop_baking(mut water::drawn& d) mut {
+
+            if (d.next_shore is std::some(b)) {
+                u64 made_of = b.land;
+                in_making.retain([made_of](u64& land) { return land != made_of; });
+            }
+            water::finish_baking(mut d);
+        }
+
+
+        std::darray<water::known_shore>                                 shores = default;       // the newest shores_kept
+        std::darray<u64>                                                in_making = default;    // the key_of of those being baked
         bool                                                            demo = false;           // GLT_WATER_DEMO=1
         u32                                                             demo_view = 0;          // GLT_WATER_DEMO_VIEW
         u32                                                             demo_buoys = 0;         // GLT_WATER_DEMO_BUOYS
@@ -1877,6 +2265,8 @@ namespace water {
         std::darray<f32>                                                demo_wind = default;    // GLT_WATER_DEMO_WIND
         std::option<std::ecs::entity>                                   demo_crate = std::none;
         std::option<std::ecs::entity>                                   demo_hull = std::none;
+        std::darray<f32>                                                demo_squares = default; // GLT_WATER_DEMO_AREAS: size, cell and how far behind the hull, for each
+        std::darray<std::ecs::entity>                                   demo_areas = default;   // their entities
     }
 
 }

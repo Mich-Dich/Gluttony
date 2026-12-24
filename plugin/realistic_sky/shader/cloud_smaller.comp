@@ -1,0 +1,12 @@
+// The next mip of the clouds' shape: the mean of eight texels. Once
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    ivec3 at = ivec3(gl_GlobalInvocationID);
+    float sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        sum += imageLoad(larger, at * 2 + ivec3(i & 1, (i >> 1) & 1, i >> 2)).r;
+    }
+    imageStore(target, at, vec4(sum / 8.0));
+}

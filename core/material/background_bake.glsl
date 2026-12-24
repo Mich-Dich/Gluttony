@@ -48,7 +48,7 @@ void main() {
     vec3 d = normalize(cube_direction(id.z, (float(id.x) + 0.5) * st_scale - 1.0, (float(id.y) + 0.5) * st_scale - 1.0));
 #ifdef MATERIAL_DOMAIN_SKY
     // (how much of the sun's disc is seen there: in alpha)
-    sky_input i = sky_input(d, st_scale, pc.time, pc.camera_world.xyz, pc.camera_tile.xyz, pc.to_sun.xyz, pc.sunlight.rgb);
+    sky_input i = sky_input(d, st_scale, pc.time, pc.camera_world.xyz, pc.camera_tile.xyz, pc.to_sun.xyz, pc.sunlight.rgb, false);
     sky_output o = sky_output(vec3(0.0), 1.0);
     sky(i, o);
     imageStore(background_target, ivec3(id), vec4(max(o.color, vec3(0.0)), clamp(o.sun, 0.0, 1.0)));

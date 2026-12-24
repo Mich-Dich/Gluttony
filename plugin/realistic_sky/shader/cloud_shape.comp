@@ -1,0 +1,17 @@
+// The clouds' shape: lumps grown together by smooth noise (Perlin-Worley, Schneider 2015), spread to use 0 to 1 evenly. Once
+
+const float SHAPE_LOW = 0.5;             // what nineteen in twenty places lie between
+const float SHAPE_HIGH = 0.84;
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    ivec3 at = ivec3(gl_GlobalInvocationID);
+    vec3 p = (vec3(at) + 0.5) / vec3(imageSize(target));
+    float smooth_part = swells_of_swells(p, 4, 3, 7u) * 0.5 + 0.5;
+    float round_part = lumps_of_lumps(p, 4, 31u);
+    float fine_part = lumps_of_lumps(p, 5, 57u);
+    float grown = (smooth_part - (round_part - 1.0)) / (2.0 - round_part);      // smooth where lumps are, eaten between them
+    float shape = (grown + 0.6 * (fine_part - 0.5) * (1.0 - grown));
+    imageStore(target, at, vec4(clamp((shape - SHAPE_LOW) / (SHAPE_HIGH - SHAPE_LOW), 0.0, 1.0)));
+}

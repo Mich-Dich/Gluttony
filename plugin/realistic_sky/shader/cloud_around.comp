@@ -1,0 +1,21 @@
+// The clouds as they are seen from the camera every way around (sky_place), for all the light there is around: a sixteenth
+// of the texels a frame, all of them when nothing is there yet
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 size = imageSize(target);
+    ivec2 at = params.turn.w > 0.5 ? ivec2(gl_GlobalInvocationID.xy) : ivec2(gl_GlobalInvocationID.xy) * 4 + ivec2(params.turn.xy);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    vec2 place = vec2((float(at.x) + 0.5) / float(size.x), float(at.y) / float(size.y - 1));
+    vec3 d = direction_of_sky_place(GROUND_RADIUS + params.haze.z, place);
+    vec2 where;
+    vec4 clouds = clouds_along(d, 1e9, 0.5, params.shade.w, where);
+    if (params.turn.w < 0.5) {
+        // (it settles over a few turns)
+        clouds = mix(imageLoad(target, at), clouds, 0.6);
+    }
+    imageStore(target, at, clouds);
+}

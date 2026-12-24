@@ -104,7 +104,8 @@ material {
 }
 
 void sky(sky_input i, inout sky_output o) {
-    // i.direction, i.texel_angle, i.time, i.camera_world and i.camera_tile, i.to_sun and i.sunlight (the first directional light)
+    // i.direction, i.texel_angle, i.time, i.camera_world and i.camera_tile, i.to_sun and i.sunlight (the first directional light),
+    // i.laid_over: clouds of a render feature come on top of this by themselves (false: the material has to add them)
     o.color = vec3(0.1, 0.2, 0.4) * (0.5 + 0.5 * i.direction.y);
     o.sun = 1.0;                                  // how much of the sun's own disc is seen there
 }

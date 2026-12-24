@@ -53,7 +53,7 @@ void main() {
 #ifdef MATERIAL_DOMAIN_SKY
     params = pc.material;
     sky_input i = sky_input(d, 2.0 * abs(f.inverse_projection[1][1]) * f.screen.w, f.time, f.camera_world.xyz, f.camera_tile.xyz,
-        vec3(0.0, 1.0, 0.0), vec3(0.0));
+        vec3(0.0, 1.0, 0.0), vec3(0.0), f.air.x > 0.5);
     if (sun_index >= 0 && uint(sun_index) < f.directional_count) {
         i.to_sun = -f.lights.items[sun_index].direction_kind.xyz;
         i.sunlight = f.lights.items[sun_index].color_intensity.rgb;
@@ -81,6 +81,7 @@ void main() {
         color += l.color_intensity.rgb * (disc * f.sun.y + glow * f.sun.y * 0.1);
 #endif
     }
+    color = air_before(f, color, gl_FragCoord.xy, 1e9);
     // the fog towards the far plane hides the sky where it is thick (it thins upwards above its height)
     vec3 fog_rgb;
     float fogged = fog_amount(f, d * f.depth_slicing.y, fog_rgb);

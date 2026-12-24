@@ -1,6 +1,7 @@
 // The realistic sky ("sky:atmosphere"): the light the air scatters (the plugin's tables, src/feature), the sun behind
-// it, the moon with its phase and the stars. The plugin sets it as the world's sky where a world has a sky::day. A closed
-// deck of clouds is an even grey for now (cloud shapes: docs/roadmap/realistic_sky.md, RS2)
+// it, the moon with its phase and the stars. The plugin sets it as the world's sky where a world has a sky::day. The clouds
+// are the feature's: laid over the picture where a renderer does that, else (and in all light that comes from around) from
+// their own table; behind a sky that is all covered it is an even grey
 
 material {
     domain = sky;
@@ -10,6 +11,7 @@ parameters {
     texture state = "sky:state"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
     texture seen = "sky:view"           { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
     texture through = "sky:through"     { group = "Tables"; usage = linear; wrap = clamp; filter = linear; }
+    texture clouds = "sky:clouds"       { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
     float   moon_brightness = 1         { group = "Moon"; min = 0; max = 10; description = "Times the light of its disc"; }
     float   glow = 0.00004              { group = "Night"; min = 0; max = 0.01; description = "The night air's own light"; }
 }
@@ -112,6 +114,11 @@ void sky(sky_input i, inout sky_output o) {
         deck *= d.y >= 0.0 ? (1.0 + 2.0 * d.y) * 0.4286 : 0.4286 * mix(1.0, GROUND_ALBEDO, clamp(-d.y * 8.0, 0.0, 1.0));
         color = mix(color, deck, clouds.x);
         o.sun *= 1.0 - clouds.x;
+    }
+    if (clouds.z > 0.5 && !i.laid_over) {
+        vec4 there = sample_texture_level(params.clouds, vec2(place.x, texel_middles(place, texture_size(params.clouds)).y), 0.0);
+        color = color * there.a + there.rgb;
+        o.sun *= there.a;
     }
     o.color = color;
 }

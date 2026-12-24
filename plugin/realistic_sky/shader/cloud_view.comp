@@ -1,0 +1,34 @@
+// The clouds before the camera, for a quarter of the texels of the picture cloud_settle.comp keeps (another one of each four
+// every frame). Runs after the scene's depth: a view that a surface ends before the clouds costs nothing.
+// fresh_where: where the clouds begin and their middle (km), 1 where no surface ended the view
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(fresh);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    // (somewhere in the texel, another place each time: the frames' mean has smooth edges)
+    vec2 within = fract(params.turn.z * vec2(0.7548777, 0.5698403));
+    vec2 uv = (vec2(at * 2 + ivec2(params.turn.xy)) + within) * params.image.zw;
+    // the furthest surface around: the texels next to a silhouette are read by the sky's pixels too
+    float limit = 0.0;
+    vec2 off = params.image.zw * 2.5;
+    for (int i = 0; i < 9; i++) {
+        limit = max(limit, scene_distance(clamp(uv + vec2(float(i % 3) - 1.0, float(i / 3) - 1.0) * off, vec2(0.0), vec2(0.99999))));
+        if (limit >= 1e9) {
+            break;
+        }
+    }
+    vec4 ahead = frame.inverse_view_projection * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+    vec3 far = ahead.xyz / ahead.w;
+    vec3 d = normalize(far);
+    // (a noise whose neighbours differ as much as they can, another one every frame)
+    float dither = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))) + params.turn.z * 0.61803399);
+    vec2 where;
+    vec4 clouds = clouds_along(d, limit, dither, min(length(far), limit), where);
+    imageStore(fresh, at, clouds);
+    imageStore(fresh_where, at, vec4(where / 1000.0, limit >= 1e9 ? 1.0 : 0.0, 0.0));
+}

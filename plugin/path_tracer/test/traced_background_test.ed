@@ -162,6 +162,7 @@ std::image::rgba8 frames_of(vk::device<GLT::platform::vulkan>& gpu, mut path_tra
         renderer.extract(mut ectx);
         mut GLT::api::render_context rctx = GLT::api::render_context{ .frame = frame };
         renderer.render(mut rctx);
+        renderer.wait_for_materials();      // (the same picture every time)
         world.update();
         frame += 1;
     }

@@ -1,10 +1,11 @@
 
 import std;
+import engine::inspect::registry;
 import engine::render::material;
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// The stirred water: a square of water where the view looks that really carries waves, on top of the sea's own. A body
+// The stirred water: squares of water that really carry waves, on top of the sea's own. A body
 // that goes into the sea takes the place of water, and that water runs off to all sides as a wave (and comes back as
 // a trough where the body leaves). So whatever falls in, slams down or drives through leaves waves that spread from
 // it, with a bow wave before a hull and a wake behind it, and a wave that rises against something standing still does
@@ -14,9 +15,16 @@ import engine::render::material;
 // water whitens and is thrown up. A propeller's wash is churned into it (water::wake says where
 // the propeller is and how hard it works: that is not something a collider shows).
 //
-// It is a grid of heights moved on by the wave equation every pass, on the CPU, and drawn into a texture the ocean's
-// material reads (the height in red, how the surface rises along x and z in green and blue, foam in alpha). The grid
-// follows the camera in steps of whole cells, so the water in it stays where it is in the world.
+// A square is a grid of heights moved on by the wave equation every pass, on the CPU, and drawn into a texture the
+// ocean's material reads (the height in red, how the surface rises along x and z in green and blue, foam in alpha).
+//
+// Where the squares are: around every entity with a water::stir::area (its size and its cells' size are the
+// component's; put it on a child of a boat, or let a graph move it), and around the water the view looks at when no
+// entity has one. A grid lies on whole cells counted from the world's origin, wherever it is asked to be, and moving
+// it moves what is in it by whole cells: the water stays where it is in the world, nothing is worked out anew. So two
+// grids whose cells are multiples of each other lie cell on cell. Squares may lie over each other: every body stirs
+// each one it is in, and where they overlap the one with the smallest cells is the water (the material's squares are
+// given finest first; towards its edge a square gives way to the next under it).
 //
 // The plugin makes the bodies (`solid`) from the session's colliders: nothing has to be set up for a body to take part.
 // A collider of many pieces (a boat's hull plates) is many solids with one `owner`: together they are one body, filled
@@ -26,11 +34,28 @@ namespace water::stir {
 
     // CONSTANTS =======================================================================================================
 
-    // Cells along a side of the grid
+    // Cells along a side of a grid, when nothing else says how many (the square around the view; an area's size, width
+    // and cells' size say how many it has: columns_of, rows_of), the fewest and the most a grid has along a side, and
+    // the cell sizes (m) it can have
     compile_time u32 side = 256;
+    compile_time u32 fewest_cells = 32;
+    compile_time u32 most_cells = 1024;
+    compile_time f32 finest_cell = 0.05;
+    compile_time f32 coarsest_cell = 4.0;
 
-    // The texture the grid is drawn into (GLT::render::material_library::write_texture)
-    compile_time std::static_str texture = "water:stirred";
+    // The cells' size the amounts are set for (what is counted cell by cell, the water thrown up, is as much from a
+    // square meter with any other)
+    compile_time f32 usual_cell = 0.25;
+
+    // The last cells before a grid's edge take the waves away, so none comes back from it: at most this many (a grid
+    // with fewer than 128 cells across has fewer: layer.edge_cells)
+    compile_time u32 calming_cells = 16;
+
+    // How many grids are drawn at once: the material has a place for each (texture_of: the texture of a place)
+    compile_time usize most_areas = 4;
+
+    // An area that turns with its entity is laid anew when the entity's heading is off by more than this (degrees)
+    compile_time f32 turn_step = 20.0;
 
     // The heights and the slopes the texture can hold: plus and minus this many meters, and meters per meter
     compile_time f32 most_height = 1.0;
@@ -76,15 +101,29 @@ namespace water::stir {
     }
 
 
-    // What stands still over a square of water (make_raster): `side` x `side` cells of `cell` meters, rows along z and x
-    // fastest, the first cell's corner at `corner` (world x, z). Of what stands over a cell: its underside and its top
-    // from the water level `level` (1e9 and -1e9: nothing; a ground's underside is -1e9), and for triangles how many
-    // of them are over the cell's surface, those that look up less those that look down
+    // How a grid (or a raster) lies in the world: turned about the vertical, its x along (`along_x`, `along_z`) of the
+    // world's x and z (one long; not turned: 1, 0). Its cells are counted in that frame from the world's origin: `into`
+    // gives a point of the world as the grid counts it, `out_of` the way back
+    struct frame {
+
+        f32                                         along_x = 1.0;
+        f32                                         along_z = 0.0;
+
+        bool operator==(water::stir::frame& other) = default;
+    }
+
+
+    // What stands still over a rectangle of water (make_raster): `columns` x `rows` cells of `cell` meters, rows along z
+    // and x fastest, the first cell's corner at `corner` (x, z as the raster lies: `lies`). Of what stands over a cell:
+    // its underside and its top from the water level `level` (1e9 and -1e9: nothing; a ground's underside is -1e9), and
+    // for triangles how many of them are over the cell's surface, those that look up less those that look down
     struct raster {
 
         std::math::vec2<f64>                        corner = default;
         f32                                         cell = 1.0;
-        u32                                         side = 0;
+        u32                                         columns = 0;
+        u32                                         rows = 0;
+        water::stir::frame                          lies = default;
         f64                                         level = 0.0;
         std::darray<f32>                            lowest = default;
         std::darray<f32>                            highest = default;
@@ -120,8 +159,6 @@ namespace water::stir {
     }
 
 
-    // The grid. The cell in `column` (along x) and `row` (along z) is at index row * side + column; its middle is at
-    // corner + (column + 0.5, row + 0.5) * cell
     // How much the stirred water makes of what happens in it: an ocean's settings (1: as the water makes it)
     struct amounts {
 
@@ -133,16 +170,24 @@ namespace water::stir {
     }
 
 
+    // A grid: `columns` x `rows` cells. The cell in `column` (along its x) and `row` (along its z) is at index
+    // row * columns + column; its middle is at corner + (column + 0.5, row + 0.5) * cell, as the grid lies (`lies`)
     struct layer {
 
+        u32                                         columns = 0;            // cells along its x,
+        u32                                         rows = 0;               // and along its z
         f32                                         cell = 0.25;            // m
-        std::math::vec2<f64>                        corner = default;       // of cell (0, 0), in the world (x, z)
+        water::stir::frame                          lies = default;         // how it is turned in the world
+        std::math::vec2<f64>                        corner = default;       // of cell (0, 0), as it lies (x, z)
         f64                                         level = 0.0;            // the water level (world y)
         std::darray<f32>                            height = default;       // m over the sea's own surface
         std::darray<f32>                            speed = default;        // m/s, how fast the height rises
         std::darray<f32>                            foam = default;         // 0 to 1
-        std::darray<f32>                            held = default;         // m, how far bodies reach under the sea now
+        std::darray<f32>                            held = default;         // m, how far bodies reach under the sea now (over the
+                                                                            // whole cell: at a body's rim less, as it is over a part)
         std::darray<f32>                            held_before = default;  // the same a pass ago
+        std::darray<f32>                            cover = default;        // the share of the cell the body is over (1 inside it),
+        std::darray<f32>                            cover_before = default; // and a pass ago
         std::darray<f32>                            closing = default;      // m/s, how fast the body over a cell meets the water
         std::darray<f32>                            churning = default;     // m/s, how fast that body moves along the water
         std::darray<u32>                            pusher = default;       // which body is over a cell (its first piece this pass)
@@ -154,31 +199,75 @@ namespace water::stir {
         std::darray<std::math::vec2>                shore_towards = default; // and which way their wall is (x, z)
         std::darray<f32>                            shore_wall = default;   // and how much of a wall it is: 1 a solid or steep ground,
                                                                             // 0 ground that rises gently (the sea runs up it)
-        std::darray<f32>                            ramp = default;         // towards the grid's edge the water calms (side values)
+        std::darray<f32>                            ramp_columns = default; // towards the grid's edge the water calms (a value for
+        std::darray<f32>                            ramp_rows = default;    // every column, and for every row)
+        u32                                         edge_cells = 16;        // how many cells before its edge that is (calm_edge,
+                                                                            // follow): an eighth of its narrower side, 4 to
+                                                                            // calming_cells
+        std::darray<f32>                            spare = default;        // center_on's working space
         std::darray<water::stir::splash>            splashes = default;     // of the last press
         water::stir::amounts                        amounts = default;      // set by who owns the grid, before press and wash
         water::stir::cell_range                     touched = default;      // the cells bodies were over last pass
         u64                                         random = 0x9e3779b97f4a7c15;
         bool                                        still = true;           // nothing moves, nothing is white: nothing to draw
+        u32                                         looks_in = 0;           // passes until advance looks again whether it is
+        bool                                        settling = false;       // just laid: the next press takes the bodies as it
+                                                                            // finds them, and pushes no water for where they are
+        bool                                        edge_absorbs = true;    // its edge takes the waves away (calm_edge)
     }
 
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // A still grid with cells of `cell` meters
-    water::stir::layer make(f32 cell);
+    // A still grid of `columns` x `rows` cells of `cell` meters (all within what a grid can have), not turned
+    water::stir::layer make(f32 cell, u32 columns, u32 rows);
 
-    // Moves the grid so `middle` (world x, z) is near its middle (in steps of eight cells, the water staying where it
-    // is in the world; what comes into the grid is still water) and sets the water level. Whether it moved: its walls
-    // are gone then and have to be put up again (stand_..., wall_up)
+    // A point of the world (x, z) as a grid that lies as `lies` says counts it, and such a point in the world; the same
+    // for a way (a direction, a speed: its y stays)
+    std::math::vec2<f64> into(water::stir::frame lies, std::math::vec2<f64> world);
+    std::math::vec2<f64> out_of(water::stir::frame lies, std::math::vec2<f64> counted);
+    std::math::vec3 turned_into(water::stir::frame lies, std::math::vec3 way);
+    std::math::vec3 turned_out_of(water::stir::frame lies, std::math::vec3 way);
+
+    // Moves the grid so `middle` (world x, z) is at its middle, to the whole cell (cells are counted from the world's
+    // origin, as the grid lies; the water stays where it is in the world, what comes into the grid is still water) and
+    // sets the water level. Whether it moved: its walls are gone then and have to be put up again (wall_up)
     bool center_on(mut water::stir::layer& grid, std::math::vec2<f64> middle, f64 level);
+
+    // Lays the grid anew, turned as `lies` says, its middle where it is (nothing happens when it lies so already). A
+    // grid can't turn a little every pass: its water would have to be worked out anew each time, and that smears it.
+    // So it is turned in steps (by who owns it), and here its water is carried over once: read from where it was,
+    // smoothly, so that waves a few cells long keep their height. What the grid covers now that it did not is still
+    // water; the bodies in it are taken as the next press finds them; its walls are gone (wall_up)
+    void turn_to(mut water::stir::layer& grid, water::stir::frame lies);
+
+    // Where the grid's middle is in the world (x, z)
+    std::math::vec2<f64> middle_of(water::stir::layer& grid);
+
+    // Two grids as one water, the detail lower further out. `cells_in_one`: how many cells of `finer` one cell of
+    // `coarser` is across when they are one water where they lie over each other (they lie the same way and the number
+    // is whole, so cell lies on cell: 2 for the next level of an area); 0 when they are not.
+    // `calm_edge`: what a grid's edge does with its waves: takes them away over its last cells (`absorbing`: a grid on
+    // its own, so that none comes back from its edge) or leaves them (one whose edge follows a coarser grid).
+    // `follow`: the edge of `finer` goes over into the water of `coarser`: over its last cells (layer.edge_cells) its
+    // heights, speeds and foam become `coarser`'s there, all of them at the very edge. So a wave that leaves `finer`
+    // runs on in `coarser`, and one that comes through `coarser` comes in. Where `coarser` does not reach, the waves
+    // are taken away. `hand_down`: `coarser` takes the water of `finer` where `finer` lies over it, inside `finer`'s
+    // edge: each of its cells there becomes what `finer`'s cells in it have together. So under the fine grid the
+    // coarse one carries the same waves, and they run on in it past the fine one's edge.
+    // A pass: the coarser grid is moved on first, then the finer one, which then follows it; then it hands down
+    u32 cells_in_one(water::stir::layer& finer, water::stir::layer& coarser);
+    void calm_edge(mut water::stir::layer& grid, bool absorbing);
+    void follow(mut water::stir::layer& finer, water::stir::layer& coarser);
+    void hand_down(water::stir::layer& finer, mut water::stir::layer& coarser);
 
     // What stands still over a square of water, cell by cell: the stirred water's walls are made from one the size
     // of its grid (wall_up), the ocean's shore map from one over all of its square (src/shore). make_raster makes an
-    // empty one; stand_solids, stand_ground and stand_triangles each add something that stands; stands_at says whether
-    // the still water's surface of a cell is inside one of them.
-    water::stir::raster make_raster(std::math::vec2<f64> corner, f32 cell, u32 side, f64 level);
+    // empty one (not turned: set its `lies` before anything is added); stand_solids, stand_ground and stand_triangles
+    // each add something that stands, given as it is in the world; stands_at says whether the still water's surface of
+    // a cell is inside one of them.
+    water::stir::raster make_raster(std::math::vec2<f64> corner, f32 cell, u32 columns, u32 rows, f64 level);
 
     // Still bodies, as press takes moving ones: one stands where it reaches from under the water level to over it
     void stand_solids(mut water::stir::raster& standing, std::span<water::stir::solid> bodies, std::span<std::math::vec4> faces);
@@ -199,8 +288,9 @@ namespace water::stir {
 
     bool stands_at(water::stir::raster& standing, usize index);
 
-    // Makes a wall of every cell of the grid in which something of `standing` (a raster over the grid's cells) stands,
-    // and finds the shore: the cells of water next to a wall
+    // Makes a wall of every cell of the grid in which something of `standing` stands, and finds the shore: the cells
+    // of water next to a wall. `standing`: a raster of the grid's cell size on the grid's cells, over the grid or over
+    // more than it (one made with a margin serves a grid that moves a few cells; where it does not reach is open water)
     void wall_up(mut water::stir::layer& grid, water::stir::raster& standing);
 
     // The sea runs against the walls: where it comes at one faster than 0.2 m/s (the stirred water's own rise there
@@ -221,14 +311,15 @@ namespace water::stir {
     std::option<std::math::vec2> reach_at(water::stir::solid& body, std::span<std::math::vec4> faces, std::math::vec2<f64> point);
 
     // The bodies press on the water: where one reaches further under the sea than `seconds` ago the water it took the
-    // place of is added to the grid (and taken away where one comes out). Hard hits (faster than
+    // place of is added to the grid (and taken away where one comes out). At a body's rim a cell counts by the share of
+    // it the body is over, so a body that moves pushes its water evenly, not a whole cell at a time. Hard hits (faster than
     // `amounts.splash_from`) whiten the water and are kept as `splashes`, and the water a moving body leaves behind is
     // white too. The grid's `amounts` scale the waves, the white water and how much is thrown up
-    void press(mut water::stir::layer& grid, std::span<water::stir::solid> bodies, std::span<std::math::vec4> faces, f32 seconds);
+    void press(mut water::stir::layer& grid, std::span<water::stir::solid> in_the_world, std::span<std::math::vec4> faces, f32 seconds);
 
     // Water churned at `at` (world x, z) within `radius` meters, as a propeller does: white and boiling, as hard as
     // `strength` says (0 to 1). What a moving boat churns stays behind it as its wash and thins out
-    void churn(mut water::stir::layer& grid, std::math::vec2<f64> at, f32 radius, f32 strength, f32 seconds);
+    void churn(mut water::stir::layer& grid, std::math::vec2<f64> where, f32 radius, f32 strength, f32 seconds);
 
     // The waves move on for `seconds` and fade, the foam with them
     void advance(mut water::stir::layer& grid, f32 seconds);
@@ -238,14 +329,44 @@ namespace water::stir {
     std::image::rgba8 picture(water::stir::layer& grid);
 
     // The stirred water's height at `point` (world x, z; 0 outside the grid)
-    f32 height_at(water::stir::layer& grid, std::math::vec2<f64> point);
+    f32 height_at(water::stir::layer& grid, std::math::vec2<f64> where);
 
     // How fast the stirred water rises at `point` (m/s; 0 outside the grid)
-    f32 rising_at(water::stir::layer& grid, std::math::vec2<f64> point);
+    f32 rising_at(water::stir::layer& grid, std::math::vec2<f64> where);
 
-    // The material values that place the texture: `on` whether it is drawn at all, `wake_in_it` whether the boat whose
-    // wake the material draws (water::wake) stirs this water (then its drawn wake gives way where this water is)
-    void add_values(mut std::darray<GLT::render::parameter_override>& out, water::stir::layer& grid, bool on, bool wake_in_it);
+    // How much of the stirred water `grid` is at `where` (world x, z): 1 inside, less over its last cells (edge_share
+    // of its sides), 0 outside. The material's stirred_cover is its twin
+    f32 cover_at(water::stir::layer& grid, std::math::vec2<f64> where);
+
+    // The share of a grid's sides (along its x, along its z) over which it gives way at its edge: a little more than
+    // where its waves are taken away
+    std::math::vec2 edge_share(water::stir::layer& grid);
+
+    // Several squares of stirred water, the finest first, as one water. Its height and how fast it rises at `point`
+    // (world x, z): each square counts as much as it covers the point and the finer ones before it leave open (as
+    // the material draws them). `shown_by`: whether what square `place` has at `point` is the water there (no finer
+    // square covers the point by half or more): what it throws up there is seen, a coarser square's is not
+    f32 height_over(std::span<water::stir::layer> grids, std::math::vec2<f64> point);
+
+    f32 rising_over(std::span<water::stir::layer> grids, std::math::vec2<f64> point);
+
+    bool shown_by(std::span<water::stir::layer> grids, usize place, std::math::vec2<f64> point);
+
+    // The live texture (GLT::render::material_library::write_texture) the square in the material's place `place` (0 to
+    // most_areas - 1) is drawn into
+    std::static_str texture_of(usize place);
+
+    // The material values of the square in the material's place `place`: where it is, its texture, `on` whether it is
+    // drawn at all, `wake_in_it` whether the boat whose wake the material draws (water::wake) stirs this water (then
+    // its drawn wake gives way where this water is)
+    void add_values(mut std::darray<GLT::render::parameter_override>& out, water::stir::layer& grid, usize place, bool on, bool wake_in_it);
+
+    // The grids of `wanted`: how many cells each has along its x (its size over its cells' size) and along its z (its
+    // width over that; no width: as many), within what a grid can have, and the cells' size of its level `level` (0:
+    // its own; twice as large with every level)
+    u32 columns_of(water::stir::area& wanted);
+    u32 rows_of(water::stir::area& wanted);
+    f32 cell_of(water::stir::area& wanted, u32 level);
 
     // TEMPLATE DECLARATION ============================================================================================
 
@@ -269,6 +390,52 @@ namespace water::stir {
         f32                                         spray = 1.0;
 
         bool operator==(water::stir::stirring& other) = default;
+    }
+
+    // Stirred water around the entity: where the ocean it is in carries the waves, foam and spray of what moves in it.
+    // Any entity: a child of a boat goes with the boat (put it behind the boat and more of it is wake), one with Ignore
+    // parent (location) stays where a graph puts it.
+    //
+    // It is a rectangle: `size` along the entity's x and `width` along its z, in cells of `cell` meters, on whole cells
+    // (its place is rounded to them). With `turns` it lies along the entity, and turns with it in steps: a grid can't
+    // turn a little every pass (its water would have to be worked out anew each time, which smears it), so it keeps
+    // its direction while the entity turns a little and is laid anew, its water carried over once, when the entity's
+    // heading is off by more than water::stir::turn_step. Without `turns` it lies along the world's x and z.
+    //
+    // `levels`: the detail gets lower further out. Every level more is a grid of as many cells, each twice as large,
+    // around the same place: it reaches twice as far for the same cost. The levels are one water: waves pass from one
+    // into the next, the finest one is seen wherever it reaches.
+    //
+    // Up to most_areas grids are simulated in a world (the ones with the smallest cells first; every level is one);
+    // while a world has no area, the ocean lays a square around the water the view looks at
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "water.stir_area" }
+    @GLT::inspect::label{ .text = "Stirred water area" }
+    struct area {
+
+        @std::ui::range{ .min = 4.0, .max = 1024.0 }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "Its length (m): along the entity's x (a ship's bow) when it turns with the entity, else along the world's x. With the cell size it says how many cells its grid has that way (32 to 1024); the cost goes by the number of cells" }
+        f32                                         size = 64.0;
+
+        @std::ui::range{ .min = 0.05, .max = 4.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "The size of one cell of its grid (m): the smallest wave it carries is about two cells long. Grids whose cell sizes are multiples of each other (0.125, 0.25, 0.5, 1) lie cell on cell" }
+        f32                                         cell = 0.25;
+
+        @std::ui::range{ .min = 0.0, .max = 1024.0 }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "Its width (m), along the entity's z. 0: as wide as it is long, a square. A long narrow one behind a boat holds a wake for few cells" }
+        f32                                         width = 0.0;
+
+        @std::ui::range{ .min = 1.0, .max = 4.0 }
+        @std::ui::tooltip{ .text = "How many grids it has. Every level more has as many cells, each twice as large, and reaches twice as far around the same place: lower detail further out, for the same cost again. Waves pass from one level into the next" }
+        u32                                         levels = 1;
+
+        @std::ui::tooltip{ .text = "It lies along the entity and turns with it, in steps: when the entity's heading is off by more than 20 degrees it is laid anew and its water carried over. Off: it lies along the world's x and z and never turns" }
+        bool                                        turns = true;
+
+        bool operator==(water::stir::area& other) = default;
     }
 
     // An entity whose particles are the ocean's spray. The plugin makes two (marked GLT::prefab::made_at_run_time, so

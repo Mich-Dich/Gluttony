@@ -2,6 +2,7 @@
 import std;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::mesh_keeper;
 import engine::render::material;
 import engine::render::feature_host;
 import engine::wind::wind;
@@ -44,9 +45,11 @@ namespace path_tracer {
     compile_time u32                                particle_shadow_group = 5;
     compile_time u32                                fixed_groups = 6;
 
-    // Where hit groups start in the binding table: the particles' first (their instance's hit offset is 0), then each
-    // variant's, ray_types apart
-    compile_time u32                                variant_hit_base = 2;
+    // Where hit groups start in the binding table: the particles' first (their instance's hit offset is 0), then those of
+    // an instance whose material isn't in the pipeline yet (waiting_hit: it only stops shadow rays), then each variant's,
+    // ray_types apart
+    compile_time u32                                waiting_hit = 2;
+    compile_time u32                                variant_hit_base = 4;
 
     // flags of gpu_instance (shader/common.glsl's INSTANCE_*)
     compile_time u32                                instance_unlit = 1;
@@ -78,6 +81,7 @@ namespace path_tracer {
     compile_time u32                                instance_mask_refracts = 2; // the structures' instance mask of what may let light through (only this bit)
     compile_time u32                                instance_mask_blended = 4;  // of what is blended over the image and the particles (only this bit)
     compile_time u32                                instance_mask_opaque = 0xf9;    // and of everything else (every other bit)
+    compile_time u32                                instance_mask_waiting = 0x80;   // of an opaque one whose material isn't in the pipeline yet
 
     compile_time u64                                texture_idle_frames = 240;  // a texture no instance used for this many frames is freed
 
@@ -186,6 +190,11 @@ namespace path_tracer {
         std::math::vec4                             previous_caustics_area = default;   // last frame's, relative to this frame's camera
         // the sun's rays' square: its corner (x, z), its side, the rays a cell gets on flat water
         std::math::vec4                             caustics_rays = default;
+        // a render feature's shade on the sun (GLT::render::sun_shade): where a point is in its texture; whether there is one,
+        // under and over which height
+        std::math::vec4                             shade_across = default;
+        std::math::vec4                             shade_down = default;
+        std::math::vec4                             shade = default;
         u64                                         caustics = 0;           // this frame's map (0: none): every cell's rays, then their heights
         u64                                         previous_caustics = 0;  // last frame's (0: none)
         u32                                         caustics_size = 0;      // cells along a side
@@ -457,6 +466,9 @@ namespace path_tracer {
         // a skinned mesh's four joints (u16) and weights per vertex, 24 bytes each, and how many joints they name
         std::option<vk::buffer<GLT::platform::vulkan>> skin = std::none;
         u32                                         joint_count = 0;
+        // the geometry it was made of: a world shown in place of another (a play session, a copy of the edited world) mostly
+        // has the same ones, and takes their meshes over, structures and all
+        std::option<std::shared_ptr<GLT::render::geometry_data>> source = std::none;
     }
 
 
@@ -496,6 +508,7 @@ namespace path_tracer {
 
         std::ecs::entity                            entity = default;
         u64                                         number = 0;
+        std::shared_ptr<GLT::render::geometry_data> source;
         std::result<path_tracer::mesh_data, std::string> data;
     }
 
@@ -578,6 +591,32 @@ namespace path_tracer {
 
         ready(usize),
         failed,
+    }
+
+
+    // A pipeline with its binding table and how many variants it has
+    struct built_pipeline {
+
+        vk::pipeline<GLT::platform::vulkan>         pipeline;
+        vk::shader_binding_table<GLT::platform::vulkan> table;
+        usize                                       variants = 0;
+    }
+
+
+    // One being made on a thread of its own while the rays go on with the one there is: the driver takes up to seconds
+    // for it. Its variants' shader modules have to stay until it is done (finish_pipeline)
+    struct pipeline_build {
+
+        std::option<std::thread::handle<void>>      thread = std::none;
+        std::channel_receiver<std::result<path_tracer::built_pipeline, std::string>> done;
+    }
+
+
+    // One that was replaced: frames in flight may still use it
+    struct retired_pipeline {
+
+        path_tracer::built_pipeline                 old;
+        u32                                         frames_left = 0;
     }
 
 
@@ -724,13 +763,15 @@ namespace path_tracer {
         vk::pipeline_layout<GLT::platform::vulkan>  emission_layout;    // the bindless textures, emission_constants
         std::option<vk::pipeline_cache<GLT::platform::vulkan>> cache = std::none;
 
-        // the pipeline of every variant compiled so far, and its binding table (made again when a variant is added)
-        std::option<vk::pipeline<GLT::platform::vulkan>> pipeline = std::none;
-        std::option<vk::shader_binding_table<GLT::platform::vulkan>> table_of_groups = std::none;
-        usize                                       pipeline_variants = 0;
+        // the pipeline the rays run, with the variants compiled so far (or those before them), and the next one
+        std::option<path_tracer::built_pipeline>    pipeline = std::none;
+        std::option<path_tracer::pipeline_build>    next_pipeline = std::none;
+        std::darray<path_tracer::retired_pipeline>  retired_pipelines = default;
 
         // meshes, materials, textures
         std::hash_map<std::ecs::entity, path_tracer::gpu_mesh> meshes = std::hash_map<std::ecs::entity, path_tracer::gpu_mesh>::with_capacity(64);
+        // of the world shown before this one
+        GLT::render::mesh_keeper<path_tracer::gpu_mesh> kept = GLT::render::mesh_keeper<path_tracer::gpu_mesh>::make(10.0);
         std::darray<path_tracer::pending_compaction> compactions = default;
         std::darray<std::ecs::entity>               unbuilt = default;  // meshes made this frame whose structures are built in it
         u64                                         mesh_serial = 0;    // meshes made so far
@@ -754,6 +795,7 @@ namespace path_tracer {
         std::hash_map<u64, path_tracer::variant_state> variant_of = std::hash_map<u64, path_tracer::variant_state>::with_capacity(32);
         // what the render features published this frame, and the table's entries of it
         std::darray<GLT::render::published_texture> published = default;
+        std::option<GLT::render::shade_view>        shade = std::none;      // and their shade on the sun
         std::darray<path_tracer::feature_image>              feature_images = default;
         std::hash_map<u64, path_tracer::gpu_texture> textures = std::hash_map<u64, path_tracer::gpu_texture>::with_capacity(64);
         std::string                                 device_defines = default;

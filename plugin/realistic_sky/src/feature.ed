@@ -9,6 +9,7 @@ import weather;
 import air;
 import fall;
 import sky;
+import clouds;
 
 
 
@@ -32,7 +33,7 @@ namespace sky {
     private compile_time u32 far_cover_every = 16;
 
     // How many texels "sky:state" has (shader/state.glsl)
-    private compile_time u32 state_texels = 22;
+    private compile_time u32 state_texels = 23;
 
     // TYPES ===========================================================================================================
 
@@ -110,6 +111,13 @@ namespace sky {
     }
 
 
+    // Whether any part of `a` is further than `slack` from `b`'s, a w by its share
+    private bool far_apart(std::math::vec4 a, std::math::vec4 b, f32 slack) {
+
+        return (a.x - b.x).abs() > slack || (a.y - b.y).abs() > slack || (a.z - b.z).abs() > slack || (a.w - b.w).abs() > slack * a.w.abs().max(1.0e-3);
+    }
+
+
     // The level of the water at `at`, relative to it; far below without any
     private f32 water_under(std::ecs::world& world, std::math::vec3<f64> at) {
 
@@ -138,6 +146,8 @@ namespace sky {
             eye = ctx.eye;
             raining = sky::falls(n.fall);
             direction = n.fall.direction;
+            clouds.extract(n, ctx.eye);
+            bool drawn = n.clouds != sky::cloud_quality::off;
             mut std::array<std::math::vec4, 15> fall = default;
             fall[0] = std::math::vec4::make(direction.x, direction.y, direction.z, cast::round<f32>(n.fall.clock));
             // (a drizzle has fewer drops than a cloudburst, not as few as its mm/h: they are smaller)
@@ -160,8 +170,10 @@ namespace sky {
                 .moon = std::math::vec4::make(h.to_moon.x, h.to_moon.y, h.to_moon.z, n.moonlight),
                 .pole = std::math::vec4::make(h.to_pole.x, h.to_pole.y, h.to_pole.z, n.stars),
                 .zero = std::math::vec4::make(h.to_zero.x, h.to_zero.y, h.to_zero.z, 0.0),
-                .clouds = std::math::vec4::make(sky::air::closed(n.weather.cover),
-                    sky::air::through_clouds((n.weather.cloud_top - n.weather.cloud_base) / 1000.0), 0.0, 0.0)
+                // (behind drawn clouds only a sky that is all covered is grey)
+                .clouds = std::math::vec4::make(if (drawn) { std::math::smoothstep(0.85, 1.0, n.weather.cover) } else { sky::air::closed(n.weather.cover) },
+                    if (drawn) { sky::air::through_drawn((n.weather.cloud_top - n.weather.cloud_base) / 1000.0) }
+                    else { sky::air::through_clouds((n.weather.cloud_top - n.weather.cloud_base) / 1000.0) }, if (drawn && clouds.shows()) { 1.0 } else { 0.0 }, 0.0)
             });
         }
 
@@ -222,7 +234,11 @@ namespace sky {
                     .groups_x = 4,
                     .groups_y = 4 });
             }
-            frame.compute(GLT::render::feature_pass{
+            // (drawn again when its lights, the haze or the camera's height changed enough to see: with a slow clock not every frame)
+            bool other_view = other_haze || frame.is_new(seen) || sky::far_apart(p.sun, view_of_table.sun, 2.0e-4) || sky::far_apart(p.moon, view_of_table.moon, 2.0e-4)
+                || sky::far_apart(p.star, view_of_table.star, 1.0e-3) || (p.haze.z - view_of_table.haze.z).abs() > 0.004 + 0.002 * p.haze.z;
+            if (other_view) { view_of_table = p; }
+            if (other_view) { frame.compute(GLT::render::feature_pass{
                 .name = "sky: the view",
                 .shared = std::embed_text("../shader/air.glsl"),
                 .code = std::embed_text("../shader/view.comp"),
@@ -232,7 +248,7 @@ namespace sky {
                     GLT::render::feature_input{ .name = "again", .texture = again }]),
                 .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = seen }]),
                 .groups_x = 48,
-                .groups_y = 24 });
+                .groups_y = 24 }); }
             frame.compute(GLT::render::feature_pass{
                 .name = "sky: its state",
                 .shared = std::embed_text("../shader/air.glsl"),
@@ -246,11 +262,14 @@ namespace sky {
             frame.publish("sky:through", through);
             frame.publish("sky:view", seen);
             frame.publish("sky:state", state);
+            clouds.prepare(mut frame, through, seen, state, p.clouds);
         }
 
 
+        sky::cloud_painter                          clouds = sky::cloud_painter::make();
         std::option<sky::sky_parameters>            shown = std::none;      // this frame's (none: no sky in the world)
         std::math::vec2                             drawn_haze = default;   // the haze the tables were drawn with
+        sky::sky_parameters                         view_of_table = default;    // and what "sky:view" was
         std::math::vec3<f64>                        eye = default;
         bool                                        raining = false;    // or snowing
         std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
@@ -291,6 +310,7 @@ namespace sky {
                 GLT::render::feature_publication{ .name = std::string::from("sky:through") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:view") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:state") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:clouds") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:cover") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:cover_far") }]),
             .make = sky::make_feature,

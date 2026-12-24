@@ -202,7 +202,19 @@ void a_world() {
     f32 thick = GLT::render::environment_now(mut world).expect("still there").fog_density;
     std::println(f"a storm: the wind {rising} then {risen} m/s, the sun {dark}, the haze {thick} per m");
     run_time check (near(rising, 13.0, 0.1) && near(risen, 22.0, 0.01)) else "the wind rises with the storm";
-    run_time check (dark == 0.0 && thick > shown.fog_density * 10.0) else "no sun through a storm's clouds, and less to see";
+    run_time check (thick > shown.fog_density * 10.0) else "less to see";
+    // drawn clouds shade the light themselves and go with the wind; without them the light goes
+    run_time check (dark > 0.5) else "the sun over the clouds";
+    for (u32 i : 0..3) { GLT::wind::update(mut world, 1.0); }
+    std::math::vec3<f64> gone = world.resource<sky::now>().drift;
+    sky::update(mut world, 1.0, true, false);
+    std::math::vec3<f64> moved = world.resource<sky::now>().drift - gone;
+    std::math::vec3 aloft = GLT::wind::prevailing(world, 5250.0);
+    run_time check (std::math::length(moved.to<f32>() - std::math::vec3::make(aloft.x, 0.6, aloft.z)) < 0.05 && std::math::length(aloft) > 20.0)
+        else f"the clouds drift with the wind at their height ({moved.x}, {moved.z})";
+    world.set_resource(sky::clouds_wanted{ .quality = sky::cloud_quality::off });
+    sky::update(mut world, 0.1, true, false);
+    run_time check (world.get<GLT::render::light>(lamp).intensity == 0.0) else "no sun through a storm that isn't drawn";
 
     // without its weather the world has its own wind again, without its sky its own surroundings
     world.remove<sky::weather>(root);
@@ -218,7 +230,10 @@ void a_world() {
 u32 shown_of(mut std::ecs::world& world, u32 kind) {
 
     mut u32 count = 0;
-    world.each([mut &count, kind](std::ecs::entity e, sky::fall_shown& s) { if (s.kind == kind) { count += 1; } });
+    std::ecs::filter seen = std::ecs::filter::make().without<GLT::render::hidden>();
+    world.each(seen, [mut &count, kind](std::ecs::entity e, sky::fall_shown& s, GLT::render::geometry& g) {
+        if (s.kind == kind && (*g.data).get_element_count() > 4) { count += 1; }
+    });
     return count;
 }
 
@@ -256,6 +271,9 @@ void what_falls() {
     std::ecs::entity other = world.spawn(GLT::render::transform{}, sky::with_preset(sky::weather{ .blend = 0.0 }, sky::weather_preset::clear));
     sky::update(mut world, 0.1, true, false);
     run_time check (shown_of(mut world, 0) == 0 && shown_of(mut world, 1) == 0) else "nothing falls from a clear sky";
+    mut u32 ready = 0;
+    world.each([mut &ready](std::ecs::entity e, sky::fall_shown& s) { ready += 1; });
+    run_time check (ready == 4) else "but what would show it is there, so that its shaders are";
     world.get_mut<sky::weather>(other) = sky::with_preset(world.get<sky::weather>(other), sky::weather_preset::rain);
     for (u32 i : 0..3) { sky::update(mut world, 0.1, true, false); }
     run_time check (shown_of(mut world, 0) == 1 && shown_of(mut world, 1) == 0 && shown_of(mut world, 2) == 1 && shown_of(mut world, 3) == 1) else "rain";

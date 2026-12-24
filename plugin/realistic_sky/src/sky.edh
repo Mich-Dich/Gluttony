@@ -163,7 +163,24 @@ namespace sky {
         bool                                        draws = true;
     }
 
+    // How well the clouds are drawn
+    enum cloud_quality : u8 {
+
+        off,                                        // an even grey where the weather closes the sky
+        low,
+        medium,
+        high,
+    }
+
     // RESOURCES =======================================================================================================
+
+    // How the clouds are to be drawn (the plugin's game settings; medium without it)
+    @std::ecs::resource
+    struct clouds_wanted {
+
+        sky::cloud_quality                          quality = sky::cloud_quality::medium;
+    }
+
 
     // The sky of a world as it is this pass (sky::update makes it; none: the world has no sky::day)
     @std::ecs::resource
@@ -180,6 +197,9 @@ namespace sky {
         std::math::vec3                             star_color = std::math::vec3::make(1.0, 1.0, 1.0);
         f32                                         moon_size = 0.52;       // degrees
         f32                                         stars = 0.0;
+        sky::cloud_quality                          clouds = sky::cloud_quality::medium;
+        std::math::vec3<f64>                        drift = default;        // m the wind has carried the clouds (y: how far their shapes rose through them)
+        std::math::vec3                             aloft = default;        // the way it carries them (0 in still air)
         // for sky::update: what it wrote last, to tell what somebody else changed
         f32                                         wrote_time = -1.0;
         u32                                         wrote_date = 0;

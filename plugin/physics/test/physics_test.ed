@@ -769,6 +769,18 @@ void particles_meet_colliders() {
     run_time check (answers[3].met && answers[3].entity == slab && (answers[3].velocity.x - 2.0).abs() < 0.1)
         else "the slab's own speed comes with what meets it";
 
+    // many at once are spread over threads: the same answers, in the same order
+    mut std::darray<GLT::physics::moving_point> many = default;
+    for (u32 i : 0..5000) { many.push(ways[cast<usize>(i) % 4]); }
+    mut std::darray<GLT::physics::point_met> met = default;
+    (*world.resource<GLT::physics::scene>().simulation).cast_points(many.as_span(), GLT::physics::all_layers, mut met);
+    run_time check (met.length() == 5000) else "an answer for each of the many";
+    for (usize i : 0..met.length()) {
+        GLT::physics::point_met& alone = answers[i % 4];
+        run_time check (met[i].met == alone.met && met[i].entity == alone.entity && met[i].fraction == alone.fraction && met[i].inside == alone.inside
+            && std::math::length(met[i].normal - alone.normal) < 0.001) else "the same answer as for a few";
+    }
+
     // drops falling onto the crate: with `collide` none gets into it, they come off its top and run down its sides;
     // without it they fall through
     std::array<bool, 2> stopped_or_not = [true, false];

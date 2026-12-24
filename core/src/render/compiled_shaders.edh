@@ -1,0 +1,51 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // What shaders became that were compiled before, by their whole text: shared (std::shared_ptr) between the renderers of a
+    // plugin. Every view has a renderer of its own (a mesh's preview, a second Scene), whose materials are mostly those of
+    // the first: only the first compiles them, which takes a second for a handful. The plugin's entry class keeps one and
+    // gives it to every renderer it makes. Thread-safe
+    class compiled_shaders {
+
+        static std::shared_ptr<GLT::render::compiled_shaders> make();
+
+
+        // What the text `key` became, none when it is new
+        std::option<std::shared_ptr<std::graphics::spirv::module>> find(std::string& key);
+
+
+        void keep(std::string key, std::shared_ptr<std::graphics::spirv::module> code);
+    }
+
+
+    // A compiler that only compiles what `known` doesn't have
+    class shader_compiler {
+
+        // The error says why shaders can't be compiled here (libshaderc is missing)
+        static std::result<GLT::render::shader_compiler, std::string> make(std::shared_ptr<GLT::render::compiled_shaders> known);
+
+
+        // `source`, which has to be all there is (no #include), as `name` (what messages call it)
+        std::result<std::shared_ptr<std::graphics::spirv::module>, std::string> compile(std::str source, std::str name,
+            std::graphics::shaders::stage stage) mut;
+    }
+}

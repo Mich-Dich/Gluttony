@@ -29,6 +29,15 @@ namespace GLT::render {
         "    vec4 clock;                     // seconds, the frame's seconds, frames drawn\n"
         "};\n";
 
+    // Of a pass that runs after the scene's depth
+    private compile_time std::str scene_distance_glsl =
+        "float scene_distance(vec2 uv) {\n"
+        "    ivec2 size = textureSize(scene_depth_image, 0);\n"
+        "    float d = texelFetch(scene_depth_image, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;\n"
+        "    if (d >= 1.0) {\n        return 1e9;\n    }\n"
+        "    vec4 p = frame.inverse_view_projection * vec4(uv * 2.0 - 1.0, d, 1.0);\n"
+        "    return length(p.xyz / p.w);\n}\n";
+
     // TYPES ===========================================================================================================
 
     // A feature made of a source. The library goes after the object whose code it is
@@ -69,6 +78,7 @@ namespace GLT::render {
         std::darray<(rg::texture, bool)>            inputs = default;       // and whether it repeats
         std::darray<(rg::texture, u32)>             outputs = default;      // and which mip
         u64                                         parameters = 0;         // the address of its parameters
+        bool                                        after_depth = false;
         u32                                         x = 1;
         u32                                         y = 1;
         u32                                         z = 1;
@@ -102,6 +112,7 @@ namespace GLT::render {
         std::darray<GLT::render::host_job>          jobs = default;
         u32                                         slot = 0;
         u64                                         frame = 0;              // the address of the feature_frame
+        u64                                         depth = 0;              // the view of the scene's depth
     }
 
 
@@ -109,8 +120,9 @@ namespace GLT::render {
     private struct host_device {
 
         vk::device<GLT::platform::vulkan>           gpu;
-        shaders::compiler                           compiler;
+        GLT::render::shader_compiler                compiler;
         rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state> graph;
+        rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state> late;     // the passes after the scene's depth
         GLT::render::host_state                     state;
         std::darray<GLT::render::host_texture>      textures = default;
         // a black texel of each shape (texture_shape's order), for what isn't published yet
@@ -200,7 +212,8 @@ namespace GLT::render {
 
 
     // Everything on `gpu`, with the black textures cleared in `commands`
-    private std::result<GLT::render::host_device, std::string> make_device(vk::device<GLT::platform::vulkan>& gpu, u64 commands) {
+    private std::result<GLT::render::host_device, std::string> make_device(vk::device<GLT::platform::vulkan>& gpu, u64 commands,
+        std::shared_ptr<GLT::render::compiled_shaders> known) {
 
         mut std::darray<GLT::render::host_slot> slots = default;
         for (u32 i : 0..GLT::render::feature_slots) {
@@ -215,8 +228,9 @@ namespace GLT::render {
         }
         return std::ok(GLT::render::host_device{
             .gpu = gpu.clone(),
-            .compiler = shaders::compiler::make()?,
+            .compiler = GLT::render::shader_compiler::make(move known)?,
             .graph = rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(gpu, rg::vulkan_graph_options{})?,
+            .late = rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(gpu, rg::vulkan_graph_options{})?,
             .state = GLT::render::host_state{
                 .slots = move slots,
                 .clamping = vk::sampler<GLT::platform::vulkan>::make(gpu, vk::sampler_desc{ .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE })?,
@@ -224,6 +238,20 @@ namespace GLT::render {
             },
             .black = move black,
         });
+    }
+
+
+    // What compute passes wrote before is there for every shader after
+    private void finish_writes(vk::device<GLT::platform::vulkan>& gpu, u64 commands) {
+
+        vk::VkMemoryBarrier2 written = vk::VkMemoryBarrier2{
+            .srcStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .dstStageMask = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .dstAccessMask = vk::VK_ACCESS_2_MEMORY_READ_BIT,
+        };
+        vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(written) };
+        unsafe { gpu.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(after)); }
     }
 
 
@@ -236,9 +264,9 @@ namespace GLT::render {
         }
         std::trace::zone traced = std::trace::begin("compile a feature's pass");
         mut GLT::render::host_pipeline made = GLT::render::host_pipeline{};
-        match (on.compiler.compile(source.as_str(), pass.name, shaders::options{ .stage = shaders::stage::compute })) {
+        match (on.compiler.compile(source.as_str(), pass.name, shaders::stage::compute)) {
             std::ok(code) => {
-                vk::shader<GLT::platform::vulkan> shader = vk::shader<GLT::platform::vulkan>::make(on.gpu, code.bytes())?;
+                vk::shader<GLT::platform::vulkan> shader = vk::shader<GLT::platform::vulkan>::make(on.gpu, (*code).bytes())?;
                 mut std::darray<vk::set_binding> bindings = default;
                 for (usize i : 0..pass.inputs.length()) {
                     bindings.push(vk::set_binding{ .binding = cast::truncate<u32>(i), .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -247,6 +275,10 @@ namespace GLT::render {
                 for (usize i : 0..pass.outputs.length()) {
                     bindings.push(vk::set_binding{ .binding = cast::truncate<u32>(pass.inputs.length() + i), .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                         .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT });
+                }
+                if (pass.after_depth) {
+                    bindings.push(vk::set_binding{ .binding = cast::truncate<u32>(pass.inputs.length() + pass.outputs.length()),
+                        .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT });
                 }
                 vk::set_layout<GLT::platform::vulkan> set = vk::set_layout<GLT::platform::vulkan>::make(on.gpu, bindings.as_span())?;
                 std::array<u64, 1> sets = [set.handle()];
@@ -294,6 +326,10 @@ namespace GLT::render {
         }
         for ((rg::texture t, u32 mip) : job.outputs) {
             sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view_of(t.mip(mip)), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            binding += 1;
+        }
+        if (job.after_depth) {
+            sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, st.depth, st.clamping.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             binding += 1;
         }
         if (binding > 0) {
@@ -378,8 +414,16 @@ namespace GLT::render {
             out.push_str(std::format(f"layout(set = 0, binding = {binding}, {GLT::render::qualifier_of(d.format)}) uniform {if (d.format == rg::pixel_format::r32_uint) { "u" } else { "" }}{kind} {o.name};\n").as_str());
             binding += 1;
         }
+        if (pass.after_depth) {
+            out.push_str(std::format(f"layout(set = 0, binding = {binding}) uniform sampler2D scene_depth_image;\n").as_str());
+            out.push_str(GLT::render::scene_distance_glsl);
+        }
         out.push_str("#line 1 \"shared\"\n");
         out.push_str(pass.shared);
+        if (!pass.shared_too.is_empty()) {
+            out.push_str("\n#line 1 \"shared too\"\n");
+            out.push_str(pass.shared_too);
+        }
         out.push_str(std::format(f"\n#line 1 \"{pass.name}\"\n").as_str());
         out.push_str(pass.code);
         return out;
@@ -416,6 +460,10 @@ namespace GLT::render {
                         on.textures.retain([&own](GLT::render::host_texture& t) { return !t.desc.name.as_str().starts_with(own.as_str()); });
                         match (rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(on.gpu, rg::vulkan_graph_options{})) {
                             std::ok(fresh) => { on.graph = move fresh; },
+                            std::error(_) => {},
+                        }
+                        match (rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(on.gpu, rg::vulkan_graph_options{})) {
+                            std::ok(fresh) => { on.late = move fresh; },
                             std::error(_) => {},
                         }
                     },
@@ -460,11 +508,15 @@ namespace GLT::render {
 
             scene_views.clear();
             view_textures.clear();
+            late_waits = false;
+            laid = std::none;
+            shade = std::none;
             if (live.is_empty()) { return std::ok(); }
             std::trace::zone traced = std::trace::begin("render features");
             frames += 1;
             // what they want
             mut GLT::render::frame_builder builder = GLT::render::frame_builder::make(frame);
+            builder.set_lays_over(lays_over);
             match (device) {
                 std::some(on) => {
                     mut std::darray<GLT::render::feature_texture_desc> known = default;
@@ -480,7 +532,7 @@ namespace GLT::render {
                     std::none => {},
                 }
             }
-            if (device.is_none()) { device = std::some(GLT::render::make_device(gpu, commands)?); }
+            if (device.is_none()) { device = std::some(GLT::render::make_device(gpu, commands, known_shaders.clone())?); }
             mut GLT::render::host_device& on = match (mut device) {
                 std::some(d) => d,
                 std::none => return std::ok(),
@@ -537,6 +589,7 @@ namespace GLT::render {
             // or that no pass fills, is cleared once, so that it can be read
             on.state.jobs.clear();
             on.graph.begin_frame();
+            on.late.begin_frame();
             mut std::darray<bool> filled = default;
             filled.resize(wanted.length(), false);
             mut std::darray<(usize, u64)> running = default;
@@ -552,6 +605,7 @@ namespace GLT::render {
                 for (GLT::render::feature_output& o : p.outputs) { filled[cast<usize>(o.texture.id)] = true; }
             }
             mut std::darray<rg::texture> imported = default;
+            mut std::darray<rg::texture> imported_late = default;
             for (usize i : 0..wanted.length()) {
                 mut GLT::render::host_texture& t = on.textures[places[i]];
                 if (!t.written) {
@@ -560,21 +614,24 @@ namespace GLT::render {
                     t.written = true;
                 }
                 imported.push(on.graph.import_image(t.image, rg::image_state::shader_read_only, rg::image_state::shader_read_only));
+                imported_late.push(on.late.import_image(t.image, rg::image_state::shader_read_only, rg::image_state::shader_read_only));
             }
             for ((usize i, u64 key) : running) {
                 GLT::render::feature_pass& p = builder.passes()[i];
-                mut GLT::render::host_job job = GLT::render::host_job{ .pipeline = key, .parameters = address + parameters[i],
+                mut GLT::render::host_job job = GLT::render::host_job{ .pipeline = key, .parameters = address + parameters[i], .after_depth = p.after_depth,
                     .x = p.groups_x.max(1), .y = p.groups_y.max(1), .z = p.groups_z.max(1) };
                 usize index = on.state.jobs.length();
-                mut auto pass = on.graph.compute_pass(p.name);
+                std::darray<rg::texture>& textures_of = if (p.after_depth) { imported_late } else { imported };
+                mut auto pass = if (p.after_depth) { on.late.compute_pass(p.name) } else { on.graph.compute_pass(p.name) };
+                late_waits = late_waits || p.after_depth;
                 pass.side_effects();
                 for (GLT::render::feature_input& t : p.inputs) {
-                    rg::texture from = imported[cast<usize>(t.texture.id)];
+                    rg::texture from = textures_of[cast<usize>(t.texture.id)];
                     pass.use_texture(from.all(), rg::access_kind::sampled);
                     job.inputs.push((from, t.wrap == GLT::render::feature_wrap::repeat));
                 }
                 for (GLT::render::feature_output& t : p.outputs) {
-                    rg::texture to = imported[cast<usize>(t.texture.id)];
+                    rg::texture to = textures_of[cast<usize>(t.texture.id)];
                     pass.use_texture(to.mip(t.mip), rg::access_kind::storage_read_write);
                     job.outputs.push((to, t.mip));
                 }
@@ -582,15 +639,27 @@ namespace GLT::render {
                 on.state.jobs.push(move job);
             }
             on.graph.execute(commands, mut on.state)?;
-            // what the passes wrote is there for every shader after them
-            vk::VkMemoryBarrier2 written = vk::VkMemoryBarrier2{
-                .srcStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                .dstStageMask = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                .dstAccessMask = vk::VK_ACCESS_2_MEMORY_READ_BIT,
-            };
-            vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(written) };
-            unsafe { gpu.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(after)); }
+            GLT::render::finish_writes(gpu, commands);
+
+            // what is laid over the picture, and what shades the sun
+            match (builder.over_scene()) {
+                std::some(o) => {
+                    if (cast<usize>(o.light.id) < wanted.length() && cast<usize>(o.distance.id) < wanted.length()) {
+                        laid = std::some(GLT::render::laid_views{ .light = on.textures[places[cast<usize>(o.light.id)]].image.view(),
+                            .distance = on.textures[places[cast<usize>(o.distance.id)]].image.view() });
+                    }
+                },
+                std::none => {},
+            }
+            match (builder.shaded_sun()) {
+                std::some(s) => {
+                    if (cast<usize>(s.texture.id) < wanted.length()) {
+                        shade = std::some(GLT::render::shade_view{ .view = on.textures[places[cast<usize>(s.texture.id)]].image.view(),
+                            .across = s.across, .down = s.down, .full = s.full, .none = s.none });
+                    }
+                },
+                std::none => {},
+            }
 
             // the views to draw, and which texture each fills
             scene_views.clear();
@@ -622,6 +691,37 @@ namespace GLT::render {
             }
             return std::ok();
         }
+
+
+        void share_shaders(std::shared_ptr<GLT::render::compiled_shaders> shaders_known) mut { known_shaders = move shaders_known; }
+
+
+        void set_lays_over(bool yes) mut { lays_over = yes; }
+
+
+        bool waits_for_depth() { return late_waits; }
+
+
+        std::result<void, std::string> record_after_depth(vk::device<GLT::platform::vulkan>& gpu, u64 commands, u64 depth) mut {
+
+            if (!late_waits) { return std::ok(); }
+            late_waits = false;
+            match (mut device) {
+                std::some(on) => {
+                    on.state.depth = depth;
+                    on.late.execute(commands, mut on.state)?;
+                    GLT::render::finish_writes(gpu, commands);
+                },
+                std::none => {},
+            }
+            return std::ok();
+        }
+
+
+        std::option<GLT::render::laid_views> over_scene() { return laid; }
+
+
+        std::option<GLT::render::shade_view> shaded_sun() { return shade; }
 
 
         std::span<GLT::render::scene_view> views() { return scene_views.as_span(); }
@@ -694,7 +794,11 @@ namespace GLT::render {
         std::darray<rg::pass_timing> timings() {
 
             return match (device) {
-                std::some(on) => on.graph.timings().clone(),
+                std::some(on) => {
+                    mut std::darray<rg::pass_timing> all = on.graph.timings().clone();
+                    for (rg::pass_timing& t : on.late.timings()) { all.push(t.clone()); }
+                    all
+                },
                 std::none => default,
             };
         }
@@ -715,6 +819,11 @@ namespace GLT::render {
         std::darray<GLT::render::published_texture> shown = default;            // what they did
         std::darray<GLT::render::scene_view>        scene_views = default;      // the views to draw this frame,
         std::darray<std::string>                    view_textures = default;    // and the name of the texture each fills
+        std::shared_ptr<GLT::render::compiled_shaders> known_shaders = GLT::render::compiled_shaders::make();
+        bool                                        lays_over = false;
+        bool                                        late_waits = false;         // passes of this frame still wait for the scene's depth
+        std::option<GLT::render::laid_views>        laid = std::none;
+        std::option<GLT::render::shade_view>        shade = std::none;
         std::option<GLT::render::host_device>       device = std::none;
         u64                                         frames = 0;
         u64                                         generations = 0;            // images made (0: the black ones)
